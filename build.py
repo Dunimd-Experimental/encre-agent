@@ -107,7 +107,7 @@ MIRROR_SEED = ROOT / ".github" / "mirror"
 # stamps and runtime state never cross the boundary.
 MIRROR_EXCLUDE = shutil.ignore_patterns(
     "__pycache__", "*.py[cod]", "*.pyd", "*.so", "*.sig", "target",
-    ".pytest_cache", ".ruff_cache", ".mypy_cache", "*.egg-info", "data", "tmp",
+    ".pytest_cache", ".ruff_cache", ".mypy_cache", "*.egg-info", "dist", "data", "tmp",
 )
 
 # Locale alias map: user-friendly short names →canonical registry keys.
@@ -1429,7 +1429,14 @@ def _mirror_commit(dest: Path, name: str, push: bool) -> None:
         return
     for remote in remotes:
         print(f"     [push] {remote}")
-        subprocess.run(["git", "push", remote, "main"], cwd=str(dest), check=True)
+        # Gitee stalls on HTTP/2 for large first pushes; HTTP/1.1 with a wide
+        # post buffer keeps the 80 MB plugin mirror moving instead of hanging.
+        subprocess.run(
+            ["git", "-c", "http.version=HTTP/1.1",
+             "-c", "http.postBuffer=524288000",
+             "push", remote, "main"],
+            cwd=str(dest), check=True,
+        )
 
 
 def mirror_repos(push: bool = True) -> None:
