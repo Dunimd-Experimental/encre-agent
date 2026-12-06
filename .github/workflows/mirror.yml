@@ -94,6 +94,9 @@ jobs:
               mkdir -p "${dest}"
               git init -b main "${dest}" > /dev/null
             fi
+            # `git clone` already creates `origin`; drop both names first so a
+            # cloned checkout and a fresh `git init` take the same path.
+            git -C "${dest}" remote remove origin 2> /dev/null || true
             git -C "${dest}" remote remove gitee 2> /dev/null || true
             git -C "${dest}" remote add origin "${gh_url}"
             git -C "${dest}" remote add gitee "${gitee_url}"
