@@ -39,6 +39,7 @@ on:
       - "native/**"
       - "core/ea_tools/**"
       - ".github/mirror/**"
+      - ".github/workflows/mirror.yml"
       - "LICENSE"
       - "build.py"
   workflow_dispatch:
