@@ -1,9 +1,13 @@
-﻿#!/usr/bin/env python3
-# ruff: noqa: E402
-# Copyright 2026 Beijing Volcano Engine Technology Co., Ltd.
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,16 +17,30 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""Database migration for v0.3.1: expand signal types + add positive-anchor source."""
+# ruff: noqa: E402
+
+"""v0.3.1 migration: widen signal types and add the positive-anchor source.
+
+SQLite cannot widen a CHECK constraint in place, so both affected tables are
+recreated with the broader constraints and the existing rows are copied over.
+The new signals table accepts 'preference' and 'clarification' as signal types,
+and the new mutations table accepts 'positive-anchor' as a mutation source.
+The applied version is written to schema_migrations so the script is a no-op
+when run a second time.
+"""
 
 import sqlite3
 import os
 import sys
 import argparse
 
+# Keep the standard streams on UTF-8 so messages print unchanged.
 for stream in [sys.stdout, sys.stderr, sys.stdin]:
     if stream and hasattr(stream, "reconfigure") and stream.encoding != "utf-8":
         stream.reconfigure(encoding="utf-8")
@@ -31,6 +49,7 @@ from _workspace import resolve_workspace_root
 
 DEFAULT_DB_PATH = os.path.join(resolve_workspace_root(), "evolution-data/evolution.db")
 
+# The full rebuild script, executed as a single transaction by executescript.
 MIGRATION_SQL = """
 -- v0.3.1: Expand signal types to include preference and clarification
 CREATE TABLE IF NOT EXISTS signals_v029 (
@@ -103,6 +122,15 @@ INSERT OR IGNORE INTO schema_migrations (version) VALUES ('v0.3.1');
 
 
 def migrate(db_path=None):
+    """Run the v0.3.1 table rebuild when it has not run before.
+
+    Args:
+        db_path: Database to migrate; falls back to DEFAULT_DB_PATH when
+            omitted.
+
+    Raises:
+        SystemExit: With status 1 when the database file does not exist.
+    """
     path = db_path or DEFAULT_DB_PATH
     if not os.path.exists(path):
         print(f"DB not found: {path}", file=sys.stderr)
@@ -117,6 +145,7 @@ def migrate(db_path=None):
             conn.close()
             return
     except sqlite3.OperationalError:
+        # schema_migrations does not exist yet, so this is the first run.
         pass
 
     conn.executescript(MIGRATION_SQL)

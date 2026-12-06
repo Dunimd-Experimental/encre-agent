@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -44,14 +44,22 @@ class TestLSPProtocol:
     """
 
     def test_verify_position_fields(self):
-        """Position must store zero-based line and character offsets exactly."""
+        """Position must store zero-based line and character offsets exactly.
+
+        Raises:
+            AssertionError: If the line or character offset is not preserved.
+        """
         from encre.capabilities.search.lsp.protocol import Position
         p = Position(line=10, character=5)
         assert p.line == 10
         assert p.character == 5
 
     def test_verify_range_bounds(self):
-        """Range must preserve both its start and end Position boundaries."""
+        """Range must preserve both its start and end Position boundaries.
+
+        Raises:
+            AssertionError: If either range boundary is not preserved.
+        """
         from encre.capabilities.search.lsp.protocol import Position, Range
         start = Position(line=0, character=0)
         end = Position(line=10, character=20)
@@ -60,7 +68,11 @@ class TestLSPProtocol:
         assert r.end.line == 10
 
     def test_verify_location_uri_and_range(self):
-        """Location must carry both its document URI and its range unchanged."""
+        """Location must carry both its document URI and its range unchanged.
+
+        Raises:
+            AssertionError: If the URI or range is not preserved.
+        """
         from encre.capabilities.search.lsp.protocol import Location, Position, Range
         r = Range(start=Position(line=1, character=0), end=Position(line=1, character=10))
         loc = Location(uri="file:///test.py", range=r)
@@ -68,7 +80,11 @@ class TestLSPProtocol:
         assert loc.range.start.line == 1
 
     def test_verify_diagnostic_fields(self):
-        """Diagnostic must keep its message, numeric severity, and producing source."""
+        """Diagnostic must keep its message, numeric severity, and producing source.
+
+        Raises:
+            AssertionError: If the message, severity, or source is not preserved.
+        """
         from encre.capabilities.search.lsp.protocol import Diagnostic, Position, Range
         r = Range(start=Position(line=5, character=0), end=Position(line=5, character=10))
         diag = Diagnostic(
@@ -83,7 +99,11 @@ class TestLSPProtocol:
         assert diag.source == "pyright"
 
     def test_verify_hover_result_without_range(self):
-        """HoverResult must keep its contents when no annotation range is supplied."""
+        """HoverResult must keep its contents when no annotation range is supplied.
+
+        Raises:
+            AssertionError: If contents is lost or a None range is not retained.
+        """
         from encre.capabilities.search.lsp.protocol import HoverResult
         hr = HoverResult(contents="def foo(x: int) -> str", range=None)
         assert hr.contents == "def foo(x: int) -> str"
@@ -91,21 +111,33 @@ class TestLSPProtocol:
         assert hr.range is None
 
     def test_verify_hover_result_with_range(self):
-        """HoverResult must retain an explicitly supplied range instead of dropping it."""
+        """HoverResult must retain an explicitly supplied range instead of dropping it.
+
+        Raises:
+            AssertionError: If an explicit range is dropped.
+        """
         from encre.capabilities.search.lsp.protocol import HoverResult, Position, Range
         r = Range(start=Position(line=1, character=0), end=Position(line=1, character=10))
         hr = HoverResult(contents="def foo()", range=r)
         assert hr.range is not None
 
     def test_verify_lsp_state_running(self):
-        """A healthy LSPState must report its status with no error attached."""
+        """A healthy LSPState must report its status with no error attached.
+
+        Raises:
+            AssertionError: If the running state carries an error or wrong status.
+        """
         from encre.capabilities.search.lsp.protocol import LSPState
         state = LSPState(status="running")
         assert state.status == "running"
         assert state.error is None
 
     def test_verify_lsp_state_with_error(self):
-        """An unhealthy LSPState must propagate both its terminal status and error text."""
+        """An unhealthy LSPState must propagate both its terminal status and error text.
+
+        Raises:
+            AssertionError: If the stopped status or error text is not preserved.
+        """
         from encre.capabilities.search.lsp.protocol import LSPState
         state = LSPState(status="stopped", error="connection refused")
         assert state.status == "stopped"
@@ -124,7 +156,11 @@ class TestGitTypes:
     """
 
     def test_verify_git_state_defaults(self):
-        """GitState must be safe to read when the workspace is not a git repository."""
+        """GitState must be safe to read when the workspace is not a git repository.
+
+        Raises:
+            AssertionError: If the out-of-repo defaults are wrong.
+        """
         from encre.git.repo import GitState
         gs = GitState(in_repo=False)
         assert gs.in_repo is False
@@ -134,7 +170,11 @@ class TestGitTypes:
         assert gs.untracked_files == []
 
     def test_verify_git_state_populated(self):
-        """GitState must preserve complete repository metadata once populated."""
+        """GitState must preserve complete repository metadata once populated.
+
+        Raises:
+            AssertionError: If populated repository metadata is not preserved.
+        """
         from encre.git.repo import GitState
         gs = GitState(
             in_repo=True,
@@ -153,7 +193,11 @@ class TestGitTypes:
         assert gs.worktree_count == 1
 
     def test_verify_git_diff_result_fields(self):
-        """GitDiffResult must keep file, insertion, and deletion counts intact."""
+        """GitDiffResult must keep file, insertion, and deletion counts intact.
+
+        Raises:
+            AssertionError: If any diff count is not preserved.
+        """
         from encre.git.diff import GitDiffResult
         gdr = GitDiffResult(files=3, insertions=50, deletions=10)
         assert gdr.files == 3
@@ -161,13 +205,21 @@ class TestGitTypes:
         assert gdr.deletions == 10
 
     def test_verify_git_repo_instantiation(self):
-        """EncreGitRepo must be constructible before any metadata query is issued."""
+        """EncreGitRepo must be constructible before any metadata query is issued.
+
+        Raises:
+            AssertionError: If EncreGitRepo cannot be constructed.
+        """
         from encre.git.repo import EncreGitRepo
         repo = EncreGitRepo(workspace=".")
         assert repo is not None
 
     def test_verify_git_repo_is_in_repo_returns_bool(self):
-        """is_in_repo() must return a strict bool so truthiness checks stay reliable."""
+        """is_in_repo() must return a strict bool so truthiness checks stay reliable.
+
+        Raises:
+            AssertionError: If is_in_repo() does not return a bool.
+        """
         from encre.git.repo import EncreGitRepo
         repo = EncreGitRepo(workspace=".")
         assert isinstance(repo.is_in_repo(), bool)
@@ -184,14 +236,22 @@ class TestNotebook:
     """
 
     def test_verify_session_default_kernel(self):
-        """A session created with no arguments must default to the python3 kernel."""
+        """A session created with no arguments must default to the python3 kernel.
+
+        Raises:
+            AssertionError: If the default kernel is not python3.
+        """
         from encre.notebook.session import EncreNotebookSession
         sess = EncreNotebookSession()
         assert sess is not None
         assert sess.kernel_name == "python3"
 
     def test_verify_session_custom_kernel(self):
-        """An explicitly requested kernel name must be honoured per session."""
+        """An explicitly requested kernel name must be honoured per session.
+
+        Raises:
+            AssertionError: If the custom kernel name is not stored verbatim.
+        """
         from encre.notebook.session import EncreNotebookSession
         sess = EncreNotebookSession(kernel_name="python3.12")
         assert sess.kernel_name == "python3.12"
@@ -209,7 +269,11 @@ class TestServerProtocol:
     """
 
     def test_verify_client_run_fields(self):
-        """ClientRun must expose its type discriminator, prompt, and session id."""
+        """ClientRun must expose its type discriminator, prompt, and session id.
+
+        Raises:
+            AssertionError: If the type, prompt, or session id is not preserved.
+        """
         from encre.server.protocol import ClientRun
         msg = ClientRun(prompt="Hello", session_id="s1")
         assert msg.type == "run"
@@ -217,14 +281,22 @@ class TestServerProtocol:
         assert msg.session_id == "s1"
 
     def test_verify_client_run_from_dict(self):
-        """ClientRun.from_dict must reconstruct the same message from a raw mapping."""
+        """ClientRun.from_dict must reconstruct the same message from a raw mapping.
+
+        Raises:
+            AssertionError: If from_dict does not rebuild the message fields.
+        """
         from encre.server.protocol import ClientRun
         msg = ClientRun.from_dict({"prompt": "Hello", "session_id": "s1"})
         assert msg.type == "run"
         assert msg.prompt == "Hello"
 
     def test_verify_parse_client_message_valid_json(self):
-        """parse_client_message must return a message object for a well-formed JSON frame."""
+        """parse_client_message must return a message object for a well-formed JSON frame.
+
+        Raises:
+            AssertionError: If a valid frame does not parse to a message.
+        """
         import json
 
         from encre.server.protocol import parse_client_message
@@ -233,13 +305,21 @@ class TestServerProtocol:
         assert msg is not None
 
     def test_verify_parse_client_message_invalid_json(self):
-        """parse_client_message must return None for malformed input instead of raising."""
+        """parse_client_message must return None for malformed input instead of raising.
+
+        Raises:
+            AssertionError: If malformed input raises or returns a non-None value.
+        """
         from encre.server.protocol import parse_client_message
         msg = parse_client_message("not json")
         assert msg is None
 
     def test_verify_parse_client_message_ping(self):
-        """Keepalive ping frames must parse successfully so the connection stays alive."""
+        """Keepalive ping frames must parse successfully so the connection stays alive.
+
+        Raises:
+            AssertionError: If a ping frame does not parse to a message.
+        """
         import json
 
         from encre.server.protocol import parse_client_message
@@ -253,6 +333,10 @@ class TestServerProtocol:
         There is no plaintext mode: the encoder exposes no ``encrypt`` switch,
         so every server frame — including per-token deltas — hides its payload
         until ``decrypt()`` recovers the original document.
+
+        Raises:
+            AssertionError: If the encoder exposes a plaintext switch, leaks the
+            plaintext, or the recovered document does not match the input.
         """
         import inspect
         import json
@@ -283,7 +367,12 @@ class TestSessionManager:
     """
 
     def test_verify_session_info_fields(self):
-        """SessionInfo must expose its id and start in the IDLE state."""
+        """SessionInfo must expose its id and start in the IDLE state.
+
+        Raises:
+            AssertionError: If the session id is not stored or the initial state
+            is not IDLE.
+        """
         from encre.agent import EncreAgent
         from encre.config import EncreConfig
         from encre.server.session_manager import SessionInfo, SessionState
@@ -294,14 +383,22 @@ class TestSessionManager:
         assert si.state is SessionState.IDLE
 
     def test_verify_session_manager_creation(self):
-        """A fresh SessionManager must hold zero active sessions."""
+        """A fresh SessionManager must hold zero active sessions.
+
+        Raises:
+            AssertionError: If a fresh manager reports a non-zero active count.
+        """
         from encre.server.session_manager import SessionManager
         sm = SessionManager()
         assert sm is not None
         assert sm.active_count == 0
 
     def test_verify_session_manager_create_session(self):
-        """create_session must allocate an id and increment the active count."""
+        """create_session must allocate an id and increment the active count.
+
+        Raises:
+            AssertionError: If no id is allocated or the count does not rise.
+        """
         from encre.config import EncreConfig
         from encre.server.session_manager import SessionManager
         sm = SessionManager()
@@ -310,7 +407,11 @@ class TestSessionManager:
         assert sm.active_count == 1
 
     def test_verify_session_manager_get_session(self):
-        """get_session must return the exact session previously created for that id."""
+        """get_session must return the exact session previously created for that id.
+
+        Raises:
+            AssertionError: If get_session returns a different or missing session.
+        """
         from encre.config import EncreConfig
         from encre.server.session_manager import SessionManager
         sm = SessionManager()
@@ -320,7 +421,11 @@ class TestSessionManager:
         assert retrieved.session_id == info.session_id
 
     def test_verify_session_manager_list_sessions(self):
-        """list_sessions must report one entry per created session."""
+        """list_sessions must report one entry per created session.
+
+        Raises:
+            AssertionError: If list_sessions does not report one entry per session.
+        """
         from encre.config import EncreConfig
         from encre.server.session_manager import SessionManager
         sm = SessionManager()
@@ -329,7 +434,11 @@ class TestSessionManager:
         assert len(sessions) == 1
 
     def test_verify_session_manager_remove_session(self):
-        """remove_session must decrement the active count and make the id unfindable."""
+        """remove_session must decrement the active count and make the id unfindable.
+
+        Raises:
+            AssertionError: If the count does not drop or the id stays findable.
+        """
         import asyncio
 
         from encre.config import EncreConfig
@@ -354,7 +463,11 @@ class TestAgentTypes:
     """
 
     def test_verify_goal_definition_fields(self):
-        """GoalDefinition must store its description, success criteria, and retry budget."""
+        """GoalDefinition must store its description, success criteria, and retry budget.
+
+        Raises:
+            AssertionError: If any goal definition field is not preserved.
+        """
         from encre.goal import GoalDefinition
         gd = GoalDefinition(description="Test feature", success_criteria="All tests pass", max_attempts=5)  # noqa: E501
         assert gd.description == "Test feature"
@@ -362,14 +475,22 @@ class TestAgentTypes:
         assert gd.max_attempts == 5
 
     def test_verify_goal_result_status(self):
-        """GoalResult must expose its status and how many attempts were made."""
+        """GoalResult must expose its status and how many attempts were made.
+
+        Raises:
+            AssertionError: If the status or attempt count is not preserved.
+        """
         from encre.goal import GoalResult, GoalStatus
         gr = GoalResult(status=GoalStatus.SUCCESS, summary="Done", attempts=3)
         assert gr.status == GoalStatus.SUCCESS
         assert gr.attempts == 3
 
     def test_verify_goal_status_constants(self):
-        """Every GoalStatus member must exist so all lifecycle transitions are representable."""
+        """Every GoalStatus member must exist so all lifecycle transitions are representable.
+
+        Raises:
+            AssertionError: If any status constant is missing or None.
+        """
         from encre.goal import GoalStatus
         assert GoalStatus.PENDING is not None
         assert GoalStatus.IN_PROGRESS is not None
@@ -379,7 +500,11 @@ class TestAgentTypes:
         assert GoalStatus.MAX_ATTEMPTS is not None
 
     def test_verify_goal_event_fields(self):
-        """GoalEvent must carry its status, attempt number, and human-readable message."""
+        """GoalEvent must carry its status, attempt number, and human-readable message.
+
+        Raises:
+            AssertionError: If the status, attempt, or message is not preserved.
+        """
         from encre.goal import GoalEvent, GoalStatus
         ge = GoalEvent(status=GoalStatus.IN_PROGRESS, attempt=1, message="Working...")
         assert ge.status == GoalStatus.IN_PROGRESS
@@ -387,7 +512,11 @@ class TestAgentTypes:
         assert ge.message == "Working..."
 
     def test_verify_session_checkpoint_fields(self):
-        """SessionCheckpoint must record its id and turn/tool-call counters for resume."""
+        """SessionCheckpoint must record its id and turn/tool-call counters for resume.
+
+        Raises:
+            AssertionError: If the checkpoint id or counters are not preserved.
+        """
         from encre.session import SessionCheckpoint
         sc = SessionCheckpoint(
             checkpoint_id="ckpt1",
@@ -400,7 +529,12 @@ class TestAgentTypes:
         assert sc.tool_call_count == 10
 
     def test_verify_goal_loop_instantiation(self):
-        """EncreGoalLoop must construct with the given agent and keep its goal description."""
+        """EncreGoalLoop must construct with the given agent and keep its goal description.
+
+        Raises:
+            AssertionError: If the loop cannot be constructed or the description
+            is not stored.
+        """
         from encre.agent import EncreAgent
         from encre.config import EncreConfig
         from encre.goal import EncreGoalLoop
@@ -410,7 +544,11 @@ class TestAgentTypes:
         assert loop._description == "test"
 
     def test_verify_goal_runner_instantiation(self):
-        """EncreGoalRunner must wire config, tools, hooks, and safety before any cycle begins."""
+        """EncreGoalRunner must wire config, tools, hooks, and safety before any cycle begins.
+
+        Raises:
+            AssertionError: If the runner cannot be constructed.
+        """
         from encre.config import EncreConfig
         from encre.goal import EncreGoalRunner
         from encre.hooks.system import EncreHookSystem

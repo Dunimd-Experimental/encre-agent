@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -169,9 +169,9 @@ class TestOpenAIBackendCapabilities:
     def test_verify_supports_thinking_gpt4_1(self):
         """Validate that GPT-4.1 passes through thinking tokens.
 
-        ``supports_thinking()`` must be ``True`` because the 2026 OpenAI
-        backend line forwards reasoning-content tokens when the model
-        emits them.
+        ``supports_thinking()`` must be ``True`` because the current
+        OpenAI backend line forwards reasoning-content tokens when the
+        model emits them.
         """
         be = OpenAIBackend(api_key="sk-test", model="gpt-4.1")
         assert be.supports_thinking() is True
@@ -179,7 +179,7 @@ class TestOpenAIBackendCapabilities:
     def test_verify_supports_thinking_gpt4_1_mini(self):
         """Validate that GPT-4.1 Mini passes through thinking tokens.
 
-        The 2026 backend line uniformly supports thinking token
+        The current backend line uniformly supports thinking token
         passthrough regardless of model tier.
         """
         be = OpenAIBackend(api_key="sk-test", model="gpt-4.1-mini")
@@ -188,7 +188,7 @@ class TestOpenAIBackendCapabilities:
     def test_verify_supports_thinking_gpt5(self):
         """Validate that GPT-5.2 passes through thinking tokens.
 
-        Mid-tier 2026 models retain the reasoning-token passthrough
+        Mid-tier current models retain the reasoning-token passthrough
         path, so ``supports_thinking()`` must be ``True``.
         """
         be = OpenAIBackend(api_key="sk-test", model="gpt-5.2")

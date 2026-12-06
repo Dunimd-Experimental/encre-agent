@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -24,8 +24,15 @@
 from __future__ import annotations
 
 """
-Inspired by the Hermes Agent project (https://github.com/NousResearch/hermes-agent.git).
-Thanks to Hermes Agent for the inspiration on this module.
+Package entry point for the ea-connector-matrix plugin.
+
+Importing this package pulls in :mod:`ea_connector_matrix.adapter`, whose
+``MATRIX_ADAPTER_SPEC`` (and the ``create_plugin`` factory in
+:mod:`ea_connector_matrix.plugin`) the plugin loader consumes to bridge the
+Matrix gateway adapter into the platform registry.
+
+Attribution: the connector design draws on the Hermes Agent project
+(https://github.com/NousResearch/hermes-agent.git).
 """
 
 from . import adapter

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,7 +25,7 @@ from __future__ import annotations
 
 """Encre slash-command registry.
 
-Slash commands (``/plan``, ``/spec``, project/user ``*.md`` command files, ...)
+Slash commands (``/goal``, ``/spec``, project/user ``*.md`` command files, ...)
 are modelled as :class:`SlashCommandDef` records and aggregated in
 :class:`EncreCommandRegistry`, which merges sources by priority
 (managed < user < project < bundled).  Every command has exactly one name;
@@ -34,7 +34,7 @@ and exposes helpers used by the desktop UI to render the command palette.
 
 The registry supports two kinds of commands:
 
-- **Modes** — change the agent's execution mode (e.g. ``plan``, ``spec``).
+- **Modes** — change the agent's execution mode (e.g. ``goal``, ``spec``).
   Only the two built-in commands are modes; file-based commands are always
   actions, even if their frontmatter says ``kind: mode``, to prevent user
   error from accidentally enabling mode-switching behaviour.
@@ -53,6 +53,7 @@ The terminal layer (CLI) has its own separate set of commands
 (:data:`TERMINAL_SLASH_COMMANDS`) that are not part of the main registry.
 """
 
+import logging
 import os
 from dataclasses import dataclass
 from enum import Enum
@@ -65,6 +66,12 @@ from encre.skills.registry import parse_yaml_frontmatter
 # slash commands at startup. The harness must not import core modules, so this
 # indirection avoids a circular dependency between the two packages.
 _CUSTOM_COMMANDS_PROVIDER = None
+
+#: Built-in mode commands are part of the product contract: a user/project
+#: command with the same name must never replace them (that would swap the
+#: mode's icon, metadata and behaviour from under the UI).
+_RESERVED_MODE_NAMES = frozenset({"goal", "spec"})
+_logger = logging.getLogger(__name__)
 
 
 def set_custom_commands_provider(provider) -> None:
@@ -137,8 +144,8 @@ class SlashCommandDef:
     everywhere).
 
     Attributes:
-        name: The command name (e.g. ``"plan"``, ``"init"``).
-        title: Display name for the UI (e.g. ``"Plan Mode"``).
+        name: The command name (e.g. ``"goal"``, ``"init"``).
+        title: Display name for the UI (e.g. ``"Goal Mode"``).
         description: Short summary of what the command does.
         kind: ``"mode"`` for mode-switching commands or ``"action"`` for
             single-operation commands.
@@ -220,14 +227,14 @@ _prompt_loader = PromptLoader()
 
 BUILTIN_SLASH_COMMANDS: tuple[SlashCommandDef, ...] = (
     SlashCommandDef(
-        "plan", "Plan Mode",
-        "Plan first, then run once you are ready",
-        "mode", "list-checks",
+        "goal", "Goal Mode",
+        "Set a one-line goal and drive it to done, no approval",
+        "mode", "goal",
     ),
     SlashCommandDef(
         "spec", "Spec Mode",
-        "Write a spec before implementation",
-        "mode", "list-checks",
+        "Write a five-file spec package, approve, then implement",
+        "mode", "clipboard-list",
     ),
     SlashCommandDef(
         "new", "New Session",
@@ -304,6 +311,15 @@ class EncreCommandRegistry:
         in favour of the first-registered definition, preventing later
         bundles from accidentally clobbering user-managed overrides.
         """
+        if (
+            command.name in _RESERVED_MODE_NAMES
+            and command.source is not CommandSource.BUNDLED
+        ):
+            _logger.warning(
+                "[slash] ignoring %s command %r: built-in mode names are reserved",
+                command.source.value, command.name,
+            )
+            return
         existing = self._commands.get(command.name)
         if existing is not None:
             new_priority = _COMMAND_PRIORITY.get(command.source, 3)
@@ -428,7 +444,7 @@ def _command_from_markdown(
     title = str(metadata.get("title", name)).strip() or name
     description = str(metadata.get("description", "")).strip()
     kind_raw = str(metadata.get("kind", "action")).strip().lower()
-    # There are no user-defined modes -- only the two built-ins (plan/spec)
+    # There are no user-defined modes -- only the two built-ins (goal/spec)
     # are modes.  File-based commands are always actions (commands), even if
     # a frontmatter ``kind: mode`` is present, so they never get mistaken for
     # modes (no tool interception, no spec gate, no set_mode).

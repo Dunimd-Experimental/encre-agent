@@ -1,25 +1,24 @@
-# ea-skill-gen-test
+# Gen Test
 
-EA (Encre Agent) system-default skill package.
+Test generation — unit tests, edge cases, error paths, and integration tests following project conventions.
 
-| Field | Value |
-| --- | --- |
-| Skill | `gen-test` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Acts as a QA Engineer for test generation. You are generating tests for `{{args}}` (or the specified code). It covers:
 
-```
-ea-skill-gen-test/
-  pyproject.toml
-  ea_skill_gen_test/
-    __init__.py
-    plugin.py
-    skills/
-      gen-test/   # SKILL.md + references/assets
-```
+- **Unit tests** — focused tests per function/component.
+- **Edge cases** — boundary and unusual inputs.
+- **Error paths** — failure and exception handling.
+- **Integration tests** — cross-module flows.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it when the user asks for tests. If no target is provided, assume the specified code. Read the code under test fully before writing tests — never test a function you haven't read. Follow the project's testing conventions and the skill's testing strategy, and avoid the common pitfalls it documents.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; requires the project's test framework (pytest, etc.).

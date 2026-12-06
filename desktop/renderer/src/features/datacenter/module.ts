@@ -1,4 +1,26 @@
 /**
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ * 
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
+/**
  * A module's page. Two shapes:
  *
  * - 运行日志 is the run-log table itself — the same view the Encre Agent
@@ -21,10 +43,12 @@
  */
 
 import { t } from "../i18n.js";
+import { emptyState, lucideIcon } from "../../ui/primitives.js";
 import { renderCrumbs } from "../../ui/crumbs.js";
 import { bindDropdownImpl, renderDropdownImpl, type DropdownOption } from "../../ui/dropdown.js";
 import { mountLogView, type LogViewHandle } from "../../ui/log_view.js";
 import { buildList, buildPager, escapeAttr, escapeHtml } from "./list.js";
+import { buildSessionList, channelLabel } from "./sessions.js";
 import { MODULES, categoryById } from "./registry.js";
 import type { ColumnDef, DataProvider, ModuleRows, Row } from "./types.js";
 
@@ -36,6 +60,14 @@ export interface ModulePageOptions {
   onBack(): void;
   /** Breadcrumb root — back to the home page. */
   onRoot(): void;
+  /** Open one record's detail page — the sessions module's trace view.
+   *  Other modules have no drill-in yet and never call it. */
+  onOpenSession(sid: string): void;
+  /** Open a workspace's conversation in the SESSIONS module's trace view.
+   *  Only the workspaces module calls it: its second level lists that
+   *  workspace's conversations, and clicking one must land in the same
+   *  trace page the sessions module opens, with the sessions breadcrumb. */
+  onOpenWorkspaceSession?(sid: string): void;
 }
 
 /** Records shown per page. */
@@ -68,6 +100,10 @@ export class ModulePage {
   private filter = "";
   private page = 1;
   private logView: LogViewHandle | null = null;
+  /** The workspace currently drilled into (workspaces module only). When
+   *  set, the page shows that workspace's conversations as its second
+   *  level; the first level is the workspace list itself. */
+  private wsDrill: Row | null = null;
 
   constructor(parent: HTMLElement, opts: ModulePageOptions) {
     this.opts = opts;
@@ -77,6 +113,35 @@ export class ModulePage {
     this.root.className = "dc-page";
     parent.appendChild(this.root);
     this.renderSkeleton();
+
+    // Session rows drill into the read-only trace page. One delegated
+    // listener on the persistent shell: the list's innerHTML swaps below
+    // never remove it, so no repaint can accumulate duplicates.
+    if (opts.moduleId === "sessions") {
+      this.root.addEventListener("click", (e) => {
+        const row = (e.target as HTMLElement).closest(".dc-sess-row") as HTMLElement | null;
+        const sid = row?.dataset.sid;
+        if (sid) this.opts.onOpenSession(sid);
+      });
+    }
+
+    // Workspaces drill twice: a workspace row expands into the second level
+    // (that workspace's conversations, matched by exact workspace path),
+    // and a conversation row there jumps into the sessions module's trace
+    // page -- the same surface, not a third copy of it.
+    if (opts.moduleId === "workspaces") {
+      this.root.addEventListener("click", (e) => {
+        const row = (e.target as HTMLElement).closest(".dc-sess-row") as HTMLElement | null;
+        if (!row) return;
+        if (this.wsDrill) {
+          const sid = row.dataset.sid;
+          if (sid) this.opts.onOpenWorkspaceSession?.(sid);
+          return;
+        }
+        const ws = this.data?.rows.find((r) => String(r.id ?? "") === row.dataset.sid) ?? null;
+        if (ws) void this.enterWorkspace(ws);
+      });
+    }
 
     // The run log is a live file the main process already parses and polls;
     // there is no record reader for it and there never needs to be one.
@@ -133,12 +198,58 @@ export class ModulePage {
         <div class="dc-mod-content"></div>
       </div>`;
 
-    renderCrumbs(this.root.querySelector(".dc-crumb-slot") as HTMLElement, [
+    this.renderTrail();
+
+  }
+
+  /** The breadcrumb trail. Three levels for a plain module; the workspaces
+   *  module gains a fourth (the drilled-into workspace) whose parent level
+   *  walks back to the workspace list. */
+  private crumbTrail(): { label: string; onActivate?: () => void }[] {
+    const cat = categoryById(this.opts.categoryId);
+    const meta = this.meta;
+    const trail = [
       { label: t("settings.dataCenter"), onActivate: () => this.opts.onRoot() },
       { label: cat ? t(cat.nameKey) : "", onActivate: () => this.opts.onBack() },
-      { label: meta ? t(meta.labelKey) : "" },
-    ]);
+      { label: meta ? t(meta.labelKey) : "", onActivate: this.wsDrill ? () => this.exitWorkspace() : undefined },
+    ];
+    if (this.wsDrill) {
+      trail.push({ label: String(this.wsDrill.name ?? ""), onActivate: undefined });
+    }
+    return trail;
+  }
 
+  private renderTrail(): void {
+    renderCrumbs(this.root.querySelector(".dc-crumb-slot") as HTMLElement, this.crumbTrail());
+  }
+
+  /** Second level of the workspaces module: that workspace's conversations.
+   *  Matched by the registry's exact workspace path -- display names can
+   *  repeat, paths cannot. */
+  private async enterWorkspace(ws: Row): Promise<void> {
+    this.wsDrill = ws;
+    this.renderTrail();
+    const slot = this.slot();
+    const sessions = await this.opts.provider.fetchRows("sessions");
+    // The drill-in can be exited while the fetch is in flight; only paint
+    // if this workspace is still the one on screen.
+    if (!this.wsDrill || this.wsDrill !== ws) return;
+    const path = String(ws.path ?? "");
+    const mine = sessions.rows.filter((r) => String(r.ws_path ?? "") === path);
+    if (!mine.length) {
+      slot.innerHTML = emptyState("inbox", escapeHtml(t("datacenter.statEmpty")));
+      this.refreshIcons();
+      return;
+    }
+    slot.innerHTML = buildSessionList(mine, "message-square");
+    this.refreshIcons();
+  }
+
+  /** Back from the drill-in to the workspace list, crumbs included. */
+  private exitWorkspace(): void {
+    this.wsDrill = null;
+    this.renderTrail();
+    this.renderBody();
   }
 
   /**
@@ -166,7 +277,7 @@ export class ModulePage {
       { id: "", label: t("datacenter.filterAll") },
       ...[...counts.keys()]
         .sort((a, b) => (counts.get(b)! - counts.get(a)!) || a.localeCompare(b))
-        .map((value) => ({ id: value, label: value })),
+        .map((value) => ({ id: value, label: key === "channel" ? channelLabel(value) : value })),
     ];
 
     const onChange = (val: string): void => {
@@ -201,7 +312,16 @@ export class ModulePage {
       this.paintEmpty();
       return;
     }
-    this.renderTable(rows);
+    // Conversations and workspaces are both records-with-identity, not
+    // key/value rows: both render the same single-line list (`sessions.ts`),
+    // workspaces with a folder glyph. Only the channel filter stays from the
+    // generic table path.
+    if (this.opts.moduleId === "sessions" || this.opts.moduleId === "workspaces") {
+      const icon = this.opts.moduleId === "workspaces" ? "folder" : "message-square";
+      this.renderPaged(rows, (rs) => buildSessionList(rs, icon));
+      return;
+    }
+    this.renderPaged(rows, (rs) => this.tableHtml(rs));
   }
 
   /**
@@ -210,36 +330,42 @@ export class ModulePage {
    * nothing is not an empty state. Every module shows the same one.
    */
   private paintEmpty(): void {
-    this.slot().innerHTML = `<div class="si-empty-center">
-      <i data-lucide="inbox" class="lucide"></i>
-      <span class="si-empty-title">${escapeHtml(t("datacenter.statEmpty"))}</span>
-    </div>`;
+    this.slot().innerHTML = emptyState("inbox", escapeHtml(t("datacenter.statEmpty")));
     this.refreshIcons();
   }
 
-  private renderTable(rows: Row[]): void {
+  /** The generic record table's body: the shared list plus the URL action
+   *  cells URL-bearing tables need. */
+  private tableHtml(rows: Row[]): string {
     const meta = this.meta;
-    const data = this.data;
-    const slot = this.slot();
-    if (!meta?.columns || !data) return;
+    if (!meta?.columns) return "";
+    const columns = columnsFor(meta.columns);
+    const withActions = columns.some((c) => c.k === "__action");
+    return buildList({
+      columns,
+      rows: rows.map((row) => {
+        if (!withActions) return row;
+        const url = String(row.url ?? "");
+        const cell = url
+          ? `<button class="btn-icon" data-action="open-url" data-url="${escapeAttr(url)}" data-tooltip="${escapeAttr(t("settings.openInBrowser"))}">${lucideIcon("arrow-up-right")}</button>`
+          : "";
+        return { ...row, __action: cell };
+      }),
+    });
+  }
 
-    // Page over everything core sent -- a long store is read a page at a
-    // time, not cut off after an arbitrary number of rows.
+  /** Shared paging shell: slices one page, wraps the caller's body html,
+   *  appends the pager and the truncation note. Page over everything core
+   *  sent -- a long store is read a page at a time, not cut off after an
+   *  arbitrary number of rows. */
+  private renderPaged(rows: Row[], body: (pageRows: Row[]) => string): void {
+    const data = this.data;
+    if (!data) return;
+
     const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
     if (this.page > pages) this.page = pages;
     if (this.page < 1) this.page = 1;
     const start = (this.page - 1) * PAGE_SIZE;
-
-    const columns = columnsFor(meta.columns);
-    const withActions = columns.some((c) => c.k === "__action");
-    const visible = rows.slice(start, start + PAGE_SIZE).map((row) => {
-      if (!withActions) return row;
-      const url = String(row.url ?? "");
-      const cell = url
-        ? `<button class="btn-icon" data-action="open-url" data-url="${escapeAttr(url)}" data-tooltip="${escapeAttr(t("settings.openInBrowser"))}"><i data-lucide="arrow-up-right" class="lucide"></i></button>`
-        : "";
-      return { ...row, __action: cell };
-    });
 
     // Core caps what it sends (_MAX_ROWS); say so rather than let the last
     // page look short for no reason.
@@ -248,11 +374,11 @@ export class ModulePage {
       ? `<div class="dc-grid-note">${escapeHtml(t("datacenter.statMore", { n: String(omitted) }))}</div>`
       : "";
 
-    slot.innerHTML = `<div class="dc-list-wrap">${buildList({ columns, rows: visible })}${buildPager(this.page, pages)}${note}</div>`;
+    this.slot().innerHTML = `<div class="dc-list-wrap">${body(rows.slice(start, start + PAGE_SIZE))}${buildPager(this.page, pages)}${note}</div>`;
 
     this.refreshIcons();
-    this.bindUrlActions(slot);
-    this.bindPager(slot);
+    this.bindUrlActions(this.slot());
+    this.bindPager(this.slot());
   }
 
   /** Pager clicks change the page and repaint the table in place. */
@@ -265,7 +391,7 @@ export class ModulePage {
         const next = target === "prev" ? this.page - 1 : target === "next" ? this.page + 1 : this.page;
         if (next < 1 || next > pages || next === this.page) return;
         this.page = next;
-        this.renderTable(rows);
+        this.renderBody();
         this.root.querySelector(".dc-page-body")?.scrollTo({ top: 0 });
       });
     });

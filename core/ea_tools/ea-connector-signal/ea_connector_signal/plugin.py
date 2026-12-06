@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,23 +21,23 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-"""Plugin registration for the ea-connector-signal connector.
-
-This module defines the ``_SignalConnectorPlugin`` class, which extends
-``EncrePlugin`` to declare its manifest metadata and register the Signal
-adapter spec through the S8 gateway-adapter surface
-(``context.gateway_adapters.register``) at activation time.
-
-The ``create_plugin`` factory is the entry point called by the plugin
-loader. It returns a fully configured plugin instance without requiring
-the caller to know about the internal ``_SignalConnectorPlugin`` class.
-"""
-
 from __future__ import annotations
 
-from encre.gateway.config import Platform
-from encre.gateway.platform_registry import GatewayAdapterSpec
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+"""Plugin registration entry point for the ``ea-connector-signal`` package.
+
+The module exposes two public symbols:
+
+* ``SIGNAL_ADAPTER_SPEC`` -- the ``GatewayAdapterSpec`` describing the Signal
+  connector, and
+* ``create_plugin`` -- the factory the plugin loader invokes to obtain a ready
+  ``EncrePlugin`` instance.
+
+The spec is handed to the gateway-adapter surface (``context.gateway_adapters.register``)
+during activation, after which the gateway runner adopts it as a first-class
+``PlatformEntry`` in the platform registry.
+"""
+
+from encre.pluginapi import EncrePlugin, GatewayAdapterSpec, Platform, PluginManifest, PluginSource
 
 from .adapter import (
     MAX_MESSAGE_LENGTH,
@@ -45,11 +45,14 @@ from .adapter import (
     check_signal_requirements,
 )
 
-#: Adapter spec bridged into the platform registry at activation.  Carries
-#: ``plugin_name`` for ownership display and teardown filtering; the runner's
-#: ``sync_plugin_adapters`` turns it into a first-class ``PlatformEntry``.
-#: ``ui`` mirrors the desktop renderer's ADAPTER_DEFS entry so the connector
-#: card renders without the renderer knowing about this plugin.
+#: Adapter spec bridged into the platform registry at activation time.
+#:
+#: ``plugin_name`` tags the entry with the owning package so the runner can
+#: display ownership and filter it out during teardown; the runner's
+#: ``sync_plugin_adapters`` promotes it to a ``PlatformEntry``. The ``ui``
+#: mapping mirrors the desktop renderer's ``ADAPTER_DEFS`` entry for Signal, so
+#: the connector card renders identically without the renderer importing this
+#: plugin.
 SIGNAL_ADAPTER_SPEC = GatewayAdapterSpec(
     name="signal",
     label="Signal",
@@ -64,6 +67,20 @@ SIGNAL_ADAPTER_SPEC = GatewayAdapterSpec(
         "desc": "Connect to the Signal messaging service to send and receive encrypted messages via REST API",
         "docs": "",
         "qr": False,
+        "auth": {
+            "permissions": [
+                {
+                    "icon": "message-circle",
+                    "labelKey": "connector.permMsg",
+                    "descKey": "connector.permMsgDesc",
+                },
+                {
+                    "icon": "key-round",
+                    "labelKey": "connector.permCfg",
+                    "descKey": "connector.permCfgDesc",
+                },
+            ],
+        },
         "fields": [
             {
                 "key": "phone_number",
@@ -83,40 +100,43 @@ SIGNAL_ADAPTER_SPEC = GatewayAdapterSpec(
 
 
 def create_plugin() -> EncrePlugin:
-    """Instantiate and return the Signal connector plugin.
+    """Build and return the Signal connector plugin.
 
-    The plugin loader calls this factory to obtain a configured
-    ``EncrePlugin`` instance. Wrapping the class in a factory isolates
-    the constructor from import-time side effects and gives the loader
-    a single, stable entry point regardless of how the internal class
-    is structured.
+    This is the entry point the plugin loader imports and calls. Keeping the
+    construction behind a factory means the internal
+    ``_SignalConnectorPlugin`` class stays import-time inert and the loader
+    never has to depend on the private class name.
 
     Returns:
-        A configured ``_SignalConnectorPlugin`` instance ready for
-        registration with the Encre Agent plugin system.
+        A configured ``_SignalConnectorPlugin`` instance, ready to be
+        registered with the Encre Agent plugin system.
     """
     return _SignalConnectorPlugin()
 
 
 class _SignalConnectorPlugin(EncrePlugin):
-    """Encre plugin that provides the Signal gateway connector.
+    """Encre plugin that ships the Signal gateway connector.
 
-    This class is the implementation counterpart to ``create_plugin``.
-    It inherits from ``EncrePlugin`` and supplies:
+    Implementation counterpart to ``create_plugin``. It supplies the two
+    things the plugin system needs from a connector package:
 
-    * A ``manifest`` (class-level ``PluginManifest``) that describes the
-      plugin's identity, capabilities, dependency graph, and safety
-      classification, including the ``provides_gateways`` declaration and
-      the ``gateways:register`` permission the S8 surface gates on.
-    * An ``on_activate`` hook that registers :data:`SIGNAL_ADAPTER_SPEC`
-      so the gateway runner bridges it into the platform registry.
+    * ``manifest`` -- a class-level ``PluginManifest`` declaring identity,
+      capability, dependency, and safety metadata, including
+      ``provides_gateways`` and the ``gateways:register`` permission that the
+      gateway-adapter surface checks.
+    * ``on_activate`` -- the hook that publishes ``SIGNAL_ADAPTER_SPEC`` to
+      the host accumulator.
+
+    Attributes:
+        manifest: Plugin metadata; consulted by the loader for cataloguing,
+            permission gating, and gateway discovery.
     """
 
     manifest = PluginManifest(
         name="ea-connector-signal",
         display_name="Signal",
         icon="lock",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default connector: Signal.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",
@@ -132,13 +152,13 @@ class _SignalConnectorPlugin(EncrePlugin):
     )
 
     def on_activate(self, context) -> None:
-        """Register the adapter spec through the S8 gateway-adapter surface.
+        """Register the Signal adapter spec on the gateway-adapter surface.
 
-        The gateway runner's ``sync_plugin_adapters`` reads the host
-        accumulator this populates and bridges the spec into the platform
-        registry as a first-class ``PlatformEntry`` (``source="plugin"``).
+        The gateway runner's ``sync_plugin_adapters`` drains the host
+        accumulator this method writes to, then promotes each spec to a
+        ``PlatformEntry`` carrying ``source="plugin"``.
 
         Args:
-            context: The ``PluginContext`` handed over by the registry.
+            context: The ``PluginContext`` handed over by the plugin registry.
         """
         context.gateway_adapters.register(SIGNAL_ADAPTER_SPEC)

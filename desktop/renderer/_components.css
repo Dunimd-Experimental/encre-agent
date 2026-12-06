@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -73,7 +73,7 @@
 /* tab-action-btn 悬停红色 (danger 变体) */
 .tab-action-btn.danger:hover { color: var(--error) !important; }
 
-.msg-action             { padding: 4px; border-radius: 6px; }
+.msg-action             { padding: 4px; border-radius: var(--radius-sm); }
 .msg-action svg         { width: 14px; height: 14px; }
 .msg-action:hover       { background: var(--bg-hover); color: var(--text-secondary); }
 
@@ -81,20 +81,8 @@
 .btn-model-action:hover { color: var(--text-primary); background: var(--bg-hover); }
 
 
-/* 窗口控制按钮 — 特殊处理（40px 贯穿 header 高度） */
-.window-btn {
-  width: 40px;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: none;
-  border: none;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: var(--transition-control);
-  outline: none;
-}
+/* `.window-btn` base is defined once, in styles.css. Hover/close/svg
+   variants below stay here; the duplicated base rule was shadowed. */
 .window-btn:hover {
   background: var(--item-target-bg);
   color: var(--text-primary);
@@ -235,14 +223,19 @@
   flex-shrink: 0;
 }
 
-.si-divider          { border-top: 1px dashed var(--border); height: 0; background: transparent; margin: 4px 0; }
+/* Every divider shares the SAME rule: 1px solid var(--border).  Only the
+   positional margins differ (vertical for full-width dividers, horizontal
+   for the in-card row divider).  Earlier some variants used a dashed rule or
+   a text-muted background at reduced opacity, which made them read as
+   thinner/lighter than the solid var(--border) dividers — that inconsistency
+   in visual weight is why they looked uneven.  Keeping one identical rule
+   everywhere and varying only the positional margins keeps every divider the
+   same weight. */
+.si-divider          { margin: 4px 0; }
 .si-canvas-divider   { margin: 5px 0; }
 .context-menu-divider { margin: 4px 8px; }
-.settings-nav-divider {
-  background: var(--text-muted);
-  opacity: 0.35;
-}
-.settings-item-divider { margin: 0 18px; }
+.settings-nav-divider { margin: 5px 0; }
+.settings-item-divider { margin: 5px 18px; }
 
 
 /* ── 6. 卡片容器 ───────────────────────────────────────────────
@@ -255,9 +248,85 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
 }
-.si-card       { padding: 8px 10px; border-radius: 8px; }
+.si-card       { padding: 8px 10px; border-radius: var(--radius-sm); }
 .settings-card { padding: 0; }  /* 内边距由子元素（.settings-item-row）控制 */
-.model-card    { padding: 10px 14px; transition: border-color var(--transition-base); }
+/* `.model-card` base is defined once, in styles.css. */
+
+/* ── Eok 主控台（settings Eok 页）：身份区 / 统计 / 职责 / 授权包 ──
+   品牌图标复用 Encre 的深浅两版 SVG，按 data-theme 切换，不额外生成资源。 */
+.eok-mark--light { display: none; }
+html[data-theme="light"] .eok-mark--dark { display: none; }
+html[data-theme="light"] .eok-mark--light { display: inline-block; }
+
+.eok-console {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--border); border-radius: var(--radius-lg);
+  background: var(--bg-secondary);
+  font-size: 12px;
+}
+.eok-console--idle { opacity: 0.75; }
+.eok-identity { display: flex; align-items: center; gap: 10px; }
+.eok-identity-mark { width: 28px; height: 28px; flex: 0 0 auto; }
+.eok-identity-text { flex: 1 1 auto; min-width: 0; }
+.eok-identity-name { font-size: 14px; font-weight: 620; }
+.eok-identity-sub { font-size: 11.5px; color: var(--text-muted); }
+.eok-badge {
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center;
+  padding: 1px 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 560;
+  background: var(--bg-primary); color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+.eok-badge--on { color: var(--success); border-color: var(--success); }
+.eok-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.eok-stat {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 7px 9px; border-radius: var(--radius-sm);
+  background: var(--bg-primary); border: 1px solid var(--border);
+}
+.eok-stat b { font-size: 15px; font-weight: 620; }
+.eok-stat span { font-size: 10.5px; color: var(--text-muted); }
+.eok-block-title {
+  font-size: 10.5px; font-weight: 600; color: var(--text-muted);
+  text-transform: uppercase; letter-spacing: 0.03em;
+}
+.eok-muted { color: var(--text-muted); font-size: 11.5px; }
+.eok-tasks { display: flex; flex-direction: column; gap: 4px; }
+.eok-duty-row {
+  display: flex; gap: 8px; padding: 4px 6px;
+  border-radius: var(--radius-sm); background: var(--bg-primary);
+}
+.eok-duty-kind { flex: 0 0 auto; font-weight: 560; }
+.eok-duty-reason {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-muted);
+}
+.eok-task-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 6px; border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+}
+.eok-task-kind {
+  flex: 0 0 auto; font-size: 10.5px; font-weight: 600;
+  color: var(--text-muted); text-transform: uppercase;
+}
+.eok-task-subject {
+  flex: 1 1 auto; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.eok-veto-btn { flex: 0 0 auto; font-size: 11px; padding: 1px 8px; }
+.eok-runs { display: flex; flex-direction: column; gap: 3px; }
+.eok-run-row {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 3px 6px; border-radius: var(--radius-sm);
+  background: var(--bg-primary); font-size: 11px;
+}
+.eok-run-time { flex: 0 0 auto; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.eok-run-kind { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eok-run-status { flex: 0 0 auto; color: var(--text-muted); }
 
 /* 目标模型选择组件的容器：直接套用多模态切换卡片的背景（bg-secondary），
     深浅色主题无需单独处理。 */
@@ -271,22 +340,9 @@
   user-select: none;
 }
 
-/* 模型池配置卡片展开/收起动画：grid-template-rows 0fr→1fr 平滑过渡，
-   不再直接 display:none。内容由内层 overflow:hidden 裁切。 */
-.model-selection-row {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  transition: grid-template-rows var(--motion-slide),
-              opacity var(--motion-slide);
-}
-.model-selection-row--open {
-  grid-template-rows: 1fr;
-  opacity: 1;
-}
-.model-selection-row-inner {
-  overflow: hidden;
-}
+/* Model-pool / push-gateway folding now rides the ONE collapse source in
+   design-system.css (`.ea-collapse`), same as every other folding surface.
+   The state class is owned by `setCollapsed()`; no local transition here. */
 
 
 /* ── 7. 徽章 / 计数标签 ────────────────────────────────────────
@@ -302,9 +358,9 @@
   font-size: 10px;
   font-weight: 500;
   color: var(--text-muted);
-  background: var(--bg-hover);
+  background: var(--bg-tertiary);
   padding: 1px 6px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   flex-shrink: 0;
   text-transform: none;
   letter-spacing: 0;
@@ -332,7 +388,7 @@
   color: var(--success);
   background: color-mix(in srgb, var(--success) 12%, transparent);
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   flex-shrink: 0;
 }
 
@@ -353,13 +409,13 @@
 }
 .toast-overlay {
   background: rgba(0, 0, 0, 0.4);
-  z-index: 9999;
+  z-index: var(--z-toast);
 }
 #rename-dialog-overlay {
   background: rgba(0, 0, 0, 0.4);
-  backdrop-filter: blur(2px);
-  -webkit-backdrop-filter: blur(2px);
-  z-index: 260;
+  backdrop-filter: blur(var(--glass-blur-overlay));
+  -webkit-backdrop-filter: blur(var(--glass-blur-overlay));
+  z-index: var(--z-dialog);
 }
 
 /* 对话框卡片 */
@@ -371,12 +427,12 @@
   padding: 24px;
   min-width: 380px;
   max-width: 480px;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--shadow-lg);
 }
 
 .toast-dialog {
   background: var(--bg-primary);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--control-shadow);
   min-width: 340px;
   max-width: 420px;
 }
@@ -384,13 +440,13 @@
    circle gains a hover shadow to hint clickability; the success circle
    keeps a static shadow with its completed-check icon. */
 .qr-overlay-icon {
-  transition: box-shadow 0.2s ease;
+  transition: var(--transition-control-base);
 }
 #dlg-weixin-qr-refresh:hover .qr-overlay-icon {
-  box-shadow: 0 0 0 6px rgba(255, 255, 255, 0.16), 0 6px 20px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--control-shadow);
 }
 #dlg-weixin-qr-success .qr-overlay-icon {
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--control-shadow);
 }
 /* The QR image must not be draggable (native img drag ghost). */
 #dlg-weixin-qr-img {
@@ -449,13 +505,13 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   outline: none;
-  transition: border-color var(--transition-base);
+  transition: var(--transition-control-base);
 }
 .encre-dialog-input:focus,
 .toast-input:focus,
 #rename-dialog-input:focus,
 .sidebar-settings-search-input:focus {
-  border-color: var(--accent);
+  border-color: var(--focus-ring);
 }
 
 .toast-input,
@@ -506,7 +562,7 @@
 }
 .encre-dialog-btn-primary:hover,
 .toast-btn-ok:hover { background: var(--accent-hover); }
-.encre-dialog-btn-primary:active { transform: scale(0.98); }
+.encre-dialog-btn-primary:active { transform: scale(var(--control-press-scale)); }
 
 .encre-dialog-btn-secondary,
 .toast-btn-cancel,
@@ -582,14 +638,14 @@
   width: 100%;
   height: 4px;
   background: var(--bg-hover);
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   overflow: hidden;
 }
 .encre-dialog-progress-fill {
   height: 100%;
   width: 0%;
   background: var(--accent, #3b82f6);
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   transition: width var(--duration-slow);
 }
 .encre-dialog-progress-track.is-success .encre-dialog-progress-fill {
@@ -600,11 +656,16 @@
 }
 .encre-dialog-progress-track.is-indeterminate .encre-dialog-progress-fill {
   width: 35% !important;
-  animation: encreProgressIndet 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: encreProgressIndet var(--loop-indeterminate) var(--easing-standard) infinite;
 }
+/* The fill is a plain static block (no `position`), so animating `left` was
+   inert — the bar sat frozen at 35% instead of sweeping. `translateX` is both
+   the working property and compositor-friendly (no layout per frame). The
+   percentages are of the fill's own 35% width: -100% parks it just left of
+   the track, 286% carries it just past the right edge. */
 @keyframes encreProgressIndet {
-  0%   { left: -35%; }
-  100% { left: 100%; }
+  0%   { transform: translateX(-100%); }
+  100% { transform: translateX(286%); }
 }
 .encre-dialog-progress-sub {
   margin-top: 8px;
@@ -676,7 +737,7 @@
   color: var(--text-primary);
   font-size: 13px;
   cursor: pointer;
-  transition: background var(--transition-fast);
+  transition: var(--transition-control);
   text-align: left;
   font-family: inherit;
   margin-bottom: 2px;
@@ -766,7 +827,7 @@
   align-items: center;
   justify-content: center;
   transform: translateY(calc(50vh - 25px));
-  transition: transform 1000ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: var(--transition-control);
   pointer-events: none;
 }
 
@@ -791,8 +852,9 @@
   visibility: hidden;
   pointer-events: none;
   transform: translateX(-50%) translateY(18px);
-  transition: opacity 500ms ease, transform 500ms ease,
-    visibility 0s linear 500ms;
+  transition: opacity var(--duration-choreo) var(--easing-standard),
+    transform var(--duration-choreo) var(--easing-standard),
+    visibility 0s linear var(--duration-choreo);
 }
 
 #splash-screen.splash-error-active .splash-error {
@@ -801,7 +863,7 @@
   pointer-events: auto;
   transform: translateX(-50%) translateY(0);
   /* Enter only after the logo has finished sliding into the upper band. */
-  transition: opacity 500ms ease 1000ms, transform 500ms ease 1000ms;
+  transition: var(--transition-control);
 }
 
 .splash-error-title {
@@ -893,7 +955,7 @@ html[data-theme="light"] .splash-preload .splash-preload-light {
    Theming is done via CSS variables so each surface (main app or tray)
    can map its own palette:
      --seg-bg           track background (filled)
-     --seg-active-bg    active pill background (lighter than track)
+     --seg-active-bg    active pill background (crisp: lighter/whiter than track)
      --seg-text         inactive text/icon
      --seg-text-hover   inactive hover text/icon
      --seg-active-text  active text/icon
@@ -904,7 +966,7 @@ html[data-theme="light"] .splash-preload .splash-preload-light {
   display: inline-flex;
   align-items: center;
   background: var(--seg-bg);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   padding: 3px;
   gap: 0;
   flex-shrink: 0;
@@ -918,7 +980,7 @@ html[data-theme="light"] .splash-preload .splash-preload-light {
   gap: 4px;
   padding: 0 12px;
   height: 100%;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   cursor: pointer;
   font-size: 11px;
   font-weight: 600;
@@ -929,14 +991,14 @@ html[data-theme="light"] .splash-preload .splash-preload-light {
   line-height: 1;
   user-select: none;
   -webkit-app-region: no-drag;
-  transition: background var(--transition-fast),
-              color var(--transition-fast);
+  transition: var(--transition-control);
 }
 .seg .seg-item:hover:not(.active) {
   color: var(--seg-text-hover);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 .seg .seg-item:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 .seg .seg-item .seg-icon {
@@ -950,7 +1012,6 @@ html[data-theme="light"] .splash-preload .splash-preload-light {
 .seg .seg-item.active {
   background: var(--seg-active-bg);
   color: var(--seg-active-text);
-  box-shadow: var(--shadow-sm);
 }
 
 /* Hide the top-bar mode switch in settings mode (the seg lives in
@@ -960,18 +1021,16 @@ body:has(#app.settings-mode) #mode-seg {
 }
 
 /* ── Loading button spinner ──────────────────────────────────── */
-@keyframes btn-spin {
-  from { transform: rotate(0deg); }
-  to   { transform: rotate(360deg); }
-}
 .btn-loading {
   position: relative;
   pointer-events: none;
   opacity: 0.8;
 }
+/* Reuses the shared `spin` keyframe (design-system) + `--loop-spin`, so every
+   spinner in the app — buttons, loaders, status dots — turns at one speed. */
 .btn-loading-icon {
   display: inline-block;
-  animation: btn-spin 1s linear infinite;
+  animation: spin var(--loop-spin) linear infinite;
   width: 14px;
   height: 14px;
   margin-right: 6px;

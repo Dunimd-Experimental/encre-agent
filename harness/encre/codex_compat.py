@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -610,7 +610,7 @@ def apply_codex_config(
         agent.config.permission_settings.update(perm_updates)
         if hasattr(agent, "safety") and agent.safety is not None:
             try:
-                agent.safety._sync_policies_to_native()
+                agent.safety.invalidate_policy_cache()
             except Exception as e:  # pragma: no cover - defensive
                 logger.warning("Failed to sync Codex approval policy: %s", e)
 

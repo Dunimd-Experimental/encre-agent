@@ -1,25 +1,24 @@
-# ea-skill-wechat-toolkit
+# WeChat Toolkit
 
-EA (Encre Agent) system-default skill package.
+An all-in-one WeChat public account assistant: Search → Download → Rewrite → Publish.
 
-| Field | Value |
-| --- | --- |
-| Skill | `wechat-toolkit` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A four-module pipeline for WeChat public account (公众号) content:
 
-```
-ea-skill-wechat-toolkit/
-  pyproject.toml
-  ea_skill_wechat_toolkit/
-    __init__.py
-    plugin.py
-    skills/
-      wechat-toolkit/   # SKILL.md + references/assets
-```
+1. **Search** — Sogou WeChat search, supports fetching full text, basic search, specifying result count, saving to file, and resolving real article links.
+2. **Download** — given an article link, auto-downloads the content as Markdown + HTML plus images and videos.
+3. **Rewrite** — AI rewrite of the downloaded content for a new angle.
+4. **Publish** — publish the rewritten content to the account.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it on "search WeChat articles", "download this WeChat article", "rewrite this WeChat content", or "publish to WeChat". On first use, run the dependency install step.
+
+## Configuration
+
+None required beyond first-time dependency installation.
+
+## Requirements
+
+Bundled with Encre Agent; first run installs the module dependencies.

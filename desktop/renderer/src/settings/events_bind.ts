@@ -1,9 +1,8 @@
-// @ts-nocheck
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -16,10 +15,11 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
+// @ts-nocheck
 
 import { getState, setSettings, setCustomCommands, setTheme, setThemePreference, setPermissionPolicies, subscribe, showToast, isEnabled } from "../core/state.js";
 import { send } from "../core/ws.js";
@@ -42,8 +42,9 @@ import { renderMarkdown } from "../chat/chat.js";
 import { platformIconHtml, searchEngineIconSrc } from "../ui/icons.js";
 import { formatShortcut } from "../ui/shortcut-display.js";
 // Chart.js is lazy-loaded on first render of the usage panel (see
-// _renderUsageSection) so it no longer blocks startup parsing.
+// _renderUsageSection), which keeps it out of startup parsing.
 import { showTooltipAt, hideTooltip } from "../ui/tooltip.js";
+import { emptyState } from "../ui/primitives.js";
 import { SEARCH_ENGINES, getDefaultSearchEngine } from "../features/browser.js";
 import { searchSettingsNavItems, SEARCH_FILTER_META, SETTINGS_NAV_ITEMS } from "../features/search.js";
 import { setSearchFilter } from "../core/state.js";
@@ -93,6 +94,22 @@ export function initSettingsDomEvents(this: any): void {
         if (this.panels.library) this.refreshLibraryContent();
       }
     }, ["libraryTree", "libraryContent"]);
+
+    // Hooks panel: re-render whenever the backend pushes a new hook frame
+    // (a save/delete echo, or the workspace list changing), so the table and
+    // the work-mode drill-down never show a stale list.
+    let lastModeHooksRef = getState().modeHooks;
+    let lastModeHooksWsRef = getState().modeHooksWorkspaces;
+    subscribe(() => {
+      const app = document.getElementById("app");
+      if (!app?.classList.contains("settings-mode")) return;
+      const st = getState();
+      if (st.modeHooks !== lastModeHooksRef || st.modeHooksWorkspaces !== lastModeHooksWsRef) {
+        lastModeHooksRef = st.modeHooks;
+        lastModeHooksWsRef = st.modeHooksWorkspaces;
+        if (this.panels.hooks) this.renderHooks();
+      }
+    }, ["modeHooks", "modeHooksWorkspaces"]);
 
     // Skills panel: skill view/edit/delete, command add/edit/delete, rules
     // (the rules table now renders inline in this panel, so its own bindings
@@ -235,7 +252,7 @@ export function initSettingsDomEvents(this: any): void {
       }
     });
 
-    // ── Provider master switch (model table 操作 column) ──────────────
+    // ── Provider master switch (model table actions column) ──────────
     // Turning a provider off makes every one of its models unavailable
     // WITHOUT touching the individual per-model switches, so switching it
     // back on restores exactly the previous selection.  Saves immediately.
@@ -353,20 +370,6 @@ export function initSettingsDomEvents(this: any): void {
       }
     });
 
-    // ── Memory panel: the graph owns the panel and wires its own node clicks
-    //    (renderMemory → createMemoryGraph.onSelect → sub-page reader).  A
-    //    `view-memory` row can still jump straight to one node's reader. ───
-    this.panels.memory.addEventListener("click", (e) => {
-      const target = e.target as HTMLElement;
-
-      const viewBtn = target.closest("[data-action='view-memory']");
-      if (viewBtn) {
-        const path = viewBtn.getAttribute("data-path") || "";
-        if (path) this._openMemoryEditor(path);
-        return;
-      }
-    });
-
     onLocaleChange(() => {
       const app = document.getElementById("app");
       if (!app?.classList.contains("settings-mode")) return;
@@ -401,8 +404,9 @@ export function initSettingsDomEvents(this: any): void {
       const idxChanged = st.activeModelIndex !== lastModelIdx;
       // modelConfigs is replaced with a new array reference by setModelConfigs,
       // so a reference inequality detects enable/disable (and edit/delete) — not
-      // just activeModelIndex changes.  Without this, disabling the last active
-      // model (where activeModelIndex stays put) left the stale "使用中" tag.
+      // just activeModelIndex changes.  This matters when disabling the last
+      // active model, where activeModelIndex stays put but the "in use" tag
+      // must still clear.
       const modelsChanged = st.modelConfigs !== lastModelsRef;
       if (idxChanged || modelsChanged) {
         lastModelIdx = st.activeModelIndex;
@@ -437,10 +441,10 @@ export function initSettingsDomEvents(this: any): void {
 
     // Auto-refresh the memory graph only when the payload itself is replaced
     // (reference check).  profile_updated / memory_list churn must NOT
-    // rebuild the view: a rebuild resets pan/zoom and used to wipe in-flight
-    // node drags -- the "page refreshed itself" complaint.  The graph now
-    // lives inside the memory editor card, so updates only flow while the
-    // card is open; the panel itself no longer paints a graph.
+    // rebuild the view: a rebuild resets pan/zoom and would drop in-flight
+    // node drags.  The graph lives inside the memory editor card (opened from
+    // the self-evolution panel), so updates only flow while that card is on
+    // screen.
     let lastMemoryGraphRef = getState().memoryGraph;
     subscribe(() => {
       const app = document.getElementById("app");
@@ -448,15 +452,22 @@ export function initSettingsDomEvents(this: any): void {
       if (getState().memoryGraph !== lastMemoryGraphRef) {
         lastMemoryGraphRef = getState().memoryGraph;
         if (this.currentPanel !== "memory" || !this._memoryGraphCtl || this._memoryGraphCtl.isInteracting()) return;
+        // Card closed: the controller survives as a zombie reference to a
+        // detached host.  Drop it instead of repainting into nowhere.
+        const host = document.getElementById("memory-graph-host");
+        if (!host || !host.isConnected) {
+          this._memoryGraphCtl.destroy();
+          this._memoryGraphCtl = null;
+          return;
+        }
         // Reader sub-page open (graph view is display:none): applying the
-        // push now would rebuild the canvas right before the user returns
-        // ("refreshed itself").  The next push after the way back repaints.
+        // push now would rebuild the canvas right before the user returns.
+        // The next push after the way back repaints.
         const graphView = document.getElementById("mem-graph-view");
         if (graphView && !graphView.offsetParent) return;
         // Graph data changed (e.g. a node's use count ticked after the
         // user opened a detail view).  update() keeps pan/zoom and dragged
-        // positions, so returning from the markdown reader no longer looks
-        // like the page refreshed itself.
+        // positions so returning from the markdown reader preserves the view.
         this._memoryGraphCtl.update(getState().memoryGraph || { nodes: [], edges: [] });
       }
     }, ["memoryGraph"]);
@@ -527,7 +538,10 @@ export function initSettingsDomEvents(this: any): void {
           // soon as real content (or an error) takes over the body.
           this._destroyMemoryDetailLoader();
           if (curr?.error) {
-            contentEl.innerHTML = `<span class="error-text">Error: ${this.esc(curr.error)}</span>`;
+            contentEl.innerHTML = emptyState("alert-triangle", this.esc(curr.error));
+            if (typeof (window as any).lucide !== "undefined") {
+              (window as any).lucide.createIcons({ root: contentEl });
+            }
           } else if (curr?.content) {
             // Detail layers start with a YAML frontmatter block (machine
             // metadata: name/type/tags/description).  Rendering it produces

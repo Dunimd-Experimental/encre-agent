@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -24,16 +24,16 @@
 from __future__ import annotations
 
 """
-Endpoint management module.
+Inference endpoint management for the ARK Trainer Helper CLI.
 
-Provides CRUD operations for Volcengine ARK inference endpoints. Each
-endpoint serves a custom fine-tuned model over HTTPS. The module wraps
-the ``volcenginesdkark`` SDK and handles credential loading from
-environment variables.
+Wraps the ``volcenginesdkark`` SDK so that every endpoint operation is a
+plain function taking a parsed argparse namespace, and owns the credential
+loading from environment variables. Each endpoint serves one custom
+fine-tuned model over HTTPS.
 
-Functions are named to match the CLI subcommands defined in
-``ark_trainer_helper.py`` under the ``endpoint`` module (create, list,
-get, certificate, stop, delete).
+Function names line up one-to-one with the ``endpoint`` subcommands
+declared in `ark_trainer_helper.py`: create, list, get, certificate,
+stop, and delete.
 """
 
 import os
@@ -55,16 +55,16 @@ from volcenginesdkcore.configuration import Configuration
 
 def init_api_client():
     """
-    Initialize and return a configured ARK API client instance.
+    Build a configured ARK API client, or ``None`` when unauthenticated.
 
-    Loads credentials from the ``VOLCENGINE_ACCESS_KEY`` and
-    ``VOLCENGINE_SECRET_KEY`` environment variables (or from a ``.env``
-    file via ``python-dotenv``). Configures the SDK to target the
-    ``cn-beijing`` region and sets it as the process-wide default.
+    Credentials come from ``VOLCENGINE_ACCESS_KEY`` and
+    ``VOLCENGINE_SECRET_KEY``, read directly or via ``python-dotenv`` from a
+    ``.env`` file. The client is pinned to the ``cn-beijing`` region and
+    installed as the process-wide SDK default.
 
     Returns:
-        An ``ARKApi`` instance ready for endpoint operations, or
-        ``None`` if credentials are missing.
+        An ``ARKApi`` instance ready for endpoint operations, or ``None``
+        when either credential is missing (an error hint is printed then).
     """
     load_dotenv()
     access_key = os.getenv("VOLCENGINE_ACCESS_KEY")
@@ -75,44 +75,44 @@ def init_api_client():
         print("Set the environment variables VOLCENGINE_ACCESS_KEY and VOLCENGINE_SECRET_KEY")
         return None
 
-    # Configure the SDK client with credentials and target region
+    # SDK client configuration: credentials plus the fixed target region.
     config = Configuration()
     config.ak = access_key
     config.sk = secret_key
     config.region = "cn-beijing"
     config.endpoint = "ark.cn-beijing.volces.com"
 
-    # Register as the process-wide default so SDK methods that do not
-    # accept an explicit config will use these settings.
+    # Install as the process default so SDK calls that take no explicit
+    # configuration pick these settings up automatically.
     Configuration.set_default(config)
 
-    # Use the parameterless constructor; it reads from the default config.
+    # The no-argument constructor reads the default configuration above.
     return ARKApi()
 
 
 def create_endpoint(api, args):
     """
-    Create a new inference endpoint for a custom model.
+    Deploy a custom model as a new inference endpoint.
 
-    Uses the ``--custom-model-id`` argument to reference the model to
-    deploy. If no custom model ID is provided, the function exits early
-    with an error message.
+    The model to deploy is the ``--custom-model-id`` argument; without it
+    there is nothing to serve, so the function aborts early.
 
     Args:
-        api: An initialized ``ARKApi`` client instance.
-        args: Parsed CLI arguments containing ``name``, ``description``,
+        api: An initialized ``ARKApi`` client.
+        args: Parsed CLI arguments providing ``name``, ``description``,
               ``custom_model_id``, and ``project_name``.
 
     Returns:
-        The endpoint ID string on success, or ``None`` on failure.
+        The new endpoint ID on success, ``None`` on failure or when the
+        required model ID is absent.
     """
     print("=== Create Endpoint ===")
 
-    # Build the model reference for the endpoint creation request
+    # The model reference carries which model the endpoint should serve.
     model_reference = ModelReferenceForCreateEndpointInput()
 
-    # Only custom model IDs are supported; foundation models require a
-    # different code path not covered by this helper.
+    # Only custom model IDs are supported here; foundation models need a
+    # different request shape that this helper does not cover.
     if args.custom_model_id:
         model_reference.custom_model_id = args.custom_model_id
         print(f"Using custom model: {args.custom_model_id}")
@@ -120,7 +120,7 @@ def create_endpoint(api, args):
         print("Error: --custom-model-id argument is required")
         return None
 
-    # Construct the CreateEndpoint request object with all user-specified fields
+    # Assemble the creation request from the user-supplied fields.
     request = CreateEndpointRequest(
         name=args.name,
         description=args.description,
@@ -139,22 +139,22 @@ def create_endpoint(api, args):
 
 def list_endpoints(api, args):
     """
-    List all inference endpoints with optional pagination.
+    List the inference endpoints of a project with pagination.
 
-    Retrieves endpoints from the specified project and prints a summary
-    table including ID, name, and status for each endpoint.
+    Prints one summary line per endpoint carrying its ID, name, and
+    status.
 
     Args:
-        api: An initialized ``ARKApi`` client instance.
-        args: Parsed CLI arguments containing ``page_size``,
+        api: An initialized ``ARKApi`` client.
+        args: Parsed CLI arguments providing ``page_size``,
               ``page_number``, and ``project_name``.
 
     Returns:
-        A list of endpoint objects on success, or an empty list on failure.
+        The list of endpoint objects on success, an empty list on failure.
     """
     print("\n=== List Endpoints ===")
 
-    # Build the ListEndpoints request with pagination parameters
+    # Pagination values are forwarded straight through from the CLI flags.
     request = ListEndpointsRequest(
         page_size=args.page_size,
         page_number=args.page_number,
@@ -174,21 +174,21 @@ def list_endpoints(api, args):
 
 def get_endpoint(api, args):
     """
-    Retrieve detailed information about a single endpoint.
+    Fetch and display the full record of one endpoint.
 
-    Fetches and displays endpoint metadata including name, status,
-    description, creation time, and the referenced custom model ID.
+    Reports name, status, description, creation time, and -- when present --
+    the referenced custom model ID.
 
     Args:
-        api: An initialized ``ARKApi`` client instance.
-        args: Parsed CLI arguments containing ``endpoint_id``.
+        api: An initialized ``ARKApi`` client.
+        args: Parsed CLI arguments providing ``endpoint_id``.
 
     Returns:
-        The endpoint response object on success, or ``None`` on failure.
+        The endpoint response object on success, ``None`` on failure.
     """
     print(f"\n=== Get Endpoint Details ({args.endpoint_id}) ===")
 
-    # Build the GetEndpoint request using the endpoint ID from CLI args
+    # The request is keyed only by the endpoint ID from the CLI.
     request = GetEndpointRequest(id=args.endpoint_id)
 
     try:
@@ -197,8 +197,8 @@ def get_endpoint(api, args):
         print(f"Endpoint status: {response.status}")
         print(f"Endpoint description: {response.description}")
         print(f"Created at: {response.create_time}")
-        # The model_reference field may contain either a custom_model_id
-        # or a foundation_model; we only display custom_model_id here.
+        # model_reference may name either a custom model or a foundation
+        # model; only the custom model ID is reported here.
         if response.model_reference:
             if (
                 hasattr(response.model_reference, "custom_model_id")
@@ -213,22 +213,21 @@ def get_endpoint(api, args):
 
 def get_endpoint_certificate(api, args):
     """
-    Retrieve the TLS certificate details for an endpoint.
+    Retrieve the TLS certificate associated with an endpoint.
 
-    Fetches and displays the certificate's validity period and PCA
-    (Private Certificate Authority) host information, which is needed
-    for setting up secure connections to the endpoint.
+    Shows the validity window and the PCA (private certificate authority)
+    name and host, which callers need to trust the endpoint's HTTPS URL.
 
     Args:
-        api: An initialized ``ARKApi`` client instance.
-        args: Parsed CLI arguments containing ``endpoint_id``.
+        api: An initialized ``ARKApi`` client.
+        args: Parsed CLI arguments providing ``endpoint_id``.
 
     Returns:
-        The certificate response object on success, or ``None`` on failure.
+        The certificate response object on success, ``None`` on failure.
     """
     print(f"\n=== Get Endpoint Certificate ({args.endpoint_id}) ===")
 
-    # Build the GetEndpointCertificate request
+    # Certificate lookups are keyed by endpoint ID only.
     request = GetEndpointCertificateRequest(id=args.endpoint_id)
 
     try:
@@ -247,20 +246,19 @@ def stop_endpoint(api, args):
     """
     Stop a running inference endpoint.
 
-    Sends a stop request to gracefully shut down the endpoint. The
-    endpoint becomes unavailable for new requests after the stop is
-    processed, but can be restarted later.
+    The stop is processed gracefully: the endpoint stops accepting new
+    requests once it completes, and it remains eligible to be restarted.
 
     Args:
-        api: An initialized ``ARKApi`` client instance.
-        args: Parsed CLI arguments containing ``endpoint_id``.
+        api: An initialized ``ARKApi`` client.
+        args: Parsed CLI arguments providing ``endpoint_id``.
 
     Returns:
-        The stop response object on success, or ``None`` on failure.
+        The stop response object on success, ``None`` on failure.
     """
     print(f"\n=== Stop Endpoint ({args.endpoint_id}) ===")
 
-    # Build the StopEndpoint request
+    # Stop requests are keyed by endpoint ID only.
     request = StopEndpointRequest(id=args.endpoint_id)
 
     try:
@@ -276,19 +274,19 @@ def delete_endpoint(api, args):
     """
     Permanently delete an inference endpoint.
 
-    Sends a delete request to remove the endpoint entirely. This action
-    is irreversible; the endpoint cannot be recovered after deletion.
+    The deletion is irreversible: once the request is processed the
+    endpoint and its serving configuration cannot be recovered.
 
     Args:
-        api: An initialized ``ARKApi`` client instance.
-        args: Parsed CLI arguments containing ``endpoint_id``.
+        api: An initialized ``ARKApi`` client.
+        args: Parsed CLI arguments providing ``endpoint_id``.
 
     Returns:
-        The delete response object on success, or ``None`` on failure.
+        The delete response object on success, ``None`` on failure.
     """
     print(f"\n=== Delete Endpoint ({args.endpoint_id}) ===")
 
-    # Build the DeleteEndpoint request
+    # Deletion is keyed by endpoint ID only.
     request = DeleteEndpointRequest(id=args.endpoint_id)
 
     try:

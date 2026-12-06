@@ -1,5 +1,5 @@
 """EA generate_image Plugin (system-default)."""
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_generate_image.tool import edit_image_tool, generate_image_tool, image_variation_tool
 
 
@@ -12,7 +12,7 @@ class _GenerateImagePlugin(EncrePlugin):
         name="ea-tool-generate-image",
         display_name="Generate Image",
         icon="image-plus",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: edit_image, generate_image, image_variation.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

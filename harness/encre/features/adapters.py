@@ -38,6 +38,13 @@ SOURCES: dict[str, tuple[str, str]] = {
         "decompose_task_with_model",
     ),
     "EncreFeedbackLearner": ("encre.improve.feedback.learner", "EncreFeedbackLearner"),
+    "SelfEvolutionEngine": ("encre.improve.evolution.engine", "SelfEvolutionEngine"),
+    "get_shared_evolution_engine": (
+        "encre.improve.evolution.engine",
+        "get_shared_evolution_engine",
+    ),
+    "DreamDistiller": ("encre.improve.evolution.distiller", "DreamDistiller"),
+    "EvolutionToolHost": ("encre.improve.evolution.tool_host", "EvolutionToolHost"),
     # -- layered memory (encre.memdir) -------------------------------------
     "MemoryCurator": ("encre.memdir.curator", "MemoryCurator"),
     "MemoryEntry": ("encre.memdir.layers", "MemoryEntry"),
@@ -47,6 +54,19 @@ SOURCES: dict[str, tuple[str, str]] = {
     "EncreMemorySystem": ("encre.memdir.system", "EncreMemorySystem"),
     "Experience": ("encre.memdir.judgment", "Experience"),
     "SignificanceJudge": ("encre.memdir.judgment", "SignificanceJudge"),
+    "ArbitrationQueue": ("encre.memdir.arbitration", "ArbitrationQueue"),
+    "ArbitrationExecutor": ("encre.memdir.arbitration", "ArbitrationExecutor"),
+    "make_arbitration_scorer": ("encre.memdir.arbitration", "make_arbitration_scorer"),
+    "CompetenceTracker": ("encre.memdir.competence", "CompetenceTracker"),
+    "SessionStyleTracker": ("encre.memdir.observe", "SessionStyleTracker"),
+    "EnvironmentObserver": ("encre.memdir.observe", "EnvironmentObserver"),
+    "NightlyConsolidator": ("encre.memdir.consolidation", "NightlyConsolidator"),
+    "load_evolution_config": ("encre.memdir.consolidation", "load_evolution_config"),
+    "assess_memory_groom": ("encre.memdir.groom", "assess_memory_groom"),
+    "enqueue_memory_groom": ("encre.memdir.groom", "enqueue_memory_groom"),
+    "evolution_snapshot": ("encre.memdir.consolidation", "evolution_snapshot"),
+    "AnswerLessonStore": ("encre.improve.evolution.answer_lessons", "AnswerLessonStore"),
+    "get_shared_lesson_store": ("encre.improve.evolution.answer_lessons", "get_shared_lesson_store"),
     # -- device context (encre.device) -------------------------------------
     "DeviceContextManager": ("encre.device.context", "DeviceContextManager"),
 }

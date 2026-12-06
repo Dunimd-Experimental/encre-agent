@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -103,12 +103,12 @@ class PhaseResult:
     reason: str = ""
 
     @classmethod
-    def continue_(cls, reason: str = "") -> "PhaseResult":
+    def continue_(cls, reason: str = "") -> PhaseResult:
         """Proceed to the next phase in the pipeline."""
         return cls(action=PhaseAction.CONTINUE, reason=reason)
 
     @classmethod
-    def end_turn(cls, reason: str = "") -> "PhaseResult":
+    def end_turn(cls, reason: str = "") -> PhaseResult:
         """Skip the remaining phases and start the next turn iteration.
 
         Mirrors the historical ``t.do_continue`` -> ``continue``.
@@ -116,7 +116,7 @@ class PhaseResult:
         return cls(action=PhaseAction.END_TURN, reason=reason)
 
     @classmethod
-    def end_run(cls, reason: str = "") -> "PhaseResult":
+    def end_run(cls, reason: str = "") -> PhaseResult:
         """Skip the remaining phases and leave the turn loop.
 
         Mirrors the historical ``t.do_break`` -> ``break``; the post-loop
@@ -125,7 +125,7 @@ class PhaseResult:
         return cls(action=PhaseAction.END_RUN, reason=reason)
 
     @classmethod
-    def exit(cls, reason: str = "") -> "PhaseResult":
+    def exit(cls, reason: str = "") -> PhaseResult:
         """Terminate the whole run immediately.
 
         Mirrors the historical :class:`~encre.loop.turn_ctx.TurnExit`:
@@ -152,11 +152,13 @@ class PhaseContext:
     """Everything a phase needs, handed to :meth:`PhaseProtocol.run`.
 
     Attributes:
-        loop: The live ``EncreLoop``.  Deliberately the real, mutable loop:
+        _loop: The live ``EncreLoop``.  Deliberately the real, mutable loop:
             phases read collaborators from it and mutate loop-level state
             (guardrail counters, budget state, prompt caches, the PDR
-            engine, ...).  A read-only facade would be a lie; the mutability
-            is documented here instead of hidden.
+            engine, ...).  It is private on purpose: a phase reaches the loop
+            only through the typed accessors below, so the loop's internals
+            never become a de-facto phase API.  Built-in phases are
+            :class:`LoopPhase` subclasses and read ``self._loop`` directly.
         turn: The shared :class:`~encre.loop.turn_ctx.TurnContext` for the
             current run / turn.
         sink: Async callable receiving every :class:`~encre.utils.types.AgentEvent`
@@ -164,7 +166,7 @@ class PhaseContext:
             discards events.
     """
 
-    loop: Any
+    _loop: Any
     turn: TurnContext
     sink: Callable[[Any], Awaitable[None]] | None = None
 
@@ -177,62 +179,71 @@ class PhaseContext:
     @property
     def mode(self) -> AgentMode:
         """The loop's capability profile mode."""
-        return self.loop.mode
+        return self._loop.mode
 
     @property
     def profile(self) -> ModeProfile:
         """The resolved per-mode tuning profile."""
-        return self.loop._profile
+        return self._loop._profile
 
     @property
     def config(self):
         """The loop configuration."""
-        return self.loop.config
+        return self._loop.config
 
     @property
     def session(self):
         """The persistent session this loop drives."""
-        return self.loop.session
+        return self._loop.session
 
     @property
     def backend(self):
         """The lazily created model backend."""
-        return self.loop.backend
+        return self._loop.backend
 
     @property
     def discovery(self):
         """The tool discovery facade."""
-        return self.loop.discovery
+        return self._loop.discovery
 
     @property
     def event_bus(self):
         """The append-only event backbone."""
-        return self.loop.event_bus
+        return self._loop.event_bus
 
     @property
     def event_stream(self):
         """The typed event fan-out projected over the backbone."""
-        return self.loop.event_stream
+        return self._loop.event_stream
 
     @property
     def memory_layers(self):
         """The layered memory store (may be ``None``)."""
-        return self.loop.memory_layers
+        return self._loop.memory_layers
 
     @property
     def hook_system(self):
         """The lifecycle hook system."""
-        return self.loop.hook_system
+        return self._loop.hook_system
 
     @property
     def tool_registry(self):
         """The tool registry backing discovery."""
-        return self.loop.tool_registry
+        return self._loop.tool_registry
 
     @property
     def sub_agent_depth(self) -> int:
         """Nesting depth of this loop (0 = top-level agent)."""
-        return self.loop.sub_agent_depth
+        return self._loop.sub_agent_depth
+
+    @property
+    def evolution(self):
+        """The self-evolution port (memory, learning, grooming, digestion).
+
+        Every mode reaches evolution through this one accessor, so a phase can
+        never build a second port of its own and split the learning history.
+        """
+        return self._loop.evolution_port
 
 
 @runtime_checkable

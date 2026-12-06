@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,17 +23,26 @@
 
 from __future__ import annotations
 
-"""Specification engine.
+"""Specification engine: a five-file spec package with an approval gate.
 
-Implements a generate -> review -> approve/reject -> execute workflow for
-implementation specifications.  A spec is produced by an LLM from a context
-prompt, parsed into a structured :class:`SpecDocument` of
-:class:`SpecSection` blocks, and tracked through lifecycle states defined by
-:class:`SpecStatus`.
+A spec is a *directory* of Markdown files, not a single document::
+
+    spec-<kebab-summary>/
+    ├── proposal.md            why & what
+    ├── specs/
+    │   ├── requirements.md    FR-1..N / NFR-1..N
+    │   └── acceptance.md      AC-1..N (verifiable scenarios)
+    ├── design.md              technical approach
+    └── tasks.md               ordered implementation checklist
+
+The agent writes all five files, then submits them for review.  Approval
+unlocks implementation writes; rejection carries feedback back for revision.
 """
 
+import re
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from encre.prompts.loader import PromptLoader
@@ -41,9 +50,27 @@ from encre.prompts.loader import PromptLoader
 _loader = PromptLoader()
 _DEFAULT_SPEC_PROMPT = _loader.load("spec_generator", category="spec")
 
+# The five canonical files of a spec package, in authoring order.
+SPEC_FILES: tuple[str, ...] = (
+    "proposal.md",
+    "specs/requirements.md",
+    "specs/acceptance.md",
+    "design.md",
+    "tasks.md",
+)
+
+_KEBAB_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _kebab(summary: str) -> str:
+    """Turn a free-text summary into a 3-6 word kebab-case slug."""
+    words = _KEBAB_RE.split(summary.strip().lower())
+    words = [w for w in words if w][:6]
+    return "-".join(words) or "spec"
+
 
 class SpecStatus(str, Enum):
-    """Lifecycle state of a specification document."""
+    """Lifecycle state of a specification package."""
 
     DRAFT = "draft"
     REVIEW = "review"
@@ -52,145 +79,159 @@ class SpecStatus(str, Enum):
 
 
 @dataclass
-class SpecSection:
-    """A single titled section of a specification document."""
+class SpecFile:
+    """One file in the spec package."""
 
-    title: str
+    rel_path: str  # e.g. "proposal.md", "specs/requirements.md"
     content: str
 
 
 @dataclass
-class SpecDocument:
-    """A structured specification produced by the spec engine.
-
-    Holds an ordered list of :class:`SpecSection` blocks plus lifecycle
-    metadata (status, reviewer feedback, raw LLM text, and arbitrary metadata).
-    """
+class SpecPackage:
+    """A five-file specification package awaiting approval."""
 
     title: str
-    sections: list[SpecSection] = field(default_factory=list)
+    slug: str
+    dir_name: str  # e.g. "spec-add-user-auth"
+    files: list[SpecFile] = field(default_factory=list)
     status: SpecStatus = SpecStatus.DRAFT
     feedback: str = ""
-    raw_text: str = ""
+    root: str = ""  # absolute path of the directory, once known
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "title": self.title,
-            "sections": [
-                {"title": s.title, "content": s.content}
-                for s in self.sections
-            ],
+            "slug": self.slug,
+            "dir_name": self.dir_name,
+            "files": [{"path": f.rel_path, "content": f.content} for f in self.files],
             "status": self.status.value,
             "feedback": self.feedback,
-            "raw_text": self.raw_text,
+            "root": self.root,
             "metadata": self.metadata,
         }
 
+    def file(self, rel_path: str) -> SpecFile | None:
+        for f in self.files:
+            if f.rel_path == rel_path:
+                return f
+        return None
+
+    def tasks_markdown(self) -> str:
+        f = self.file("tasks.md")
+        return f.content if f else ""
+
     def to_plan_items(self) -> list[dict[str, Any]]:
+        """Extract checklist items from tasks.md for the standing goal."""
+        f = self.file("tasks.md")
+        if not f:
+            return []
         items: list[dict[str, Any]] = []
-        for section in self.sections:
-            items.append({
-                "id": f"spec-{section.title.lower().replace(' ', '-')}",
-                "text": section.title,
-                "status": "done",
-            })
-        if self.status == SpecStatus.APPROVED:
-            items.append({
-                "id": "spec-approved",
-                "text": "Spec approved -- ready for implementation",
-                "status": "done",
-            })
+        for i, line in enumerate(f.content.splitlines(), 1):
+            m = re.match(r"^\s*[-*+]\s*\[([ xX~\-])\]\s*(.+?)\s*$", line)
+            if not m:
+                continue
+            done = m.group(1).lower() == "x"
+            items.append({"id": f"spec-{i}", "text": m.group(2), "status": "done" if done else "pending"})
         return items
 
-    def to_markdown(self) -> str:
-        lines = [f"# {self.title}", ""]
-        for section in self.sections:
-            lines.append(f"## {section.title}")
-            lines.append("")
-            lines.append(section.content)
-            lines.append("")
-        if self.feedback:
-            lines.append("## Feedback")
-            lines.append("")
-            lines.append(self.feedback)
-        lines.append(f"\n**Status**: {self.status.value}")
-        return "\n".join(lines)
+    def missing_files(self) -> list[str]:
+        present = {f.rel_path for f in self.files}
+        return [p for p in SPEC_FILES if p not in present]
 
 
 class EncreSpecEngine:
-    """Specification engine for generating, reviewing, and managing specs.
-
-    Flow: generate draft -> review -> approve/reject -> execute.
-    """
+    """Generate, store, review, and approve a five-file spec package."""
 
     def __init__(self, spec_prompt: str | None = None) -> None:
-        """Initialize the engine.
-
-        Args:
-            spec_prompt: Optional custom spec-generation prompt.  When omitted,
-                the bundled ``spec_generator`` prompt is loaded.
-        """
         self._spec_prompt = spec_prompt or _DEFAULT_SPEC_PROMPT
-        self._current_spec: SpecDocument | None = None
+        self._current: SpecPackage | None = None
 
     @property
-    def current_spec(self) -> SpecDocument | None:
-        """The most recently parsed/approved spec, or ``None``."""
-        return self._current_spec
+    def current_spec(self) -> SpecPackage | None:
+        return self._current
 
     def build_spec_prompt(self, context: str) -> str:
-        """Build the LLM prompt for generating a specification."""
         return f"{self._spec_prompt}\n\n## Context\n\n{context}\n\nGenerate the specification now."
 
-    def parse_spec(self, title: str, llm_output: str) -> SpecDocument:
-        """Parse LLM output into a structured SpecDocument."""
-        sections: list[SpecSection] = []
-        current_title = "Overview"
-        current_lines: list[str] = []
-
-        for line in llm_output.split("\n"):
-            if line.startswith("## ") and not line.startswith("### "):
-                if current_lines:
-                    sections.append(SpecSection(
-                        title=current_title,
-                        content="\n".join(current_lines).strip(),
-                    ))
-                current_title = line.strip("## #").strip()  # noqa: B005
-                current_lines = []
-            else:
-                current_lines.append(line)
-
-        if current_lines:
-            sections.append(SpecSection(
-                title=current_title,
-                content="\n".join(current_lines).strip(),
-            ))
-
-        doc = SpecDocument(
-            title=title,
-            sections=sections,
-            status=SpecStatus.DRAFT,
-            raw_text=llm_output,
+    def begin(self, summary: str, root: str = "") -> SpecPackage:
+        """Start a new package from a one-line summary of the goal."""
+        slug = _kebab(summary)
+        pkg = SpecPackage(
+            title=summary.strip(),
+            slug=slug,
+            dir_name=f"spec-{slug}",
+            root=root,
         )
-        self._current_spec = doc
-        return doc
+        self._current = pkg
+        return pkg
 
-    def approve(self) -> SpecDocument | None:
-        """Mark the current spec as approved."""
-        if self._current_spec is None:
+    def set_file(self, rel_path: str, content: str) -> SpecPackage | None:
+        """Attach/overwrite one file in the current package."""
+        if self._current is None:
             return None
-        self._current_spec.status = SpecStatus.APPROVED
-        return self._current_spec
+        rel_path = rel_path.replace("\\", "/").lstrip("/")
+        existing = self._current.file(rel_path)
+        if existing is not None:
+            existing.content = content
+        else:
+            self._current.files.append(SpecFile(rel_path=rel_path, content=content))
+        return self._current
 
-    def reject(self, feedback: str) -> SpecDocument | None:
-        """Reject the current spec with feedback."""
-        if self._current_spec is None:
+    def parse_package(self, title: str, llm_output: str) -> SpecPackage:
+        """Parse a single LLM response into a package using fenced file markers.
+
+        The LLM is expected to emit each file as::
+
+            ### FILE: proposal.md
+            <content>
+            ### FILE: specs/requirements.md
+            <content>
+
+        Unmarked content is treated as proposal.md.
+        """
+        pkg = self.begin(title)
+        parts = re.split(r"^###\s+FILE:\s*(.+?)\s*$", llm_output, flags=re.MULTILINE)
+        if parts and parts[0].strip() and not parts[0].lstrip().startswith("###"):
+            self.set_file("proposal.md", parts[0].strip())
+        for i in range(1, len(parts), 2):
+            rel = parts[i].strip().replace("\\", "/")
+            body = parts[i + 1].strip() if i + 1 < len(parts) else ""
+            self.set_file(rel, body)
+        return pkg
+
+    def write_to_disk(self, root: str) -> str | None:
+        """Materialize the current package under *root* and return its path."""
+        if self._current is None:
             return None
-        self._current_spec.status = SpecStatus.REJECTED
-        self._current_spec.feedback = feedback
-        return self._current_spec
+        base = Path(root) / self._current.dir_name
+        base.mkdir(parents=True, exist_ok=True)
+        for f in self._current.files:
+            target = base / f.rel_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f.content, encoding="utf-8")
+        self._current.root = str(base)
+        return str(base)
+
+    def submit_for_review(self) -> SpecPackage | None:
+        if self._current is None:
+            return None
+        self._current.status = SpecStatus.REVIEW
+        return self._current
+
+    def approve(self) -> SpecPackage | None:
+        if self._current is None:
+            return None
+        self._current.status = SpecStatus.APPROVED
+        self._current.feedback = ""
+        return self._current
+
+    def reject(self, feedback: str) -> SpecPackage | None:
+        if self._current is None:
+            return None
+        self._current.status = SpecStatus.REJECTED
+        self._current.feedback = feedback
+        return self._current
 
     def reset(self) -> None:
-        """Discard the current spec so a new one can be generated."""
-        self._current_spec = None
+        self._current = None

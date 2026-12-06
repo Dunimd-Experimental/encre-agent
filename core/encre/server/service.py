@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,28 +23,28 @@
 
 from __future__ import annotations
 
-"""Daemon wrapper for the Encre server process.
+"""Daemon-mode process wrapper for the Encre server.
 
-This module is process plumbing only: file logging, PID-file bookkeeping,
-stale-lock detection and signal-driven shutdown.  It carries no agent logic --
-:class:`encre.server.app.EncreServer` owns the runtime, and this module only
-decides whether, where and under what constraints that runtime runs.
+This module owns only process-level concerns: persistent file logging,
+PID-file bookkeeping, stale-lock detection, and signal-driven shutdown.  It
+carries no agent logic -- :class:`encre.server.app.EncreServer` owns the
+runtime, and this module only decides whether, where, and under what
+constraints that runtime runs.
 
-It is selected by the ``--service`` switch in :mod:`encre.server.app`, which is
-the path the desktop main process takes when it wants the backend to detach
-from the console that launched it (autostart / restart-on-boot / service
-managers).  The foreground path skips this module and uses
-:meth:`logging.basicConfig` on stderr instead, because there the terminal is
-the intended sink.
+The ``--service`` switch in :mod:`encre.server.app` selects this path; the
+desktop main process takes it when the backend must detach from the launching
+console (autostart, restart-on-boot, or a service manager).  The foreground
+path bypasses this module and logs to stderr via :meth:`logging.basicConfig`,
+because there the terminal is the intended sink.
 
-Public API
+Public API:
     * :func:`run_service` -- programmatic daemon entry point.
     * :func:`main` -- the ``python -m encre.server.service`` CLI.
 
-Layout contract: everything this module owns lives in
-:data:`ENCRE_DATA_DIR`, which the Encre Agent Desktop and
-:func:`encre.paths.get_data_dir` resolve to the same location, so a PID file
-written here is the one other components look for.
+Layout contract: everything this module owns lives in :data:`ENCRE_DATA_DIR`,
+which the Encre Agent Desktop and :func:`encre.paths.get_data_dir` resolve to
+the same location, so a PID file written here is the one other components look
+for.
 """
 
 import argparse
@@ -53,8 +53,9 @@ import os
 import signal
 from pathlib import Path
 
-# Override the default data root when the host embeds Encre (containers,
-# per-user sandboxes) and does not want state under the user profile.
+# Resolve the data root from the environment first: an embedding host
+# (containers, per-user sandboxes) can then move all daemon state out of the
+# user profile by setting ENCRE_DATA_DIR before this module is imported.
 ENCRE_DATA_DIR = Path(os.environ.get("ENCRE_DATA_DIR", Path.home() / ".dunimd" / "encre"))
 PID_FILE = ENCRE_DATA_DIR / "yimd.pid"
 LOG_FILE = ENCRE_DATA_DIR / "yimd.log"
@@ -63,18 +64,18 @@ logger = logging.getLogger("encre.service")
 
 
 def _setup_logging(log_level: str) -> None:
-    """Point the root logger at the persistent log file.
+    """Configure the root logger to write to the daemon's log file.
 
     A detached daemon has no terminal, so the file handler is the only place
-    operator-visible output goes.  Levels are configured on the root logger
-    rather than on :data:`logger` so that every sub-logger used by the runtime
+    operator-visible output goes.  The level is applied to the root logger
+    rather than to :data:`logger`, so every sub-logger the runtime uses
     (``encre.server``, ``encre.gateway.*``, ``encre.agent``) honours the same
     threshold instead of falling back to WARNING.
 
     Args:
         log_level: Case-insensitive level name such as ``"DEBUG"`` or
-            ``"WARNING"``; unknown names would raise from ``getattr`` and are
-            therefore constrained by the CLI default.
+            ``"WARNING"``.  The CLI constrains it to the four known names, so
+            the ``getattr`` below cannot raise for a normal invocation.
 
     Raises:
         OSError: If the data directory cannot be created or the log file
@@ -88,19 +89,20 @@ def _setup_logging(log_level: str) -> None:
     root = logging.getLogger()
     root.setLevel(getattr(logging, log_level.upper()))
     root.addHandler(file_handler)
-    # watchfiles logs a DEBUG record on every 1s poll timeout while idle
-    # ("rust notify timeout, continuing"); keep app-level DEBUG without
-    # flooding the log file with third-party watcher noise.
+    # watchfiles emits a DEBUG record on every idle 1s poll timeout
+    # ("rust notify timeout, continuing").  Pin it to INFO so app-level DEBUG
+    # stays available without flooding the log file with watcher noise.
     logging.getLogger("watchfiles").setLevel(logging.INFO)
     logger.info("File logging initialized (level=%s, path=%s)", log_level, LOG_FILE)
 
 
 def _write_pid() -> None:
-    """Publish this process's PID so operators and supervisors can find it.
+    """Write this process's PID to the PID file for operators and supervisors.
 
-    The file is written after logging is up, so a failed :func:`_setup_logging`
-    never leaves a live process masquerading as recorded.  The content is the
-    bare PID with no trailing newline: readers parse it with ``int(...strip())``.
+    The file is written only after logging is up, so a failed
+    :func:`_setup_logging` never leaves a live process masquerading as
+    recorded.  The content is the bare PID with no trailing newline: readers
+    parse it with ``int(...strip())``.
 
     Raises:
         OSError: If the data directory cannot be created or the file cannot
@@ -112,11 +114,11 @@ def _write_pid() -> None:
 
 
 def _remove_pid() -> None:
-    """Clear the PID file, tolerating both a missing file and I/O errors.
+    """Delete the PID file, tolerating both a missing file and I/O errors.
 
-    Called on both the normal exit path and the signal path, so it must never
-    raise: a cleanup that throws would mask the real shutdown reason and, on
-    the signal path, would abort the handler.
+    Called from both the normal exit path and the signal path, so it must
+    never raise: a cleanup that throws would mask the real shutdown reason
+    and, on the signal path, would abort the signal handler itself.
     """
     try:
         if PID_FILE.exists():
@@ -127,12 +129,12 @@ def _remove_pid() -> None:
 
 
 def _check_stale_pid() -> None:
-    """Drop a PID file left behind by a daemon that died without cleaning up.
+    """Remove a PID file left behind by a daemon that died without cleaning up.
 
     A killed or crashed daemon never reaches :func:`_remove_pid`, so the file
-    is otherwise sticky.  The probe is ``os.kill(pid, 0)``: signal zero performs
-    the permission and existence checks without delivering anything, so it is
-    the cheapest liveness test available cross-platform on POSIX.
+    is otherwise sticky.  The probe is ``os.kill(pid, 0)``: signal zero
+    performs the permission and existence checks without delivering anything,
+    so it is the cheapest liveness test available cross-platform on POSIX.
 
     Two distinct outcomes are worth logging separately:
 
@@ -152,7 +154,7 @@ def _check_stale_pid() -> None:
 
 
 def _shutdown(signum: int, _frame) -> None:
-    """Signal handler that converts a stop request into loop termination.
+    """Signal handler converting a stop request into loop termination.
 
     ``SIGTERM`` arrives on the main thread between bytecodes; from a handler
     the only sanctioned way to reach the running coroutine is
@@ -162,8 +164,8 @@ def _shutdown(signum: int, _frame) -> None:
     :func:`encre.server.app.EncreServer.serve_forever` reach its ``finally``
     block and run the ordered :func:`stop` sequence.
 
-    The PID file is released before the interrupt so a second supervisor
-    restart sees a clean slate immediately.
+    The PID file is released before the interrupt, so a supervisor restart
+    sees a clean slate immediately.
 
     Args:
         signum: The signal number that fired, logged for post-mortems.
@@ -171,7 +173,7 @@ def _shutdown(signum: int, _frame) -> None:
     """
     logger.info("Received signal %d, shutting down...", signum)
     _remove_pid()
-    # Signal the main event loop to stop by raising KeyboardInterrupt
+    # Raise KeyboardInterrupt on the main thread so its event loop unwinds.
     import threading
     threading.main_thread().interrupt_main()
 
@@ -182,6 +184,7 @@ def run_service(
     config_file: str | None = None,
     max_concurrent: int = 20,
     log_level: str = "INFO",
+    tls: bool = False,
 ) -> None:
     """Run the Encre server as a detached background daemon.
 
@@ -191,7 +194,7 @@ def run_service(
     make a failed bind look like a running daemon to whatever supervises it.
 
     :func:`encre.server.app.run_server` is imported inside the function rather
-    than at module scope to keep this module importable in environments that
+    than at module scope, keeping this module importable in environments that
     cannot load the full runtime yet -- the desktop process imports the CLI
     path before deciding which mode to run.
 
@@ -203,6 +206,8 @@ def run_service(
         max_concurrent: Upper bound on simultaneously active agent sessions,
             enforced by the session manager rather than here.
         log_level: Threshold for the file log.
+        tls: Serve the agent channel and the HTTP admin endpoints over TLS with
+            a locally generated self-signed certificate.
 
     Raises:
         OSError: From logging or PID-file setup.
@@ -225,6 +230,7 @@ def run_service(
             port=port,
             config_file=config_file,
             max_concurrent=max_concurrent,
+            tls=tls,
         )
     finally:
         _remove_pid()
@@ -233,13 +239,13 @@ def run_service(
 def main() -> None:
     """CLI entry point for the daemon mode.
 
-    Arguments mirror the foreground flags in :mod:`encre.server.app` so both
+    Arguments mirror the foreground flags in :mod:`encre.server.app`, so both
     modes can be driven by the same wrapper script; ``--service`` is what
     selects this module in the first place, so it is not repeated here.
 
-    The parser defaults are deliberately duplicated from
-    :func:`run_service` rather than referenced from it, keeping the CLI
-    contract readable at the call site and independent of library evolution.
+    The parser defaults are deliberately duplicated from :func:`run_service`
+    rather than referenced from it, so the CLI contract stays readable at the
+    call site and independent of library evolution.
     """
     parser = argparse.ArgumentParser(description="Encre Background Service")
     parser.add_argument("--host", default="localhost")
@@ -247,6 +253,7 @@ def main() -> None:
     parser.add_argument("--config", help="Path to config file")
     parser.add_argument("--max-concurrent", type=int, default=20)
     parser.add_argument("--log-level", default="INFO")
+    parser.add_argument("--tls", action="store_true")
     args = parser.parse_args()
 
     run_service(
@@ -255,6 +262,7 @@ def main() -> None:
         config_file=args.config,
         max_concurrent=args.max_concurrent,
         log_level=args.log_level,
+        tls=args.tls,
     )
 
 

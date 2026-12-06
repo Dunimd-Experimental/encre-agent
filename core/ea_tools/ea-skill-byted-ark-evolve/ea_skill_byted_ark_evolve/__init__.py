@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,11 +25,10 @@ from __future__ import annotations
 
 """Package entry point for the ByteDance Ark Evolve skill plugin.
 
-This package exposes the :func:`create_plugin` factory so the Encre Agent
-plugin system can instantiate the skill without having to reach into the
-``plugin`` submodule directly.  Keeping the public surface minimal here
-means the host only needs ``importlib.import_module("ea_skill_byted_ark_evolve")``
-and a single attribute lookup.
+Exposes :func:`create_plugin` so the Encre Agent plugin loader can instantiate
+the skill by importing ``ea_skill_byted_ark_evolve`` and looking up a single
+attribute, without reaching into the ``plugin`` submodule. ``__all__`` keeps
+the public surface to exactly that factory.
 """
 
 from ea_skill_byted_ark_evolve.plugin import create_plugin

@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 # Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,12 +23,13 @@
 
 from __future__ import annotations
 
-"""Module: builtin/database.py
+"""The ``database`` tool: SQL and NoSQL access to connected databases.
 
-Database tool supporting SQLite, PostgreSQL, MySQL, SQL Server, Oracle,
-DuckDB, ClickHouse, MongoDB, and Redis.  Provides full CRUD, schema
-introspection, indexing, query plan, size stats, export, and database-
-specific metadata.
+Supports SQLite, PostgreSQL, MySQL, SQL Server, Oracle, DuckDB, ClickHouse,
+MongoDB and Redis. Provides CRUD, schema introspection, indexing, query plan,
+size stats, export, and database-specific metadata. Every operation returns a
+JSON string and is wrapped so a failure is reported as a structured error
+payload rather than raising.
 """
 import asyncio
 import csv
@@ -41,8 +42,8 @@ import urllib.parse
 from enum import Enum
 from typing import Any, Optional
 
-from encre.tools.base import build_tool
-from encre.tools._encoding import decode_bytes
+from encre.pluginapi.encoding import decode_bytes
+from encre.pluginapi.tools import build_tool
 
 
 class DBType(Enum):
@@ -63,8 +64,9 @@ _default_pool_max = 20
 
 
 # ---------------------------------------------------------------------------
-# URL parsing
+# Connection URL parsing and normalisation
 # ---------------------------------------------------------------------------
+
 
 def _normalize_path(path: str) -> str:
     if path.startswith("/"):
@@ -174,8 +176,9 @@ def _parse_db_url(url: str) -> tuple[DBType, dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
-# Security helpers
+# Security guards for read-only and dangerous DDL
 # ---------------------------------------------------------------------------
+
 
 def _is_read_only_query(sql: str) -> bool:
     cleaned = sql.strip().upper()
@@ -209,8 +212,9 @@ def _is_dangerous_ddl(sql: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Pool management
+# Connection pool caching and teardown
 # ---------------------------------------------------------------------------
+
 
 async def _close_pool(db_url: str) -> str:
     if db_url not in _pools:
@@ -259,6 +263,7 @@ async def _get_pool(db_url: str) -> Any:
         if db_type == DBType.SQLITE:
             try:
                 import aiosqlite
+
                 conn = await aiosqlite.connect(params["database"])
                 await conn.execute("PRAGMA journal_mode=WAL")
                 await conn.execute("PRAGMA foreign_keys=ON")
@@ -272,11 +277,15 @@ async def _get_pool(db_url: str) -> Any:
         elif db_type == DBType.POSTGRESQL:
             try:
                 import asyncpg
+
                 pool = await asyncpg.create_pool(
-                    host=params["host"], port=params["port"],
-                    user=params["user"], password=params["password"],
+                    host=params["host"],
+                    port=params["port"],
+                    user=params["user"],
+                    password=params["password"],
                     database=params["database"],
-                    min_size=2, max_size=_default_pool_max,
+                    min_size=2,
+                    max_size=_default_pool_max,
                 )
                 _pools[db_url] = pool
                 return pool
@@ -286,11 +295,16 @@ async def _get_pool(db_url: str) -> Any:
         elif db_type == DBType.MYSQL:
             try:
                 import aiomysql
+
                 pool = await aiomysql.create_pool(
-                    host=params["host"], port=params["port"],
-                    user=params["user"], password=params["password"],
+                    host=params["host"],
+                    port=params["port"],
+                    user=params["user"],
+                    password=params["password"],
                     db=params["database"],
-                    minsize=1, maxsize=_default_pool_max, autocommit=False,
+                    minsize=1,
+                    maxsize=_default_pool_max,
+                    autocommit=False,
                 )
                 _pools[db_url] = pool
                 return pool
@@ -316,6 +330,7 @@ async def _get_pool(db_url: str) -> Any:
         elif db_type == DBType.MONGODB:
             try:
                 from motor.motor_asyncio import AsyncIOMotorClient
+
                 if params["srv"]:
                     uri = f"mongodb+srv://{params['user']}:{params['password']}@{params['host']}/{params['database']}"
                 elif params["user"]:
@@ -331,9 +346,12 @@ async def _get_pool(db_url: str) -> Any:
         elif db_type == DBType.REDIS:
             try:
                 import redis.asyncio as aioredis
+
                 kw = {
-                    "host": params["host"], "port": params["port"],
-                    "db": params["db"], "decode_responses": True,
+                    "host": params["host"],
+                    "port": params["port"],
+                    "db": params["db"],
+                    "decode_responses": True,
                 }
                 if params["password"]:
                     kw["password"] = params["password"]
@@ -347,12 +365,14 @@ async def _get_pool(db_url: str) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# SQLite
+# SQLite execution (async aiosqlite or sync fallback)
 # ---------------------------------------------------------------------------
+
 
 async def _execute_sqlite(pool, sql: str, params: Optional[list], limit: int, timeout: int) -> str:
     try:
         import aiosqlite
+
         use_async = isinstance(pool, aiosqlite.Connection)
     except ImportError:
         use_async = False
@@ -425,8 +445,9 @@ async def _sqlite_sync(db_url, sql: str, params: Optional[list], limit: int, tim
 
 
 # ---------------------------------------------------------------------------
-# PostgreSQL
+# PostgreSQL execution (asyncpg pool)
 # ---------------------------------------------------------------------------
+
 
 async def _execute_postgres(pool, sql: str, params: Optional[list], limit: int, timeout: int) -> str:
     try:
@@ -469,15 +490,22 @@ async def _execute_postgres(pool, sql: str, params: Optional[list], limit: int, 
 
 
 # ---------------------------------------------------------------------------
-# MySQL
+# MySQL execution (aiomysql pool)
 # ---------------------------------------------------------------------------
+
 
 async def _execute_mysql(pool, sql: str, params: Optional[list], limit: int, timeout: int) -> str:
     try:
         async with pool.acquire() as conn:
             async with conn.cursor() as cursor:
                 sql_upper = sql.strip().upper()
-                is_query = sql_upper.startswith("SELECT") or sql_upper.startswith("SHOW") or sql_upper.startswith("DESCRIBE") or sql_upper.startswith("EXPLAIN") or sql_upper.startswith("WITH")
+                is_query = (
+                    sql_upper.startswith("SELECT")
+                    or sql_upper.startswith("SHOW")
+                    or sql_upper.startswith("DESCRIBE")
+                    or sql_upper.startswith("EXPLAIN")
+                    or sql_upper.startswith("WITH")
+                )
                 await asyncio.wait_for(
                     cursor.execute(sql, params) if params else cursor.execute(sql),
                     timeout=timeout,
@@ -503,23 +531,31 @@ async def _execute_mysql(pool, sql: str, params: Optional[list], limit: int, tim
 
 
 # ---------------------------------------------------------------------------
-# SQL Server (pymssql, sync)
+# SQL Server execution (pymssql, sync)
 # ---------------------------------------------------------------------------
+
 
 async def _execute_mssql(params_dict: dict, sql: str, params: Optional[list], limit: int, timeout: int) -> str:
     import pymssql
 
     def _query() -> str:
         conn = pymssql.connect(
-            server=params_dict["host"], port=params_dict["port"],
-            user=params_dict["user"], password=params_dict["password"],
+            server=params_dict["host"],
+            port=params_dict["port"],
+            user=params_dict["user"],
+            password=params_dict["password"],
             database=params_dict["database"],
         )
         try:
             with conn.cursor(as_dict=True) as cursor:
                 cursor.execute(sql, params or [])
                 sql_upper = sql.strip().upper()
-                if sql_upper.startswith("SELECT") or sql_upper.startswith("WITH") or sql_upper.startswith("EXEC") or sql_upper.startswith("EXECUTE"):
+                if (
+                    sql_upper.startswith("SELECT")
+                    or sql_upper.startswith("WITH")
+                    or sql_upper.startswith("EXEC")
+                    or sql_upper.startswith("EXECUTE")
+                ):
                     all_rows = cursor.fetchmany(limit)
                     columns = list(all_rows[0].keys()) if all_rows else []
                     out = {"columns": columns, "rows": all_rows, "count": len(all_rows)}
@@ -543,8 +579,9 @@ async def _execute_mssql(params_dict: dict, sql: str, params: Optional[list], li
 
 
 # ---------------------------------------------------------------------------
-# Oracle
+# Oracle execution (oracledb, sync)
 # ---------------------------------------------------------------------------
+
 
 async def _execute_oracle(params_dict: dict, sql: str, params: Optional[list], limit: int, timeout: int) -> str:
     import oracledb
@@ -582,8 +619,9 @@ async def _execute_oracle(params_dict: dict, sql: str, params: Optional[list], l
 
 
 # ---------------------------------------------------------------------------
-# DuckDB
+# DuckDB execution (embedded, sync)
 # ---------------------------------------------------------------------------
+
 
 async def _execute_duckdb(params_dict: dict, sql: str, params: Optional[list], limit: int, timeout: int) -> str:
     import duckdb
@@ -593,7 +631,14 @@ async def _execute_duckdb(params_dict: dict, sql: str, params: Optional[list], l
         try:
             result = conn.execute(sql, params or [])
             sql_upper = sql.strip().upper()
-            if sql_upper.startswith("SELECT") or sql_upper.startswith("WITH") or sql_upper.startswith("EXPLAIN") or sql_upper.startswith("SHOW") or sql_upper.startswith("DESCRIBE") or sql_upper.startswith("PRAGMA"):
+            if (
+                sql_upper.startswith("SELECT")
+                or sql_upper.startswith("WITH")
+                or sql_upper.startswith("EXPLAIN")
+                or sql_upper.startswith("SHOW")
+                or sql_upper.startswith("DESCRIBE")
+                or sql_upper.startswith("PRAGMA")
+            ):
                 all_rows = result.fetchmany(limit)
                 columns = [desc[0] for desc in result.description] if result.description else []
                 rows_dict = [dict(zip(columns, row, strict=False)) for row in all_rows]
@@ -616,21 +661,30 @@ async def _execute_duckdb(params_dict: dict, sql: str, params: Optional[list], l
 
 
 # ---------------------------------------------------------------------------
-# ClickHouse
+# ClickHouse execution (clickhouse-driver, sync)
 # ---------------------------------------------------------------------------
+
 
 async def _execute_clickhouse(params_dict: dict, sql: str, params: Optional[list], limit: int, timeout: int) -> str:
     from clickhouse_driver import Client as CHClient
 
     def _query() -> str:
         client = CHClient(
-            host=params_dict["host"], port=params_dict["port"],
-            user=params_dict["user"], password=params_dict["password"],
+            host=params_dict["host"],
+            port=params_dict["port"],
+            user=params_dict["user"],
+            password=params_dict["password"],
             database=params_dict["database"],
         )
         try:
             sql_upper = sql.strip().upper()
-            is_query = sql_upper.startswith("SELECT") or sql_upper.startswith("SHOW") or sql_upper.startswith("DESCRIBE") or sql_upper.startswith("EXPLAIN") or sql_upper.startswith("WITH")
+            is_query = (
+                sql_upper.startswith("SELECT")
+                or sql_upper.startswith("SHOW")
+                or sql_upper.startswith("DESCRIBE")
+                or sql_upper.startswith("EXPLAIN")
+                or sql_upper.startswith("WITH")
+            )
             if is_query:
                 rows = client.execute(sql, params or [], with_column_types=True)
                 columns = [col[0] for col in rows[1]] if rows[1] else []
@@ -660,8 +714,9 @@ async def _execute_clickhouse(params_dict: dict, sql: str, params: Optional[list
 
 
 # ---------------------------------------------------------------------------
-# MongoDB
+# MongoDB operations (motor / pymongo)
 # ---------------------------------------------------------------------------
+
 
 async def _mongodb_find_one(client, db_name: str, collection: str, filter_doc: dict, timeout: int) -> str:
     try:
@@ -677,9 +732,17 @@ async def _mongodb_find_one(client, db_name: str, collection: str, filter_doc: d
         return f"Error: {e}"
 
 
-async def _mongodb_find(client, db_name: str, collection: str, filter_doc: dict, limit: int, timeout: int,
-                        sort: Optional[list] = None, projection: Optional[dict] = None,
-                        skip: int = 0) -> str:
+async def _mongodb_find(
+    client,
+    db_name: str,
+    collection: str,
+    filter_doc: dict,
+    limit: int,
+    timeout: int,
+    sort: Optional[list] = None,
+    projection: Optional[dict] = None,
+    skip: int = 0,
+) -> str:
     try:
         db = client[db_name]
         col = db[collection]
@@ -723,7 +786,13 @@ async def _mongodb_update(client, db_name: str, collection: str, filter_doc: dic
             result = await asyncio.wait_for(col.update_many(filter_doc, update_doc), timeout=timeout)
         else:
             result = await asyncio.wait_for(col.update_one(filter_doc, update_doc), timeout=timeout)
-        return json.dumps({"matched_count": result.matched_count, "modified_count": result.modified_count, "upserted_id": str(result.upserted_id) if result.upserted_id else None})
+        return json.dumps(
+            {
+                "matched_count": result.matched_count,
+                "modified_count": result.modified_count,
+                "upserted_id": str(result.upserted_id) if result.upserted_id else None,
+            }
+        )
     except asyncio.TimeoutError:
         return f"Error: Operation timed out after {timeout}s"
     except Exception as e:
@@ -761,8 +830,9 @@ async def _mongodb_aggregate(client, db_name: str, collection: str, pipeline: li
         return f"Error: {e}"
 
 
-async def _mongodb_find_one_and_update(client, db_name: str, collection: str, filter_doc: dict,
-                                        update_doc: dict, return_doc: str, timeout: int) -> str:
+async def _mongodb_find_one_and_update(
+    client, db_name: str, collection: str, filter_doc: dict, update_doc: dict, return_doc: str, timeout: int
+) -> str:
     try:
         db = client[db_name]
         col = db[collection]
@@ -794,8 +864,9 @@ async def _mongodb_find_one_and_delete(client, db_name: str, collection: str, fi
         return f"Error: {e}"
 
 
-async def _mongodb_find_one_and_replace(client, db_name: str, collection: str, filter_doc: dict,
-                                         replacement: dict, return_doc: str, timeout: int) -> str:
+async def _mongodb_find_one_and_replace(
+    client, db_name: str, collection: str, filter_doc: dict, replacement: dict, return_doc: str, timeout: int
+) -> str:
     try:
         db = client[db_name]
         col = db[collection]
@@ -908,8 +979,9 @@ async def _mongodb_indexes(client, db_name: str, collection: str, timeout: int) 
         return f"Error: {e}"
 
 
-async def _mongodb_create_index(client, db_name: str, collection: str, keys: list, index_name: Optional[str],
-                                 unique: bool, timeout: int) -> str:
+async def _mongodb_create_index(
+    client, db_name: str, collection: str, keys: list, index_name: Optional[str], unique: bool, timeout: int
+) -> str:
     try:
         db = client[db_name]
         col = db[collection]
@@ -940,7 +1012,8 @@ async def _mongodb_drop_index(client, db_name: str, collection: str, index_name:
 
 async def _mongodb_bulk_write(client, db_name: str, collection: str, operations: list, timeout: int) -> str:
     try:
-        from pymongo import InsertOne, UpdateOne, DeleteOne, ReplaceOne
+        from pymongo import DeleteOne, InsertOne, ReplaceOne, UpdateOne
+
         db = client[db_name]
         col = db[collection]
         requests = []
@@ -955,13 +1028,15 @@ async def _mongodb_bulk_write(client, db_name: str, collection: str, operations:
             elif op_type == "replace":
                 requests.append(ReplaceOne(op["filter"], op["replacement"], upsert=op.get("upsert", False)))
         result = await asyncio.wait_for(col.bulk_write(requests), timeout=timeout)
-        return json.dumps({
-            "inserted_count": result.inserted_count,
-            "matched_count": result.matched_count,
-            "modified_count": result.modified_count,
-            "deleted_count": result.deleted_count,
-            "upserted_count": result.upserted_count,
-        })
+        return json.dumps(
+            {
+                "inserted_count": result.inserted_count,
+                "matched_count": result.matched_count,
+                "modified_count": result.modified_count,
+                "deleted_count": result.deleted_count,
+                "upserted_count": result.upserted_count,
+            }
+        )
     except asyncio.TimeoutError:
         return f"Error: Operation timed out after {timeout}s"
     except Exception as e:
@@ -998,11 +1073,33 @@ async def _handle_mongodb(pool, kwargs: dict, timeout: int) -> str:
         _, params = _parse_db_url(kwargs.get("database_url", ""))
         db_name = params.get("database", "test")
 
-    needs_collection = {"find", "find_one", "count", "estimated_count", "distinct", "update",
-                        "delete", "insert", "aggregate", "indexes", "create_index", "drop_index",
-                        "find_one_and_update", "find_one_and_delete", "find_one_and_replace",
-                        "bulk_write", "watch", "create_collection", "drop_collection", "rename_collection"}
-    if action in needs_collection and not collection and action not in ("collections", "create_collection", "drop_collection", "rename_collection"):
+    needs_collection = {
+        "find",
+        "find_one",
+        "count",
+        "estimated_count",
+        "distinct",
+        "update",
+        "delete",
+        "insert",
+        "aggregate",
+        "indexes",
+        "create_index",
+        "drop_index",
+        "find_one_and_update",
+        "find_one_and_delete",
+        "find_one_and_replace",
+        "bulk_write",
+        "watch",
+        "create_collection",
+        "drop_collection",
+        "rename_collection",
+    }
+    if (
+        action in needs_collection
+        and not collection
+        and action not in ("collections", "create_collection", "drop_collection", "rename_collection")
+    ):
         return json.dumps({"error": "mongodb_collection is required"})
 
     try:
@@ -1115,8 +1212,9 @@ def _parse_json(value: Any) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Redis
+# Redis command dispatch (redis.asyncio)
 # ---------------------------------------------------------------------------
+
 
 async def _handle_redis(pool, kwargs: dict, timeout: int) -> str:
     command = kwargs.get("redis_command", "").strip().upper()
@@ -1150,8 +1248,9 @@ def _serialize_redis_result(result: Any) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Schema introspection
+# Schema introspection (tables, views, indexes, describe)
 # ---------------------------------------------------------------------------
+
 
 async def _list_tables(db_url: str, db_type: DBType, pool) -> str:
     sql_map = {
@@ -1195,32 +1294,74 @@ async def _list_indexes(db_url: str, db_type: DBType, pool, table: str = "") -> 
     if db_type == DBType.SQLITE:
         if table:
             return await _execute_with_pool(db_url, db_type, pool, f"PRAGMA index_list({_quote_ident(table)})", None, 500, 30)
-        return await _execute_with_pool(db_url, db_type, pool, "SELECT name FROM sqlite_master WHERE type='index' AND sql NOT NULL ORDER BY name", None, 500, 30)
+        return await _execute_with_pool(
+            db_url, db_type, pool, "SELECT name FROM sqlite_master WHERE type='index' AND sql NOT NULL ORDER BY name", None, 500, 30
+        )
     elif db_type == DBType.POSTGRESQL:
         if table:
-            return await _execute_with_pool(db_url, db_type, pool, """
+            return await _execute_with_pool(
+                db_url,
+                db_type,
+                pool,
+                """
                 SELECT indexname, indexdef FROM pg_indexes WHERE schemaname NOT IN ('pg_catalog','information_schema')
                 AND tablename = $1 ORDER BY indexname
-            """, [table], 500, 30)
-        return await _execute_with_pool(db_url, db_type, pool, """
+            """,
+                [table],
+                500,
+                30,
+            )
+        return await _execute_with_pool(
+            db_url,
+            db_type,
+            pool,
+            """
             SELECT schemaname||'.'||tablename AS table_name, indexname, indexdef
             FROM pg_indexes WHERE schemaname NOT IN ('pg_catalog','information_schema') ORDER BY tablename, indexname
-        """, None, 500, 30)
+        """,
+            None,
+            500,
+            30,
+        )
     elif db_type == DBType.MYSQL:
         if table:
             return await _execute_with_pool(db_url, db_type, pool, f"SHOW INDEX FROM {_quote_ident(table)}", None, 500, 30)
         return json.dumps({"note": "Use the 'indexes' action with a 'table' parameter for MySQL, or query information_schema.STATISTICS."})
     elif db_type == DBType.MSSQL:
         if table:
-            return await _execute_with_pool(db_url, db_type, pool, "SELECT i.name AS index_name, i.type_desc, ic.key_ordinal, c.name AS column_name FROM sys.indexes i JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id WHERE i.object_id = OBJECT_ID(%s) ORDER BY i.name, ic.key_ordinal", [table], 500, 30)
+            return await _execute_with_pool(
+                db_url,
+                db_type,
+                pool,
+                "SELECT i.name AS index_name, i.type_desc, ic.key_ordinal, c.name AS column_name FROM sys.indexes i JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id WHERE i.object_id = OBJECT_ID(%s) ORDER BY i.name, ic.key_ordinal",
+                [table],
+                500,
+                30,
+            )
         return json.dumps({"note": "Use the 'indexes' action with a 'table' parameter for MSSQL."})
     elif db_type == DBType.ORACLE:
         if table:
-            return await _execute_with_pool(db_url, db_type, pool, "SELECT index_name, index_type, uniqueness FROM all_indexes WHERE table_name = :1 ORDER BY index_name", [table.upper()], 500, 30)
+            return await _execute_with_pool(
+                db_url,
+                db_type,
+                pool,
+                "SELECT index_name, index_type, uniqueness FROM all_indexes WHERE table_name = :1 ORDER BY index_name",
+                [table.upper()],
+                500,
+                30,
+            )
         return json.dumps({"note": "Use the 'indexes' action with a 'table' parameter for Oracle."})
     elif db_type == DBType.DUCKDB:
         if table:
-            return await _execute_with_pool(db_url, db_type, pool, "SELECT index_name, is_unique, is_primary, sql FROM duckdb_indexes() WHERE table_name = ? ORDER BY index_name", [table], 500, 30)
+            return await _execute_with_pool(
+                db_url,
+                db_type,
+                pool,
+                "SELECT index_name, is_unique, is_primary, sql FROM duckdb_indexes() WHERE table_name = ? ORDER BY index_name",
+                [table],
+                500,
+                30,
+            )
         return json.dumps({"note": "Use the 'indexes' action with a 'table' parameter for DuckDB."})
     elif db_type == DBType.CLICKHOUSE:
         return json.dumps({"note": "ClickHouse does not use traditional indexes. Use primary key / sorting key instead."})
@@ -1235,7 +1376,11 @@ async def _describe_table(db_url: str, db_type: DBType, pool, table: str) -> str
     if db_type == DBType.SQLITE:
         return await _execute_with_pool(db_url, db_type, pool, f"PRAGMA table_info({_quote_ident(table)})", None, 500, 30)
     elif db_type == DBType.POSTGRESQL:
-        return await _execute_with_pool(db_url, db_type, pool, """
+        return await _execute_with_pool(
+            db_url,
+            db_type,
+            pool,
+            """
             SELECT a.attname AS column_name,
                    pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
                    CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END AS is_nullable,
@@ -1245,19 +1390,39 @@ async def _describe_table(db_url: str, db_type: DBType, pool, table: str) -> str
             LEFT JOIN pg_catalog.pg_attrdef ad ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum
             WHERE a.attrelid = $1::regclass AND a.attnum > 0 AND NOT a.attisdropped
             ORDER BY a.attnum
-        """, [table], 500, 30)
+        """,
+            [table],
+            500,
+            30,
+        )
     elif db_type == DBType.MYSQL:
         return await _execute_with_pool(db_url, db_type, pool, f"DESCRIBE {_quote_ident(table)}", None, 500, 30)
     elif db_type == DBType.MSSQL:
-        return await _execute_with_pool(db_url, db_type, pool, """
+        return await _execute_with_pool(
+            db_url,
+            db_type,
+            pool,
+            """
             SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE, COLUMN_DEFAULT
             FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = %s ORDER BY ORDINAL_POSITION
-        """, [table], 500, 30)
+        """,
+            [table],
+            500,
+            30,
+        )
     elif db_type == DBType.ORACLE:
-        return await _execute_with_pool(db_url, db_type, pool, """
+        return await _execute_with_pool(
+            db_url,
+            db_type,
+            pool,
+            """
             SELECT COLUMN_NAME, DATA_TYPE, DATA_LENGTH, NULLABLE, DATA_DEFAULT
             FROM ALL_TAB_COLUMNS WHERE TABLE_NAME = :1 ORDER BY COLUMN_ID
-        """, [table.upper()], 500, 30)
+        """,
+            [table.upper()],
+            500,
+            30,
+        )
     elif db_type == DBType.DUCKDB:
         return await _execute_with_pool(db_url, db_type, pool, f"DESCRIBE {_quote_ident(table)}", None, 500, 30)
     elif db_type == DBType.CLICKHOUSE:
@@ -1276,31 +1441,67 @@ async def _get_size(db_url: str, db_type: DBType, pool, table: str = "") -> str:
         return json.dumps({"note": "Use SQLite's 'PRAGMA page_count' and 'PRAGMA page_size' for database size."})
     elif db_type == DBType.POSTGRESQL:
         if table:
-            return await _execute_with_pool(db_url, db_type, pool, """
+            return await _execute_with_pool(
+                db_url,
+                db_type,
+                pool,
+                """
                 SELECT pg_size_pretty(pg_total_relation_size($1)) AS total_size,
                        pg_size_pretty(pg_relation_size($1)) AS table_size,
                        pg_size_pretty(pg_indexes_size($1)) AS index_size,
                        (SELECT count(*) FROM $1::regclass) AS row_count
-            """, [table], 10, 30)
-        return await _execute_with_pool(db_url, db_type, pool, """
+            """,
+                [table],
+                10,
+                30,
+            )
+        return await _execute_with_pool(
+            db_url,
+            db_type,
+            pool,
+            """
             SELECT datname, pg_size_pretty(pg_database_size(datname)) AS size
             FROM pg_database ORDER BY pg_database_size(datname) DESC
-        """, None, 500, 30)
+        """,
+            None,
+            500,
+            30,
+        )
     elif db_type == DBType.MYSQL:
         if table:
-            return await _execute_with_pool(db_url, db_type, pool, f"""
+            return await _execute_with_pool(
+                db_url,
+                db_type,
+                pool,
+                f"""
                 SELECT table_name, table_rows, round(((data_length + index_length) / 1024 / 1024), 2) AS size_mb
                 FROM information_schema.TABLES WHERE table_schema = DATABASE() AND table_name = '{table}'
-            """, None, 10, 30)
-        return await _execute_with_pool(db_url, db_type, pool, """
+            """,
+                None,
+                10,
+                30,
+            )
+        return await _execute_with_pool(
+            db_url,
+            db_type,
+            pool,
+            """
             SELECT table_schema, SUM(table_rows) AS total_rows,
                    round(SUM(data_length + index_length) / 1024 / 1024, 2) AS total_size_mb
             FROM information_schema.TABLES WHERE table_schema = DATABASE()
             GROUP BY table_schema
-        """, None, 10, 30)
+        """,
+            None,
+            10,
+            30,
+        )
     elif db_type == DBType.MSSQL:
         if table:
-            return await _execute_with_pool(db_url, db_type, pool, """
+            return await _execute_with_pool(
+                db_url,
+                db_type,
+                pool,
+                """
                 SELECT OBJECT_NAME(s.object_id) AS table_name,
                        SUM(p.rows) AS row_count,
                        CAST(ROUND(SUM(a.total_pages) * 8 / 1024.0, 2) AS DECIMAL(18,2)) AS total_size_mb
@@ -1308,11 +1509,17 @@ async def _get_size(db_url: str, db_type: DBType, pool, table: str = "") -> str:
                 JOIN sys.allocation_units a ON p.partition_id = a.container_id
                 JOIN sys.objects s ON i.object_id = s.object_id
                 WHERE s.name = %s GROUP BY s.object_id ORDER BY s.name
-            """, [table], 10, 30)
+            """,
+                [table],
+                10,
+                30,
+            )
         return await _execute_with_pool(db_url, db_type, pool, "SELECT name, state_desc FROM sys.databases ORDER BY name", None, 500, 30)
     elif db_type == DBType.ORACLE:
         if table:
-            return await _execute_with_pool(db_url, db_type, pool, "SELECT num_rows, last_analyzed FROM all_tables WHERE table_name = :1", [table.upper()], 10, 30)
+            return await _execute_with_pool(
+                db_url, db_type, pool, "SELECT num_rows, last_analyzed FROM all_tables WHERE table_name = :1", [table.upper()], 10, 30
+            )
         return json.dumps({"note": "Use DBA_DATA_FILES or user_ts_quotas for Oracle size info."})
     elif db_type == DBType.DUCKDB:
         if table:
@@ -1321,10 +1528,20 @@ async def _get_size(db_url: str, db_type: DBType, pool, table: str = "") -> str:
     elif db_type == DBType.CLICKHOUSE:
         if table:
             return await _execute_with_pool(db_url, db_type, pool, f"SELECT count(*) AS row_count FROM {_quote_ident(table)}", None, 10, 30)
-        return await _execute_with_pool(db_url, db_type, pool, "SELECT database, name, engine, total_rows, total_bytes FROM system.tables WHERE database = currentDatabase()", None, 500, 30)
+        return await _execute_with_pool(
+            db_url,
+            db_type,
+            pool,
+            "SELECT database, name, engine, total_rows, total_bytes FROM system.tables WHERE database = currentDatabase()",
+            None,
+            500,
+            30,
+        )
     elif db_type == DBType.MONGODB:
         if table:
-            return await _execute_with_pool(db_url, db_type, pool, json.dumps({"action": "estimated_count", "collection": table}), None, 10, 30)
+            return await _execute_with_pool(
+                db_url, db_type, pool, json.dumps({"action": "estimated_count", "collection": table}), None, 10, 30
+            )
         return json.dumps({"note": "Use db.stats() via mongodb_action=aggregate for MongoDB database stats."})
     elif db_type == DBType.REDIS:
         return await _handle_redis(pool, {"redis_command": "DBSIZE"}, 30)
@@ -1350,8 +1567,9 @@ async def _get_explain(db_url: str, db_type: DBType, pool, sql: str, params: Opt
 
 
 # ---------------------------------------------------------------------------
-# Database-specific metadata
+# Database-specific metadata queries
 # ---------------------------------------------------------------------------
+
 
 async def _get_db_metadata(db_url: str, db_type: DBType, pool, meta_action: str, timeout: int) -> str:
     sql_map = {
@@ -1400,11 +1618,13 @@ async def _get_db_metadata(db_url: str, db_type: DBType, pool, meta_action: str,
 
 
 # ---------------------------------------------------------------------------
-# Export
+# Result export (json, csv, markdown)
 # ---------------------------------------------------------------------------
 
-async def _export_data(db_url: str, db_type: DBType, pool, sql: str, params: Optional[list],
-                       export_format: str, limit: int, timeout: int) -> str:
+
+async def _export_data(
+    db_url: str, db_type: DBType, pool, sql: str, params: Optional[list], export_format: str, limit: int, timeout: int
+) -> str:
     result = await _execute_with_pool(db_url, db_type, pool, sql, params, limit, timeout)
     try:
         data = json.loads(result)
@@ -1448,8 +1668,9 @@ async def _export_data(db_url: str, db_type: DBType, pool, sql: str, params: Opt
 
 
 # ---------------------------------------------------------------------------
-# Quote helper
+# Identifier quoting and database name helpers
 # ---------------------------------------------------------------------------
+
 
 def _quote_ident(name: str) -> str:
     return f'"{name}"'
@@ -1464,24 +1685,45 @@ def _db_name(db_url: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Create database
+# Database creation per backend
 # ---------------------------------------------------------------------------
+
 
 async def _create_database(db_url: str, db_type: DBType, new_db: str, timeout: int) -> str:
     if db_type == DBType.SQLITE:
-        return json.dumps({"status": "ok", "database": new_db, "message": "SQLite: database will be created on first connection. Use sqlite:///path in database_url."})
+        return json.dumps(
+            {
+                "status": "ok",
+                "database": new_db,
+                "message": "SQLite: database will be created on first connection. Use sqlite:///path in database_url.",
+            }
+        )
 
     if db_type == DBType.DUCKDB:
-        return json.dumps({"status": "ok", "database": new_db, "message": "DuckDB: database will be created on first connection. Use duckdb:///path in database_url."})
+        return json.dumps(
+            {
+                "status": "ok",
+                "database": new_db,
+                "message": "DuckDB: database will be created on first connection. Use duckdb:///path in database_url.",
+            }
+        )
 
     if db_type == DBType.MONGODB:
-        return json.dumps({"status": "ok", "database": new_db, "message": "MongoDB: databases are auto-created on first use. Connect with mongodb://host:port/" + new_db})
+        return json.dumps(
+            {
+                "status": "ok",
+                "database": new_db,
+                "message": "MongoDB: databases are auto-created on first use. Connect with mongodb://host:port/" + new_db,
+            }
+        )
 
     if db_type == DBType.REDIS:
         return json.dumps({"note": "Redis databases are index-based (0-15 by default). Use redis://host:port/index to select a DB index."})
 
     if db_type == DBType.ORACLE:
-        return json.dumps({"note": "Oracle uses service names. Set the service name in the URL path, e.g. oracle://user:pass@host:1521/service_name"})
+        return json.dumps(
+            {"note": "Oracle uses service names. Set the service name in the URL path, e.g. oracle://user:pass@host:1521/service_name"}
+        )
 
     if db_type == DBType.POSTGRESQL:
         return await _create_pg_database(db_url, new_db, timeout)
@@ -1500,16 +1742,17 @@ async def _create_database(db_url: str, db_type: DBType, new_db: str, timeout: i
 
 async def _create_pg_database(db_url: str, new_db: str, timeout: int) -> str:
     import asyncpg
+
     _, params = _parse_db_url(db_url)
     try:
         conn = await asyncio.wait_for(
-            asyncpg.connect(host=params["host"], port=params["port"],
-                            user=params["user"], password=params["password"],
-                            database="postgres"),
+            asyncpg.connect(
+                host=params["host"], port=params["port"], user=params["user"], password=params["password"], database="postgres"
+            ),
             timeout=timeout,
         )
         try:
-            await conn.execute(f'CREATE DATABASE {_quote_ident(new_db)}')
+            await conn.execute(f"CREATE DATABASE {_quote_ident(new_db)}")
             return json.dumps({"status": "ok", "database": new_db})
         except Exception as e:
             return json.dumps({"error": f"Failed to create database: {e}"})
@@ -1523,17 +1766,16 @@ async def _create_pg_database(db_url: str, new_db: str, timeout: int) -> str:
 
 async def _create_mysql_database(db_url: str, new_db: str, timeout: int) -> str:
     import aiomysql
+
     _, params = _parse_db_url(db_url)
     try:
         conn = await asyncio.wait_for(
-            aiomysql.connect(host=params["host"], port=params["port"],
-                             user=params["user"], password=params["password"],
-                             db="mysql"),
+            aiomysql.connect(host=params["host"], port=params["port"], user=params["user"], password=params["password"], db="mysql"),
             timeout=timeout,
         )
         try:
             async with conn.cursor() as cursor:
-                await cursor.execute(f'CREATE DATABASE {_quote_ident(new_db)}')
+                await cursor.execute(f"CREATE DATABASE {_quote_ident(new_db)}")
             await conn.commit()
             return json.dumps({"status": "ok", "database": new_db})
         except Exception as e:
@@ -1548,15 +1790,16 @@ async def _create_mysql_database(db_url: str, new_db: str, timeout: int) -> str:
 
 async def _create_mssql_database(db_url: str, new_db: str, timeout: int) -> str:
     import pymssql
+
     _, params = _parse_db_url(db_url)
 
     def _create() -> str:
-        conn = pymssql.connect(server=params["host"], port=params["port"],
-                               user=params["user"], password=params["password"],
-                               database="master")
+        conn = pymssql.connect(
+            server=params["host"], port=params["port"], user=params["user"], password=params["password"], database="master"
+        )
         try:
             with conn.cursor() as cursor:
-                cursor.execute(f'CREATE DATABASE {_quote_ident(new_db)}')
+                cursor.execute(f"CREATE DATABASE {_quote_ident(new_db)}")
             conn.commit()
             return json.dumps({"status": "ok", "database": new_db})
         except Exception as e:
@@ -1573,14 +1816,13 @@ async def _create_mssql_database(db_url: str, new_db: str, timeout: int) -> str:
 
 async def _create_clickhouse_database(db_url: str, new_db: str, timeout: int) -> str:
     from clickhouse_driver import Client as CHClient
+
     _, params = _parse_db_url(db_url)
 
     def _create() -> str:
-        client = CHClient(host=params["host"], port=params["port"],
-                          user=params["user"], password=params["password"],
-                          database="default")
+        client = CHClient(host=params["host"], port=params["port"], user=params["user"], password=params["password"], database="default")
         try:
-            client.execute(f'CREATE DATABASE IF NOT EXISTS {_quote_ident(new_db)}')
+            client.execute(f"CREATE DATABASE IF NOT EXISTS {_quote_ident(new_db)}")
             return json.dumps({"status": "ok", "database": new_db})
         except Exception as e:
             return json.dumps({"error": f"Failed to create database: {e}"})
@@ -1595,8 +1837,9 @@ async def _create_clickhouse_database(db_url: str, new_db: str, timeout: int) ->
 
 
 # ---------------------------------------------------------------------------
-# Dispatch
+# Dispatch to the per-backend executor
 # ---------------------------------------------------------------------------
+
 
 async def _execute_with_pool(db_url: str, db_type: DBType, pool, sql: str, params: Optional[list], limit: int, timeout: int) -> str:
     dispatch = {
@@ -1632,9 +1875,23 @@ async def _database_execute_impl(**kwargs: Any) -> str:
     table = kwargs.get("table", "")
 
     valid_actions = {
-        "query", "execute", "tables", "views", "indexes", "describe", "explain",
-        "size", "export", "metadata", "ping", "close_pool", "close_all",
-        "list_databases", "create_database", "mongodb", "redis",
+        "query",
+        "execute",
+        "tables",
+        "views",
+        "indexes",
+        "describe",
+        "explain",
+        "size",
+        "export",
+        "metadata",
+        "ping",
+        "close_pool",
+        "close_all",
+        "list_databases",
+        "create_database",
+        "mongodb",
+        "redis",
     }
     if action not in valid_actions:
         return json.dumps({"error": f"Unknown action: {action}. Valid: {sorted(valid_actions)}"})
@@ -1663,7 +1920,15 @@ async def _database_execute_impl(**kwargs: Any) -> str:
         if db_type == DBType.SQLITE:
             return json.dumps({"databases": [database_url or ":memory:"]})
         elif db_type == DBType.POSTGRESQL:
-            return await _execute_with_pool(database_url, db_type, None, "SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname", None, 500, timeout)
+            return await _execute_with_pool(
+                database_url,
+                db_type,
+                None,
+                "SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname",
+                None,
+                500,
+                timeout,
+            )
         elif db_type == DBType.MYSQL:
             return await _execute_with_pool(database_url, db_type, None, "SHOW DATABASES", None, 500, timeout)
         elif db_type == DBType.MSSQL:
@@ -1741,7 +2006,7 @@ async def _database_execute_impl(**kwargs: Any) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Tool definition
+# Tool definition (build_tool descriptor)
 # ---------------------------------------------------------------------------
 
 database_tool = build_tool(
@@ -1765,10 +2030,23 @@ database_tool = build_tool(
             "action": {
                 "type": "string",
                 "enum": [
-                    "query", "execute", "tables", "views", "indexes", "describe",
-                    "explain", "size", "export", "metadata", "ping",
-                    "close_pool", "close_all", "list_databases", "create_database",
-                    "mongodb", "redis",
+                    "query",
+                    "execute",
+                    "tables",
+                    "views",
+                    "indexes",
+                    "describe",
+                    "explain",
+                    "size",
+                    "export",
+                    "metadata",
+                    "ping",
+                    "close_pool",
+                    "close_all",
+                    "list_databases",
+                    "create_database",
+                    "mongodb",
+                    "redis",
                 ],
                 "description": (
                     "Database operation to perform. query: SELECT/WITH. execute: INSERT/UPDATE/DELETE/DDL. "
@@ -1849,15 +2127,31 @@ database_tool = build_tool(
                     "DuckDB: settings, extensions"
                 ),
             },
-            # MongoDB
+            # MongoDB sub-action parameters (used when action=mongodb).
             "mongodb_action": {
                 "type": "string",
                 "enum": [
-                    "find", "find_one", "find_one_and_update", "find_one_and_delete",
-                    "find_one_and_replace", "insert", "update", "delete",
-                    "aggregate", "collections", "create_collection", "drop_collection",
-                    "rename_collection", "count", "estimated_count", "distinct",
-                    "indexes", "create_index", "drop_index", "bulk_write", "watch",
+                    "find",
+                    "find_one",
+                    "find_one_and_update",
+                    "find_one_and_delete",
+                    "find_one_and_replace",
+                    "insert",
+                    "update",
+                    "delete",
+                    "aggregate",
+                    "collections",
+                    "create_collection",
+                    "drop_collection",
+                    "rename_collection",
+                    "count",
+                    "estimated_count",
+                    "distinct",
+                    "indexes",
+                    "create_index",
+                    "drop_index",
+                    "bulk_write",
+                    "watch",
                 ],
                 "description": "MongoDB operation to run; only consulted when action=mongodb.",
             },
@@ -1871,7 +2165,7 @@ database_tool = build_tool(
             },
             "mongodb_filter": {
                 "type": "string",
-                "description": "MongoDB query filter expressed as a JSON string (e.g. '{\"status\": \"active\"}').",
+                "description": 'MongoDB query filter expressed as a JSON string (e.g. \'{"status": "active"}\').',
             },
             "mongodb_document": {
                 "type": "string",
@@ -1938,7 +2232,7 @@ database_tool = build_tool(
                 "type": "string",
                 "description": "Bulk write operation descriptors as a JSON array string.",
             },
-            # Redis
+            # Redis sub-action parameters (used when action=redis).
             "redis_command": {
                 "type": "string",
                 "description": "Redis command name (e.g. GET, SET, KEYS, DEL, LPUSH, SADD, HSET, SCAN, INFO).",
@@ -1955,8 +2249,6 @@ database_tool = build_tool(
     is_concurrency_safe=lambda _: True,
     category="data",
     semantic_type="exec",
-    is_destructive=lambda args: (
-        args.get("action", "query") == "execute"
-        and not args.get("read_only", False)
-    ) or args.get("action") in ("mongodb", "redis", "create_database"),
+    is_destructive=lambda args: (args.get("action", "query") == "execute" and not args.get("read_only", False))
+    or args.get("action") in ("mongodb", "redis", "create_database"),
 )

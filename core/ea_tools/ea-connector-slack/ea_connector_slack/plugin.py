@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,32 +21,18 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-"""Plugin registration for the ea-connector-slack connector.
-
-This module defines the ``_SlackConnectorPlugin`` class, which extends
-``EncrePlugin`` to declare its manifest metadata and register the Slack
-adapter spec through the S8 gateway-adapter surface
-(``context.gateway_adapters.register``) at activation time.
-
-The ``create_plugin`` factory is the entry point called by the plugin
-loader. It returns a fully configured plugin instance without requiring
-the caller to know about the internal ``_SlackConnectorPlugin`` class.
-"""
-
 from __future__ import annotations
 
-from encre.gateway.config import Platform
-from encre.gateway.platform_registry import GatewayAdapterSpec
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, GatewayAdapterSpec, Platform, PluginManifest, PluginSource
 
 from .adapter import (
     SlackAdapter,
     check_slack_requirements,
 )
 
-#: Adapter spec bridged into the platform registry at activation.  Carries
-#: ``plugin_name`` for ownership display and teardown filtering; the runner's
-#: ``sync_plugin_adapters`` turns it into a first-class ``PlatformEntry``.
+#: Gateway adapter spec registered at activation. Carries ``plugin_name`` so
+#: the gateway runner can attribute ownership and filter teardown;
+#: ``sync_plugin_adapters`` bridges the spec into a first-class ``PlatformEntry``.
 SLACK_ADAPTER_SPEC = GatewayAdapterSpec(
     name="slack",
     label="Slack",
@@ -62,6 +48,20 @@ SLACK_ADAPTER_SPEC = GatewayAdapterSpec(
         "desc": "Integrate a Slack workspace to listen on and send channel messages via Bot Token",
         "docs": "https://api.slack.com/apps",
         "qr": False,
+        "auth": {
+            "permissions": [
+                {
+                    "icon": "message-circle",
+                    "labelKey": "connector.permMsg",
+                    "descKey": "connector.permMsgDesc",
+                },
+                {
+                    "icon": "key-round",
+                    "labelKey": "connector.permCfg",
+                    "descKey": "connector.permCfgDesc",
+                },
+            ],
+        },
         "fields": [
             {"key": "token", "labelKey": "fieldBotToken", "type": "password", "placeholderKey": "placeholderBotToken"},
             {"key": "signing_secret", "labelKey": "fieldSigningSecret", "type": "password", "placeholderKey": "placeholderSigningSecret"},
@@ -71,40 +71,37 @@ SLACK_ADAPTER_SPEC = GatewayAdapterSpec(
 
 
 def create_plugin() -> EncrePlugin:
-    """Instantiate and return the Slack connector plugin.
+    """Build the Slack connector plugin for registration.
 
-    The plugin loader calls this factory to obtain a configured
-    ``EncrePlugin`` instance. Wrapping the class in a factory isolates
-    the constructor from import-time side effects and gives the loader
-    a single, stable entry point regardless of how the internal class
-    is structured.
+    The plugin loader invokes this factory at activation time to obtain the
+    connector implementation. Construction is isolated behind the factory so
+    importing this module has no side effects and the loader always has one
+    stable entry point regardless of the internal class layout.
 
     Returns:
-        A configured ``_SlackConnectorPlugin`` instance ready for registration
-        with the Encre Agent plugin system.
+        A fully configured ``_SlackConnectorPlugin`` instance ready to be
+        registered with the Encre Agent plugin system.
     """
     return _SlackConnectorPlugin()
 
 
 class _SlackConnectorPlugin(EncrePlugin):
-    """Encre plugin that provides the Slack gateway connector.
+    """Plugin implementation behind ``create_plugin`` for the Slack connector.
 
-    This class is the implementation counterpart to ``create_plugin``.
-    It inherits from ``EncrePlugin`` and supplies:
+    Subclasses ``EncrePlugin`` and supplies two things:
 
-    * A ``manifest`` (class-level ``PluginManifest``) that describes the
-      plugin's identity, capabilities, dependency graph, and safety
-      classification, including the ``provides_gateways`` declaration and
-      the ``gateways:register`` permission the S8 surface gates on.
-    * An ``on_activate`` hook that registers :data:`SLACK_ADAPTER_SPEC` so
-      the gateway runner bridges it into the platform registry.
+    * A class-level ``manifest`` declaring identity, capabilities, dependency
+      graph, and safety classification, including the ``provides_gateways``
+      list and the ``gateways:register`` permission the gateway surface gates on.
+    * An ``on_activate`` hook that publishes :data:`SLACK_ADAPTER_SPEC` into the
+      host adapter accumulator for the gateway runner.
     """
 
     manifest = PluginManifest(
         name="ea-connector-slack",
         display_name="Slack",
         icon="slack",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default connector: Slack.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",
@@ -120,13 +117,14 @@ class _SlackConnectorPlugin(EncrePlugin):
     )
 
     def on_activate(self, context) -> None:
-        """Register the adapter spec through the S8 gateway-adapter surface.
+        """Publish the Slack adapter spec into the gateway adapter accumulator.
 
-        The gateway runner's ``sync_plugin_adapters`` reads the host
-        accumulator this populates and bridges the spec into the platform
-        registry as a first-class ``PlatformEntry`` (``source="plugin"``).
+        The gateway runner later reads that accumulator and bridges the spec into
+        the platform registry as a first-class ``PlatformEntry`` with
+        ``source="plugin"``.
 
         Args:
-            context: The ``PluginContext`` handed over by the registry.
+            context: The ``PluginContext`` provided by the plugin registry;
+                its ``gateway_adapters`` namespace exposes ``register``.
         """
         context.gateway_adapters.register(SLACK_ADAPTER_SPEC)

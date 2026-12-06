@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -125,9 +125,8 @@ class LocationInfoProvider(DeviceProvider):
     # -- macOS: CoreLocation (CLLocationManager) ------------------------
     def _get_gps_macos(self) -> dict[str, Any] | None:
         try:
-            import objc
-            from Cocoa import NSRunLoop, NSDate
             import CoreLocation
+            from Cocoa import NSDate, NSRunLoop
 
             manager = CoreLocation.CLLocationManager.alloc().init()
             manager.requestWhenInUseAuthorization()
@@ -167,10 +166,9 @@ class LocationInfoProvider(DeviceProvider):
     def _get_gps_linux(self) -> dict[str, Any] | None:
         try:
             import dbus  # python-dbus
-            from dbus.mainloop.glib import DBusGMainLoop
             import gi  # PyGObject
+            from dbus.mainloop.glib import DBusGMainLoop
             gi.require_version("GLib", "2.0")
-            from gi.repository import GLib
 
             DBusGMainLoop(set_as_default=True)
             bus = dbus.SystemBus()

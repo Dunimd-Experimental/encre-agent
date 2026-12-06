@@ -45,11 +45,22 @@ from typing import Any
 __all__ = [
     "PROJECT_SKILLS_CANDIDATE_DIRS",
     "PROJECT_SUB_AGENT_CANDIDATE_DIRS",
+    "create_persona",
+    "create_profile",
+    "create_summary_db",
+    "get_store",
     "install_shared_plugin_registry",
+    "protect_secret",
     "reset_shared_services",
+    "set_persona_provider",
+    "set_profile_provider",
+    "set_secret_codec",
+    "set_store",
+    "set_summary_db_provider",
     "shared_plugin_registry",
     "shared_plugin_registry_raw",
     "shared_skill_registry_raw",
+    "unprotect_secret",
 ]
 
 #: Project-level skill directories scanned under the active workspace.  The
@@ -73,6 +84,12 @@ _PLUGIN_DISCOVERY_LOCK = threading.Lock()
 _PLUGINS_DISCOVERED = False
 _SHARED_PLUGIN_REGISTRY: Any | None = None
 _SHARED_SKILL_REGISTRY: Any | None = None
+_PERSONA_PROVIDER: Any | None = None
+_PROFILE_PROVIDER: Any | None = None
+_STORE: Any | None = None
+_SECRET_CODEC: Any | None = None
+_SUMMARY_DB_PROVIDER: Any | None = None
+_GATEWAY_HOOK_PROVIDER: Any | None = None
 
 
 def shared_skill_registry_raw() -> Any:
@@ -141,7 +158,198 @@ def install_shared_plugin_registry(registry: Any, *, discovered: bool = True) ->
 def reset_shared_services() -> None:
     """Clear every shared slot (test isolation; not for production use)."""
     global _SHARED_PLUGIN_REGISTRY, _SHARED_SKILL_REGISTRY, _PLUGINS_DISCOVERED
+    global _STORE, _SECRET_CODEC, _SUMMARY_DB_PROVIDER
     with _LOCK:
         _SHARED_PLUGIN_REGISTRY = None
         _SHARED_SKILL_REGISTRY = None
         _PLUGINS_DISCOVERED = False
+        _STORE = None
+        _SECRET_CODEC = None
+        _SUMMARY_DB_PROVIDER = None
+
+
+def set_store(store: Any | None) -> None:
+    """Install the host storage implementation (or reset to the default).
+
+    The harness ships an in-memory store and writes nothing to disk.  A host
+    calls this once at startup with a durable implementation (the product uses
+    the encrypted ``FileStore``); :func:`get_store` then returns it everywhere.
+
+    Args:
+        store: An :class:`~encre.contracts.ports.StorePort` implementation, or
+            ``None`` to fall back to a fresh in-memory store.
+    """
+    global _STORE
+    with _LOCK:
+        _STORE = store
+
+
+def get_store() -> Any:
+    """Return the active store, creating the in-memory default on first use.
+
+    Returns:
+        The host store when one was installed, otherwise the process-local
+        :class:`~encre.storage.memory.MemoryStore` (nothing touches disk).
+    """
+    global _STORE
+    with _LOCK:
+        if _STORE is None:
+            from encre.storage.memory import MemoryStore
+
+            _STORE = MemoryStore()
+        return _STORE
+
+
+def set_secret_codec(codec: Any | None) -> None:
+    """Install the host codec used for individual secret values.
+
+    Whole files are already encrypted by the store, but a few values (provider
+    API keys inside config JSON) are also protected individually so a config
+    fragment copied elsewhere does not leak them.  The harness default is the
+    identity codec: nothing is persisted to disk by default, so there is
+    nothing to protect.  The product registers an AES-256-GCM codec together
+    with its file store.
+    """
+    global _SECRET_CODEC
+    with _LOCK:
+        _SECRET_CODEC = codec
+
+
+def protect_secret(value: str) -> str:
+    """Protect one secret value with the host codec (identity by default)."""
+    with _LOCK:
+        codec = _SECRET_CODEC
+    if codec is None or not value:
+        return value
+    return codec.protect(value)
+
+
+def unprotect_secret(value: str) -> str:
+    """Recover one secret value; returns *value* unchanged when it cannot.
+
+    Hosts must be tolerant here: values written before the codec existed are
+    plaintext, and a rotated key makes old ciphertext unrecoverable.  Both
+    cases return the input so the surrounding config still loads.
+    """
+    with _LOCK:
+        codec = _SECRET_CODEC
+    if codec is None or not value:
+        return value
+    try:
+        return codec.unprotect(value)
+    except Exception:
+        return value
+
+
+def set_summary_db_provider(factory: Any | None) -> None:
+    """Install the host factory for the per-session SQLite summary sidecar.
+
+    The sidecar is a local-file-store optimization: it needs a real directory
+    and encrypts its column values.  The harness owns no such directory, so no
+    factory is registered by default and the sidecar stays disabled.
+    """
+    global _SUMMARY_DB_PROVIDER
+    with _LOCK:
+        _SUMMARY_DB_PROVIDER = factory
+
+
+def create_summary_db(session_dir: str) -> Any | None:
+    """Create the host summary DB for *session_dir*, or ``None`` if unavailable."""
+    with _LOCK:
+        factory = _SUMMARY_DB_PROVIDER
+    if factory is None:
+        return None
+    return factory(session_dir)
+
+
+def set_gateway_hook_provider(provider: Any | None) -> None:
+    """Register (or clear) the host gateway-hook registry factory.
+
+    Evolution-side code emits gateway hook events (``memory:verdict`` and
+    friends) but the registry itself belongs to the product gateway.  The
+    kernel keeps only this injection seam so the harness never imports the
+    product layer: the host calls this once with a zero-argument callable
+    returning the registry, or ``None`` to clear it.
+
+    Args:
+        provider: Callable returning the hook registry, or ``None``.
+    """
+    global _GATEWAY_HOOK_PROVIDER
+    with _LOCK:
+        _GATEWAY_HOOK_PROVIDER = provider
+
+
+def get_gateway_hook_registry() -> Any | None:
+    """Return the host hook registry, or ``None`` when no host registered one."""
+    with _LOCK:
+        provider = _GATEWAY_HOOK_PROVIDER
+    if provider is None:
+        return None
+    return provider()
+
+
+def set_persona_provider(provider: Any | None) -> None:
+    """Register (or clear) the host persona factory.
+
+    The persona systems (agent identity files and the user profile) persist
+    encrypted data, so they belong to the product layer.  The kernel keeps
+    only this injection seam: the host calls this function once at startup
+    with a callable ``(memory_dir: str | None) -> (profile_system, soul_system)``.
+    Without a registered provider the agent runs without a persona and
+    writes nothing to disk.
+
+    Args:
+        provider: Factory returning ``(profile_system, soul_system)``, or
+            ``None`` to clear the registration.
+    """
+    global _PERSONA_PROVIDER
+    with _LOCK:
+        _PERSONA_PROVIDER = provider
+
+
+def set_profile_provider(provider: Any | None) -> None:
+    """Register (or clear) the host user-profile factory.
+
+    Args:
+        provider: Callable ``(memory_dir: str) -> profile_system``, or ``None``
+            to clear the registration.
+    """
+    global _PROFILE_PROVIDER
+    with _LOCK:
+        _PROFILE_PROVIDER = provider
+
+
+def create_profile(memory_dir: str) -> Any:
+    """Build the host user-profile system through the injected factory.
+
+    Raises:
+        RuntimeError: When no provider is registered (bare harness).
+    """
+    provider = _PROFILE_PROVIDER
+    if provider is None:
+        raise RuntimeError(
+            "user profile is not available: the embedding application did not "
+            "register a profile provider"
+        )
+    return provider(memory_dir)
+
+
+def create_persona(memory_dir: str | None = None) -> tuple[Any | None, Any | None]:
+    """Build the persona systems through the injected host provider.
+
+    Args:
+        memory_dir: Directory the host should use for profile storage.  The
+            provider decides how to interpret it (the product uses
+            ``<data_root>/memory``).
+
+    Returns:
+        ``(profile_system, soul_system)``.  When no provider is registered
+        both entries are ``None`` and the agent runs without persistence.
+    """
+    provider = _PERSONA_PROVIDER
+    if provider is None:
+        return (None, None)
+    built = provider(memory_dir)
+    if not isinstance(built, tuple) or len(built) != 2:
+        raise TypeError("persona provider must return (profile_system, soul_system)")
+    return built

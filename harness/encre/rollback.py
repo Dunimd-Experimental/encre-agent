@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -22,8 +22,6 @@
 # Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
-
-from encre.logging_config import get_logger
 
 """Git‑style conversation rollback with SHA‑256 content‑addressable commits.
 
@@ -65,7 +63,8 @@ import pathlib
 import time
 from typing import Any
 
-from encre import secure_io
+from encre.kernel.services import get_store
+from encre.storage.io import read_json, read_text, write_json, write_text
 
 _log = logging.getLogger("encre.rollback")
 
@@ -79,7 +78,7 @@ def _resolve_base() -> pathlib.Path:
 
     The root used to be a second, independent hard-coded path living under a
     *different* data root (``~/.encre``) than everything else
-    (``~/.dunimd/encre``), which is why rollback survived session deletion
+    (the product data root), which is why rollback survived session deletion
     unnoticed.  Resolving it through the lifecycle module keeps the on-disk
     layout defined in exactly one place.
     """
@@ -91,6 +90,50 @@ def _resolve_base() -> pathlib.Path:
 _BASE = _resolve_base()
 _HASH_LEN = 40  # characters -- like a full git hash
 _INDEX_FILE = _BASE / "index.json"
+
+# Commit blobs must stay bounded: under parallel benchmark runs a single
+# commit could carry tens of MiB of per-file base64 plus the full session
+# transcript, and json.dumps() + encryption blew up with MemoryError.
+_MAX_FILE_STATES_BYTES = 4 * 1024 * 1024
+_MAX_STATE_BYTES = 12 * 1024 * 1024
+_MAX_MESSAGES = 200
+
+
+def _json_len(obj: Any) -> int:
+    return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+
+
+def _bounded_file_states(file_states: dict[str, str]) -> tuple[dict[str, str], bool]:
+    """Keep the largest base64 payloads that fit the total budget."""
+    kept: dict[str, str] = {}
+    total = 0
+    for path, b64 in sorted(file_states.items(), key=lambda kv: len(kv[1]), reverse=True):
+        size = len(b64)
+        if total + size > _MAX_FILE_STATES_BYTES:
+            continue
+        kept[path] = b64
+        total += size
+    return kept, len(kept) != len(file_states)
+
+
+def _bounded_state(state: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Trim the session snapshot without changing its restore shape."""
+    state = dict(state)
+    trimmed = False
+    messages = list(state.get("messages") or [])
+    if len(messages) > _MAX_MESSAGES:
+        state["messages"] = messages[-_MAX_MESSAGES:]
+        trimmed = True
+    if _json_len(state) > _MAX_STATE_BYTES and state.get("compact_archive"):
+        state["compact_archive"] = None
+        trimmed = True
+    if _json_len(state) > _MAX_STATE_BYTES and len(state.get("messages") or []) > 20:
+        state["messages"] = list(state["messages"])[-20:]
+        trimmed = True
+    if _json_len(state) > _MAX_STATE_BYTES and state.get("file_snapshots"):
+        state["file_snapshots"] = {}
+        trimmed = True
+    return state, trimmed
 
 
 def _session_dir(session_id: str) -> pathlib.Path:
@@ -105,6 +148,23 @@ def _read_file_b64(file_path: str) -> str:
             return base64.b64encode(fh.read(8 * 1024 * 1024)).decode("ascii")
     except OSError:
         return ""
+
+
+def _record_state(session: Any, kind: str, payload: dict[str, Any]) -> None:
+    """Append a rollback marker to the session state ledger.
+
+    Rollback commits and checkouts are state changes that replay and audit
+    must see, so they go through the session's single state write entry
+    (``StateManager``) instead of a private side channel.  A session used
+    without the loop wiring has no state manager and simply skips the marker.
+    """
+    state_mgr = getattr(session, "state_manager", None)
+    if state_mgr is None:
+        return
+    try:
+        state_mgr.record(kind, payload)
+    except Exception:
+        _log.debug("[rollback] state marker failed kind=%s", kind, exc_info=True)
 
 
 def _objects_dir(session_id: str) -> pathlib.Path:
@@ -172,13 +232,13 @@ class EncreRollbackGit:
 
     def _load_index(self) -> None:
         try:
-            if _INDEX_FILE.exists():
-                self._session_index = secure_io.read_json(_INDEX_FILE, default={})
+            if get_store().exists(str(_INDEX_FILE)):
+                self._session_index = read_json(_INDEX_FILE, default={}) or {}
         except Exception:
             self._session_index = {}
 
     def _save_index(self) -> None:
-        secure_io.write_json(_INDEX_FILE, self._session_index)
+        write_json(_INDEX_FILE, self._session_index)
 
     # ── object I/O ──────────────────────────────────────────────────────
 
@@ -191,24 +251,24 @@ class EncreRollbackGit:
     @staticmethod
     def _read_head(session_id: str) -> str | None:
         p = _head_path(session_id)
-        if not p.exists():
+        if not get_store().exists(str(p)):
             return None
-        return secure_io.read_text(p, default="").strip() or None
+        return read_text(p, default="").strip() or None
 
     @staticmethod
     def _write_head(session_id: str, commit_hash: str) -> None:
-        secure_io.write_text(_head_path(session_id), commit_hash)
+        write_text(_head_path(session_id), commit_hash)
 
     @staticmethod
     def _write_object(session_id: str, commit_hash: str, data: dict[str, Any]) -> None:
-        secure_io.write_json(_obj_path(session_id, commit_hash), data)
+        write_json(_obj_path(session_id, commit_hash), data)
 
     @staticmethod
     def _read_object(session_id: str, commit_hash: str) -> dict[str, Any] | None:
         p = _obj_path(session_id, commit_hash)
-        if not p.exists():
+        if not get_store().exists(str(p)):
             return None
-        return secure_io.read_json(p, default=None)
+        return read_json(p, default=None)
 
     # ── public API ──────────────────────────────────────────────────────
 
@@ -238,13 +298,16 @@ class EncreRollbackGit:
                 file_states[file_path] = _read_file_b64(file_path)
             touched.clear()
 
+        state, state_trimmed = _bounded_state(getattr(session, "to_dict", lambda: {})())
+        file_states, files_trimmed = _bounded_file_states(file_states)
         blob: dict[str, Any] = {
             "parent": parent,
             "timestamp": time.time(),
             "turn_count": getattr(session, "turn_count", 0),
             "message": message or f"turn_{getattr(session, 'turn_count', 0)}",
-            "state": getattr(session, "to_dict", lambda: {})(),
+            "state": state,
             "file_states": file_states,
+            "state_bounded": bool(state_trimmed or files_trimmed),
         }
 
         commit_hash = self._hash_object(blob)
@@ -254,6 +317,17 @@ class EncreRollbackGit:
         # Update index
         self._session_index[session_id] = str(_session_dir(session_id))
         self._save_index()
+
+        _record_state(
+            session,
+            "rollback_commit",
+            {
+                "commit": commit_hash,
+                "parent": parent,
+                "turn_count": blob["turn_count"],
+                "message": blob["message"],
+            },
+        )
 
         return commit_hash
 
@@ -445,6 +519,12 @@ class EncreRollbackGit:
         # future commits fork from the restored point instead.
         self._write_head(session_id, commit_hash)
 
+        _record_state(
+            session,
+            "rollback_checkout",
+            {"commit": commit_hash, "turn_count": session.turn_count},
+        )
+
         return True
 
     def _collect_file_states(
@@ -559,5 +639,5 @@ class EncreRollbackGit:
                     if h:
                         result.append(entry.name)
         except OSError:
-            logger.debug("exception suppressed", exc_info=True)
+            _log.debug("exception suppressed", exc_info=True)
         return result

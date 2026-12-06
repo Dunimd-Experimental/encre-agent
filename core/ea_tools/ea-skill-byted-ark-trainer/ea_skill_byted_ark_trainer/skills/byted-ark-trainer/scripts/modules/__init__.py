@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -24,18 +24,17 @@
 from __future__ import annotations
 
 """
-Modules package for the ARK Trainer Helper CLI.
+Command implementations backing the ARK Trainer Helper CLI.
 
-This package groups the command implementations used by
-``ark_trainer_helper.py``. Each submodule corresponds to a top-level
-CLI subcommand:
+Each submodule in this package corresponds to one top-level CLI command in
+`ark_trainer_helper.py`:
 
-- :mod:`modules.job` -- training job management (status, get-model, register-heartbeat)
-- :mod:`modules.model` -- foundation model listing and version queries
-- :mod:`modules.endpoint` -- inference endpoint CRUD operations
-- :mod:`modules.train` -- model evaluation and RFT data collection utilities
+- `job` -- training job management (status, get-model, register-heartbeat)
+- `model` -- foundation model listing and version queries
+- `endpoint` -- inference endpoint create/list/get/certificate/stop/delete
+- `train` -- model evaluation and RFT data collection utilities
 
-The main script imports specific command functions from each submodule
-rather than importing the whole package, which keeps the dependency
+`ark_trainer_helper.py` imports the individual command functions from these
+submodules rather than the package as a whole, which keeps the dependency
 graph explicit and avoids circular imports.
 """

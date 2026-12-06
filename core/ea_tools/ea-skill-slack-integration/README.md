@@ -1,25 +1,28 @@
-# ea-skill-slack-integration
+# Slack Integration
 
-EA (Encre Agent) system-default skill package.
+Slack integration — messaging, channel management, conversation search.
 
-| Field | Value |
-| --- | --- |
-| Skill | `slack-integration` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A modular skill where each capability maps to one or more Slack Web API methods, and only the requested capability is performed (never unrelated operations combined):
 
-```
-ea-skill-slack-integration/
-  pyproject.toml
-  ea_skill_slack_integration/
-    __init__.py
-    plugin.py
-    skills/
-      slack-integration/   # SKILL.md + references/assets
-```
+- Send a plain-text message to a channel or DM.
+- Send a formatted Block Kit message.
+- List channels / conversations.
+- Get user info (by name, email, or ID).
+- Upload a file.
+- Schedule a message (create/delete scheduled Slack messages).
+- Search messages in Slack.
+- Set the Slack status (e.g. DND).
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Activated by natural English phrases such as "Send a message to #general in Slack", "Post a message to the engineering channel", "Message someone on Slack by email", "Upload this file to Slack", "List all channels in our Slack workspace", "Find a user on Slack by name", "Schedule a message in Slack for tomorrow at 9am", "Search messages in Slack", or "Set my Slack status to DND". Any reasonable paraphrase of these intents triggers it.
+
+## Configuration
+
+Requires the Slack bot token configured for the agent's Slack integration.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

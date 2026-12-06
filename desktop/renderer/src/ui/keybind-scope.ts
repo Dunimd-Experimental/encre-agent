@@ -1,7 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre. The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -14,7 +15,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
@@ -42,7 +43,8 @@ export type KeybindScope =
   | "chat"        // not in settings, not in automation (welcome screen OK)
   | "session"     // chat view AND an active session is loaded
   | "automation"  // automation view is foregrounded
-  | "settings";   // settings panel is foregrounded
+  | "settings"    // settings panel is foregrounded
+  | "browser";    // a browser surface (session panel tab or the ESD sub-app) is active
 
 /**
  * Authoritative scope map. The default keybinds in `harness/encre/keybinds.py`
@@ -51,8 +53,8 @@ export type KeybindScope =
  * (rather than in the backend defaults) means the user cannot accidentally
  * un-scope a shortcut by editing their keybinds file.
  *
- * Unknown ids default to `"global"` — an unmapped binding is at worst as
- * intrusive as the current pre-scope behavior, never more.
+ * Unknown ids default to `"global"` — an unmapped binding stays reachable
+ * from every view, so a stale or typo'd id can never silently stop working.
  */
 export const KEYBIND_SCOPES: Record<string, KeybindScope> = {
   // ── Application ─────────────────────────────────────────────────────
@@ -88,7 +90,7 @@ export const KEYBIND_SCOPES: Record<string, KeybindScope> = {
   history_next: "session",
 
   // ── Modes (operates on the composer) ────────────────────────────────
-  toggle_plan_mode: "session",
+  toggle_goal_mode: "session",
   toggle_spec_mode: "session",
   cancel: "session",
 
@@ -144,6 +146,18 @@ export const KEYBIND_SCOPES: Record<string, KeybindScope> = {
   automation_toggle: "automation",
   automation_history: "automation",
 
+  // ── Browser / ESD sub-app (Edge-parity nav + bookmarks; surface gated) ──
+  // A browser keybind only fires when a browser panel actually owns the
+  // foreground: the registry below points at the live BrowserView set, and
+  // the keys fall through to the page / app otherwise.
+  browser_back: "browser",
+  browser_forward: "browser",
+  browser_reload: "browser",
+  browser_bookmark: "browser",
+  browser_bookmarks: "browser",
+  browser_settings: "browser",
+  browser_new_tab: "browser",
+
   // ── Workspace ───────────────────────────────────────────────────────
   workspace_open: "global",
   workspace_close: "global",
@@ -181,7 +195,16 @@ function chatViewVisible(): boolean {
 /**
  * Whether a keybind is allowed to fire in the current UI context.
  * Returns `true` for unscoped / global bindings.
+ *
+ * The `browser` scope is delegated to a checker installed by
+ * `features/browser.ts` (kept as a callback so this module never imports the
+ * heavy browser feature — just its answer).
  */
+let browserScopeChecker: (() => boolean) | null = null;
+export function setBrowserScopeChecker(fn: () => boolean): void {
+  browserScopeChecker = fn;
+}
+
 export function scopeAllows(id: string): boolean {
   switch (keybindScope(id)) {
     case "global": return true;
@@ -189,6 +212,7 @@ export function scopeAllows(id: string): boolean {
     case "automation": return automationVisible();
     case "chat": return chatViewVisible();
     case "session": return chatViewVisible() && !!getState().sessionId;
+    case "browser": return browserScopeChecker?.() ?? false;
   }
   return true;
 }

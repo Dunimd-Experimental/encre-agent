@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -37,9 +37,22 @@ import pathlib
 import re
 from typing import Any
 
-
-
 from encre.logging_config import get_logger
+
+# Precompiled patterns for the hot command/diff parsing helpers below.  The
+# verb tuple in particular was rebuilt on every loop iteration.
+_DIFF_BLOCK_RE = re.compile(r"```diff\n(.+?)\n```", re.DOTALL)
+_REDIRECT_TARGET_RE = re.compile(r"\d*>\s*([^;\s|&<>]+)")
+_COMMAND_SPLIT_RE = re.compile(r"[;|&]+")
+_WRITE_VERB_PATTERNS: tuple[tuple[re.Pattern[str], tuple[int, ...]], ...] = (
+    (re.compile(r"\bcp\s+(.+?)\s+([^;\s|&]+)"), (1, 2)),
+    (re.compile(r"\bmv\s+(.+?)\s+([^;\s|&]+)"), (1, 2)),
+    (re.compile(r"\brm\s+(.+)"), (1,)),
+    (re.compile(r"\btouch\s+(.+)"), (1,)),
+    (re.compile(r"\btee\s+(.+)"), (1,)),
+    (re.compile(r"\bsed\s+(?:-\w*i)+\s+(.+)"), (1,)),
+)
+
 logger = get_logger(__name__)
 
 # ── Constants ───────────────────────────────────────────────────────
@@ -109,6 +122,63 @@ def _canonical_tool_signature(name: str, args_raw: str) -> str:
 def _result_digest(result: str) -> str:
     """A coarse digest of a tool result for no-progress detection."""
     return hashlib.sha256(("".join((result or "").split()))[:4000].encode("utf-8")).hexdigest()[:16]
+
+
+def build_turn_resume_instruction(marker: dict[str, Any]) -> str:
+    """Render the mid-turn crash-recovery instruction from a resume checkpoint.
+
+    Consumed by the loop runner at turn start when the previous process died
+    with an open turn (see ``EncreSession.turn_resume``).  The completed tool
+    steps and their results are already in the transcript, so the model is
+    told to continue rather than redo; the idempotency keys are included so
+    the resume is verifiable, not just prose.
+
+    Args:
+        marker: The persisted checkpoint dict (``{"steps": [...], ...}``).
+
+    Returns:
+        The instruction block appended to the turn's custom instructions,
+        or an empty string when the marker carries no usable steps.
+    """
+    steps = marker.get("steps") if isinstance(marker, dict) else None
+    steps = steps if isinstance(steps, list) else []
+    lines = []
+    for s in steps:
+        if isinstance(s, dict) and s.get("name"):
+            summary = f": {s['summary']}" if s.get("summary") else ""
+            lines.append(f"- {s['name']}{summary} (key={s.get('key', '?')})")
+    # Model-call attempts journal (see ``EncreSession.record_llm_attempt``):
+    # when the previous run died while a model call was in flight or
+    # failing, tell the model so it resumes instead of assuming a clean
+    # restart.  Tool steps and this note may appear independently.
+    llm_note = ""
+    llm = marker.get("llm") if isinstance(marker, dict) else None
+    if isinstance(llm, dict) and llm.get("status") in ("in_flight", "failed"):
+        _stat = llm.get("status")
+        _model = llm.get("model") or "unknown model"
+        _err = f" last error: {llm['error']}" if llm.get("error") else ""
+        llm_note = (
+            f"The previous run's last model call ({_model}) was "
+            f"{_stat}{_err}. Any partial output from it is incomplete; "
+            "reproduce the response from the transcript above."
+        )
+    if not lines and not llm_note:
+        return ""
+    parts = [
+        "[TURN-RESUME] The previous run was interrupted while a turn was still "
+        "in flight."
+    ]
+    if lines:
+        parts.append(
+            "The following tool steps already completed and their "
+            "results are in the transcript above:\n"
+            + "\n".join(lines)
+            + "\nDo NOT repeat those steps unless their results are actually missing."
+        )
+    if llm_note:
+        parts.append(llm_note)
+    parts.append("Continue the task from where it stopped.")
+    return "\n".join(parts)
 
 
 def _is_idempotent_tool(name: str) -> bool:
@@ -197,10 +267,26 @@ _PLAN_STATUS_MAP = {
 
 
 def _spillover_dir(session_id: str) -> str | None:
-    try:
-        from encre.config import get_data_dir
+    """Resolve the on-disk spillover directory for oversized tool output.
 
-        d = get_data_dir() / "spillover" / (session_id or "default")
+    Lives inside the session's files directory
+    (``<data_dir>/sessions/<sid>/files/spillover``) so the spilled output is
+    owned by the session artifact tree: it is readable back with the ordinary
+    file tools and disappears with the session's own purge instead of
+    requiring a separate ``data/spillover`` store.
+
+    Args:
+        session_id: Owning session; ``""`` falls back to a shared
+            ``default`` slot (callers normally pass a real id).
+
+    Returns:
+        The directory path as a string, created on demand; ``None`` when the
+        data directory cannot be resolved.
+    """
+    try:
+        from encre.capabilities.process.sandbox import get_session_files_dir
+
+        d = get_session_files_dir(session_id or "default") / "spillover"
         d.mkdir(parents=True, exist_ok=True)
         return str(d)
     except Exception:
@@ -235,7 +321,7 @@ def _apply_result_budget(
 
             fpath = _os.path.join(spillover_dir, fname)
             try:
-                from encre.secure_io import write_text as _write_secure_text
+                from encre.storage.io import write_text as _write_secure_text
 
                 _write_secure_text(fpath, result)
                 spillover_path = fpath
@@ -325,7 +411,7 @@ def build_verify_instruction(file_path: str, *, has_lsp: bool = False) -> str:
 
 
 def _extract_diff_text(_tool_name: str, result: str) -> str:
-    m = re.search(r"```diff\n(.+?)\n```", result, re.DOTALL)
+    m = _DIFF_BLOCK_RE.search(result)
     if m:
         return m.group(1).strip()
     return ""
@@ -411,22 +497,15 @@ def _extract_bash_write_paths(command: str) -> list[str]:
         if p and p not in paths and not p.startswith("-") and p not in ("/dev/null", "/dev/stdout", "/dev/stderr", "NUL"):
             paths.append(p)
 
-    for m in re.finditer(r"\d*>\s*([^;\s|&<>]+)", command):
+    for m in _REDIRECT_TARGET_RE.finditer(command):
         _add(m.group(1))
 
-    for part in re.split(r"[;|&]+", command):
+    for part in _COMMAND_SPLIT_RE.split(command):
         part = part.strip()
         if not part:
             continue
-        for verb, groups in (
-            (r"\bcp\s+(.+?)\s+([^;\s|&]+)", (1, 2)),
-            (r"\bmv\s+(.+?)\s+([^;\s|&]+)", (1, 2)),
-            (r"\brm\s+(.+)", (1,)),
-            (r"\btouch\s+(.+)", (1,)),
-            (r"\btee\s+(.+)", (1,)),
-            (r"\bsed\s+(?:-\w*i)+\s+(.+)", (1,)),
-        ):
-            m = re.match(verb, part)
+        for verb_re, groups in _WRITE_VERB_PATTERNS:
+            m = verb_re.match(part)
             if m:
                 for g in groups:
                     if g <= len(m.groups()):
@@ -535,32 +614,14 @@ def _is_reference_tool(tool_name: str) -> bool:
     )
 
 
-def _memory_file_exists_on_disk(fn: str) -> bool:
-    """Check whether a memory file exists in the memory dir.
-
-    Uses the same on-disk name as the memory tools (raw filename, ``.md``
-    suffix appended when missing).  References must never point at memory
-    files that do not exist, otherwise the summary panel shows phantom
-    entries.
-    """
-    if not fn:
-        return False
-    if not fn.endswith(".md"):
-        fn += ".md"
-    from encre.config import get_data_dir
-
-    return os.path.isfile(str(get_data_dir() / "memory" / fn))
-
-
 def _extract_ref_summary(
     tool_name: str, args: dict[str, Any], result: str,  # noqa: ARG001
 ) -> str | None:
     """Build the display summary for a reference entry.
 
-    Returns ``None`` when the reference should be omitted entirely: memory
-    file operations that targeted a file that does not exist (e.g. the model
-    passed a Chinese name while the on-disk file is its sanitized slug) must
-    not leave phantom entries in the summary panel.
+    Memory operations are summarised from the arguments the tools actually
+    take today (``content`` / ``ref`` / ``query``), never from the retired
+    ``filename`` parameter.
     """
     if tool_name.startswith("mcp__"):
         parts = tool_name.split("__", 2)
@@ -573,23 +634,15 @@ def _extract_ref_summary(
 
     name = tool_name.lower()
 
-    if name in ("memory_create", "memory_update"):
-        fn = args.get("filename", "") or args.get("name", "")
-        if name == "memory_update" and not _memory_file_exists_on_disk(fn):
-            return None
-        return f"Memory: {fn}" if fn else f"Memory: {tool_name}"
-
+    if name == "memory_create":
+        content = str(args.get("content", "") or "").strip()
+        return f"Memory: {content[:48]}" if content else "Memory: create"
+    if name == "memory_update":
+        ref = str(args.get("ref", "") or "").strip()
+        return f"Memory updated: {ref}" if ref else "Memory updated"
     if name == "memory_read":
-        fn = args.get("filename", "") or args.get("name", "")
-        if not _memory_file_exists_on_disk(fn):
-            return None
-        return f"Read memory: {fn}" if fn else "Read memory"
-
-    if name == "memory_delete":
-        fn = args.get("filename", "") or args.get("name", "")
-        if not _memory_file_exists_on_disk(fn):
-            return None
-        return f"Deleted memory: {fn}" if fn else "Deleted memory"
+        ref = str(args.get("ref", "") or "").strip()
+        return f"Read memory: {ref}" if ref else "Read memory"
 
     if name == "memory_search":
         q = args.get("query", "")
@@ -723,15 +776,3 @@ def _tool_retry_allowed(p: dict[str, Any], repeated_signatures: list[tuple[str, 
     return True
 
 
-def _turn_to_message_index(
-    messages: list[dict[str, Any]], target_turn: int,
-) -> int | None:
-    if target_turn <= 0:
-        return 0
-    seen = 0
-    for i, m in enumerate(messages):
-        if m.get("role") == "assistant":
-            seen += 1
-            if seen == target_turn:
-                return i
-    return None

@@ -23,37 +23,40 @@
 
 from __future__ import annotations
 
-"""Analyze previously collected Encre benchmark results.
+"""Command-line entry point that turns benchmark run data into analysis.
 
-This is a thin command-line wrapper around
-:func:`encre.improve.eval.benchmark_suite.analyze_benchmark_results`. It reads a
-benchmark results JSON file (as produced by ``runner.py``), computes a gap
-analysis of where the flagship agent falls short, and prints (and optionally
-writes) the analysis as JSON.
+This script is a thin wrapper over
+:func:`encre.improve.eval.benchmark_suite.analyze_benchmark_results`; every
+analysis routine lives in that shared module so the same logic is reusable
+programmatically. Here we only handle argument parsing, file I/O, and shape
+normalization.
 
-It additionally exposes :func:`detect_regressions`, a per-task z-score
-regression detector over the historical ``results/runs.jsonl`` stream
-appended by the real-execution runner. For every task it compares the latest
-run against the historical mean/std of each cost-type metric
-(tokens_total/tool_calls/turns/retries/wall_time_seconds); a z-score above 2
-or a drop of ``success`` from an all-``True`` history flags a regression,
-and flagged cases are appended to ``results/regressions.jsonl``. LLM judge
-scores are deliberately excluded from the z-score detection (their semantics
-differ from the cost metrics) and are only recorded.
+Three independent modes are available, each selected by a flag:
 
-The per-model matrix (:func:`aggregate_by_model`, CLI ``--by-model``) groups
-the same ``runs.jsonl`` stream by the ``model.id`` identity block written by
-the runner and reports, per model, sample count, success rate, mean cost
-metrics, and the failure-pattern split (tool errors vs. invented tool names
-vs. malformed args). :func:`build_tier_suggestions` (CLI
-``--tier-suggestions``) turns that matrix into the evaluation -> tier
-calibration loop: models failing with *form* past light-tier thresholds are
-proposed for ``capabilities.tier: light``, consistently-successful light
-models are proposed for upgrade. Suggestions are written to
-``results/tier_suggestions.jsonl`` and are always advisory -- a human
-confirms before anything touches ``config.yaml``.
+* ``--regressions``: per-task z-score regression detection over the historical
+  ``results/runs.jsonl`` stream appended by the real-execution runner. For
+  every task the latest run is compared against the historical mean/std of each
+  cost-type metric (tokens_total / tool_calls / turns / retries /
+  wall_time_seconds); a z-score above :data:`_Z_THRESHOLD` flags a metric, and
+  a drop of ``success`` from an all-``True`` history is flagged regardless of
+  z. Flagged cases are appended to ``results/regressions.jsonl``. LLM judge
+  scores are deliberately excluded from the z-score detection because their
+  semantics differ from the cost metrics; they are only recorded in the run
+  data.
+* ``--by-model``: per-model benchmark matrix built by
+  :func:`aggregate_by_model`. Runs are grouped by the ``model.id`` identity
+  block the runner writes and the report covers, per model, sample count,
+  success rate, mean cost metrics, and the failure-pattern split (tool errors
+  vs. invented tool names vs. malformed argument JSON).
+* ``--tier-suggestions``: evaluation -> tier calibration loop built by
+  :func:`build_tier_suggestions`. Models failing with *form* past the light-tier
+  thresholds are proposed for ``capabilities.tier: light``; consistently
+  successful light models are proposed for upgrade. Suggestions are written to
+  ``results/tier_suggestions.jsonl`` and are always advisory: a human confirms
+  before anything touches ``config.yaml``.
 
-Usage:
+Usage::
+
     python analyze_results.py --input results.json [--output analysis.json]
     python analyze_results.py --regressions [--runs results/runs.jsonl]
     python analyze_results.py --by-model [--tier-suggestions] [--runs results/runs.jsonl]
@@ -68,9 +71,10 @@ from typing import Any
 
 from encre.improve.eval.benchmark_suite import analyze_benchmark_results
 
-# This script intentionally stays thin: all analysis logic lives in
-# ``encre.improve.eval.benchmark_suite.analyze_benchmark_results`` so it can be reused
-# programmatically. Here we only handle CLI I/O and shape normalization.
+# This CLI intentionally stays thin: the shared
+# ``encre.improve.eval.benchmark_suite.analyze_benchmark_results`` module owns
+# all analysis logic so it can be reused programmatically. This file only adds
+# argument parsing and JSON file I/O on top of that module.
 
 
 # ---------------------------------------------------------------------------

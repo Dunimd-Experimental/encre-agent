@@ -20,7 +20,8 @@
 """Runtime audit logging for plugin tool calls.
 
 Every tool invocation through a :class:`~encre.plugins.transport.PluginTransport`
-is recorded as a JSONL entry in ``~/.dunimd/encre/audit/audit.jsonl``.  Each
+is recorded as a JSONL entry in ``<data_root>/audit/audit.jsonl`` (resolved
+through :mod:`encre.paths`; ``ENCRE_AUDIT_DIR`` overrides it).  Each
 entry contains:
 
     timestamp   — ISO-8601 UTC
@@ -72,7 +73,12 @@ def _audit_file() -> Path:
     if _AUDIT_FILE is not None:
         return _AUDIT_FILE
     env_dir = os.environ.get("ENCRE_AUDIT_DIR", "")
-    base = Path(env_dir) if env_dir else Path.home() / ".dunimd" / "encre" / "audit"
+    if env_dir:
+        base = Path(env_dir)
+    else:
+        from encre.paths import get_data_dir
+
+        base = get_data_dir("audit")
     base.mkdir(parents=True, exist_ok=True)
     _AUDIT_FILE = base / "audit.jsonl"
     return _AUDIT_FILE
@@ -116,3 +122,45 @@ def log_tool_call(
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except Exception:
         logger.debug("Failed to write audit log entry", exc_info=True)
+
+
+def log_builtin_call(
+    tool: str,
+    ok: bool,
+    error: str = "",
+    duration_ms: float = 0.0,
+    args: dict[str, Any] | None = None,
+    session_id: str = "",
+    turn: int = 0,
+) -> None:
+    """Record a *builtin* tool call in the same audit stream.
+
+    Plugin tools are audited per transport call (``log_tool_call``); builtin
+    tools had no audit coverage at all -- only the undo journal for write
+    side effects.  This closes that gap at the loop settle points.  Plugin
+    tools must NOT be routed here (they would double-log); the caller
+    filters on the tool class.
+
+    Entries carry ``plugin="(builtin)"`` and ``transport="loop"`` so both
+    populations live in one ``audit.jsonl`` and stay distinguishable.
+    Best-effort, never raises.
+    """
+    if not _audit_enabled():
+        return
+    entry = {
+        "timestamp": datetime.now(UTC).isoformat(),
+        "plugin": "(builtin)",
+        "tool": tool,
+        "transport": "loop",
+        "session_id": session_id,
+        "turn": turn,
+        "ok": ok,
+        "error": error[:500] if error else "",
+        "duration_ms": round(duration_ms, 2),
+        "args_summary": _summarise_args(args or {}),
+    }
+    try:
+        with _AUDIT_LOCK, open(_audit_file(), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        logger.debug("Failed to write builtin audit log entry", exc_info=True)

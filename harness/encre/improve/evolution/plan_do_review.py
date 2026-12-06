@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -33,6 +33,8 @@ import time
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any
+
+from encre.utils.text import truncate_ellipsis as _truncate
 
 # ---------------------------------------------------------------------------
 # Public types
@@ -562,13 +564,6 @@ def _summarize_args(args: dict[str, Any]) -> str:
         return json.dumps(safe, ensure_ascii=False)[:150]
     except (TypeError, ValueError):
         return str(safe)[:150]
-
-
-def _truncate(s: str, max_len: int) -> str:
-    # Truncate a string to max_len characters with an ellipsis.
-    if len(s) <= max_len:
-        return s
-    return s[:max_len - 3] + "..."
 
 
 __all__ = [

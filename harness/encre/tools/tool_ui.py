@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -97,6 +97,9 @@ RESULT_DISCOVER = "discover"
 # Show ONLY the page URL a call targeted (params.url, or the labeled URL in
 # the result head) — never the raw result, which is untrusted page content.
 RESULT_URL = "url"
+# Show ONLY the target path a call aimed at (via ``keys``), rendered as a
+# compact path that keeps the file name — never the raw result.
+RESULT_PATH = "path"
 
 
 # Shell display names, keyed by the ``terminal`` argument of a terminal tool.
@@ -256,14 +259,22 @@ BUILTIN_TOOL_UI: dict[str, ToolUi] = {
         body=BODY_PRE,
         result=RESULT_FILE,
     ),
-    "delete_file": ui_dict(icon="trash-2", card=CARD_FILE, body=BODY_PRE, result=RESULT_FILE),
+    "delete_file": ui_dict(
+        icon="trash-2", label="Delete File", card=CARD_FILE, body=BODY_PRE, result=RESULT_FILE
+    ),
     # -- process management ----------------------------------------------
     "process_list": _terminal(label="Process List"),
     "process_kill": _terminal(label="Process Kill"),
     # -- file read -------------------------------------------------------
     "read": ui_dict(icon="eye", label="Read File", card=CARD_ITEM, result=RESULT_FILE),
     "file_read": ui_dict(icon="eye", label="Read File", card=CARD_ITEM, result=RESULT_FILE),
-    "archive": ui_dict(icon="archive", card=CARD_STRIP),
+    "archive": ui_dict(
+        icon="archive",
+        label="Archive",
+        card=CARD_ITEM,
+        result=RESULT_PATH,
+        keys=("archive_path",),
+    ),
     # -- web -------------------------------------------------------------
     "web_search": ui_dict(icon="globe", label="Web Search", body=BODY_WEB_RESULTS, keys=("query", "q")),
     "web_fetch": ui_dict(icon="cloud-download", label="Web Fetch", card=CARD_ITEM, body=BODY_WEB_FETCHED, keys=("url", "uri")),
@@ -327,13 +338,18 @@ BUILTIN_TOOL_UI: dict[str, ToolUi] = {
     ),
     "agent": ui_dict(icon="ea-tool-agent/assets/icon.svg", label="Agent", card=CARD_AGENT, keys=("prompt", "description", "agent_name")),
     "workflow": ui_dict(icon="workflow"),
-    "plan": ui_dict(icon="file-text"),
     # -- code intel -----------------------------------------------------
     "lsp": ui_dict(icon="code", label="LSP", card=CARD_ITEM, hidden=True),
     "git": ui_dict(icon="git-branch", label="Git", card=CARD_ITEM),
     "github": ui_dict(icon="ea-tool-github/assets/icon.svg"),
     "diff": ui_dict(icon="file-diff"),
-    "lint_format": ui_dict(icon="search-check"),
+    "lint_format": ui_dict(
+        icon="search-check",
+        label="Lint Format",
+        card=CARD_ITEM,
+        result=RESULT_PATH,
+        keys=("workspace",),
+    ),
     "test_run": ui_dict(icon="flask-conical"),
     "json_tool": ui_dict(icon="ea-tool-json-tool/assets/icon.svg"),
     "env_manager": ui_dict(icon="key-round"),
@@ -345,7 +361,7 @@ BUILTIN_TOOL_UI: dict[str, ToolUi] = {
     "pdf": ui_dict(icon="file-type-2", card=CARD_ITEM),
     "document": ui_dict(icon="file-text"),
     "presentation": ui_dict(icon="presentation"),
-    "chart": ui_dict(icon="bar-chart-3"),
+    "chart": ui_dict(icon="bar-chart-3", label="Chart", card=CARD_ITEM, result=RESULT_PATH, keys=("output_path",)),
     "diagram": ui_dict(icon="git-fork"),
     # Only the canonical `image` tool gets the item card; the generate / edit /
     # variation aliases stay on the default strip card.

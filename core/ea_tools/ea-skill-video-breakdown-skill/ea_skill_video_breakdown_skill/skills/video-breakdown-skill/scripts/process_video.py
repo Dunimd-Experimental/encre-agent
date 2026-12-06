@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 """
 视频预处理脚本（独立可执行）。自带音视频处理，无需外部后端服务。需要本机安装 FFmpeg。

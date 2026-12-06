@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,11 +23,12 @@
 
 from __future__ import annotations
 
-"""Toolset configuration helpers.
+"""Helpers for resolving toolset configuration.
 
-Resolves which toolsets a given platform exposes, which of those are
-configurable, and whether their required credentials are present.  Backed by
-the harness toolset registry, so it never duplicates the tool catalogue.
+Resolves which toolsets a platform exposes, which of those a user can
+configure, and whether each one's required credentials are present. Delegates
+to the harness toolset registry so the tool catalogue is never duplicated
+here.
 """
 
 
@@ -38,7 +39,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# Human-facing labels/descriptions for the configurable toolsets.
+# Display label and description per configurable toolset.
 _TOOLSET_METADATA: dict[str, tuple[str, str]] = {
     "file": ("File", "Read, write, and edit workspace files."),
     "shell": ("Shell", "Run shell commands in the workspace."),
@@ -50,7 +51,7 @@ _TOOLSET_METADATA: dict[str, tuple[str, str]] = {
     "mcp": ("MCP", "Model Context Protocol servers."),
 }
 
-# Toolsets whose required credentials live under these config keys.
+# Config keys that must be set before each toolset can run.
 _TOOLSET_REQUIRED_KEYS: dict[str, tuple[str, ...]] = {
     "browser": ("browser",),
     "mcp": ("mcp_servers",),
@@ -58,14 +59,14 @@ _TOOLSET_REQUIRED_KEYS: dict[str, tuple[str, ...]] = {
 
 
 def _available_sets() -> list[str]:
-    """Return the toolset names known to the harness registry."""
-    from encre.tools.toolset import list_available_sets
+    """Return the toolset names registered with the harness registry."""
+    from encre import list_available_sets
 
     return list(list_available_sets())
 
 
 def _get_effective_configurable_toolsets() -> list[tuple[str, str, str]]:
-    """Return ``(name, label, description)`` for every configurable toolset."""
+    """Return ``(name, label, description)`` tuples for every configurable toolset."""
     result: list[tuple[str, str, str]] = []
     for name in _available_sets():
         label, desc = _TOOLSET_METADATA.get(name, (name.title(), f"{name} toolset."))
@@ -78,16 +79,16 @@ def _get_platform_tools(
     platform: str,
     include_default_mcp_servers: bool = True,
 ) -> set[str]:
-    """Return the set of toolset names enabled for *platform*.
+    """Resolve the toolset names enabled for *platform*.
 
     Args:
         config: The loaded Encre configuration mapping (may be ``None``).
         platform: Platform identifier (e.g. ``"api_server"``).
-        include_default_mcp_servers: Kept for interface parity.
+        include_default_mcp_servers: Retained for interface parity.
 
     Returns:
-        A set of enabled toolset names.  Falls back to every available set
-        when the platform has no explicit toolset configuration.
+        A set of enabled toolset names. Returns every available set when the
+        platform has no explicit toolset configuration.
     """
     available = set(_available_sets())
     if not isinstance(config, dict):
@@ -114,14 +115,14 @@ def _get_platform_tools(
         requested = {str(item) for item in enabled}
     except TypeError:
         return available
-    # ``["all"]`` or ``["*"]`` opts into the full catalogue.
+    # ``["all"]`` or ``["*"]`` enables the entire catalogue.
     if requested & {"all", "*"}:
         return available
     return requested & available if requested else available
 
 
 def _toolset_has_keys(name: str, config: dict[str, Any] | None) -> bool:
-    """Return ``True`` when *name*'s required config keys are present."""
+    """Return ``True`` when every required config key for *name* is present."""
     required = _TOOLSET_REQUIRED_KEYS.get(name)
     if not required:
         return True
@@ -131,7 +132,7 @@ def _toolset_has_keys(name: str, config: dict[str, Any] | None) -> bool:
 
 
 def _pip_install(package: str, *, quiet: bool = True) -> bool:
-    """Install *package* via pip. Returns ``True`` on success."""
+    """Install *package* with pip and return ``True`` on success."""
     cmd = [sys.executable, "-m", "pip", "install", package]
     if quiet:
         cmd.append("--quiet")

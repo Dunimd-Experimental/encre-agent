@@ -1,9 +1,31 @@
 /**
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
+/**
  * agent-control.ts — generic "Agent is operating this surface" isolation UI.
  *
  * This is the shared visual + state layer used whenever the Encre Agent takes
- * control of a user-facing surface (today: the embedded browser webview; in
- * the future: the computer-use tool). It renders:
+ * control of a user-facing surface (today: the embedded browser webview). It
+ * renders:
  *
  *   - a soft green tint covering the whole operated surface, and
  *   - a bottom pill announcing that the Agent is operating, with a
@@ -11,11 +33,10 @@
  *
  * The component is deliberately host-agnostic: it only owns the overlay DOM
  * and the operating/taken-over phase machine. Input isolation is a per-host
- * policy (the browser host blocks user input by mounting this overlay over
- * the webview and keeping the webview unfocused — the Agent's CDP-synthesized
- * input never goes through the UI pipeline and is unaffected; a future
- * computer-use host would enforce isolation with its own mechanism). The
- * host decides what the two callbacks mean.
+ * policy — the browser host blocks user input by mounting this overlay over
+ * the webview and keeping the webview unfocused, so the Agent's CDP-synthesized
+ * input never goes through the UI pipeline and is unaffected. The host decides
+ * what the two callbacks mean.
  *
  * Layering note: the tint is a host-side overlay, NOT injected JavaScript
  * into the operated page — it covers every page the Agent operates without
@@ -47,6 +68,16 @@ export interface AgentControlOverlayOptions {
   onTakeover: () => void;
   /** User clicked "hand back" — the host must re-enable input isolation. */
   onRelease: () => void;
+  /**
+   * Which surface is being operated.
+   *
+   * `browser` (default) is the embedded webview host: subtle tint, page
+   * wording. `desktop` is the whole application window while the Agent drives
+   * the OS: stronger tint with an edge ring, a top banner and computer wording,
+   * because a 10 % wash over a chat window is invisible and the user needs to
+   * know their machine — not a page — is being controlled.
+   */
+  variant?: "browser" | "desktop";
 }
 
 /**
@@ -55,10 +86,14 @@ export interface AgentControlOverlayOptions {
  */
 export function createAgentControlOverlay(opts: AgentControlOverlayOptions): AgentControlOverlayHandle {
   let phase: AgentControlPhase = "operating";
+  const desktop = opts.variant === "desktop";
 
   const el = document.createElement("div");
-  el.className = "agent-control-overlay operating";
+  el.className = desktop
+    ? "agent-control-overlay operating desktop-scope"
+    : "agent-control-overlay operating";
   el.innerHTML = `
+    ${desktop ? '<div class="agent-control-banner"><span class="agent-control-banner-dot"></span><span class="agent-control-banner-text"></span></div>' : ""}
     <div class="agent-control-pill" role="status">
       <div class="agent-control-status">
         <span class="agent-control-text"></span>
@@ -84,14 +119,22 @@ export function createAgentControlOverlay(opts: AgentControlOverlayOptions): Age
   let requestResponder: ((granted: boolean) => void) | null = null;
 
   const applyLocale = (): void => {
+    const bannerTextEl = el.querySelector(".agent-control-banner-text") as HTMLElement | null;
+    if (bannerTextEl) bannerTextEl.textContent = t("agentControl.desktopBanner");
     if (phase === "operating") {
-      textEl.textContent = t("agentControl.operating");
+      textEl.textContent = t(desktop ? "agentControl.operatingDesktop" : "agentControl.operating");
       btnEl.textContent = t("agentControl.takeover");
-      btnEl.setAttribute("data-i18n-title", "agentControl.takeoverTitle");
+      btnEl.setAttribute(
+        "data-i18n-title",
+        desktop ? "agentControl.takeoverTitleDesktop" : "agentControl.takeoverTitle",
+      );
     } else {
-      textEl.textContent = t("agentControl.takenOver");
-      btnEl.textContent = t("agentControl.release");
-      btnEl.setAttribute("data-i18n-title", "agentControl.releaseTitle");
+      textEl.textContent = t(desktop ? "agentControl.takenOverDesktop" : "agentControl.takenOver");
+      btnEl.textContent = t(desktop ? "agentControl.releaseDesktop" : "agentControl.release");
+      btnEl.setAttribute(
+        "data-i18n-title",
+        desktop ? "agentControl.releaseTitleDesktop" : "agentControl.releaseTitle",
+      );
     }
     agreeEl.textContent = t("agentControl.agree");
     declineEl.textContent = t("agentControl.decline");

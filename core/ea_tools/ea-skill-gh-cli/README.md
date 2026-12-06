@@ -1,25 +1,23 @@
-# ea-skill-gh-cli
+# GitHub CLI (gh)
 
-EA (Encre Agent) system-default skill package.
+A comprehensive reference guide for the GitHub CLI — repositories, issues, pull requests, Actions, projects, releases, and more command-line operations for seamless GitHub integration.
 
-| Field | Value |
-| --- | --- |
-| Skill | `gh-cli` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A reference guide covering `gh` authentication, configuration, and command groups.
 
-```
-ea-skill-gh-cli/
-  pyproject.toml
-  ea_skill_gh_cli/
-    __init__.py
-    plugin.py
-    skills/
-      gh-cli/   # SKILL.md + references/assets
-```
+- **Authentication** — interactive login, token login, status, account switching, git credential helper setup, and token viewing.
+- **Configuration** — environment variables (`GH_TOKEN`, `GH_HOST`, `GH_REPO`, `GH_PROMPT_DISABLED`, `GH_EDITOR`, `GH_TIMEOUT`) and flags (`--repo`, `--jq`, `--json`, `--template`, `--paginate`, `--timeout`).
+- **Repositories / issues / PRs / Actions / projects / releases** — the command surface for each.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it for GitHub CLI operations. Prerequisites: install `gh` (`brew install gh`, `winget install --id GitHub.cli`, etc.). Use the guide to pick the exact command and flags for the task, and use `--json`/`--jq` for scripted output.
+
+## Configuration
+
+Set `GH_TOKEN` (and optionally `GH_HOST`/`GH_REPO`) in the environment; authenticate once with `gh auth login`.
+
+## Requirements
+
+Bundled with Encre Agent; requires the `gh` CLI installed.

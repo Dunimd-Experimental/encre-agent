@@ -1,25 +1,26 @@
-# ea-skill-skill-creator
+# Skill Creator
 
-EA (Encre Agent) system-default skill package.
+Creates new skills, modifies and improves existing ones, and measures skill performance.
 
-| Field | Value |
-| --- | --- |
-| Skill | `skill-creator` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A skill for creating new skills and iteratively improving them. The creation process is staged, and the skill figures out where the user is and helps them progress:
 
-```
-ea-skill-skill-creator/
-  pyproject.toml
-  ea_skill_skill_creator/
-    __init__.py
-    plugin.py
-    skills/
-      skill-creator/   # SKILL.md + references/assets
-```
+1. **Capture intent** — narrow down what the user means.
+2. **Interview and research** — gather the information needed.
+3. **Write the SKILL.md** — draft the skill body following the skill-writing guide.
+4. **Write test cases** — define how the skill will be evaluated.
+5. **Run all the prompts** — execute the test set.
+6. **Iterate** — measure performance with variance analysis, optimize the description for better triggering accuracy, and repeat.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger when users want to create a skill from scratch, edit or optimize an existing skill, run evals to test a skill, benchmark skill performance with variance analysis, or optimize a skill's description for better triggering accuracy. Report structure covers title, executive summary, and the performance findings.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

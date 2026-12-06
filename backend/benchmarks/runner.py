@@ -34,7 +34,7 @@ from typing import Any
 
 from encre.agent import EncreAgent
 from encre.backend import create_backend
-from encre.config import EncreConfig
+from encre.config import EncreConfig, ModelConfig
 from encre.policy_version import policy_versions_stamped
 from encre.replay import ReplayResult, replay_session
 from encre.utils.types import BackendError, BackendFinish, BackendText, Finish, ToolCallStart
@@ -54,7 +54,7 @@ from encre.utils.types import BackendError, BackendFinish, BackendText, Finish, 
 # turns, retries, wall_time_seconds, success), the session-termination
 # attribution from the event-sourced ``session_ended`` record, and the
 # optional LLM judge verdict. ``analyze_results.py`` consumes ``runs.jsonl``
-# for regression detection and the legacy aggregated JSON for gap analysis.
+# for regression detection and the aggregated JSON for gap analysis.
 #
 # Entry points (see :func:`_main` for the full argument list):
 #     python runner.py --task <task_id> --model <id> --backend <type>
@@ -225,7 +225,7 @@ def _collect_metrics(agent: EncreAgent, wall_time_seconds: float) -> dict[str, A
 def _collect_attribution(session_id: str, agent: EncreAgent) -> dict[str, Any]:
     """Recover the session-termination attribution for a finished run.
 
-    Primary source is Task 5's event-sourced replay (``replay_session`` ->
+    Primary source is the event-sourced replay (``replay_session`` ->
     the ``session_ended`` record); the session metadata ``end_reason`` entry
     written by the loop is used as a fallback when the event log is missing.
     """
@@ -335,7 +335,7 @@ async def _run_task(agent: EncreAgent, task: dict[str, Any]) -> dict[str, Any]:
     stuck_events = meta.get("stuck_events", []) or []
     delegate_history = meta.get("delegate_history", []) or []
     task_stage = meta.get("task_stage", "discover")
-    # Six-metric block plus session-termination attribution (Task 5 replay).
+    # Six-metric block plus session-termination attribution (replay).
     metrics = _collect_metrics(agent, elapsed_s)
     attribution = _collect_attribution(agent.session.id or "", agent)
     missing_files = _check_expected_files(task, str(agent.config.workspace or ""))
@@ -515,12 +515,14 @@ def _create_judge_backend(args: argparse.Namespace) -> Any:
     if not args.backend or not args.model:
         return None
     try:
-        return create_backend(
-            args.backend,
-            api_key=args.api_key,
-            base_url=args.base_url,
-            model=args.model,
-        )
+        kwargs: dict[str, Any] = {
+            "api_key": args.api_key,
+            "base_url": args.base_url,
+            "model": args.model,
+        }
+        if args.protocol:
+            kwargs["protocol"] = args.protocol
+        return create_backend(args.backend, **kwargs)
     except Exception:
         return None
 
@@ -558,7 +560,7 @@ async def _main() -> None:
     ``results/runs.jsonl`` (six metrics, attribution, policy-version
     placeholder, session id, model identity block with resolved tier, judge
     verdict) and, when the judge produced a verdict, a line to
-    ``results/judgements.jsonl``. The legacy aggregated
+    ``results/judgements.jsonl``. The aggregated
     payload is still written to ``--output`` when provided so
     ``analyze_results.py``'s gap analysis keeps working.
 
@@ -570,12 +572,16 @@ async def _main() -> None:
     """
     parser = argparse.ArgumentParser(description="Run the Encre real-execution benchmark suite.")
     parser.add_argument("--tasks", default="", help="Path to benchmark tasks JSON (default: sample_tasks.json beside this runner).")
-    parser.add_argument("--output", default="", help="Optional path to write the legacy aggregated results JSON.")
+    parser.add_argument("--output", default="", help="Optional path to write the aggregated results JSON.")
     parser.add_argument("--model", default="", help="Model id (required for real execution).")
     parser.add_argument("--backend", default="", help="Backend type (required for real execution).")
     parser.add_argument("--workspace", default="", help="Optional workspace path.")
     parser.add_argument("--base-url", default="", help="Optional backend base URL.")
     parser.add_argument("--api-key", default="", help="Optional backend API key.")
+    parser.add_argument(
+        "--protocol", default="", choices=("", "openai-chat", "openai-responses"),
+        help="Wire protocol override for OpenAI-family backends. Chat-only relays need openai-chat; empty uses the backend default.",
+    )
     parser.add_argument("--task", default="", help="Run only the task with this id.")
     parser.add_argument("--all", action="store_true", help="Run every task in the suite (default when no selector given).")
     args = parser.parse_args()
@@ -606,6 +612,20 @@ async def _main() -> None:
                 max_tokens=4096,
                 enable_prompt_caching=False,
             )
+            # Explicit model entry: the synthetic fallback built by
+            # get_active_model() has no protocol field, so a chat-only relay
+            # would silently fall back to openai-responses.  ``models`` is a
+            # property over providers in EncreConfig, so assign after init.
+            if args.model:
+                config.models = [ModelConfig(
+                    name=args.model,
+                    model_id=args.model,
+                    backend_type=args.backend,
+                    api_key=args.api_key,
+                    base_url=args.base_url,
+                    protocol=args.protocol,
+                    max_tokens=4096,
+                )]
             agent = EncreAgent(config=config)
             result = await _run_task(agent, task)
             # Release the agent's resources (backend, MCP, telemetry flush).

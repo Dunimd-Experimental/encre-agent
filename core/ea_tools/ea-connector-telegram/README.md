@@ -1,22 +1,27 @@
-# ea-connector-telegram
+# Telegram
 
-System-default Telegram connector plugin for Encre Agent.
+Connects Encre Agent to the Telegram Bot API to automatically handle commands and conversations in channels and direct messages.
 
-Bridges the Telegram Bot API (long-polling or webhook) into the Encre Agent
-gateway as a first-class platform adapter. Ships as a plugin so the connector
-lifecycle (registration, start/stop, teardown) follows the plugin system
-instead of being compiled into the core gateway.
+## What it does
+
+A full Telegram gateway adapter bridging Telegram's Bot API protocol and Encre's message model.
+
+- **Receive** — long-polling (default) or webhook mode; text, commands, media (photo/video/audio/voice/document/sticker), location/venue pins, and inline-keyboard callbacks mapped to message events.
+- **Send** — MarkdownV2 text with automatic 4096-character chunking, Bot API 10.1 rich messages (tables, task-lists, details, math), edit-based and draft streaming, and media upload with automatic fallback.
+- **Forum topics** — private DM topics and supergroup forum topics with thread-aware routing, lazy command registration, and config persistence.
+- **Group handling** — mention gating, free-response allowlists, ignored threads, unmentioned group chatter, exclusive bot-mention routing, and configurable wake-word patterns.
+- **Interactive UI** — inline-keyboard approval prompts, slash-confirm dialogs, clarify (multiple-choice) prompts, paginated model/choice pickers, and gmail-triage action buttons.
+- **Resilience** — exponential-backoff reconnect, conflict detection, heartbeat probing for dead sockets, generation-bound progress verification, and connection-pool draining.
+- **Network fallback** — DNS-over-HTTPS fallback IP discovery and a hostname-preserving IP-rewrite transport for restricted networks.
+
+## How to use
+
+Enable the Telegram connector in the gateway config and supply a bot token; the adapter then handles inbound updates and outbound replies. Create the bot with [@BotFather](https://core.telegram.org/bots#how-do-i-create-a-bot).
 
 ## Configuration
 
-Required environment variables (or per-adapter settings):
+Required environment variable: `TELEGRAM_BOT_TOKEN`. Optional dependency group `all`: `python-telegram-bot>=20.0`, `httpx>=0.27`, `PyYAML>=6.0`. Per-platform extras (via `platforms.telegram.extra` in `config.yaml`) include `disable_link_previews`, `rich_messages`, `rich_drafts`, `dm_topics`, `base_url` (local telegram-bot-api), and `status_indicator`.
 
-- `TELEGRAM_BOT_TOKEN` — Telegram Bot API token
+## Requirements
 
-Optional extras (via `adapter_telegram_*` settings keys): `dm_policy`,
-`allow_from`, `group_policy`, `require_mention`, `stt` (voice transcription),
-`disable_link_previews`, webhook settings (`TELEGRAM_WEBHOOK_URL`,
-`TELEGRAM_WEBHOOK_SECRET`), and restricted-network transport options
-(`TELEGRAM_PROXY`, DNS-over-HTTPS fallback IP discovery).
-
-Reference: https://core.telegram.org/bots/api
+Bundled with Encre Agent; the `python-telegram-bot` 22.x+ SDK is installed on demand when the connector is first activated.

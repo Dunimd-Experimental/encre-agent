@@ -38,7 +38,7 @@ Versioning rules
 from __future__ import annotations
 
 #: Harness distribution version.  Kept in sync with ``harness/pyproject.toml``.
-HARNESS_VERSION = "0.5.0"
+HARNESS_VERSION = "0.5.1"
 
 #: Public API version for ``encre.__all__``.
 API_VERSION = (1, 0)

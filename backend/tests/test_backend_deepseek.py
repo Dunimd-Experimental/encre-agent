@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -26,7 +26,7 @@ from __future__ import annotations
 """Tests for DeepSeekBackend -- construction, capabilities, context window, tokens.
 
 The suite instantiates DeepSeekBackend with dummy credentials and checks model
-defaults and base-URL wiring, the legacy deepseek-chat/deepseek-reasoner alias
+defaults and base-URL wiring, the deepseek-chat/deepseek-reasoner alias
 mapping to the V4-Flash and V4-Pro variants, and the per-feature capability
 predicates. A separate section exercises _build_request_data to confirm
 DeepSeek-specific sanitization (internal field stripping, null-content coercion,
@@ -45,13 +45,12 @@ class TestDeepSeekBackendConstruction:
     """Engineered to validate ``DeepSeekBackend`` instantiation across parameter combinations.
 
     This test class exercises constructor behavior across 8 scenarios covering
-    default model and base URL, custom model selection, V4-Pro variant, legacy
-    model name mapping (``deepseek-chat`` to V4-Flash, ``deepseek-reasoner`` to
+    default model and base URL, custom model selection, V4-Pro variant, model
+    name mapping (``deepseek-chat`` to V4-Flash, ``deepseek-reasoner`` to
     V4-Pro), custom base URL override, empty API key handling, and HTTP timeout
     forwarding. The design ensures the backend points at ``api.deepseek.com``
-    by default and correctly resolves deprecated model aliases to their V4
-    equivalents so that existing configurations continue to work without
-    migration.
+    by default and correctly resolves model aliases to their V4
+    equivalents so that existing configurations continue to work.
     """
 
     def test_verify_default_model_and_base_url(self):
@@ -88,21 +87,23 @@ class TestDeepSeekBackendConstruction:
         assert be.model == "deepseek-v4-pro"
 
     def test_verify_legacy_chat_model_maps_to_v4_flash(self):
-        """Validate that the deprecated ``deepseek-chat`` alias resolves to ``deepseek-v4-flash``.
+        """Validate that the ``deepseek-chat`` alias resolves to ``deepseek-v4-flash``.
 
-        The test exercises construction with the legacy model name and asserts
-        the stored model is ``deepseek-v4-flash`` because backward compatibility
-        requires old configuration values to map silently to their modern equivalents.
+        The test exercises construction with the older model name and asserts
+        the stored model is ``deepseek-v4-flash`` because the compatibility
+        mapping requires old configuration values to resolve to the current
+        variant without a manual edit.
         """
         be = DeepSeekBackend(api_key="sk-test", model="deepseek-chat")
         assert be.model == "deepseek-v4-flash"
 
     def test_verify_legacy_reasoner_model_maps_to_v4_pro(self):
-        """Validate that the deprecated ``deepseek-reasoner`` alias resolves to ``deepseek-v4-pro``.
+        """Validate that the ``deepseek-reasoner`` alias resolves to ``deepseek-v4-pro``.
 
-        The test exercises construction with the legacy model name and asserts
-        the stored model is ``deepseek-v4-pro`` because backward compatibility
-        requires old configuration values to map silently to their modern equivalents.
+        The test exercises construction with the older model name and asserts
+        the stored model is ``deepseek-v4-pro`` because the compatibility
+        mapping requires old configuration values to resolve to the current
+        variant without a manual edit.
         """
         be = DeepSeekBackend(api_key="sk-test", model="deepseek-reasoner")
         assert be.model == "deepseek-v4-pro"
@@ -171,9 +172,9 @@ class TestDeepSeekBackendCapabilities:
     def test_verify_supports_tool_calling_across_models(self):
         """Validate that tool calling is enabled for all DeepSeek V4 models tested.
 
-        The test iterates over the legacy chat alias, V4-Flash, and V4-Pro and
+        The test iterates over the chat alias, V4-Flash, and V4-Pro and
         asserts ``True`` for each because the agent framework requires uniform
-        tool-call support across all DeepSeek backends including legacy aliases.
+        tool-call support across all DeepSeek backends including aliases.
         """
         models = ["deepseek-chat", "deepseek-v4-flash", "deepseek-v4-pro"]
         for m in models:
@@ -193,7 +194,7 @@ class TestDeepSeekBackendCapabilities:
     def test_verify_supports_thinking_across_models(self):
         """Validate that thinking is supported by all DeepSeek V4 models tested.
 
-        The test iterates over the legacy chat alias, V4-Flash, and V4-Pro and
+        The test iterates over the chat alias, V4-Flash, and V4-Pro and
         asserts ``True`` for each because reasoning token passthrough is a
         uniform capability across the entire V4 product line.
         """
@@ -221,7 +222,7 @@ class TestDeepSeekBackendContextWindow:
     """Engineered to validate context-window sizes for all DeepSeek V4 models.
 
     This test class exercises ``context_window_size()`` across 5 scenarios
-    covering the default model, V4-Flash, V4-Pro, the legacy chat alias,
+    covering the default model, V4-Flash, V4-Pro, the chat alias,
     and a positivity check. The design ensures the agent loop can truncate
     conversations to the correct 1,048,576-token limit so that API requests
     never exceed DeepSeek's context cap regardless of which model alias is used.
@@ -255,9 +256,9 @@ class TestDeepSeekBackendContextWindow:
         assert be.context_window_size() == 1048576
 
     def test_verify_context_window_size_legacy_chat_alias(self):
-        """Validate that the legacy ``deepseek-chat`` alias reports a 1M-token context window.
+        """Validate that the ``deepseek-chat`` alias reports a 1M-token context window.
 
-        The test exercises the legacy model name and asserts 1048576 because
+        The test exercises the older model name and asserts 1048576 because
         the alias maps to V4-Flash internally and must report the same context
         size as its target model.
         """

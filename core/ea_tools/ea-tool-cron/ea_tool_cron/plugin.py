@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,7 +25,7 @@ from __future__ import annotations
 
 """Plugin factory and manifest for ``ea-tool-cron``."""
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_cron.tool import cron_tool
 
 
@@ -41,7 +41,7 @@ class _CronPlugin(EncrePlugin):
         name="ea-tool-cron",
         display_name="Cron",
         icon="alarm-clock",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: cron (create, list, delete).",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

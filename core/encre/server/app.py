@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 
 # Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
 #
-# This file is part of Encre.
-# The Encre project belongs to the Dunimd Team.
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # You may not use this file except in compliance with the License.
@@ -20,61 +21,132 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-"""Top-level orchestrator for the Encre agent server.
-
-:class:`EncreServer` is the composition root of the Python side of Encre.  It
-constructs and owns every long-lived manager, hands them all to a single
-:class:`encre.transport.ws.EncreWSHandler` instance, and then exposes the two
-network surfaces that share one TCP port:
-
-* the agent WebSocket at ``/ws``, where the Electron desktop renderer
-  (and any headless driver) talks the client protocol;
-* the HTTP admin surface handled by
-  :func:`encre.server.admin.handle_admin`, reached through the
-  ``process_request`` hook the websockets library calls before any upgrade.
-
-Everything an agent turn needs is reachable from that one handler, so this
-module is where the layering rule becomes concrete: transports call in,
-this class supplies collaborators, no collaborator ever reaches back for a
-network socket of its own.
-
-Startup is deliberately staged.  The port starts listening first -- that is
-the "server ready" signal the desktop main process waits on with a short
-timeout -- and only afterwards do the expensive or network-bound subsystems
-come up, mostly in background tasks so a slow import never delays readiness.
-Shutdown runs in the strict reverse order.
-
-Public API
-    * :class:`EncreServer`
-    * :func:`run_server` -- synchronous entry point for the CLI and the
-      background service wrapper in :mod:`encre.server.service`.
-"""
-
 from __future__ import annotations
+
+"""Composition root wiring the agent runtime to the network.
+
+:class:`EncreServer` is the composition root of the Python side of Encre: it
+owns every long-lived manager (sessions, gateway adapters, automation
+scheduler, plugin host) and hands them to the single
+:class:`encre.transport.ws.EncreWSHandler` that decodes all client messages.
+Two network surfaces share one TCP port:
+
+* the agent WebSocket at ``/ws``, used by the Electron desktop renderer and
+  any headless driver, and
+* the HTTP admin surface handled by :func:`encre.server.admin.handle_admin`,
+  reached through the ``process_request`` hook the websockets library calls
+  before any upgrade.
+
+The port begins listening first -- the "server ready" signal the desktop main
+process waits on -- and the expensive or network-bound subsystems come up
+afterwards in background tasks, so a slow import never delays readiness.
+Shutdown runs in the strict reverse order.  :func:`run_server` is the
+synchronous entry point used by the CLI and the background service wrapper
+in :mod:`encre.server.service`.
+"""
 
 import asyncio
 import contextlib
+import ipaddress
 import logging
 import mimetypes
+import ssl
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import websockets
-from encre.config import EncreConfig
+from encre import EncreConfig
 from encre.crypto import ensure_keyfile
 from encre.gateway.run import GatewayRunner
-from encre.plugins.host import PluginHost
-from encre.plugins.tool_meta import collect_tool_meta as _collect_tool_meta
-from encre.scheduler import EncreScheduler
+from encre import PluginHost
+from encre import collect_tool_meta as _collect_tool_meta
+from encre.provider_catalog import install_providers
+from encre import EncreScheduler
 from encre.server.admin import handle_admin
-from encre.server.session_manager import SessionManager
+from encre.server.session_manager import EOK_SESSION_ID, ZOMBIE_SILENCE_SECONDS, SessionManager
 from encre.transport.ws import EncreWSHandler
 
 logger = logging.getLogger("encre.server")
 
+# Ensure product-layer provider adapters exist before the server starts
+# serving ``create_backend`` calls.  Idempotent.
+install_providers()
+
+
+def _ensure_server_tls(host: str) -> ssl.SSLContext:
+    """Build the server TLS context, generating a self-signed pair on first use.
+
+    The desktop client connects over ``wss://`` and ``https://`` only, so the
+    listener has to speak TLS even on loopback.  Trust is established by pinning
+    the certificate's SHA-256 fingerprint on the client side rather than by a
+    public CA, which is why the pair is generated locally and persisted under
+    ``<data>/tls``.
+
+    Args:
+        host: Bind host, used as the certificate common name.
+
+    Returns:
+        A server-side :class:`ssl.SSLContext` that serves the generated pair.
+
+    Raises:
+        OSError: When the data directory or the key file cannot be written.
+    """
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    from encre.paths import get_data_dir
+
+    tls_dir = Path(get_data_dir("tls"))
+    cert_path = tls_dir / "cert.pem"
+    key_path = tls_dir / "key.pem"
+    if not cert_path.exists() or not key_path.exists():
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        name = x509.Name(
+            [
+                x509.NameAttribute(NameOID.COMMON_NAME, host),
+                x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Encre Agent"),
+            ]
+        )
+        now = datetime.now(timezone.utc)
+        san = [x509.DNSName(host), x509.DNSName("localhost")]
+        with contextlib.suppress(ValueError):
+            san.append(x509.IPAddress(ipaddress.ip_address(host)))
+        san.append(x509.IPAddress(ipaddress.ip_address("127.0.0.1")))
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=5))
+            .not_valid_after(now + timedelta(days=3650))
+            .add_extension(x509.SubjectAlternativeName(san), critical=False)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256())
+        )
+        tls_dir.mkdir(parents=True, exist_ok=True)
+        key_path.write_bytes(
+            key.private_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PrivateFormat.PKCS8,
+                encryption_algorithm=serialization.NoEncryption(),
+            )
+        )
+        with contextlib.suppress(OSError):
+            key_path.chmod(0o600)
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        logger.info("Generated self-signed TLS certificate at %s", cert_path)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(str(cert_path), str(key_path))
+    return context
+
 
 class EncreServer:
-    """Top-level server that wires the agent runtime to the network.
+    """Composition root wiring the agent runtime to the network.
 
     Owns the :class:`~encre.server.session_manager.SessionManager`, the
     code-index manager, the adapter (gateway) manager and the automation
@@ -84,24 +156,25 @@ class EncreServer:
     Invariants:
 
     * Exactly one :class:`EncreWSHandler` exists and every manager is passed
-      to it.  There is no second copy of a manager handed to another surface,
-      because the handler is the only place client messages are decoded.
+      to it.  No manager is handed to any second surface, because the handler
+      is the only place client messages are decoded.
     * The plugin host is attached to the shared plugin registry before
       discovery runs, so auto-activation side effects land on this server's
-      host instead of being lost to a different process's host.
+      host rather than on some other process's host.
     * Background tasks created during :func:`start` are recorded so
-      :func:`stop` can cancel them; forgetting one leaves it as an
-      un-awaited task that outlives the server.
+      :func:`stop` can cancel them; forgetting one leaves an un-awaited task
+      that outlives the server.
 
     Lifecycle: construct -> :func:`start` (bind port, spawn subsystems) ->
     :func:`serve_forever` -> :func:`stop` (reverse teardown).  The object is
-    bound to a single event loop; :func:`stop` must be awaited on the same
-    loop that :func:`start` used.
+    bound to one event loop; :func:`stop` must be awaited on the same loop
+    that :func:`start` used.
     """
 
-    #: Image extensions the package root of ``/plugin-assets`` will serve.  A
-    #: plugin ships its own icon, so its picture files are readable by any
-    #: local page; nothing else inside that root is offered.
+    #: Image file extensions served from a plugin's package root under
+    #: ``/plugin-assets``.  A plugin ships its own icon, so its picture files
+    #: are readable by any local page; nothing else inside that root is
+    #: exposed.
     _ASSET_IMAGE_SUFFIXES = frozenset({".svg", ".png", ".webp", ".gif", ".jpg", ".jpeg", ".ico"})
 
     def __init__(
@@ -112,15 +185,15 @@ class EncreServer:
         max_concurrent: int = 20,
         idle_timeout: float = 3600.0,
         scheduler: EncreScheduler | None = None,
+        tls: bool = False,
     ) -> None:
-        """Construct the managers but start nothing.
+        """Build the managers without starting any I/O.
 
-        Construction is synchronous and network-free on purpose: the caller
-        can build the object on any thread and defer all I/O to
-        :func:`start`.  The construction order matters -- the session manager
-        and adapter manager must exist before the WebSocket handler is built,
-        since the handler takes all collaborators by reference in its own
-        constructor.
+        Construction is synchronous and network-free by design, so the caller
+        can build the object on any thread and defer all I/O to :func:`start`.
+        Construction order matters: the session manager and adapter manager
+        must exist before the WebSocket handler is built, because the handler
+        captures every collaborator by reference in its own constructor.
 
         Args:
             host: Interface to bind.
@@ -128,21 +201,27 @@ class EncreServer:
             config: Resolved configuration; a fresh
                 :class:`encre.config.EncreConfig` is created when omitted.
             max_concurrent: Session manager concurrency ceiling.
-            idle_timeout: Seconds an idle session survives before the
-                cleanup loop reaps it.
-            scheduler: An externally owned scheduler, accepted so the
-                iClaw embedded client can drive automation jobs from its own
+            idle_timeout: Seconds an idle session survives before the cleanup
+                loop reaps it.
+            scheduler: An externally owned scheduler, accepted so the iClaw
+                embedded client can drive automation jobs from its own
                 scheduler instead of a server-local one.
+            tls: Serve the WebSocket and the HTTP admin endpoints over TLS with
+                a locally generated self-signed certificate.  Enabled by
+                default in the desktop product; the plaintext listener remains
+                available for in-process testing and for hosts that terminate
+                TLS themselves.
         """
         self.host = host
         self.port = port
+        self.tls = tls
         self.config = config or EncreConfig()
         self._plugin_host = PluginHost()
-        # Seed the built-in tool UI catalog so every connected client gets
-        # each tool's own icon/label/card before any plugin activates.
-        # Plugin activation later replaces this list with the merged
+        # Seed the built-in tool UI catalog first, so every connected client
+        # receives each tool's own icon/label/card before any plugin
+        # activates.  Plugin activation later swaps this list for the merged
         # builtin + plugin catalog via ``set_tool_meta_entries``.
-        with contextlib.suppress(Exception):  # pragma: no cover - harness catalog is optional
+        with contextlib.suppress(Exception):  # pragma: no cover - harness tool catalog is optional
             self._plugin_host.set_tool_meta_entries(_collect_tool_meta(include_builtin=True))
         self._manager = SessionManager(
             max_concurrent=max_concurrent,
@@ -154,7 +233,8 @@ class EncreServer:
             status_callback=self._broadcast_gateway_status,
             plugin_host=self._plugin_host,
         )
-        # Create embedded scheduler for automation tasks (or use provided one from iClaw)
+        # Build the embedded automation scheduler, or reuse the one handed in
+        # via the ``scheduler`` argument (the iClaw client's own).
         self._scheduler = scheduler or EncreScheduler()
         self._ws_handler = EncreWSHandler(
             self._manager,
@@ -166,48 +246,53 @@ class EncreServer:
         self._plugin_host._ws_broadcaster = self._ws_handler
         self._cleanup_task: asyncio.Task[None] | None = None
         self._plugin_warmup_task: asyncio.Task[None] | None = None
-        # Started at the end of plugin warmup; watches plugin directories.
+        # True once the shared registry's change listener has been attached
+        # (guards a repeated warmup from double-binding the mirror).
+        self._registry_listener_bound = False
+        # Created once plugin warmup finishes; watches plugin directories.
         self._hot_reloader: Any | None = None
-        # Daily ea-cwh central-index upgrade + market_catalog broadcast.
+        # Runs the daily ea-cwh central-index upgrade and market_catalog push.
         self._market_refresher: Any | None = None
         self._background_tasks: set[asyncio.Task[Any]] = set()
-        # Plugin name -> package directory mapping, populated during warmup
-        # so ``/plugin-assets/<name>/<relpath>`` can serve the files an EA
+        # The loop :func:`start` runs on, captured so cross-thread producers
+        # (the Eok exit) can marshal a broadcast back onto it.
+        self._loop: asyncio.AbstractEventLoop | None = None
+        # Plugin name to package directory map, filled during warmup so that
+        # ``/plugin-assets/<name>/<relpath>`` can serve the files an EA
         # package ships for the UI: its ``ui/`` bundle and its ``assets/``
-        # images (a plugin's own icon file lives there — the app never
+        # images (a plugin's own icon file lives there -- the app never
         # supplies an icon on a plugin's behalf).
         self._plugin_asset_dirs: dict[str, Path] = {}
 
     @property
     def session_manager(self) -> SessionManager:
-        """The server-owned session manager (launcher-profile seam).
+        """Return the server-owned session manager (the launcher seam).
 
-        Exposed because external launchers (the iClaw embedded client) need
-        to route work through the same session store the network surfaces
-        use, without reaching into ``_manager``.
+        External launchers (the iClaw embedded client) route work through the
+        same session store the network surfaces use, without touching
+        ``_manager`` directly.
         """
         return self._manager
 
     @property
     def scheduler(self) -> EncreScheduler:
-        """The embedded automation scheduler (launcher-profile seam).
+        """Return the embedded automation scheduler (the launcher seam).
 
-        Same reasoning as :attr:`session_manager`: callers that inject a
-        scheduler through :func:`__init__` read it back through this seam
-        rather than keeping their own reference to a possibly-defaulted
-        instance.
+        Callers that inject a scheduler through :func:`__init__` read it back
+        through this seam instead of keeping their own reference to a
+        possibly-defaulted one.
         """
         return self._scheduler
 
     async def _handle_connection(self, ws) -> None:
-        """Dispatch one WebSocket connection to the message handler.
+        """Route a WebSocket connection to the shared message handler.
 
         The websockets library invokes this once per accepted connection and
-        keeps it running for the lifetime of that connection.  The
-        exception guard is the connection-level fault boundary: an unhandled
-        raise here would only close the one connection, but it would also
-        escape as a task exception with no log trail, so every failure is
-        logged with a traceback instead.
+        keeps it running for that connection's lifetime.  The exception guard
+        is the connection-level fault boundary: an unhandled raise here would
+        only close the one connection, but it would also escape as a task
+        exception with no log trail, so each failure is logged with its
+        traceback.
 
         Args:
             ws: The websockets connection object for one client.
@@ -217,12 +302,86 @@ class EncreServer:
         except Exception:
             logger.exception("Unhandled error in WebSocket handler")
 
-    async def _handle_http(self, path: str, request_headers) -> tuple[int, str, dict[str, str]] | None:
-        """Dispatch one admin HTTP path, including plugin contributions.
+    def _on_eok_event(self, payload: dict[str, Any]) -> None:
+        """Push one proactive Eok message to every connected client *and* persist it.
 
-        This is the synchronous variant used outside the websockets
-        ``process_request`` hook (for example by callers that want a plain
-        response tuple).  Plugin assets are served before admin routes so a
+        This is the server-initiated Eok exit.  It forwards a fully-formed
+        ``eok_message`` payload (``session_id``/``text``/``kind`` plus optional
+        ``evidence``/``ts``, matching :func:`encre.server.protocol.encode_eok_message`)
+        through the shared WebSocket broadcaster.  It touches no client request
+        and no harness turn: a client that never sends a run still receives the
+        frame.
+
+        Beyond the broadcast, the report is also appended to the ``eok-main``
+        transcript as an ``assistant`` message and persisted, so the proactive
+        voice is part of the conversation history — reopening Eok replays it
+        rather than losing it.  ``add_message`` with role ``assistant`` is
+        turn-safe: it CONTINUES the current real-user turn (or seeds the
+        transcript before one exists) instead of opening a stray turn.  The
+        ``eok-main`` session is created on demand via
+        :meth:`SessionManager.load_or_create_session` (it is not an
+        ``autonomy-`` id, so it is a real, resumable conversation).
+
+        The cross-thread hop mirrors ``_on_evolution_event`` in :func:`start`:
+        when the caller already runs on the server loop we schedule the work
+        with ``create_task``; when it comes from another thread (the harness
+        evolution surface) we hand it to the loop with
+        ``run_coroutine_threadsafe``.  If :func:`start` has not run yet there is
+        no loop to push on, so the message is dropped.
+
+        Args:
+            payload: The ``eok_message`` frame body.
+        """
+
+        async def _push() -> None:
+            await self._ws_handler.broadcast_event("eok_message", payload)
+            await self._persist_eok_message(payload)
+
+        server_loop = self._loop
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not None and running is server_loop:
+            running.create_task(_push())
+        elif server_loop is not None:
+            asyncio.run_coroutine_threadsafe(_push(), server_loop)
+
+    async def _persist_eok_message(self, payload: dict[str, Any]) -> None:
+        """Append one proactive Eok report to the ``eok-main`` transcript.
+
+        Best-effort: a persistence failure must never break the broadcast that
+        already went out, so every error is logged and swallowed.  The blocking
+        session load and the transcript append run off the loop via
+        :func:`asyncio.to_thread`; the disk write goes through
+        :meth:`SessionManager._save_session_async` (executor-backed).
+        """
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            return
+        try:
+            info = await asyncio.to_thread(
+                self._manager.load_or_create_session, EOK_SESSION_ID
+            )
+
+            def _append() -> None:
+                info.metadata["origin"] = "eok"
+                info.metadata["channel"] = "eok"
+                info.agent.session.metadata["origin"] = "eok"
+                info.agent.session.metadata["channel"] = "eok"
+                info.agent.session.add_message("assistant", text)
+
+            await asyncio.to_thread(_append)
+            await self._manager._save_session_async(info)
+        except Exception:
+            logger.debug("[eok] failed to persist proactive message", exc_info=True)
+
+    async def _handle_http(self, path: str, request_headers) -> tuple[int, str, dict[str, str]] | None:
+        """Dispatch an admin HTTP path, including plugin contributions.
+
+        This synchronous variant runs outside the websockets
+        ``process_request`` hook (for example for callers wanting a plain
+        response tuple).  Plugin assets are served before admin routes, so a
         package's own frontend cannot be shadowed by an admin path.
 
         Args:
@@ -237,16 +396,16 @@ class EncreServer:
         Note:
             The header list returned by the admin and plugin layers is
             normalised to a dict here; the websockets hook returns it as a
-            list of tuples, so do not treat the two shapes as identical.
+            list of tuples, so the two shapes are not interchangeable.
         """
-        # Serve plugin-bundled frontend assets (ui/ folder of each EA package)
-        # under /plugin-assets/<name>/<relpath>.
+        # Serve the plugin-bundled frontend assets (each EA package's ui/
+        # folder) at /plugin-assets/<name>/<relpath>.
         if path.startswith("/plugin-assets/"):
             return self._serve_plugin_asset(path)
         result = handle_admin(path, self._manager, request_headers=request_headers)
         if result is None:
-            # Plugin HTTP routes: prefix-matched against plugin-contributed
-            # routes registered through PluginContext.http_routes.
+            # Plugin HTTP routes, matched by prefix against the routes that
+            # plugins registered through PluginContext.http_routes.
             result = self._call_plugin_http(path, request_headers)
         if result is None:
             return None
@@ -255,23 +414,22 @@ class EncreServer:
         return status, body, headers_dict
 
     def _call_plugin_http(self, path: str, request_headers) -> tuple[int, str, list[tuple[str, str]]] | None:
-        """Dispatch an admin HTTP path to a matching plugin route (best effort).
+        """Dispatch an admin HTTP path to a matching plugin route, best effort.
 
         Plugin routes are prefix-matched: a registered route
-        ``{method, path: '/plugin/foo/', handler}`` matches
-        ``/plugin/foo/bar``.  The handler receives
-        ``(path, query, request_headers)`` and returns
+        ``{method, path: '/plugin/foo/', handler}`` matches ``/plugin/foo/bar``.
+        The handler receives ``(path, query, request_headers)`` and returns
         ``(status, body, headers)``.
 
         Matching rules: a registered method, when present, must equal the
         request method case-insensitively; an empty registered method is a
         wildcard and matches anything.  Path matching accepts an exact hit or
-        a prefix hit, trying the slash-terminated form first so
-        ``/plugin/foo`` does not match ``/plugin/foobar``.
+        a prefix hit, trying the slash-terminated form first so ``/plugin/foo``
+        does not match ``/plugin/foobar``.
 
-        Any exception inside a plugin handler is caught and logged rather
-        than raised: a broken third-party route must not be able to take the
-        admin surface down with it.
+        Any exception inside a plugin handler is caught and logged rather than
+        raised: a broken third-party route must not take the admin surface
+        down with it.
 
         Args:
             path: The request target path.
@@ -308,18 +466,19 @@ class EncreServer:
         return None
 
     def _serve_plugin_asset(self, path: str) -> tuple[int, str, dict[str, str]] | None:
-        """Serve a plugin-bundled frontend file.
+        """Serve one plugin-bundled frontend file.
 
-        ``/plugin-assets/<plugin_name>/<relpath>`` resolves inside that
-        plugin's own package directory, and only inside two roots:
+        ``/plugin-assets/<plugin_name>/<relpath>`` is resolved inside that
+        plugin's own package directory, restricted to two roots:
 
-        * ``ui/`` — the plugin's front-end bundle, addressed relative to it
-          (``index.html``, …) with whatever file types it loads;
-        * the package itself, restricted to :data:`_ASSET_IMAGE_SUFFIXES` —
+        * ``ui/`` -- the plugin's front-end bundle, addressed relative to it
+          (``index.html``, or the documented ``ui/index.html``) with whatever
+          file types it loads;
+        * the package itself, restricted to :data:`_ASSET_IMAGE_SUFFIXES` --
           so a manifest can name the icon file it ships (``icon =
           "assets/icon.svg"``) and nothing else in the package is reachable.
 
-        Path traversal is blocked by resolving the joined path and verifying
+        Path traversal is blocked by resolving the joined path and confirming
         it stays inside the root it was asked for.
 
         The traversal check compares resolved absolute paths rather than
@@ -355,33 +514,41 @@ class EncreServer:
         roots = [ui_root]
         if Path(relpath).suffix.lower() in self._ASSET_IMAGE_SUFFIXES:
             roots.append(pkg_dir)
+        # ``ui_providers.entry_point`` is documented as ``ui/panel.html`` but
+        # the UI root below is already ``<pkg>/ui``.  Accept both spellings so
+        # an existing package does not silently 404 (the old join produced
+        # ``<pkg>/ui/ui/panel.html``).
+        relpaths = [relpath]
+        if relpath.startswith("ui/"):
+            relpaths.insert(0, relpath[3:])
         for root in roots:
             if not root.is_dir():
                 continue
             resolved_root = root.resolve()
-            target = (resolved_root / relpath).resolve()
-            try:
-                target.relative_to(resolved_root)
-            except ValueError:
-                return 403, "Forbidden", {"Content-Type": "text/plain"}
-            if not target.is_file():
-                continue
-            try:
-                payload = target.read_bytes()
-            except OSError:
-                return 500, "Read Failed", {"Content-Type": "text/plain"}
-            content_type = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
-            return 200, payload, {"Content-Type": content_type}
+            for candidate in relpaths:
+                target = (resolved_root / candidate).resolve()
+                try:
+                    target.relative_to(resolved_root)
+                except ValueError:
+                    return 403, "Forbidden", {"Content-Type": "text/plain"}
+                if not target.is_file():
+                    continue
+                try:
+                    payload = target.read_bytes()
+                except OSError:
+                    return 500, "Read Failed", {"Content-Type": "text/plain"}
+                content_type = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+                return 200, payload, {"Content-Type": content_type}
         return 404, "Not Found", {"Content-Type": "text/plain"}
 
     def _safe_broadcast_automation_update(self, job: Any) -> None:
-        """Wrapper around broadcast_automation_update that logs errors.
+        """Broadcast an automation update, logging in place of raising.
 
-        Called by the scheduler's on_complete callback.  The scheduler calls
-        this synchronously from _execute_job (inside the event loop thread).
-        The broadcast is fire-and-forget, so an exception raised deep inside
-        a renderer write would otherwise propagate into the scheduler's job
-        completion path and look like a job failure.
+        Called by the scheduler's on_complete callback.  The scheduler invokes
+        this synchronously from _execute_job inside the event loop thread.
+        The broadcast is fire-and-forget, so an exception raised deep inside a
+        renderer write would otherwise propagate into the scheduler's job
+        completion path and read as a job failure.
 
         Args:
             job: The completed automation job record, serialised by the
@@ -393,29 +560,30 @@ class EncreServer:
             logger.exception("[automation] broadcast_automation_update failed")
 
     async def start(self) -> None:
-        """Bind the port and bring every subsystem up.
+        """Bind the port and start every subsystem.
 
-        Ordering is load-bearing and should be read top to bottom:
+        The ordering below matters and must be read top to bottom:
 
         1. Import websockets and fail fast, before anything is allocated.
-        2. Install ``process_request`` and start listening.  This is the
+        2. Install ``process_request`` and begin listening.  This is the
            readiness boundary: from this moment the desktop main process can
            connect, so everything afterwards must tolerate a client that
            arrives early.
-        3. Resolve the OS-assigned port when ``port == 0`` and emit the
-           ready lines.  The ``print`` is deliberate: the desktop main
-           process parses stdout, not the log file, to learn the port.
+        3. Resolve the OS-assigned port when ``port == 0`` and emit the ready
+           lines.  The ``print`` is deliberate: the desktop main process
+           parses stdout, not the log file, to learn the port.
         4. Start subsystems in the order a request would touch them, each in
-           its own try/except so one failing component degrades the server
-           instead of preventing it from serving.
+           its own try/except, so one failing component degrades the server
+           instead of blocking it from serving.
         """
+
         logger.info(f"Starting encre server on {self.host}:{self.port}")
 
         async def process_request(path, request_headers):
             """Decide, per inbound request, whether to accept or answer it inline.
 
-            The ``process_request`` hook passed to ``websockets.serve``: it runs
-            before the WebSocket handshake and is the single place where
+            This is the ``process_request`` hook passed to ``websockets.serve``.
+            It runs before the WebSocket handshake and is the single place where
             cross-transport concerns are resolved -- which hosts may connect,
             which paths are WS upgrades, which paths serve plugin assets, and
             which paths fall through to the HTTP admin API.
@@ -430,14 +598,14 @@ class EncreServer:
                 ``(status, headers, body)`` tuple answering the request inline.
 
             Note:
-                The origin check runs before anything else and rejects foreign
-                origins outright; the desktop renderer connects from
-                ``file://`` or custom schemes, never from a page on another
-                host. Admin calls are dispatched through
-                ``asyncio.to_thread`` because several of them shell out to git,
-                and doing that inline would freeze every live agent session.
+                The origin check runs first and rejects foreign origins
+                outright; the desktop renderer connects from ``file://`` or
+                custom schemes, never from a page on another host. Admin calls
+                are dispatched through ``asyncio.to_thread`` because several
+                of them shell out to git, and doing that inline would freeze
+                every live agent session in the process.
             """
-            # Block cross-site browser handshakes (drive-by WebSocket
+            # Reject any cross-site browser handshake (drive-by WebSocket
             # hijacking): the desktop renderer connects over file:///custom
             # schemes or Node, never from an http(s) page on another host.
             from encre.server.admin import _origin_is_local
@@ -445,7 +613,7 @@ class EncreServer:
             if not _origin_is_local(request_headers):
                 return (403, [("Content-Type", "text/plain")], b"Forbidden")
             if path and path.startswith("/ws"):
-                return None  # Let websockets handle it
+                return None  # Let websockets continue the handshake
             # Serve plugin-bundled frontend assets before the admin routes.
             if path.startswith("/plugin-assets/"):
                 result = self._serve_plugin_asset(path)
@@ -458,11 +626,11 @@ class EncreServer:
                 return (status, header_list, body)
             # Handle HTTP admin endpoints.  Some of them (git status/diff/
             # push/pull/...) shell out to git with timeouts of up to 60s;
-            # running that inline would freeze the whole event loop (and
-            # every live agent session), so it goes to a worker thread.
+            # running that inline would freeze the whole event loop and every
+            # live agent session, so the work goes to a worker thread.
             result = await asyncio.to_thread(handle_admin, path, self._manager, request_headers)
             if result is None:
-                # Plugin HTTP route fallback (prefix-matched).
+                # Try the prefix-matched plugin HTTP routes next.
                 try:
                     result = await asyncio.to_thread(self._call_plugin_http, path, request_headers)
                 except Exception:
@@ -474,32 +642,39 @@ class EncreServer:
                 body = body.encode()
             return (status, header_list, body)
 
+        ssl_context = _ensure_server_tls(self.host) if self.tls else None
         self._ws_server = await websockets.serve(
             self._handle_connection,
             self.host,
             self.port,
             process_request=process_request,
+            ssl=ssl_context,
             # Keepalive must tolerate long model responses: a slow stream burst
             # (or a briefly saturated renderer) can delay keepalive pong
-            # processing past the old 10s budget, and the server then kills an
-            # otherwise healthy connection with `1011 keepalive ping timeout`.
+            # processing, so a generous 60s timeout is configured below rather
+            # than a tight budget that would kill a healthy connection with
+            # `1011 keepalive ping timeout`.
             ping_interval=30,
             ping_timeout=60,
-            max_size=10 * 1024 * 1024,  # 10MB max message
+            max_size=10 * 1024 * 1024,  # 10MB inbound message cap
         )
-        # Resolve actual port when port=0 (OS-assigned)
+        # Read back the port the OS actually assigned when port == 0.
         actual_port = self.port
         if actual_port == 0 and self._ws_server.sockets:
             actual_port = self._ws_server.sockets[0].getsockname()[1]
 
+        # Capture the server loop so cross-thread producers (the Eok exit)
+        # can marshal broadcasts back onto it.
+        self._loop = asyncio.get_running_loop()
+
         self._cleanup_task = asyncio.create_task(self._cleanup_loop())
 
-        # Warm up the shared plugin registry in the background so the first
+        # Warm up the shared plugin registry in the background, so the first
         # session creation never blocks the event loop on hundreds of imports.
         self._plugin_warmup_task = asyncio.create_task(self._warmup_plugins())
 
-        # Once warmup finishes, fire plugin startup lifecycle hooks so
-        # plugins can bind resources / start background loops.
+        # Once warmup finishes, fire the plugin startup lifecycle hooks so
+        # plugins can bind resources or start background loops.
         async def _fire_plugin_startup_after_warmup() -> None:
             """Fire the plugin startup lifecycle hook once warmup completes.
 
@@ -512,8 +687,8 @@ class EncreServer:
             Note:
                 Both awaits are wrapped in ``contextlib.suppress`` because this
                 is a fire-and-forget background task: a plugin that fails to
-                import or that raises in its startup hook must not take down
-                server startup, only log a degraded plugin set.
+                import or raises in its startup hook must not take down server
+                startup, only log the degraded plugin set.
             """
             with contextlib.suppress(Exception):
                 await self._plugin_warmup_task
@@ -523,16 +698,17 @@ class EncreServer:
         _lt = asyncio.ensure_future(_fire_plugin_startup_after_warmup())
         self._background_tasks.add(_lt)
 
-        # Start gateway runner (adapter lifecycle manager)
+        # Start the gateway runner, which manages the adapter lifecycle.
         try:
             await self._adapter_manager.start()
         except Exception as e:
             logger.error("Failed to start gateway runner: %s", e)
             logger.warning("Gateway not available -- QQ, Telegram, etc. will not connect")
 
-        # Sync adapter configs (from saved settings) into EncreConfig so the frontend
-        # sees adapter_* keys in config_data immediately -- not "not configured".
-        # Only the actual adapter connection (HTTP/WS) is deferred to background.
+        # Sync adapter configs (from saved settings) into EncreConfig so that
+        # the frontend sees adapter_* keys in config_data immediately -- not
+        # "not configured".  Only the actual adapter connection (HTTP/WS) is
+        # deferred to a background task.
         saved_config: dict[str, Any] = {}
         try:
             from encre.settings_manager import load_settings
@@ -544,7 +720,7 @@ class EncreServer:
                     if k.startswith("adapter_"):
                         # Settings are stored flat as adapter_<name>_<field>;
                         # split on the first two underscores so field names
-                        # containing underscores survive intact.
+                        # with underscores stay intact.
                         parts = k.split("_", 2)
                         if len(parts) >= 3:
                             adapter_cfgs.setdefault(parts[1], {})[parts[2]] = v
@@ -554,25 +730,25 @@ class EncreServer:
         except Exception as e:
             logger.warning("Failed to load adapter configs from settings: %s", e)
 
-        # Network proxy must be live before any adapter or backend opens a
-        # socket: every HTTP stack in the process reads the standard proxy
-        # env vars that apply_network_proxy mirrors from the persisted
-        # settings (General -> Network).
+        # The network proxy must be live before any adapter or backend opens a
+        # socket: every HTTP stack in this process reads the standard proxy env
+        # vars that apply_network_proxy mirrors from the saved settings
+        # (General -> Network).
         try:
-            from encre.proxy_env import apply_network_proxy
+            from encre import apply_network_proxy
 
             apply_network_proxy(saved_config)
         except Exception as e:
             logger.warning("Failed to apply network proxy settings: %s", e)
 
-        # Start adapter connections in background (network I/O may be slow)
+        # Start the adapter connections in the background (network I/O is slow).
         _t = asyncio.ensure_future(self._start_adapters())
         self._background_tasks.add(_t)
 
-        # Start the embedded scheduler for automation tasks
+        # Boot the embedded automation scheduler.
         try:
             await self._scheduler.start(self._make_scheduler_agent_factory())
-            # Register callback so frontend gets notified when jobs complete
+            # Register the callback so the frontend is told when jobs complete.
             self._scheduler.on_job_complete(lambda job: self._safe_broadcast_automation_update(job))
             self._scheduler.on_job_progress(
                 lambda job, event_type, event_data: self._ws_handler.broadcast_automation_progress(job, event_type, event_data)
@@ -581,15 +757,16 @@ class EncreServer:
         except Exception as e:
             logger.warning("Failed to start automation scheduler: %s", e)
 
-        # Start the commitment watcher on top of the scheduler: due
-        # commitments in the memory graph are converted to wake intents that
-        # reuse the automation pipeline (execution, history, gateway push).
+        # Commitment wakeups: the Eok governor's single commitment scan
+        # (harness side) announces each stage transition as a
+        # ``commitment_due`` surface event; this watcher only converts one
+        # announcement into a scheduler wake.  No scan loop of its own.
         try:
-            from encre.memdir.layers import MemoryLayerStore
-            from encre.scheduler import CommitmentWatcher
+            from encre import CommitmentWatcher
+            from encre.improve.evolution.engine import get_shared_evolution_engine
 
             def _commitment_push_gateways() -> list[str]:
-                """Connected adapter names at dispatch time (never stale)."""
+                """Return connected adapter names at dispatch time (fresh, never cached)."""
                 try:
                     status = self._adapter_manager.get_status()
                 except Exception:
@@ -597,18 +774,28 @@ class EncreServer:
                 return [str(adapter.get("name")) for adapter in (status.get("adapters") or []) if adapter.get("connected")]
 
             self._commitment_watcher = CommitmentWatcher(
-                store=MemoryLayerStore(),
                 scheduler=self._scheduler,
                 push_gateways=_commitment_push_gateways,
             )
-            await self._commitment_watcher.start()
-            logger.info("Commitment watcher started (check_interval=60s)")
-        except Exception as e:
-            logger.warning("Failed to start commitment watcher: %s", e)
 
-        # Daily central-repository index refresh: upgrades the ea-cwh
+            def _on_commitment_due(kind: str, event: Any) -> None:
+                """Route one governor commitment announcement to the watcher."""
+                if str(kind or "") != "commitment_due":
+                    return
+                payload = event if isinstance(event, dict) else {}
+                try:
+                    self._commitment_watcher.on_commitment_due(payload)
+                except Exception:
+                    logger.warning("[eok] commitment wake dispatch failed", exc_info=True)
+
+            get_shared_evolution_engine().add_event_listener(_on_commitment_due)
+            logger.info("Commitment watcher wired to the Eok governor scan")
+        except Exception as e:
+            logger.warning("Failed to wire commitment watcher: %s", e)
+
+        # Daily central-repository index refresh upgrades the ea-cwh
         # package and broadcasts a market_catalog frame when the index
-        # fingerprint changes.  First paint does not wait for it — every
+        # fingerprint changes.  The first paint does not wait for it: every
         # connection receives the locally readable catalog on connect.
         try:
             from encre.market_catalog import MarketCatalogRefresher
@@ -622,23 +809,96 @@ class EncreServer:
         except Exception as e:
             logger.warning("Failed to start market catalog refresher: %s", e)
 
-        logger.info(f"Server ready: ws://{self.host}:{actual_port}/ws")
-        logger.info(f"Admin API: http://{self.host}:{actual_port}/health")
-        # Also emit to stdout for parent processes that parse stdout
-        print(f"Server ready: ws://{self.host}:{actual_port}/ws", flush=True)
+        # Self-evolution live mirror: forwards the shared engine's mirrored
+        # bus events (autonomy self-runs, funnel verdicts, fresh memory
+        # candidates) plus non-bus engine notifications (the dream's
+        # completion, announced from its timer thread) to every renderer as
+        # ``evolution_event`` frames, so the evolution graph and its node
+        # drawer refresh in real time.
+        try:
+            from encre import get_shared_evolution_engine
+
+            server_loop = asyncio.get_running_loop()
+
+            def _on_evolution_event(kind: str, event: Any) -> None:
+                # Eok messages ride the same surface-listener door but have
+                # their own frame type and their own listener below; skip them
+                # here so an Eok report is never also mirrored as an
+                # ``evolution_event`` (one message, one surface).
+                if str(kind or "").startswith("eok_"):
+                    return
+                payload = {
+                    "kind": str(kind or ""),
+                    "session_id": str(getattr(event, "session_id", "") or ""),
+                    "payload": getattr(event, "payload", None),
+                }
+
+                async def _push() -> None:
+                    await self._ws_handler.broadcast_event("evolution_event", payload)
+
+                try:
+                    running = asyncio.get_running_loop()
+                except RuntimeError:
+                    running = None
+                if running is server_loop:
+                    server_loop.create_task(_push())
+                else:
+                    # A notification arriving from another thread (e.g. the
+                    # dream's timer thread): hand it to the server loop.
+                    asyncio.run_coroutine_threadsafe(_push(), server_loop)
+
+            get_shared_evolution_engine().add_event_listener(_on_evolution_event)
+            logger.info("Evolution event mirror registered")
+        except Exception as e:
+            logger.warning("Failed to register evolution event mirror: %s", e)
+
+        # Eok proactive-report surface: the harness-side Eok trigger bus emits
+        # ``eok_message`` surface events (a self-run finished, gated by EokGate)
+        # through the shared engine; this listener adapts the surface-listener
+        # signature ``(kind, event)`` to the server-initiated exit
+        # ``_on_eok_event(payload)`` and hops to the server loop exactly like
+        # the evolution mirror above.  A client that never sends a run still
+        # receives the frame.
+        try:
+            from encre import get_shared_evolution_engine as _get_engine
+
+            def _on_eok_surface(kind: str, event: Any) -> None:
+                if str(kind or "") != "eok_message":
+                    return
+                payload = getattr(event, "payload", None)
+                if isinstance(payload, dict):
+                    self._on_eok_event(payload)
+
+            _get_engine().add_event_listener(_on_eok_surface)
+            logger.info("Eok event mirror registered")
+        except Exception as e:
+            logger.warning("Failed to register Eok event mirror: %s", e)
+
+        ws_scheme = "wss" if self.tls else "ws"
+        http_scheme = "https" if self.tls else "http"
+        logger.info(f"Server ready: {ws_scheme}://{self.host}:{actual_port}/ws")
+        logger.info(f"Admin API: {http_scheme}://{self.host}:{actual_port}/health")
+        # Also emit to stdout for the parent processes that parse it.
+        print(f"Server ready: {ws_scheme}://{self.host}:{actual_port}/ws", flush=True)
+        if not self.tls:
+            logger.warning(
+                "TLS disabled: the agent channel is application-layer encrypted "
+                "but the TCP connection is plaintext. Enable tls=True for any "
+                "listener that is not strictly host-local."
+            )
 
     async def _start_adapters(self) -> None:
-        """Background task: apply saved config and start adapter connections.
+        """Apply the saved config and start adapter connections in the background.
 
-        Runs asynchronously so the server reports "ready" immediately and
-        the desktop client's 30s timeout doesn't fire. Adapter configs are
-        already synced to self.config.adapter_configs synchronously so the
-        frontend sees adapter_* keys in config_data right away.
+        Runs asynchronously so the server reports "ready" immediately and the
+        desktop client's 30s timeout doesn't fire.  Adapter configs are already
+        synced to self.config.adapter_configs synchronously, so the frontend
+        sees adapter_* keys in config_data right away.
 
         Delayed ~8s: starting an adapter lazily imports its SDK (feishu's
-        lark_oapi alone is a ~6s CPU-bound import). Running that while the
+        lark_oapi alone is a ~6s CPU-bound import).  Running that while the
         first desktop client is fetching config/session lists starves those
-        requests (GIL) and stretches the splash phase to ~10s.
+        requests (GIL) and stretches the splash phase to about 10s.
         """
         try:
             await asyncio.sleep(8)
@@ -652,11 +912,11 @@ class EncreServer:
             logger.error("Failed to apply adapter configs: %s", e)
 
     def _automation_model_enabled(self, job_config: dict[str, Any]) -> bool:
-        """Return True when the job's snapshot model still exists and is enabled.
+        """Return True when the job's snapshot model is still present and enabled.
 
-        Guards against automations pinning a model that the user has since
-        disabled (or deleted) in the model settings panel. Matching on
-        ``model_id`` + ``base_url`` keeps distinct providers apart.
+        Guards against automations that pin a model the user has disabled (or
+        deleted) in the model settings panel.  Matching on ``model_id`` +
+        ``base_url`` keeps distinct providers apart.
         """
         models = getattr(self.config, "models", None)
         mid = job_config.get("model_id")
@@ -666,10 +926,10 @@ class EncreServer:
         return any(getattr(m, "enabled", True) and m.model_id == mid and (m.base_url or "").rstrip("/") == burl for m in models)
 
     def _make_scheduler_agent_factory(self):
-        """Create an agent factory for automation jobs.
+        """Build an agent factory for automation jobs.
 
-        Same pattern as _run_sub_agent: fresh agent with bypass permissions,
-        builder-generated system prompt, no custom overrides. The snapshot
+        Mirrors the delegation runner: a fresh agent, bypass permissions, a
+        builder-generated system prompt, and no custom overrides.  The snapshot
         model config is only applied when the model is still enabled; a job
         pinned to a disabled/deleted model runs with the active model instead.
 
@@ -686,14 +946,14 @@ class EncreServer:
             that never uses a plugin does not pay for importing every EA
             package.
         """
-        from encre.agent import EncreAgent
+        from encre import EncreAgent
 
         def _factory(job_config: dict[str, Any] | None = None) -> EncreAgent:
             """Build one automation agent, optionally pinned to a job's model.
 
-            Every automation job gets a fresh agent in
+            Each automation job gets a fresh agent in
             :class:`AgentMode.AUTOMATION` with permissions bypassed, since a
-            scheduled job has no human at the terminal to approve prompts. A
+            scheduled job has no human at the terminal to approve prompts.  A
             job config snapshot may override the model; the override is applied
             only when that model is still enabled, and the backend is rebuilt
             whenever any override was applied.
@@ -711,10 +971,10 @@ class EncreServer:
             Note:
                 When the pinned model is disabled or no longer available the
                 agent falls back to the server's active model and a warning is
-                logged, so a stale job definition degrades to a run with a
-                substitute model rather than failing.
+                logged, so a job definition whose model is gone degrades to a
+                run with a substitute model rather than failing.
             """
-            from encre.modes.mode_profiles import AgentMode
+            from encre import AgentMode
 
             agent = EncreAgent(config=self.config, mode=AgentMode.AUTOMATION, defer_plugins=True)
             agent.config.permission_mode = "bypass"
@@ -738,36 +998,46 @@ class EncreServer:
     async def _broadcast_gateway_status(self, status: dict) -> None:
         """Called by GatewayRunner when adapter status changes.
 
-        This is the callback wired in :func:`__init__`, so the gateway
-        manager owns no reference to the WebSocket handler and cannot be
-        constructed before it.  Keeping the hop here means adapters stay
-        purely IM-facing: they report state, the server decides how it is
-        shown.
+        This is the callback wired in :func:`__init__`, so the gateway manager
+        owns no reference to the WebSocket handler and cannot be constructed
+        before it.  Keeping the hop here keeps adapters purely
+        IM-facing: they report state, the server decides how it is shown.
 
         Args:
-            status: Adapter status payload, forwarded to every connected
-                client unchanged.
+            status: Adapter status payload, forwarded unchanged to every
+                connected client.
         """
         self._ws_handler.broadcast_gateway_status(status)
 
     async def _cleanup_loop(self) -> None:
-        """Periodically reap sessions that have sat idle past their timeout.
+        """Reap idle sessions and flag zombie runs on a fixed cadence.
 
-        Runs every 300 seconds for the whole server lifetime.  Reaping is
+        Runs every 300 seconds for the server's whole lifetime.  Idle reaping is
         the only thing that bounds memory and the size of ``data/sessions/``
-        on a long-running daemon: the session manager marks state but does
-        not evict on its own.  The task is created in :func:`start` and
-        cancelled in :func:`stop`, so a server that never stops leaks one
-        task rather than crashing.
+        on a long-running daemon: the session manager marks state but does not
+        evict on its own.  The zombie sweep is advisory -- it flags RUNNING
+        sessions whose event stream has gone quiet past
+        :data:`ZOMBIE_SILENCE_SECONDS` (wedged backend call, dead tool); it
+        never kills.  Killing stays an explicit admin cancel.
+
+        The task is created in :func:`start` and cancelled in :func:`stop`, so
+        a server that never stops leaks one task rather than crashing.
         """
         while True:
             await asyncio.sleep(300)
             removed = await self._manager.cleanup_idle()
             if removed:
                 logger.debug(f"Cleaned up {removed} idle sessions")
+            zombies = self._manager.sweep_zombie_sessions()
+            if zombies:
+                logger.warning(
+                    "Zombie sessions flagged (running, silent >%.0fs): %s",
+                    ZOMBIE_SILENCE_SECONDS,
+                    ", ".join(zombies),
+                )
 
     async def _warmup_plugins(self) -> None:
-        """Discover/activate plugins and load skills off the event loop.
+        """Warm up plugins and skills off the event loop.
 
         Discovery imports every bundled EA package (hundreds of modules) and
         loading skills reads hundreds of ``SKILL.md`` files; doing both in a
@@ -779,62 +1049,80 @@ class EncreServer:
         lifecycle hooks / gateway adapters into the server's host.
 
         After warmup the plugin hot-reloader starts watching the plugin
-        directories: a changed plugin is re-discovered/re-activated in the
+        directories: a changed plugin is re-discovered and re-activated in the
         background and every connected client receives a ``plugin_changed``
         frame followed by a fresh ``plugin_ui_sync``.
 
-        Every step is individually guarded because plugin code is
-        third-party: a failing package must not leave the server without its
-        plugin surface, and a failing warmup must not prevent the server
-        from serving agent requests at all.
+        Every step is individually guarded because plugin code is third-party:
+        a failing package must not leave the server without its plugin surface,
+        and a failing warmup must not prevent the server from serving agent
+        requests at all.
         """
         try:
-            from encre.agent import (
-                _get_shared_plugin_registry,
-                _get_shared_plugin_registry_raw,
-                _get_shared_skill_registry,
-            )
-            from encre.plugins.hot_reload import PluginHotReloader
+            from encre import shared_plugin_registry, shared_plugin_registry_raw, shared_skill_registry
+            from encre import PluginHotReloader
 
-            # Attach the server's host before discovery so auto-activation
-            # side effects are captured into it (idempotent).
-            raw_registry = _get_shared_plugin_registry_raw()
+            # Attach the server's host before discovery, so auto-activation
+            # side effects land on it (idempotent).
+            raw_registry = shared_plugin_registry_raw()
             raw_registry.attach_host(self._plugin_host)
 
-            # Phase A -- skills first.  The first ``config_data`` snapshot
-            # carries ``available_skills``, so priming the (disk-bound, ~2s)
-            # skill registry immediately means the boot snapshot never has
-            # to build it inline, and never lists a half-loaded catalogue.
-            await asyncio.to_thread(_get_shared_skill_registry)
+            # Phase A: prime the skills registry first.  The first
+            # ``config_data`` snapshot carries ``available_skills``, so
+            # priming the disk-bound (~2s) skill registry right away means
+            # the boot snapshot never builds it inline and never lists
+            # a half-loaded catalogue.
+            await asyncio.to_thread(shared_skill_registry)
 
-            # Phase B -- the heavy plugin discovery imports hundreds of EA
-            # packages (tens of seconds cold, GIL-bound).  Running it
-            # concurrently with the first client's boot snapshot starved
-            # every snapshot build under the GIL and stretched the
-            # first-frame-to-filled-UI window from ~2s to ~90s on cold
-            # starts.  Wait until that snapshot has landed (the ws handler
-            # sets the event after its initial unified push), with a timeout
-            # so a headless server with no client ever connecting still
-            # warms up.  A client connecting mid-discovery is covered: its
-            # per-connection plugin pushes were suppressed during warmup and
-            # the end-of-warmup broadcasts below deliver the full surface.
+            # Phase B: the heavy plugin discovery loads hundreds of EA
+            # packages (tens of seconds cold, GIL-bound).  Wait until the
+            # first client's boot snapshot has landed (the ws handler sets the
+            # event after its initial unified push), with a timeout so even a
+            # headless server with no client ever connecting still warms up.
+            # A client connecting mid-discovery is covered: its per-connection
+            # plugin pushes are suppressed during warmup, and the
+            # end-of-warmup broadcasts below deliver the full surface.
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._ws_handler._boot_push_done.wait(), timeout=10.0)
-            # Give the client's first interactive frames a clear CPU window:
-            # discovery imports hundreds of packages and holds the GIL, and
-            # running it the instant the boot push lands is what made the
-            # first couple of seconds occasionally stutter.
+            # Give the client's first interactive frames an uncontended CPU window:
+            # discovery imports hundreds of packages and holds the GIL, so a
+            # short pause after the boot push lets those frames settle before
+            # the heavy import starts.
             await asyncio.sleep(1.5)
-            registry = await asyncio.to_thread(_get_shared_plugin_registry)
+            logger.info("[perf] plugin warmup import start")
+            registry = await asyncio.to_thread(shared_plugin_registry)
+            # Activate plugin code here, before the first user turn.  Activation
+            # imports every package (hundreds of modules, GIL- and disk-bound);
+            # doing it lazily on the first run made normal chats sit before the
+            # model request with the backend burning CPU.
+            try:
+                _warm_host = getattr(registry, "host", None)
+                await asyncio.to_thread(
+                    registry.activate_all,
+                    _warm_host.build_host_dict() if _warm_host is not None else None,
+                )
+                logger.info("[perf] plugin warmup activation complete")
+            except Exception:
+                logger.warning("[perf] plugin warmup activation failed", exc_info=True)
+            # Mirror harness-side lifecycle changes (the agent's `manage`
+            # tool) to every client.  WS handlers already broadcast after the
+            # operations they initiate; registry listeners cover the paths
+            # that never touch a handler, so installs/uninstalls/enable
+            # toggles performed by the agent refresh the market immediately.
+            if not self._registry_listener_bound:
+                with contextlib.suppress(Exception):
+                    self._ws_handler.bind_plugin_registry(raw_registry)
+                    self._registry_listener_bound = True
             self._refresh_plugin_asset_dirs(registry)
-            # Prime the shared skill registry as well (bundled + builtin tool +
+            # Prime the shared skill registry too (bundled + builtin tool +
             # EA package + user skills).  Sessions are built with
-            # ``defer_plugins=True``, so each agent attaches the *raw* (empty)
-            # registry; if warmup primed plugins only, the first ``config_data``
-            # snapshot would carry an empty ``available_skills`` list and the
-            # settings panel would show no skills until a run (which awaits
-            # ``ensure_plugins_loaded``) or a skill install/update happened.
-            await asyncio.to_thread(_get_shared_skill_registry)
+            # ``defer_plugins=True``, so each agent attaches the raw (empty)
+            # registry; warmup must fill both shared registries, or the first
+            # ``config_data`` snapshot would carry an empty ``available_skills``
+            # list and the settings panel would show no skills until a run
+            # (which awaits ``ensure_plugins_loaded``) or a skill
+            # install/update takes place.
+            await asyncio.to_thread(shared_skill_registry)
             if registry.host is self._plugin_host:
                 logger.info(
                     f"Plugin registry warmed up ({len(registry._plugins)} plugins, "
@@ -842,56 +1130,59 @@ class EncreServer:
                     f"{len(self._plugin_host.http_routes)} http_routes, "
                     f"{list(self._plugin_host.lifecycle_hooks.keys())} lifecycle)"
                 )
-            # Dynamic authorisation: notify every connected client about
-            # third-party plugins awaiting approval so the renderer pops
-            # the confirmation dialog (their code is not imported until
-            # the user approves).
+            # Dynamic authorisation: notify every connected client of
+            # third-party plugins awaiting approval so the renderer shows the
+            # confirmation dialog (their code is not imported until approved
+            # by the user).
             with contextlib.suppress(Exception):
                 await self._ws_handler.broadcast_plugin_confirm_request()
-            # Hot reload: watch plugin dirs; on change the reloader tears the
-            # affected plugin down via the registry's public API, re-discovers
-            # and re-activates it, then this callback notifies every client.
+            # Hot reload: watch the plugin dirs.  On change the reloader tears
+            # down the affected plugin via the registry's public API,
+            # re-discovers and re-activates it, then this callback notifies
+            # every client.
             self._hot_reloader = PluginHotReloader(raw_registry, on_reload=self._on_plugins_hot_reloaded)
             await self._hot_reloader.start()
-            # The per-connection plugin_ui_sync (ws connect handler) races
-            # this warmup: a client that connected while discovery was still
-            # running already received the builtin-only tool catalog (seeded
-            # on the plugin host at construction) but no plugin-sourced
-            # entries.  Re-broadcast the full snapshot now that every plugin
-            # is activated; the renderer's catalog signature diff makes the
-            # overlap a no-op.
+            # A client connected while discovery was still running already
+            # got the builtin-only tool catalog (seeded on the plugin
+            # host at construction) but no plugin-sourced entries.  Re-broadcast
+            # the full snapshot now that every plugin is activated; the
+            # renderer's catalog signature diff makes the overlap a no-op.
             with contextlib.suppress(Exception):
                 await self._ws_handler.broadcast_plugin_changed(registry.snapshot_states())
                 await self._ws_handler.broadcast_plugin_ui_sync()
-            # Clients that connected while warmup ran skipped the
-            # per-connection market index push (same gate as the plugin
-            # frames above): broadcast the central-repository catalog now
-            # so the market view fills in on first paint instead of
-            # waiting for the refresher's next cycle.
+            # Clients that connected while warmup ran skipped the per-connection
+            # market index push (same gate as the plugin frames above):
+            # broadcast the central-repository catalog now so the market view
+            # fills in on first paint instead of waiting for the refresher's
+            # next cycle.
             with contextlib.suppress(Exception):
                 from encre.market_catalog import load_catalog
 
                 await self._ws_handler.broadcast_event("market_catalog", await asyncio.to_thread(load_catalog))
             # Plugins that contributed gateway connector specs are now
-            # activated; bridge them into the platform registry so the
-            # adapter panel shows them without waiting for a status poll.
+            # activated; bridge them into the platform registry and push the
+            # refreshed snapshot.  Clients connected before warmup received the
+            # initial status with an empty adapter list, and disabled adapters
+            # never emit a state transition, so without this push the connector
+            # panel would stay blank until the next reconnect.
             with contextlib.suppress(Exception):
                 self._adapter_manager.sync_plugin_adapters()
+                self._ws_handler.broadcast_gateway_status(self._adapter_manager.get_status())
         except Exception as e:
             logger.warning(f"Plugin warmup failed: {e}")
         finally:
-            # Mark warmup as attempted (successfully or not) so per-connection
-            # plugin pushes resume for later connections.  Set after the
-            # end-of-warmup broadcasts: the per-connection plugin_ui_sync now
-            # goes out unconditionally (builtin-only during warmup), so
-            # clients that connected before this point receive the merged
-            # plugin set only through the broadcast above.
+            # Flag warmup as attempted (successfully or not) so per-connection
+            # plugin pushes resume for connections that arrive later.  Set
+            # after the end-of-warmup broadcasts: the per-connection
+            # plugin_ui_sync now goes out unconditionally (builtin-only during
+            # warmup), so clients that connected before this point get the
+            # merged plugin set only through the broadcast above.
             self._ws_handler._plugin_warmup_complete = True
 
     def _refresh_plugin_asset_dirs(self, registry: Any) -> None:
-        """Rebuild the plugin name -> package directory map.
+        """Rebuild the plugin name to package directory map.
 
-        Used both at warmup and after a hot reload so
+        Used both at warmup and after a hot reload, so
         ``/plugin-assets/<name>/<relpath>`` keeps serving the (possibly
         relocated) bundled files of every active plugin.
 
@@ -901,10 +1192,10 @@ class EncreServer:
         serve it too.  :meth:`_serve_plugin_asset` is where the roots and the
         file types actually offered are decided.
 
-        The map is rebuilt wholesale rather than diffed: entries can vanish
-        when a package is reinstalled to a different location, and a stale
-        entry would keep serving files that no longer belong to an active
-        plugin.
+        The map is rebuilt from scratch rather than diffed: entries can vanish
+        when a package is reinstalled to a different location, and an
+        out-of-date entry would keep serving files that no longer belong to an
+        active plugin.
 
         Args:
             registry: The shared plugin registry, whose ``_plugins`` mapping
@@ -924,33 +1215,36 @@ class EncreServer:
         self._plugin_asset_dirs = asset_dirs
 
     async def _on_plugins_hot_reloaded(self, names: list[str]) -> None:
-        """Hot-reload callback: refresh plugin surfaces and notify clients.
+        """Refresh plugin surfaces and notify clients after a hot reload.
 
-        Runs on the event loop after the reloader has re-activated the
-        plugins in *names*.  Refreshes the tool UI metadata catalog and the
-        plugin assets map, then broadcasts ``plugin_changed`` (lifecycle
-        snapshot) followed by ``plugin_ui_sync`` (fresh providers + tool
-        metadata) so every connected renderer re-mounts plugin UI.
+        Runs on the event loop after the reloader re-activates the plugins
+        in *names*.  Refreshes the tool UI metadata catalog and the plugin
+        assets map, then broadcasts ``plugin_changed`` (lifecycle snapshot)
+        followed by ``plugin_ui_sync`` (fresh providers + tool metadata) so
+        every connected renderer re-mounts plugin UI.
 
         The two broadcasts are ordered and both are required: the renderer
-        treats ``plugin_changed`` as "the plugin set changed" and needs the
-        ui sync to know what to actually render.  Sending only one leaves a
-        client showing stale widgets.
+        treats ``plugin_changed`` as "the plugin set changed" and needs the ui
+        sync to know what to actually render.  Sending only one leaves a client
+        with stale widgets.
 
         Args:
-            names: Plugin package names that were re-activated, used for
-                the log line only.
+            names: Plugin package names that were re-activated, used for the
+                log line only.
         """
         try:
-            from encre.agent import _get_shared_plugin_registry_raw
+            from encre import shared_plugin_registry_raw
 
-            registry = _get_shared_plugin_registry_raw()
+            registry = shared_plugin_registry_raw()
             self._refresh_plugin_asset_dirs(registry)
             self._plugin_host.set_tool_meta_entries(_collect_tool_meta(include_builtin=True))
-            # Re-bridge connector specs: reactivated plugins re-register their
-            # adapters, and plugins removed by the reload must be torn down.
+            # Re-bridge the connector specs: reactivated plugins re-register
+            # their adapters, and plugins removed by the reload are torn down.
+            # Push the refreshed status so the connector panel follows the
+            # plugin set without waiting for a reconnect.
             with contextlib.suppress(Exception):
                 self._adapter_manager.sync_plugin_adapters()
+                self._ws_handler.broadcast_gateway_status(self._adapter_manager.get_status())
             await self._ws_handler.broadcast_plugin_changed(registry.snapshot_states())
             await self._ws_handler.broadcast_plugin_ui_sync()
             logger.info("Notified clients about reloaded plugins: %s", ", ".join(names))
@@ -958,19 +1252,18 @@ class EncreServer:
             logger.warning(f"Plugin hot-reload notification failed: {e}")
 
     async def serve_forever(self) -> None:
-        """Start every subsystem and block until the loop is cancelled.
+        """Run :func:`start` and block until the event loop is cancelled.
 
-        The bare pending future is the run-forever idiom: it creates nothing
-        of its own and simply keeps the loop alive so signals and
-        ``KeyboardInterrupt`` from the outside can unwind it.  The ``finally``
-        makes :func:`stop` run for every exit path -- cancellation, an
-        unhandled exception during :func:`start`, or an interrupt -- so a
-        failing startup does not leave sessions, adapters or the socket
-        open.
+        The bare pending future is the run-forever idiom: it allocates nothing
+        and simply keeps the loop alive, so signals and ``KeyboardInterrupt``
+        from the outside can unwind it.  The ``finally`` makes :func:`stop` run
+        for every exit path -- cancellation, an unhandled exception during
+        :func:`start`, or an interrupt -- so a failing startup does not leave
+        sessions, adapters or the socket open.
         """
         await self.start()
         try:
-            await asyncio.Future()  # Run forever
+            await asyncio.Future()  # Keep the loop alive
         finally:
             await self.stop()
 
@@ -981,21 +1274,21 @@ class EncreServer:
         hold references to adapters and sessions; the index manager next,
         since it is synchronous and independent; then the adapters and the
         scheduler, whose workers must not outlive the session store that
-        records their results.  Background tasks are cancelled only after
-        the services they drive are stopped, and the WebSocket server is
-        closed before the session manager shuts down so no new connection
-        can be accepted into a store that is already gone.
+        records their results.  Background tasks are cancelled only after the
+        services they drive are stopped, and the WebSocket server is closed
+        before the session manager shuts down, so no new connection can be
+        accepted into a store that is already gone.
 
-        Each step is individually guarded: :func:`stop` runs in a
-        ``finally`` block, and an exception here would replace the original
-        exit reason in the traceback.
+        Each step is individually guarded: :func:`stop` runs in a ``finally``
+        block, and an exception here would replace the original exit reason in
+        the traceback.
 
         Raises:
-            Exception: Only from :func:`SessionManager.shutdown`; every
-                other step swallows and logs its own error.
+            Exception: Only from :func:`SessionManager.shutdown`; every other
+                step swallows and logs its own error.
         """
-        # Fire plugin shutdown hooks first so resources are released before
-        # the manager/adapters that depend on them get torn down.
+        # Fire the plugin shutdown hooks first, so resources are released
+        # before the manager/adapters that depend on them are torn down.
         with contextlib.suppress(Exception):
             await self._plugin_host.fire_lifecycle("shutdown", self._manager)
         try:
@@ -1007,13 +1300,6 @@ class EncreServer:
             logger.info("Automation scheduler stopped")
         except Exception as e:
             logger.warning("Error stopping scheduler: %s", e)
-        watcher = getattr(self, "_commitment_watcher", None)
-        if watcher is not None:
-            try:
-                await watcher.stop()
-                logger.info("Commitment watcher stopped")
-            except Exception as e:
-                logger.warning("Error stopping commitment watcher: %s", e)
         if self._market_refresher is not None:
             try:
                 await self._market_refresher.stop()
@@ -1033,9 +1319,9 @@ class EncreServer:
             await self._ws_server.wait_closed()
         await self._manager.shutdown()
         # The search index runtime is a process-wide singleton rather than a
-        # per-server object, so it is closed here on the way out.
+        # per-server object, so it is closed here at teardown.
         try:
-            from encre.tools.runtime import get_search_manager as _get_manager
+            from encre import get_search_manager as _get_manager
 
             mgr = _get_manager()
             if mgr is not None:
@@ -1052,30 +1338,33 @@ def run_server(
     max_concurrent: int = 20,
     config_file: str | None = None,
     scheduler: Any | None = None,
+    tls: bool = False,
 ) -> None:
-    """Convenience function to run the server synchronously.
+    """Convenience function that runs the server synchronously.
 
     Owns configuration resolution and the ``asyncio.run`` boundary.  Called
     directly by the desktop main process and by
-    :func:`encre.server.service.run_service`; both get an identical
-    server regardless of who launched it.
+    :func:`encre.server.service.run_service`; both get an identical server
+    no matter who launched it.
 
     Args:
         host: Interface to bind.
         port: Port to bind; ``0`` for OS assignment.
         config: Pre-resolved configuration; takes precedence over
-            ``config_file`` so callers that already loaded and merged config
+            ``config_file``, so callers that already loaded and merged config
             do not have it reloaded from disk.
         max_concurrent: Session concurrency ceiling.
         config_file: Explicit config path; only used when ``config`` is
             ``None``, in which case auto-discovery still applies.
         scheduler: Optional externally owned scheduler, forwarded to
             :class:`EncreServer`.
+        tls: Serve the agent channel and the HTTP admin endpoints over TLS with
+            a locally generated self-signed certificate.
 
     Raises:
         OSError: From config or keyfile I/O.
         KeyboardInterrupt: Swallowed after logging, which is what lets
-            :func:`serve_forever`'s ``finally`` complete a clean shutdown.
+            :func:`serve_forever`'s ``finally`` finish a clean shutdown.
 
     Note:
         :func:`ensure_keyfile` runs before anything else: every other
@@ -1083,15 +1372,15 @@ def run_server(
         manager before the keyfile exists would create a store that cannot
         be read back.
     """
-    # Ensure the crypto keyfile exists before anything else
+    # Make sure the crypto keyfile exists before anything else runs.
     ensure_keyfile()
 
     if config_file:
         config = EncreConfig.from_file(config_file)
     elif config is None:
-        config = EncreConfig.from_file()  # Try auto-discovery
+        config = EncreConfig.from_file()  # Auto-discover the config file.
 
-    # Merge general settings from encrypted settings.json
+    # Merge general settings from the encrypted settings file.
     if config is not None:
         try:
             from encre.settings_manager import _GENERAL_SETTINGS_KEYS, load_settings
@@ -1109,6 +1398,7 @@ def run_server(
         config=config,
         max_concurrent=max_concurrent,
         scheduler=scheduler,
+        tls=tls,
     )
     try:
         asyncio.run(server.serve_forever())
@@ -1124,6 +1414,7 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=7110, help="Port to bind to")
     parser.add_argument("--config", help="Path to config file (yaml/toml)")
     parser.add_argument("--max-concurrent", type=int, default=20, help="Max concurrent agent sessions")
+    parser.add_argument("--tls", action="store_true", help="Serve wss:// and https:// with a self-signed certificate")
     parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     parser.add_argument("--service", action="store_true", help="Run as background service (daemon mode)")
 
@@ -1156,4 +1447,5 @@ if __name__ == "__main__":
             port=args.port,
             config=config,
             max_concurrent=args.max_concurrent,
+            tls=args.tls,
         )

@@ -79,11 +79,25 @@ def _builtin_tools() -> list[Any]:
     global _builtin_tools_cache
     if _builtin_tools_cache is None:
         try:
-            from encre.tools.builtin import register_builtin_tools
+            from encre.builtin_plugins import iter_builtin_plugins
+            from encre.tools.builtin import register_control_tools
             from encre.tools.registry import ToolRegistry
 
             registry = ToolRegistry()
-            register_builtin_tools(registry)
+            register_control_tools(registry)
+            for plugin in iter_builtin_plugins():
+                try:
+                    for tool in plugin.get_tools():
+                        name = getattr(tool, "name", "")
+                        if not name or name in registry.list_tools():
+                            continue
+                        registry.register(tool)
+                except Exception:
+                    logger.warning(
+                        "[tool_meta] built-in plugin tools unavailable: %s",
+                        getattr(getattr(plugin, "manifest", None), "name", "?"),
+                        exc_info=True,
+                    )
             _builtin_tools_cache = registry.all()
         except Exception:
             logger.warning("[tool_meta] builtin tool instances unavailable", exc_info=True)

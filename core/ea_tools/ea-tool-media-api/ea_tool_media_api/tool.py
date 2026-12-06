@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -50,7 +50,7 @@ without restarting the process.
 import json
 from typing import Any
 
-from encre.tools.base import build_tool
+from encre.pluginapi.tools import build_tool
 
 
 def _get_backend():
@@ -60,8 +60,9 @@ def _get_backend():
     that merely importing this module does not pull in the whole
     runtime module.
     """
-    from encre.tools.runtime import _resolve_loop
-    loop = _resolve_loop()
+    from encre.pluginapi.runtime import resolve_loop
+
+    loop = resolve_loop()
     if loop and loop.backend:
         return loop.backend
     return None
@@ -173,7 +174,9 @@ async def _create_moderation_execute(**kwargs: Any) -> str:
         text = kwargs.get("input", "")
         result = await backend.create_moderation(input=text)
         flagged = [r.flagged for r in result.results]
-        return json.dumps({"flagged": flagged, "results": [r.to_dict() if hasattr(r, "to_dict") else r for r in result.results]}, indent=2, default=str)
+        return json.dumps(
+            {"flagged": flagged, "results": [r.to_dict() if hasattr(r, "to_dict") else r for r in result.results]}, indent=2, default=str
+        )
     except Exception as e:
         return f"Error creating moderation: {e}"
 
@@ -196,7 +199,10 @@ transcribe_audio_tool = build_tool(
         "type": "object",
         "properties": {
             "file": {"type": "string", "description": "Local audio file path or base64-encoded audio data to transcribe."},
-            "language": {"type": "string", "description": "ISO language code (e.g. 'en', 'zh', 'fr') to guide transcription; omit for auto-detection."},
+            "language": {
+                "type": "string",
+                "description": "ISO language code (e.g. 'en', 'zh', 'fr') to guide transcription; omit for auto-detection.",
+            },
         },
         "required": ["file"],
     },

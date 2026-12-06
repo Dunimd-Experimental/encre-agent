@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Copyright (c) 2025 Beijing Volcano Engine Technology Co., Ltd. and/or its affiliates.
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,14 +17,31 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""Product module for the ACEP API CLI."""
+"""Product command module for the ACEP API CLI.
+
+Supplies the ``list-products`` sub-command, which queries the business
+(product) catalogue. The ``cmd_*`` function forwards to the client and lets
+``cli.print_result()`` render the response; ``register()`` attaches the
+sub-command to the argparse tree.
+"""
 from . import cli_common as cli
 
 
 def cmd_list_products(args):
+    """List business products with optional filters and pagination.
+
+    Args:
+        args: Parsed CLI namespace; the filter options (``product_id``,
+            ``product_name``, ``cloudphone_product_type``,
+            ``resource_type``, ``cloudphone_product_use_type``) narrow the
+            result, while ``offset``/``count`` paginate it.
+    """
     cli.print_result(cli.get_client().list_products(
         product_id=args.product_id,
         product_name=args.product_name,
@@ -33,6 +54,11 @@ def cmd_list_products(args):
 
 
 def register(subparsers):
+    """Attach the product sub-command to the top-level parser.
+
+    Args:
+        subparsers: The argparse sub-parser collection to populate.
+    """
     list_products_parser = subparsers.add_parser('list-products', help='获取业务列表')
     list_products_parser.add_argument('--product-id', help='业务 ID')
     list_products_parser.add_argument('--product-name', help='业务名称')

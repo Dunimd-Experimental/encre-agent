@@ -44,7 +44,7 @@ context: inline
 ```json
 {
   "command": "log",
-  "repo_path": "D:/encre",
+  "repo_path": "/home/user/project",
   "args": "--oneline -n 10 --author=team"
 }
 ```

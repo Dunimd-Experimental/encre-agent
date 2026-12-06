@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -67,7 +67,7 @@ from email import encoders
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from encre.gateway.platforms.base import (
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
     MessageEvent,
     MessageType,
@@ -75,17 +75,27 @@ from encre.gateway.platforms.base import (
     cache_document_from_bytes,
     cache_image_from_bytes,
 )
-from encre.gateway.config import Platform, PlatformConfig
-from encre.gateway.platforms.base import env_int, env_bool
+from encre.pluginapi import Platform, PlatformConfig
+from encre.pluginapi.gateway import env_int, env_bool
 
 logger = logging.getLogger(__name__)
 # These patterns identify automated mailing systems (newsletters, notifications,
 # bounces). Silently ignoring them prevents the adapter from responding to
 # non-human senders that would never read or acknowledge a reply.
 _NOREPLY_PATTERNS = (
-    "noreply", "no-reply", "no_reply", "donotreply", "do-not-reply",
-    "mailer-daemon", "postmaster", "bounce", "notifications@",
-    "automated@", "auto-confirm", "auto-reply", "automailer",
+    "noreply",
+    "no-reply",
+    "no_reply",
+    "donotreply",
+    "do-not-reply",
+    "mailer-daemon",
+    "postmaster",
+    "bounce",
+    "notifications@",
+    "automated@",
+    "auto-confirm",
+    "auto-reply",
+    "automailer",
 )
 
 # RFC-defined headers that signal bulk or automated distribution. Checking
@@ -130,9 +140,7 @@ def _create_ipv4_connection(
         OSError: If no resolvable IPv4 address connects.
     """
     last_error: OSError | None = None
-    for family, socktype, proto, _canonname, sockaddr in socket.getaddrinfo(
-        host, port, socket.AF_INET, socket.SOCK_STREAM
-    ):
+    for family, socktype, proto, _canonname, sockaddr in socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM):
         sock = socket.socket(family, socktype, proto)
         sock.settimeout(timeout)
         try:
@@ -222,8 +230,10 @@ class _IPv4SMTP_SSL(smtplib.SMTP_SSL):
             server_hostname=getattr(self, "_host", host),
         )
 
+
 # Supported image extensions for inline detection
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
+
 
 def _send_imap_id(imap: "imaplib.IMAP4") -> None:
     """Send RFC 2971 IMAP ID command identifying this client.
@@ -240,9 +250,7 @@ def _send_imap_id(imap: "imaplib.IMAP4") -> None:
     try:
         imap.xatom(
             "ID",
-            f'("name" "encre-agent" "version" "{_encre_version}" '
-            '"vendor" "Dunimd" '
-            '"support-email" "dunimd@outlook.com")',
+            f'("name" "encre-agent" "version" "{_encre_version}" "vendor" "Dunimd" "support-email" "dunimd@outlook.com")',
         )
     except Exception as e:  # noqa: BLE001 — best-effort, never fatal
         logger.debug("[Email] IMAP ID command not accepted: %s", e)
@@ -267,6 +275,7 @@ def _is_automated_sender(address: str, headers: dict) -> bool:
         if value and check(value):
             return True
     return False
+
 
 def check_email_requirements() -> bool:
     """Check if email platform settings are available and non-blank.
@@ -430,9 +439,7 @@ def _domains_aligned(a: str, b: str) -> bool:
 
 # Match a single "method=result" token in an Authentication-Results header,
 # e.g. ``dmarc=pass`` or ``spf=fail``.
-_AUTH_METHOD_RE = re.compile(
-    r"\b(dmarc|dkim|spf)\s*=\s*([a-z]+)", re.IGNORECASE
-)
+_AUTH_METHOD_RE = re.compile(r"\b(dmarc|dkim|spf)\s*=\s*([a-z]+)", re.IGNORECASE)
 # Match a property value like ``header.from=example.com`` or
 # ``smtp.mailfrom=user@example.com``.
 _AUTH_PROP_RE = re.compile(
@@ -507,9 +514,7 @@ def _verify_sender_authentication(
     # 2) SPF pass aligned with the From domain (the envelope/MAIL FROM domain
     #    must match the From domain).
     if methods.get("spf") == "pass":
-        spf_domain = _domain_of(props.get("smtp.mailfrom", "")) or props.get(
-            "smtp.from", ""
-        ) or props.get("envelope-from", "")
+        spf_domain = _domain_of(props.get("smtp.mailfrom", "")) or props.get("smtp.from", "") or props.get("envelope-from", "")
         spf_domain = _domain_of(spf_domain) if "@" in spf_domain else spf_domain
         if _domains_aligned(spf_domain, from_domain):
             return True, "spf=pass aligned"
@@ -576,20 +581,24 @@ def _extract_attachments(
             except ValueError:
                 logger.debug("Skipping non-image attachment %s (invalid magic bytes)", filename)
                 continue
-            attachments.append({
-                "path": cached_path,
-                "filename": filename,
-                "type": "image",
-                "media_type": content_type,
-            })
+            attachments.append(
+                {
+                    "path": cached_path,
+                    "filename": filename,
+                    "type": "image",
+                    "media_type": content_type,
+                }
+            )
         else:
             cached_path = cache_document_from_bytes(payload, filename)
-            attachments.append({
-                "path": cached_path,
-                "filename": filename,
-                "type": "document",
-                "media_type": content_type,
-            })
+            attachments.append(
+                {
+                    "path": cached_path,
+                    "filename": filename,
+                    "type": "document",
+                    "media_type": content_type,
+                }
+            )
 
     return attachments
 
@@ -686,13 +695,11 @@ class EmailAdapter(BasePlatformAdapter):
         # Optional authserv-id to pin Authentication-Results to the operator's
         # own receiving server (defends against an injected header that sorts
         # first). Defaults to the From-domain of the agent's own address.
-        self._authserv_id = (
-            extra.get("authserv_id", "") or os.getenv("EMAIL_AUTHSERV_ID", "")
-        ).strip().lower()
+        self._authserv_id = (extra.get("authserv_id", "") or os.getenv("EMAIL_AUTHSERV_ID", "")).strip().lower()
 
         # Track message IDs we've already processed to avoid duplicates
         self._seen_uids: set = set()
-        self._seen_uids_max: int = 2000   # cap to prevent unbounded memory growth
+        self._seen_uids_max: int = 2000  # cap to prevent unbounded memory growth
         self._poll_task: Optional[asyncio.Task] = None
 
         # Map chat_id (sender email) -> last subject + message-id for threading
@@ -718,7 +725,7 @@ class EmailAdapter(BasePlatformAdapter):
             logger.debug("[Email] Trimmed seen UIDs to %d entries", len(self._seen_uids))
         except (ValueError, TypeError):
             # Fallback: just clear old entries if sort fails
-            self._seen_uids = set(list(self._seen_uids)[-self._seen_uids_max // 2:])
+            self._seen_uids = set(list(self._seen_uids)[-self._seen_uids_max // 2 :])
 
     def _connect_smtp(self) -> smtplib.SMTP:
         """Create an SMTP connection, selecting the correct protocol for the port.
@@ -796,9 +803,7 @@ class EmailAdapter(BasePlatformAdapter):
         ]
         if missing:
             message = (
-                "Not configured — missing "
-                + ", ".join(missing)
-                + ". Set it via `encre gateway setup` (env) or platforms.email "
+                "Not configured — missing " + ", ".join(missing) + ". Set it via `encre gateway setup` (env) or platforms.email "
                 "in config.yaml."
             )
             logger.error("[Email] %s", message)
@@ -806,9 +811,7 @@ class EmailAdapter(BasePlatformAdapter):
             # an empty host. A blank-but-present env var (e.g. ``EMAIL_IMAP_HOST=``)
             # used to slip past the startup gate and drive an indefinite retry
             # loop that leaked memory until the host OOM-killed (#40715).
-            self._set_fatal_error(
-                "email_missing_configuration", message, retryable=False
-            )
+            self._set_fatal_error("email_missing_configuration", message, retryable=False)
             return False
 
         try:
@@ -938,9 +941,7 @@ class EmailAdapter(BasePlatformAdapter):
                         )
                         continue
                     if not isinstance(raw_email, (bytes, bytearray)):
-                        logger.warning(
-                            "[Email] Non-bytes IMAP payload for UID %s, skipping", uid
-                        )
+                        logger.warning("[Email] Non-bytes IMAP payload for UID %s, skipping", uid)
                         continue
                     msg = email_lib.message_from_bytes(raw_email)
 
@@ -966,26 +967,26 @@ class EmailAdapter(BasePlatformAdapter):
                     # verdict is consumed at dispatch where authorization is
                     # decided. From: is attacker-controlled, so this is the only
                     # place a spoof can be caught (GHSA-rxqh-5572-8m77).
-                    sender_authenticated, auth_reason = _verify_sender_authentication(
-                        msg, sender_addr, authserv_id=self._authserv_id
-                    )
+                    sender_authenticated, auth_reason = _verify_sender_authentication(msg, sender_addr, authserv_id=self._authserv_id)
 
                     body = _extract_text_body(msg)
                     attachments = _extract_attachments(msg, skip_attachments=self._skip_attachments)
 
-                    results.append({
-                        "uid": uid,
-                        "sender_addr": sender_addr,
-                        "sender_name": sender_name,
-                        "subject": subject,
-                        "message_id": message_id,
-                        "in_reply_to": in_reply_to,
-                        "body": body,
-                        "attachments": attachments,
-                        "date": msg.get("Date", ""),
-                        "sender_authenticated": sender_authenticated,
-                        "auth_reason": auth_reason,
-                    })
+                    results.append(
+                        {
+                            "uid": uid,
+                            "sender_addr": sender_addr,
+                            "sender_name": sender_name,
+                            "subject": subject,
+                            "message_id": message_id,
+                            "in_reply_to": in_reply_to,
+                            "body": body,
+                            "attachments": attachments,
+                            "date": msg.get("Date", ""),
+                            "sender_authenticated": sender_authenticated,
+                            "auth_reason": auth_reason,
+                        }
+                    )
             finally:
                 try:
                     imap.logout()
@@ -1026,10 +1027,7 @@ class EmailAdapter(BasePlatformAdapter):
         Returns:
             bool: True when an allowlist is configured via either env flag.
         """
-        return bool(
-            os.getenv("EMAIL_ALLOWED_USERS", "").strip()
-            or os.getenv("GATEWAY_ALLOWED_USERS", "").strip()
-        )
+        return bool(os.getenv("EMAIL_ALLOWED_USERS", "").strip() or os.getenv("GATEWAY_ALLOWED_USERS", "").strip())
 
     async def _dispatch_message(self, msg_data: Dict[str, Any]) -> None:
         """Convert a fetched email into a MessageEvent and dispatch it.
@@ -1066,8 +1064,7 @@ class EmailAdapter(BasePlatformAdapter):
                 os.getenv("GATEWAY_ALLOW_ALL_USERS", "").strip().lower() not in {"true", "1", "yes"}
             ):
                 logger.debug(
-                    "[Email] Dropping sender at dispatch — EMAIL_ALLOWED_USERS is unset "
-                    "and open access is not opted in: %s",
+                    "[Email] Dropping sender at dispatch — EMAIL_ALLOWED_USERS is unset and open access is not opted in: %s",
                     sender_addr,
                 )
                 return
@@ -1181,9 +1178,7 @@ class EmailAdapter(BasePlatformAdapter):
         """
         try:
             loop = asyncio.get_running_loop()
-            message_id = await loop.run_in_executor(
-                None, self._send_email, chat_id, content, reply_to
-            )
+            message_id = await loop.run_in_executor(None, self._send_email, chat_id, content, reply_to)
             return SendResult(success=True, message_id=message_id)
         except Exception as e:
             logger.error("[Email] Send failed to %s: %s", chat_id, e)

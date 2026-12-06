@@ -1,28 +1,19 @@
-# ea-connector-teams
+# Microsoft Teams
 
-System-default Microsoft Teams connector plugin for Encre Agent.
+Integrates Microsoft Teams to handle channel and group chat messages via the Bot Framework.
 
-Bridges Microsoft Teams into the Encre Agent gateway through the Microsoft
-Bot Framework connection handler webhook: Teams pushes conversation activity
-events, which the adapter normalises into gateway message events, and agent
-replies are posted back as activity messages and adaptive cards. Ships as a
-plugin so the connector lifecycle (registration, start/stop, teardown)
-follows the plugin system instead of being compiled into the core gateway.
+## What it does
+
+A Microsoft Teams platform adapter that bridges the Bot Framework message flow (inbound webhook) and the Graph / activity REST flow (outbound delivery) behind the single platform-adapter contract. **Inbound:** the `microsoft-teams-apps` SDK owns authentication and activity parsing; because the SDK's default server adapter unconditionally imports fastapi/uvicorn, this module supplies `_AiohttpBridgeAdapter` so the SDK registers its routes into an `aiohttp` application owned by the gateway process. Inbound message activities are normalized into a `MessageEvent` and handed to the gateway message handler, with attachments downloaded and cached into the gateway media cache.
+
+## How to use
+
+Enable the Teams connector in the gateway config and register a Bot Framework app with the Microsoft identity platform. The adapter then handles inbound activities and sends replies over the Graph/activity REST flow.
 
 ## Configuration
 
-Required environment variables (or per-adapter settings):
+No required environment variables; bot credentials are configured in the gateway platform config. Optional dependency group `all`: `aiohttp>=3.9`, `microsoft-teams-apps`.
 
-- `TEAMS_CLIENT_ID` — Microsoft Entra (AAD) app client ID
-- `TEAMS_CLIENT_SECRET` — Microsoft Entra (AAD) app client secret
-- `TEAMS_TENANT_ID` — Microsoft Entra (AAD) tenant ID
+## Requirements
 
-Optional extras: `TEAMS_PORT`, `TEAMS_SERVICE_URL`, `TEAMS_HOME_CHANNEL`,
-`TEAMS_ALLOWED_USERS`, `TEAMS_ALLOW_ALL_USERS`, `TEAMS_DELIVERY_MODE`,
-`TEAMS_INCOMING_WEBHOOK_URL`, `TEAMS_GRAPH_ACCESS_TOKEN`, `TEAMS_TEAM_ID`,
-`TEAMS_CHANNEL_ID`, `TEAMS_CHAT_ID`.
-
-Requires the `microsoft-teams-apps` and `aiohttp` Python packages
-(install with the `all` extra).
-
-Reference: https://learn.microsoft.com/en-us/microsoftteams/platform/bots/what-are-bots
+Bundled with Encre Agent; requires a Microsoft Teams Bot Framework app with proper authentication.

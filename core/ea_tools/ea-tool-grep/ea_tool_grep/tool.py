@@ -31,10 +31,10 @@ import re
 import shutil
 from typing import Any
 
-from encre import native as _native
-from encre.tools._encoding import decode_bytes
-from encre.tools.base import build_tool
-from encre.tools.tool_ui import RESULT_MATCH_COUNT, ui_dict
+from encre.pluginapi import native_glob as _native
+from encre.pluginapi.encoding import decode_bytes
+from encre.pluginapi.ui import RESULT_MATCH_COUNT, ui_dict
+from encre.pluginapi.tools import build_tool
 
 _TYPE_GLOBS: dict[str, list[str]] = {
     "py": ["*.py"],
@@ -84,27 +84,46 @@ async def _grep_execute(**kwargs: Any) -> str:
     if rg and not multiline:
         try:
             return await _run_rg(
-                rg, pattern, path, output_mode,
-                case_insensitive, show_numbers,
-                context_after, context_before,
-                glob_filter, type_filter, head_limit,
-                offset, fixed_strings, word_regexp,
+                rg,
+                pattern,
+                path,
+                output_mode,
+                case_insensitive,
+                show_numbers,
+                context_after,
+                context_before,
+                glob_filter,
+                type_filter,
+                head_limit,
+                offset,
+                fixed_strings,
+                word_regexp,
             )
         except Exception:
             pass
 
     return _run_python(
-        pattern, path, output_mode,
-        case_insensitive, show_numbers,
-        context_after, context_before,
-        glob_filter, type_filter, head_limit,
-        multiline, offset, fixed_strings, word_regexp,
+        pattern,
+        path,
+        output_mode,
+        case_insensitive,
+        show_numbers,
+        context_after,
+        context_before,
+        glob_filter,
+        type_filter,
+        head_limit,
+        multiline,
+        offset,
+        fixed_strings,
+        word_regexp,
     )
 
 
 # ------------------------------------------------------------------
 # ripgrep backend
 # ------------------------------------------------------------------
+
 
 async def _run_rg(
     rg: str,
@@ -150,7 +169,8 @@ async def _run_rg(
         args.extend(["--type-add", f"encre:{globs}", "--type", "encre"])
     args.extend(["--", pattern, path])
 
-    from encre.capabilities.process import hidden_subprocess_kwargs
+    from encre.pluginapi.process import hidden_subprocess_kwargs
+
     kwargs = hidden_subprocess_kwargs()
     proc = await asyncio.create_subprocess_exec(
         *args,
@@ -159,9 +179,7 @@ async def _run_rg(
         **kwargs,
     )
     try:
-        stdout, stderr = await asyncio.wait_for(
-            proc.communicate(), timeout=30
-        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
     except TimeoutError:
         proc.kill()
         await proc.wait()
@@ -174,7 +192,7 @@ async def _run_rg(
     if offset > 0 or (head_limit is not None and head_limit > 0):
         lines = text.splitlines()
         start = max(0, offset)
-        window = lines[start:start + head_limit] if head_limit and head_limit > 0 else lines[start:]
+        window = lines[start : start + head_limit] if head_limit and head_limit > 0 else lines[start:]
         if not window:
             return "(no matches)"
         dropped = len(lines) - start - len(window)
@@ -187,6 +205,7 @@ async def _run_rg(
 # ------------------------------------------------------------------
 # Python backend
 # ------------------------------------------------------------------
+
 
 def _run_python(
     pattern: str,
@@ -226,9 +245,7 @@ def _run_python(
 
     if type_filter and type_filter in _TYPE_GLOBS:
         type_globs = _TYPE_GLOBS[type_filter]
-        raw = [r for r in raw if any(
-            fnmatch.fnmatch(os.path.basename(r["file_path"]), g) for g in type_globs
-        )]
+        raw = [r for r in raw if any(fnmatch.fnmatch(os.path.basename(r["file_path"]), g) for g in type_globs)]
 
     if not raw:
         return "(no matches)"
@@ -253,7 +270,7 @@ def _fmt_files_with_matches(
             seen.add(fp)
             files.append(fp)
     start = max(0, offset)
-    window = files[start:start + head_limit] if head_limit and head_limit > 0 else files[start:]
+    window = files[start : start + head_limit] if head_limit and head_limit > 0 else files[start:]
     return "\n".join(sorted(window)) if window else "(no matches)"
 
 
@@ -267,7 +284,7 @@ def _fmt_count(
         counts[r["file_path"]] = counts.get(r["file_path"], 0) + 1
     ordered = sorted(counts)
     start = max(0, offset)
-    window = ordered[start:start + head_limit] if head_limit and head_limit > 0 else ordered[start:]
+    window = ordered[start : start + head_limit] if head_limit and head_limit > 0 else ordered[start:]
     return "\n".join(f"{fp}:{counts[fp]}" for fp in window) if window else "(no matches)"
 
 
@@ -278,6 +295,7 @@ def _fmt_content(
     offset: int,
 ) -> str:
     from collections import defaultdict
+
     by_file: dict[str, list[dict]] = defaultdict(list)
     for r in results:
         by_file[r["file_path"]].append(r)
@@ -342,13 +360,12 @@ grep_tool = build_tool(
             "path": {
                 "type": "string",
                 "description": (
-                    "File or directory to search (optional, default: current "
-                    "directory). Use an absolute path for reproducible results."
+                    "File or directory to search (optional, default: current directory). Use an absolute path for reproducible results."
                 ),
             },
             "glob": {
                 "type": "string",
-                "description": "Glob pattern to filter files (optional), e.g. \"*.py\", \"**/*.ts\".",
+                "description": 'Glob pattern to filter files (optional), e.g. "*.py", "**/*.ts".',
             },
             "type": {
                 "type": "string",
@@ -416,7 +433,8 @@ grep_tool = build_tool(
     },
     execute=_grep_execute,
     ui=ui_dict(
-        icon="search", label="Grep",
+        icon="search",
+        label="Grep",
         result=RESULT_MATCH_COUNT,
         keys=("query", "pattern", "glob", "path"),
     ),

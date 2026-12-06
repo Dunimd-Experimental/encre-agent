@@ -26,7 +26,7 @@ Extracted verbatim from the original monolithic ``_run_impl``.  Contains:
 
 * ``_phase_prepare_tools`` -- spec approval gate, tool-call preparation
   (args parsing / registry resolution / semantics tagging), stage inference,
-  sequential permission & hook gating (deny / ask / plan-mode interception /
+  sequential permission & hook gating (deny / ask / spec gate /
   question tool), pre-executed (streaming) tool result delivery.
 * ``_phase_secondary_tools`` -- intra-turn split: merges post-tool content
   (``_extra_*`` buffers streamed after the first tool block) into the
@@ -36,17 +36,17 @@ Extracted verbatim from the original monolithic ``_run_impl``.  Contains:
 
 import asyncio
 import contextlib
-import fnmatch
 import json
 import time
 from collections.abc import AsyncGenerator
 from typing import Any
 
+from encre.contracts.evolution import EvolutionSignal, EvolutionSignalKind
 from encre.logging_config import get_logger
 from encre.loop.phase_api import LoopPhase, PhaseContext, PhaseResult
 from encre.loop.state import LoopState as LoopRunState
 from encre.loop.turn_ctx import TurnContext
-from encre.recovery import ErrorRecoveryEngine, RetryableExecutor
+from encre.recovery import RecoveryEngine, RetryableExecutor
 from encre.tools.executor import (
     _is_untrusted_source,
     _wrap_untrusted_result,
@@ -79,7 +79,6 @@ from encre.utils.loop_helpers import (
 )
 from encre.utils.types import (
     Artifact,
-    PermissionAllow,
     PermissionAsk,
     PermissionDeny,
     PlanUpdate,
@@ -93,115 +92,77 @@ from encre.utils.types import (
     create_tool_result,
 )
 
+
+def _session_has_tool_work(messages: list[dict[str, Any]]) -> bool:
+    """True when the transcript holds at least one non-``submit_review`` tool call.
+
+    Review presents work product -- research results and artifact
+    files produced with tools.  A ``submit_review`` call from a session that
+    never executed any other tool call is a review-first demand: the model
+    asks the user to approve work that does not exist yet.  The current
+    turn's assistant message (carrying this batch's ``tool_calls``) is
+    persisted by the post-stream phase before tools execute, so artifact
+    writes batched in the same turn count as tool work.
+    """
+    for msg in messages:
+        if msg.get("role") != "assistant":
+            continue
+        for tc in msg.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            name = str(fn.get("name", "") or "")
+            if name and name != "submit_review":
+                return True
+    return False
+
+
+
 logger = get_logger(__name__)
 
-# --- Permission rule engine helpers ----------------------------------------
+# --- Permission gating ------------------------------------------------------
 #
-# The structured ``permissions.rules`` configuration is evaluated BEFORE
-# the mode-aware engine / classifier check.  Decision sources recorded
-# for audit: ``rule_exact`` | ``rule_wildcard`` | ``default_effect`` |
-# ``classifier`` | ``fallback_ask``.
-
-#: Argument keys consulted (in order) when extracting a tool call's
-#: primary string argument for permission patterns.  Mirrors the
-#: selection the safety engine uses for its own checks (bash ->
-#: ``command``, file tools -> ``path``/``file_path``).
-_PERMISSION_PRIMARY_ARG_KEYS: tuple[str, ...] = (
-    "command",
-    "path",
-    "file_path",
-    "url",
-    "query",
-    "code",
-    "pattern",
-    "text",
-    "name",
-)
-
-
-def _normalize_rule_effect(effect: str) -> str:
-    """Map a configured rule effect onto ``allow`` / ``ask`` / ``deny``."""
-    return effect if effect in ("allow", "ask", "deny") else "ask"
-
-
-def _has_pattern_wildcard(text: str) -> bool:
-    """Whether *text* contains fnmatch wildcard characters."""
-    return any(ch in text for ch in "*?[")
-
-
-def _tool_primary_arg(args: dict[str, Any]) -> str:
-    """Return the tool call's primary string argument for rule patterns."""
-    for key in _PERMISSION_PRIMARY_ARG_KEYS:
-        value = args.get(key)
-        if isinstance(value, str) and value:
-            return value
-    for value in args.values():
-        if isinstance(value, str) and value:
-            return value
-    return ""
-
-
-def _rule_pattern_matches(pattern: str, tool_name: str, primary: str) -> bool:
-    """Match a rule pattern against a tool invocation (fnmatch semantics).
-
-    The canonical match target is ``"<tool>(<primary_arg>)"``, so
-    ``Bash(git *)`` matches a Bash call whose command starts with
-    ``"git "``.  A pattern without parentheses additionally matches the
-    primary argument alone, so ``git *`` works too.
-    """
-    if fnmatch.fnmatchcase(f"{tool_name}({primary})", pattern):
-        return True
-    return "(" not in pattern and bool(primary) and fnmatch.fnmatchcase(primary, pattern)
+# Every authorization layer -- structured ``permissions.rules``, immune paths,
+# the dangerous-command blacklist, learned policies and the tool danger table
+# -- lives in the Rust permission engine.  The loop calls
+# ``safety.check_tool_permission`` once per tool and reports the outcome; it
+# performs no matching of its own, so a pre-check can never allow a call the
+# engine would refuse.
 
 
 class PhaseToolsMixin:
     """Tool preparation, gating and secondary intra-turn execution."""
 
-    def _evaluate_permission_rules(
-        self,
-        tool_name: str,
-        args: dict[str, Any],
-    ) -> tuple[str, str, int, str] | None:
-        """Evaluate the structured permission rules for one tool call.
+    def _non_interactive_ask(self, permission: Any) -> Any:
+        """Fail an ``ask`` closed on a machine-originated self-run.
 
-        Evaluation order: fully-literal rules first (``rule_exact``),
-        then wildcard rules in configuration order (``rule_wildcard``),
-        then the configured ``default_effect`` (``allow`` / ``deny``
-        decide; ``ask`` defers to the engine/classifier path).
+        Tool availability is owned by the plugin system: a tool a plugin
+        allows never reaches ``ask``.  When the safety engine still asks, it
+        wants a human decision, and an autonomy self-run has no human to
+        answer -- so the call fails closed instead of hanging the run.  This
+        is not a per-Eok allow-list; plugin configuration remains the single
+        source of which tools exist.
 
         Returns:
-            ``(effect, source, rule_index, matched_rule)`` or ``None``
-            when no rule decided and the call must fall through to the
-            engine/classifier check.  *matched_rule* is a human-readable
-            description of the winning rule (empty when none matched).
+            The original decision, or a ``deny`` for autonomy sessions only.
         """
-        rules, default_effect = self.config.get_permission_rules()
-        if not rules and default_effect not in ("allow", "deny"):
-            return None
-        primary = _tool_primary_arg(args)
-        # 1) Exact rules: fully literal tool + pattern beat wildcards.
-        for idx, rule in enumerate(rules):
-            if _has_pattern_wildcard(rule.tool) or _has_pattern_wildcard(rule.pattern):
-                continue
-            if rule.tool != tool_name:
-                continue
-            target = f"{tool_name}({primary})"
-            if rule.pattern == target or (bool(primary) and rule.pattern == primary):
-                desc = f"rules[{idx}] {rule.tool}:{rule.pattern}"
-                return _normalize_rule_effect(rule.effect), "rule_exact", idx, desc
-        # 2) Wildcard rules: first match in configuration order wins.
-        for idx, rule in enumerate(rules):
-            if not fnmatch.fnmatchcase(tool_name, rule.tool or "*"):
-                continue
-            if _rule_pattern_matches(rule.pattern or "*", tool_name, primary):
-                desc = f"rules[{idx}] {rule.tool}:{rule.pattern}"
-                return _normalize_rule_effect(rule.effect), "rule_wildcard", idx, desc
-        # 3) Default effect: allow/deny decide here, ask defers.
-        if default_effect in ("allow", "deny"):
-            return default_effect, "default_effect", -1, ""
-        return None
+        if getattr(permission, "behavior", "") != "ask":
+            return permission
+        try:
+            origin = str(
+                (getattr(self.session, "metadata", None) or {}).get("origin") or ""
+            )
+        except Exception:
+            return permission
+        if origin != "autonomy":
+            return permission
+        return PermissionDeny(
+            reason=(
+                "Workflow requires interactive approval, and an autonomy "
+                "self-run has no user to ask. Enable the tool in its plugin "
+                "settings, or run it from a user session."
+            )
+        )
 
-    async def _phase_prepare_tools(self, t: TurnContext) -> AsyncGenerator[Any, None]:
+    async def _phase_prepare_tools(self, t: TurnContext) -> AsyncGenerator[Any]:
         """Prepare and gate the turn's primary tool calls.
 
         Args:
@@ -258,7 +219,7 @@ class PhaseToolsMixin:
                     yield create_tool_result(id=client_id, content=err_msg, is_error=True)
                     self.session.add_tool_result(tc["id"], err_msg, is_error=True, client_id=client_id)
                     t.turn_events += 1
-                    self.telemetry.record_tool_call(
+                    self._emit_tool_call(
                         tool_name=tc["name"],
                         latency_ms=0,
                         success=False,
@@ -289,12 +250,12 @@ class PhaseToolsMixin:
                     # out the single allowed next action in one short line.
                     err_msg += (
                         ". STOP calling this tool -- it does not exist. Choose "
-                        "one tool from the Available Tools list, or answer in text."
+                        "one tool from the tool payload, or answer in text."
                     )
                 yield create_tool_result(id=client_id, content=err_msg, is_error=True)
                 self.session.add_tool_result(tc["id"], err_msg, is_error=True, client_id=client_id)
                 t.turn_events += 1
-                self.telemetry.record_tool_call(
+                self._emit_tool_call(
                     tool_name=tc["name"],
                     latency_ms=0,
                     success=False,
@@ -322,7 +283,7 @@ class PhaseToolsMixin:
                 yield create_tool_result(id=client_id, content=err_msg, is_error=True)
                 self.session.add_tool_result(tc["id"], err_msg, is_error=True, client_id=client_id)
                 t.turn_events += 1
-                self.telemetry.record_tool_call(
+                self._emit_tool_call(
                     tool_name=tc["name"],
                     latency_ms=0,
                     success=False,
@@ -337,14 +298,17 @@ class PhaseToolsMixin:
 
             # ── Spec approval gate: block write tools ───────────
             # In spec mode, if the spec hasn't been approved yet,
-            # block all write-class tools (file_write, file_edit,
-            # apply_patch, bash, etc.).  Read-only tools are allowed
-            # so the model can still gather context.
+            # block file-writing tools (file_write, file_edit,
+            # apply_patch).  Commands (bash/terminal) are NEVER gated:
+            # the model must be able to run them to produce results,
+            # exactly like normal mode.  Read-only tools are always
+            # allowed so the model can still gather context.
             _spec_block = False
             if (
                 t.slash_command_mode == "spec"
                 and self.spec_engine is not None
-                and (tc["name"] in _WRITE_TOOL_NAMES or tc["name"] == "bash")
+                and tc["name"] in _WRITE_TOOL_NAMES
+                and tc["name"] not in ("bash", "terminal")
             ):
                 # Markdown artifacts are the spec phase's deliverable: writing
                 # them stays allowed pre-approval (submit_review presents them).
@@ -355,7 +319,7 @@ class PhaseToolsMixin:
                     # An approved standing spec goal also opens the gate: the
                     # spec engine's status is in-memory and is lost on reload,
                     # so without it a resumed objective would block itself.
-                    t.spec_approved = self._plan_mode.spec_write_allowed(self.spec_engine)
+                    t.spec_approved = self._mode_mgr.spec_write_allowed(self.spec_engine)
                     _spec_block = not t.spec_approved
             if _spec_block:
                 _spec_msg = (
@@ -366,7 +330,7 @@ class PhaseToolsMixin:
                 yield create_tool_result(id=client_id, content=_spec_msg, is_error=True)
                 self.session.add_tool_result(tc["id"], _spec_msg, is_error=True, client_id=client_id)
                 t.turn_events += 1
-                self.telemetry.record_tool_call(
+                self._emit_tool_call(
                     tool_name=tc["name"],
                     latency_ms=0,
                     success=False,
@@ -431,8 +395,17 @@ class PhaseToolsMixin:
         # pre-execution tasks first: without this a still-running task and
         # the sequential path below could both execute the same tool.
         if self._streaming_tool_tasks:
-            with contextlib.suppress(Exception):
-                await asyncio.gather(*list(self._streaming_tool_tasks), return_exceptions=True)
+            _pre_tasks = list(self._streaming_tool_tasks)
+            try:
+                with contextlib.suppress(Exception):
+                    await asyncio.gather(*_pre_tasks, return_exceptions=True)
+            finally:
+                # Cancelled while waiting (user Stop): cancel the still-running
+                # pre-executions too, so a long bash command cannot outlive
+                # the turn it was started for.
+                for _task in _pre_tasks:
+                    if not _task.done():
+                        _task.cancel()
             self._streaming_tool_tasks.clear()
         if self._streaming_tool_results:
             for _pre_p in t.prepared:
@@ -472,7 +445,7 @@ class PhaseToolsMixin:
                 yield create_tool_result(id=p["client_id"], content=retry_msg, is_error=True)
                 self.session.add_tool_result(p["id"], retry_msg, is_error=True, client_id=p["client_id"])
                 t.turn_events += 1
-                self.telemetry.record_tool_call(
+                self._emit_tool_call(
                     tool_name=p["name"],
                     latency_ms=0,
                     success=False,
@@ -483,58 +456,36 @@ class PhaseToolsMixin:
                 p["skip"] = True
                 p["error"] = retry_msg
                 continue
-            # Rule engine first: exact rules -> wildcard rules ->
-            # default_effect -> engine/classifier -> fallback ask.
-            _rule_hit = self._evaluate_permission_rules(p["name"], p["args"])
-            _perm_rule_idx = -1
-            perm_matched = ""
-            if _rule_hit is not None:
-                _rule_effect, perm_source, _perm_rule_idx, perm_matched = _rule_hit
-                if _rule_effect == "allow":
-                    permission = PermissionAllow(reason="Allowed by permission rule.")
-                elif _rule_effect == "deny":
-                    permission = PermissionDeny(reason=f"Denied by permission rule {perm_matched}.")
-                else:
-                    permission = PermissionAsk(reason=f"Confirmation required by permission rule {perm_matched}.")
-            else:
-                try:
-                    permission = await self.safety.check_tool_permission(p["name"], p["args"])
-                    perm_source = "classifier"
-                except Exception as _perm_exc:
-                    # Degrade to ask: a crashed permission check must never
-                    # translate into silent approval.
-                    logger.error("Permission check failed for tool %s: %s", p["name"], _perm_exc)
-                    permission = PermissionAsk(reason="Permission check unavailable; confirm to proceed.")
-                    perm_source = "fallback_ask"
-            # Destructive escalation (converged from the retired ToolPipeline):
-            # in guarded modes, a destructive tool the engine auto-allowed
-            # still prompts the user.  The Rust engine only knows about bash
-            # patterns, not about tools like file_write, deploy, git_tool...
-            _tool_obj = p.get("tool")
-            if (
-                permission.behavior == "allow"
-                and _tool_obj is not None
-                and callable(getattr(_tool_obj, "is_destructive", None))
-                and _tool_obj.is_destructive(p["args"])
-                and str(getattr(self.config, "permission_mode", "default") or "default") not in ("bypass", "auto", "plan", "spec")
-            ):
-                permission = PermissionAsk(reason=f"Destructive operation: {p['name']}. Confirm to proceed.")
-            # Decision-source audit: record which layer decided and the
-            # final effect (destructive escalation may have turned an
-            # allow into an ask) -- telemetry + loop event stream.
-            self.telemetry.record_permission_decision(
+            # Single authorization entry: the Rust permission engine owns
+            # every layer (structured rules, immune paths, dangerous-command
+            # blacklist, learned policies, tool danger level), so the loop only
+            # asks for a decision and reports the outcome.  No Python rule
+            # engine runs before it any more -- a pre-check could previously
+            # allow a call the engine would have refused.
+            try:
+                permission = await self.safety.check_tool_permission(p["name"], p["args"])
+            except Exception as _perm_exc:
+                # Degrade to ask: a crashed permission check must never
+                # translate into silent approval.
+                logger.error("Permission check failed for tool %s: %s", p["name"], _perm_exc)
+                permission = PermissionAsk(reason="Permission check unavailable; confirm to proceed.")
+            permission = self._non_interactive_ask(permission)
+            perm_source = "engine"
+            perm_matched = str(getattr(permission, "rule", "") or "")
+            # Decision-source audit: telemetry + loop event stream.
+            self._emit_permission_decision(
                 p["name"],
                 effect=str(permission.behavior),
                 source=perm_source,
                 matched_rule=perm_matched,
             )
-            self._loop_sm.record(
+            self._state_mgr.record(
                 "permission_decision",
                 {
                     "tool": p["name"],
                     "source": perm_source,
                     "effect": str(permission.behavior),
-                    "rule_index": _perm_rule_idx,
+                    "rule_index": -1,
                 },
             )
             if permission.behavior == "deny":
@@ -543,7 +494,7 @@ class PhaseToolsMixin:
                 yield create_tool_result(id=p["client_id"], content=deny_reason, is_error=True)
                 self.session.add_tool_result(p["id"], deny_reason, is_error=True, client_id=p["client_id"])
                 t.turn_events += 1
-                self.telemetry.record_tool_call(
+                self._emit_tool_call(
                     tool_name=p["name"],
                     latency_ms=0,
                     success=False,
@@ -574,7 +525,7 @@ class PhaseToolsMixin:
                     yield create_tool_result(id=p["client_id"], content=err_msg, is_error=True)
                     self.session.add_tool_result(p["id"], err_msg, is_error=True, client_id=p["client_id"])
                     t.turn_events += 1
-                    self.telemetry.record_tool_call(
+                    self._emit_tool_call(
                         tool_name=p["name"],
                         latency_ms=0,
                         success=False,
@@ -593,7 +544,7 @@ class PhaseToolsMixin:
                 yield create_tool_result(id=p["client_id"], content=block_reason, is_error=True)
                 self.session.add_tool_result(p["id"], block_reason, is_error=True, client_id=p["client_id"])
                 t.turn_events += 1
-                self.telemetry.record_tool_call(
+                self._emit_tool_call(
                     tool_name=p["name"],
                     latency_ms=0,
                     success=False,
@@ -623,7 +574,7 @@ class PhaseToolsMixin:
                     yield create_tool_result(id=p["client_id"], content=_bash_reason, is_error=True)
                     self.session.add_tool_result(p["id"], _bash_reason, is_error=True, client_id=p["client_id"])
                     t.turn_events += 1
-                    self.telemetry.record_tool_call(
+                    self._emit_tool_call(
                         tool_name=p["name"],
                         latency_ms=0,
                         success=False,
@@ -638,67 +589,66 @@ class PhaseToolsMixin:
                 if isinstance(p["args"], dict) and isinstance(_bash_mi.get("command"), str) and _bash_mi["command"]:
                     p["args"]["command"] = _bash_mi["command"]
 
-            # ── Plan mode interception: propose before executing ──
-            if self.plan_mode_active:
-                proposal_emitted = False
-                async for _event in self._intercept_plan_mode(
-                    p["name"],
-                    p["args"],
-                    p["id"],
-                    p["client_id"],
-                ):
-                    proposal_emitted = True
-                    yield _event
-                    t.turn_events += 1
-                if proposal_emitted and not self._plan_decision:
-                    # User did not approve (rejected or timed out).  Feed a
-                    # synthetic error result back to the model so it can
-                    # adjust its plan without leaving the tool call hanging.
-                    if self._plan_decision_timed_out:
-                        plan_err = "Plan approval timed out with no decision. Proceed carefully, or present a smaller, clearer proposal."
-                    else:
-                        plan_err = "Plan rejected by user. Adjust your plan and try a different approach."
-                    yield create_tool_result(
-                        id=p["client_id"],
-                        content=plan_err,
-                        is_error=True,
+            # ── goal_complete: the model's explicit end of goal mode ──
+            if p["name"] == "goal_complete":
+                if t.slash_command_mode != "goal":
+                    _gc_err = (
+                        "Error: goal_complete is only available in goal mode. "
+                        "In spec mode the review decides when implementation may proceed."
                     )
-                    self.session.add_tool_result(p["id"], plan_err, is_error=True, client_id=p["client_id"])
+                    yield create_tool_result(id=p["client_id"], content=_gc_err, is_error=True)
+                    self.session.add_tool_result(p["id"], _gc_err, is_error=True, client_id=p["client_id"])
                     t.turn_events += 1
-                    self.telemetry.record_tool_call(
-                        tool_name=p["name"],
-                        latency_ms=0,
-                        success=False,
-                        error_message=plan_err,
+                    self._emit_tool_call(
+                        tool_name=p["name"], latency_ms=0, success=False, error_message=_gc_err,
                     )
                     yield create_tool_call_end(id=p["client_id"])
                     t.turn_events += 1
                     p["skip"] = True
-                    p["error"] = plan_err
+                    p["error"] = _gc_err
                     continue
+                self._mode_mgr.complete_goal_mode()
+                _gc_ok = "Goal marked complete. Goal mode has ended; give a short final report."
+                yield create_tool_result(id=p["client_id"], content=_gc_ok)
+                self.session.add_tool_result(p["id"], _gc_ok, client_id=p["client_id"])
+                t.turn_events += 1
+                self._emit_tool_call(
+                    tool_name=p["name"], latency_ms=0, success=True,
+                )
+                yield create_tool_call_end(id=p["client_id"])
+                t.turn_events += 1
+                p["skip"] = True
+                p["result"] = _gc_ok
+                continue
 
             # ── submit_review: block until the user decides on a review ──
             if p["name"] == "submit_review":
                 mode_now = t.slash_command_mode
-                review = (
-                    self._build_review_from_args(p["args"], mode_now, p["client_id"])
-                    if mode_now in ("plan", "spec")
-                    else None
-                )
-                if review is None:
-                    logger.warning(
-                        "[review] submit_review produced no card: mode=%s args=%r",
-                        mode_now, p["args"],
-                    )
+                # Review-first guard: a review card presents work product
+                # (research results + artifact files).  When not a single
+                # other tool call exists in the session, the model is
+                # demanding approval before doing any work -- reject it and
+                # send it back to the tools, exactly like normal mode.
+                if not _session_has_tool_work(self.session.messages):
                     result = (
-                        "Error: submit_review requires plan or spec mode and at "
-                        "least one existing artifact file. Write the files "
-                        "first, then submit with their real paths."
+                        "Error: submit_review was called before any tool work. "
+                        "A review presents research results and artifact files, "
+                        "and none exist yet. Use your tools exactly like normal "
+                        "mode first (file_read / glob / grep / read-only bash / "
+                        "web_search) to gather context, write the artifact files "
+                        "with file_write, then call submit_review again with "
+                        "their real paths."
+                    )
+                    logger.warning(
+                        "[review] submit_review rejected: no tool work in session (mode=%s)",
+                        mode_now,
                     )
                     yield create_tool_result(id=p["client_id"], content=result, is_error=True)
-                    self.session.add_tool_result(p["id"], result, is_error=True, client_id=p["client_id"])
+                    self.session.add_tool_result(
+                        p["id"], result, is_error=True, client_id=p["client_id"]
+                    )
                     t.turn_events += 1
-                    self.telemetry.record_tool_call(
+                    self._emit_tool_call(
                         tool_name=p["name"], latency_ms=0, success=False, error_message=result,
                     )
                     yield create_tool_call_end(id=p["client_id"])
@@ -706,20 +656,50 @@ class PhaseToolsMixin:
                     p["skip"] = True
                     p["error"] = result
                     continue
-                # Projected to the `plan_review` WS frame by events.wire --
+                # Any mode may submit work for review.  Spec mode additionally
+                # registers the package with the spec engine (see
+                # _build_review_from_args); normal and goal modes just show the
+                # card so the user can approve or redirect the finished work
+                # without first entering spec mode.
+                review = self._build_review_from_args(
+                    p["args"], mode_now, p["client_id"]
+                )
+                if review is None:
+                    logger.warning(
+                        "[review] submit_review produced no card: mode=%s args=%r",
+                        mode_now, p["args"],
+                    )
+                    result = (
+                        "Error: submit_review produced no review card because "
+                        "none of the supplied files exist on disk. Write the "
+                        "artifact files first with file_write, then call "
+                        "submit_review again with their real paths."
+                    )
+                    yield create_tool_result(id=p["client_id"], content=result, is_error=True)
+                    self.session.add_tool_result(p["id"], result, is_error=True, client_id=p["client_id"])
+                    t.turn_events += 1
+                    self._emit_tool_call(
+                        tool_name=p["name"], latency_ms=0, success=False, error_message=result,
+                    )
+                    yield create_tool_call_end(id=p["client_id"])
+                    t.turn_events += 1
+                    p["skip"] = True
+                    p["error"] = result
+                    continue
+                # Projected to the `review` WS frame by events.wire --
                 # the desktop renders the review card from it.
                 logger.info(
                     "[review] card shown: review=%s call=%s mode=%s files=%d",
                     review.review_id, p["client_id"], mode_now, len(review.files),
                 )
                 yield create_system_message(
-                    f"__plan_review__:{json.dumps(review.__dict__, ensure_ascii=False)}",
-                    kind="plan",
+                    f"__review__:{json.dumps(review.__dict__, ensure_ascii=False)}",
+                    kind="review",
                 )
                 yield create_tool_progress(id=p["client_id"], tool_name=p["name"], status="running")
                 self._review_event = asyncio.Event()
                 self._review_decision = None
-                self._transition_loop(LoopRunState.WAITING_QUESTION, {"tool": "submit_review"})
+                self._transition_loop(LoopRunState.WAITING_REVIEW, {"tool": "submit_review"})
                 try:
                     await asyncio.wait_for(self._review_event.wait(), timeout=1800.0)
                 except TimeoutError:
@@ -731,8 +711,8 @@ class PhaseToolsMixin:
                     _dead = self._cancel_pending_review()
                     if _dead is not None:
                         yield create_system_message(
-                            f"__plan_review__:{json.dumps(_dead, ensure_ascii=False)}",
-                            kind="plan",
+                            f"__review__:{json.dumps(_dead, ensure_ascii=False)}",
+                            kind="review",
                         )
                 finally:
                     self._transition_loop(LoopRunState.RUNNING, {"tool": "submit_review"})
@@ -749,21 +729,21 @@ class PhaseToolsMixin:
                     )
                 else:
                     # The card's 取消 carries no free text: the model is told
-                    # the plan was rejected and must go ask the user what has
+                    # the review was rejected and must go ask the user what has
                     # to change, so the follow-up lands in the transcript as
                     # a question instead of a silent guess-and-resubmit.
                     result = (
                         "Review rejected by the user."
                         + (f" Feedback: {feedback}" if feedback else "")
                         + " Do NOT revise the artifacts on your own: ask the "
-                        "user what must change so the plan matches their "
+                        "user what must change so the work matches their "
                         "requirements (the question tool), then update the "
                         "files and call submit_review again."
                     )
                 yield create_tool_result(id=p["client_id"], content=result)
                 self.session.add_tool_result(p["id"], result, client_id=p["client_id"])
                 t.turn_events += 1
-                self.telemetry.record_tool_call(
+                self._emit_tool_call(
                     tool_name=p["name"], latency_ms=0, success=True,
                 )
                 yield create_tool_call_end(id=p["client_id"])
@@ -843,7 +823,7 @@ class PhaseToolsMixin:
                 yield create_tool_result(id=p["client_id"], content=result)
                 self.session.add_tool_result(p["id"], result, client_id=p["client_id"])
                 t.turn_events += 1
-                self.telemetry.record_tool_call(
+                self._emit_tool_call(
                     tool_name=p["name"],
                     latency_ms=0,
                     success=True,
@@ -881,7 +861,7 @@ class PhaseToolsMixin:
                 client_id=p["client_id"],
             )
             t.turn_events += 1
-            self.telemetry.record_tool_call(
+            self._emit_tool_call(
                 tool_name=p["name"],
                 latency_ms=pr["latency_ms"],
                 success=not pr["is_error"],
@@ -909,7 +889,7 @@ class PhaseToolsMixin:
                     yield PlanUpdate(plan_items=_plan_items)
             t.prepared.remove(p)
 
-    async def _phase_secondary_tools(self, t: TurnContext) -> AsyncGenerator[Any, None]:
+    async def _phase_secondary_tools(self, t: TurnContext) -> AsyncGenerator[Any]:
         """Merge intra-turn extra content and run secondary tool calls.
 
         Args:
@@ -967,6 +947,11 @@ class PhaseToolsMixin:
                         existing_segs = msg.get("segments", [])
                         msg["segments"] = existing_segs + extra_segs
                     self.session.mark_messages_dirty()
+                    # The extra content is now committed to the transcript --
+                    # drop the streaming mirror so a later
+                    # ``_finalize_cancelled_turn`` cannot append it a second
+                    # time.
+                    self._clear_pending_stream()
                     break
 
             # Prepare secondary tool calls
@@ -1011,7 +996,7 @@ class PhaseToolsMixin:
                     yield create_tool_result(id=client_id, content=err_msg, is_error=True)
                     self.session.add_tool_result(tc["id"], err_msg, is_error=True, client_id=client_id)
                     t.turn_events += 1
-                    self.telemetry.record_tool_call(
+                    self._emit_tool_call(
                         tool_name=tc["name"],
                         latency_ms=0,
                         success=False,
@@ -1022,11 +1007,13 @@ class PhaseToolsMixin:
                     continue
 
                 # ── Spec approval gate for secondary tools ──────────
+                # Commands (bash/terminal) are never gated; only file writes.
                 _spec_block = False
                 if (
                     t.slash_command_mode == "spec"
                     and self.spec_engine is not None
-                    and (tc["name"] in _WRITE_TOOL_NAMES or tc["name"] == "bash")
+                    and tc["name"] in _WRITE_TOOL_NAMES
+                    and tc["name"] not in ("bash", "terminal")
                 ):
                     _current = self.spec_engine.current_spec
                     t.spec_approved = _current is not None and (
@@ -1042,7 +1029,7 @@ class PhaseToolsMixin:
                     yield create_tool_result(id=client_id, content=_spec_msg, is_error=True)
                     self.session.add_tool_result(tc["id"], _spec_msg, is_error=True, client_id=client_id)
                     t.turn_events += 1
-                    self.telemetry.record_tool_call(
+                    self._emit_tool_call(
                         tool_name=tc["name"],
                         latency_ms=0,
                         success=False,
@@ -1084,7 +1071,7 @@ class PhaseToolsMixin:
                         yield create_tool_result(id=p["client_id"], content=retry_msg, is_error=True)
                         self.session.add_tool_result(p["id"], retry_msg, is_error=True, client_id=p["client_id"])
                         t.turn_events += 1
-                        self.telemetry.record_tool_call(
+                        self._emit_tool_call(
                             tool_name=p["name"],
                             latency_ms=0,
                             success=False,
@@ -1095,57 +1082,31 @@ class PhaseToolsMixin:
                         p["skip"] = True
                         p["error"] = retry_msg
                         continue
-                    # Rule engine first: exact rules -> wildcard rules ->
-                    # default_effect -> engine/classifier -> fallback ask.
-                    _rule_hit = self._evaluate_permission_rules(p["name"], p["args"])
-                    _perm_rule_idx = -1
-                    perm_matched = ""
-                    if _rule_hit is not None:
-                        _rule_effect, perm_source, _perm_rule_idx, perm_matched = _rule_hit
-                        if _rule_effect == "allow":
-                            permission = PermissionAllow(reason="Allowed by permission rule.")
-                        elif _rule_effect == "deny":
-                            permission = PermissionDeny(reason=f"Denied by permission rule {perm_matched}.")
-                        else:
-                            permission = PermissionAsk(reason=f"Confirmation required by permission rule {perm_matched}.")
-                    else:
-                        try:
-                            permission = await self.safety.check_tool_permission(p["name"], p["args"])
-                            perm_source = "classifier"
-                        except Exception as _perm_exc:
-                            # Degrade to ask: a crashed permission check must
-                            # never translate into silent approval.
-                            logger.error("Permission check failed for tool %s: %s", p["name"], _perm_exc)
-                            permission = PermissionAsk(reason="Permission check unavailable; confirm to proceed.")
-                            perm_source = "fallback_ask"
-                    # Destructive escalation (converged from the retired
-                    # ToolPipeline): in guarded modes, a destructive tool the
-                    # engine auto-allowed still prompts the user.
-                    _tool_obj = p.get("tool")
-                    if (
-                        permission.behavior == "allow"
-                        and _tool_obj is not None
-                        and callable(getattr(_tool_obj, "is_destructive", None))
-                        and _tool_obj.is_destructive(p["args"])
-                        and str(getattr(self.config, "permission_mode", "default") or "default") not in ("bypass", "auto", "plan", "spec")
-                    ):
-                        permission = PermissionAsk(reason=f"Destructive operation: {p['name']}. Confirm to proceed.")
-                    # Decision-source audit: record which layer decided and
-                    # the final effect (destructive escalation may have
-                    # turned an allow into an ask).
-                    self.telemetry.record_permission_decision(
+                    # Single authorization entry -- identical to the primary
+                    # tool path: the Rust engine decides, the loop reports.
+                    try:
+                        permission = await self.safety.check_tool_permission(p["name"], p["args"])
+                    except Exception as _perm_exc:
+                        # Degrade to ask: a crashed permission check must
+                        # never translate into silent approval.
+                        logger.error("Permission check failed for tool %s: %s", p["name"], _perm_exc)
+                        permission = PermissionAsk(reason="Permission check unavailable; confirm to proceed.")
+                    permission = self._non_interactive_ask(permission)
+                    perm_source = "engine"
+                    perm_matched = str(getattr(permission, "rule", "") or "")
+                    self._emit_permission_decision(
                         p["name"],
                         effect=str(permission.behavior),
                         source=perm_source,
                         matched_rule=perm_matched,
                     )
-                    self._loop_sm.record(
+                    self._state_mgr.record(
                         "permission_decision",
                         {
                             "tool": p["name"],
                             "source": perm_source,
                             "effect": str(permission.behavior),
-                            "rule_index": _perm_rule_idx,
+                            "rule_index": -1,
                         },
                     )
                     if permission.behavior == "deny":
@@ -1153,7 +1114,7 @@ class PhaseToolsMixin:
                         yield create_tool_result(id=p["client_id"], content=deny_reason, is_error=True)
                         self.session.add_tool_result(p["id"], deny_reason, is_error=True, client_id=p["client_id"])
                         t.turn_events += 1
-                        self.telemetry.record_tool_call(
+                        self._emit_tool_call(
                             tool_name=p["name"],
                             latency_ms=0,
                             success=False,
@@ -1179,7 +1140,7 @@ class PhaseToolsMixin:
                             yield create_tool_result(id=p["client_id"], content=err_msg, is_error=True)
                             self.session.add_tool_result(p["id"], err_msg, is_error=True, client_id=p["client_id"])
                             t.turn_events += 1
-                            self.telemetry.record_tool_call(
+                            self._emit_tool_call(
                                 tool_name=p["name"],
                                 latency_ms=0,
                                 success=False,
@@ -1197,7 +1158,7 @@ class PhaseToolsMixin:
                         yield create_tool_result(id=p["client_id"], content=block_reason, is_error=True)
                         self.session.add_tool_result(p["id"], block_reason, is_error=True, client_id=p["client_id"])
                         t.turn_events += 1
-                        self.telemetry.record_tool_call(
+                        self._emit_tool_call(
                             tool_name=p["name"],
                             latency_ms=0,
                             success=False,
@@ -1224,7 +1185,7 @@ class PhaseToolsMixin:
                             yield create_tool_result(id=p["client_id"], content=_bash_reason, is_error=True)
                             self.session.add_tool_result(p["id"], _bash_reason, is_error=True, client_id=p["client_id"])
                             t.turn_events += 1
-                            self.telemetry.record_tool_call(
+                            self._emit_tool_call(
                                 tool_name=p["name"],
                                 latency_ms=0,
                                 success=False,
@@ -1238,44 +1199,6 @@ class PhaseToolsMixin:
                         _bash_mi = (_pre_bash or {}).get("modified_input") or {}
                         if isinstance(p["args"], dict) and isinstance(_bash_mi.get("command"), str) and _bash_mi["command"]:
                             p["args"]["command"] = _bash_mi["command"]
-
-                    # ── Plan mode interception for secondary tools ──
-                    if self.plan_mode_active:
-                        sec_proposal_emitted = False
-                        async for _event in self._intercept_plan_mode(
-                            p["name"],
-                            p["args"],
-                            p["id"],
-                            p["client_id"],
-                        ):
-                            sec_proposal_emitted = True
-                            yield _event
-                            t.turn_events += 1
-                        if sec_proposal_emitted and not self._plan_decision:
-                            if self._plan_decision_timed_out:
-                                plan_err = (
-                                    "Plan approval timed out with no decision. Proceed carefully, or present a smaller, clearer proposal."
-                                )
-                            else:
-                                plan_err = "Plan rejected by user. Adjust your plan and try a different approach."
-                            yield create_tool_result(
-                                id=p["client_id"],
-                                content=plan_err,
-                                is_error=True,
-                            )
-                            self.session.add_tool_result(p["id"], plan_err, is_error=True, client_id=p["client_id"])
-                            t.turn_events += 1
-                            self.telemetry.record_tool_call(
-                                tool_name=p["name"],
-                                latency_ms=0,
-                                success=False,
-                                error_message=plan_err,
-                            )
-                            yield create_tool_call_end(id=p["client_id"])
-                            t.turn_events += 1
-                            p["skip"] = True
-                            p["error"] = plan_err
-                            continue
 
             # Execute secondary tools sequentially
             #
@@ -1307,7 +1230,7 @@ class PhaseToolsMixin:
                     yield create_tool_result(id=p["client_id"], content=_cascade_err, is_error=True)
                     self.session.add_tool_result(p["id"], _cascade_err, is_error=True, client_id=p["client_id"])
                     t.turn_events += 1
-                    self.telemetry.record_tool_call(
+                    self._emit_tool_call(
                         tool_name=p["name"],
                         latency_ms=0.0,
                         success=False,
@@ -1317,9 +1240,40 @@ class PhaseToolsMixin:
                     t.turn_events += 1
                     self._undo_discard_for_tool(p["name"], p["args"], _undo_pending)
                     continue
+                # Goal completion can also arrive in the intra-turn extra
+                # batch; end the mode here instead of executing the stub.
+                if p["name"] == "goal_complete":
+                    if t.slash_command_mode != "goal":
+                        _gc2 = (
+                            "Error: goal_complete is only available in goal mode. "
+                            "In spec mode the review decides when implementation may proceed."
+                        )
+                        yield create_tool_result(id=p["client_id"], content=_gc2, is_error=True)
+                        self.session.add_tool_result(p["id"], _gc2, is_error=True, client_id=p["client_id"])
+                        t.turn_events += 1
+                        self._emit_tool_call(
+                            tool_name=p["name"], latency_ms=0, success=False, error_message=_gc2,
+                        )
+                    else:
+                        self._mode_mgr.complete_goal_mode()
+                        _gc2 = "Goal marked complete. Goal mode has ended; give a short final report."
+                        yield create_tool_result(id=p["client_id"], content=_gc2)
+                        self.session.add_tool_result(p["id"], _gc2, client_id=p["client_id"])
+                        t.turn_events += 1
+                        self._emit_tool_call(
+                            tool_name=p["name"], latency_ms=0, success=True,
+                        )
+                        p["result"] = _gc2
+                    yield create_tool_call_end(id=p["client_id"])
+                    t.turn_events += 1
+                    p["skip"] = True
+                    continue
                 yield create_tool_progress(id=p["client_id"], tool_name=p["name"], status="running")
                 tool_start = time.time()
                 tool_error = False
+                # Recovery correction inferred by the retry executor; folded
+                # into the turn-end experience signal below.
+                _recovery_correction = ""
                 try:
                     # Load this tool's usage guide before the call (see the
                     # safe path in ``_execute_safe`` for the rationale).
@@ -1337,17 +1291,17 @@ class PhaseToolsMixin:
 
                     _emitter_token = set_progress_emitter(_on_tool_progress)
                     _tcid_token = set_current_tool_call_id(p["id"])
-                    try:
-                        exec_task = asyncio.create_task(
-                            executor.execute(
-                                tool_name=p["name"],
-                                tool_args=p["args"],
-                                execute_fn=lambda args, p=p: p["tool"].execute(**args),
-                            )
+                    exec_task = asyncio.create_task(
+                        executor.execute(
+                            tool_name=p["name"],
+                            tool_args=p["args"],
+                            execute_fn=lambda args, p=p: p["tool"].execute(**args),
                         )
-                        self._tool_stop_event.clear()
-                        stop_task = asyncio.create_task(self._tool_stop_event.wait())
-                        done = set()
+                    )
+                    self._tool_stop_event.clear()
+                    stop_task = asyncio.create_task(self._tool_stop_event.wait())
+                    done: set[asyncio.Future[Any]] = set()
+                    try:
                         while True:
                             done, _pending = await asyncio.wait(
                                 {exec_task, stop_task},
@@ -1367,9 +1321,12 @@ class PhaseToolsMixin:
                     finally:
                         reset_progress_emitter(_emitter_token)
                         reset_current_tool_call_id(_tcid_token)
-                    stop_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await stop_task
+                        stop_task.cancel()
+                        if not exec_task.done():
+                            # Turn cancelled or pipeline torn down mid-tool:
+                            # cancel the tool so its own teardown runs instead
+                            # of leaving it executing detached.
+                            exec_task.cancel()
                     stopped = exec_task not in done
                     # Screenshot payloads written by the tool into the runtime
                     # bypass slot (see encre.tools.runtime).  Popped BEFORE the
@@ -1390,12 +1347,7 @@ class PhaseToolsMixin:
                             result = state.final_result
                             result = self.safety.validate_tool_output(p["name"], result)
                             if state.recovery_history:
-                                correction = ErrorRecoveryEngine.infer_correction(state)
-                                self.learner.record_correction(
-                                    tool_name=p["name"],
-                                    error_context=p["args_summary"],
-                                    correction=correction,
-                                )
+                                _recovery_correction = RecoveryEngine.infer_correction(state)
                         else:
                             result = state.final_result
                             tool_error = True
@@ -1433,7 +1385,7 @@ class PhaseToolsMixin:
                 )
                 t.turn_events += 1
                 tool_latency = (time.time() - tool_start) * 1000
-                self.telemetry.record_tool_call(
+                self._emit_tool_call(
                     tool_name=p["name"],
                     latency_ms=tool_latency,
                     success=not tool_error,
@@ -1441,28 +1393,41 @@ class PhaseToolsMixin:
                 )
                 if tool_error:
                     self._error_tool_names.add(p["name"])
-                    self.learner.record_error(
-                        tool_name=p["name"],
-                        error_type="execution_error",
-                        context=p["args_summary"],
-                        correction="",
-                    )
-                    if self.feedback is not None:
-                        self.feedback.record_correction(
-                            tool_name=p["name"],
-                            error_type="execution_error",
-                            error_context=p["args_summary"],
-                            user_correction=result[:400],
+                    # A tool execution error is NOT a user correction: it goes
+                    # to the experience channel only.
+                    _evo = getattr(self, "evolution_port", None)
+                    if _evo is not None:
+                        self._emit_evolution(
+                            EvolutionSignal(
+                                kind=EvolutionSignalKind.TOOL_ERROR,
+                                tool_name=p["name"],
+                                intent=t.prompt[:300],
+                                error_type="execution_error",
+                                context=p["args_summary"],
+                                outcome=result,
+                                latency_ms=tool_latency,
+                                session_id=self.session.id or "",
+                                turn=self.session.turn_count,
+                            )
                         )
                 else:
                     self._error_tool_names.discard(p["name"])
-                    self.learner.record_success(
-                        tool_name=p["name"],
-                        intent=t.prompt[:300],
-                        params=p["args"],
-                        outcome=result[:500],
-                        latency_ms=tool_latency,
-                    )
+                    _evo = getattr(self, "evolution_port", None)
+                    if _evo is not None:
+                        self._emit_evolution(
+                            EvolutionSignal(
+                                kind=EvolutionSignalKind.TOOL_SUCCESS,
+                                tool_name=p["name"],
+                                intent=t.prompt[:300],
+                                params=p["args"],
+                                outcome=result,
+                                latency_ms=tool_latency,
+                                context=p["args_summary"],
+                                correction=_recovery_correction,
+                                session_id=self.session.id or "",
+                                turn=self.session.turn_count,
+                            )
+                        )
                 self.optimizer.record_outcome(
                     tool_name=p["name"],
                     params=p["args"],
@@ -1503,7 +1468,7 @@ class PrepareToolsPhase(LoopPhase):
     Wraps :meth:`PhaseToolsMixin._phase_prepare_tools` -- the exact code the
     runner used to call fourth inside every turn iteration.  This is the
     phase that owns the historical ``t.do_break`` checkpoint after tool
-    gating (plan-mode approval flow): when it completes with that flag set,
+    gating (spec review approval flow): when it completes with that flag set,
     the pipeline skips the remaining phases and leaves the turn loop --
     expressed here as :attr:`PhaseAction.END_RUN`.
     """
@@ -1530,7 +1495,4 @@ class SecondaryToolsPhase(LoopPhase):
 
     async def run(self, ctx: PhaseContext) -> PhaseResult:
         await self._stream_through(ctx, self._loop._phase_secondary_tools(ctx.turn))
-        # Tool-execution boundary: every tool of this model round has run;
-        # deliver any queued steering messages before the next model call.
-        self._loop._inject_drained_messages(ctx.turn)
         return PhaseResult.continue_()

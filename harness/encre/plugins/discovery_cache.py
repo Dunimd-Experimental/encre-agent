@@ -43,7 +43,6 @@ stamped so any change to the package's pyproject/entry module invalidates it.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import importlib
 import inspect
@@ -55,11 +54,12 @@ from typing import Any
 
 from encre.logging_config import get_logger
 from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.storage.io import read_json, write_json
 
 logger = get_logger("encre.plugins.discovery_cache")
 
 _CACHE_FILENAME = ".discovery.json"
-_FORMAT_VERSION = 1
+_FORMAT_VERSION = 2
 
 #: Everything a tool object exposes that the registry, discovery index and
 #: prompt payload read without ever executing the tool.
@@ -81,7 +81,9 @@ _TOOL_ATTRS = (
 )
 
 #: Methods whose overrides need the plugin instance at discovery time
-#: (live callables/classes cannot be snapshotted as JSON).
+#: (live callables/classes cannot be snapshotted as JSON).  ``on_activate``
+#: is handled separately: a gateway-only activation can be replayed from a
+#: captured adapter spec, which keeps connector SDKs out of startup.
 _UNSAFE_METHODS = (
     "get_skills",
     "get_hooks",
@@ -91,8 +93,28 @@ _UNSAFE_METHODS = (
     "get_gateway_adapters",
     "get_memory_stores",
     "get_tool_meta",
-    "on_activate",
     "on_deactivate",
+)
+
+#: Plugin context surfaces a recorded activation may not touch.  Reaching
+#: any of them means the activation has effects we cannot replay from JSON.
+_PROBED_SURFACES = (
+    "tools",
+    "backends",
+    "loop",
+    "events",
+    "permissions",
+    "commands",
+    "sub_agents",
+    "templates",
+    "context_providers",
+    "ui_providers",
+    "ui_contributions",
+    "memory_stores",
+    "ws_handlers",
+    "http_routes",
+    "lifecycle",
+    "llm",
 )
 
 #: Soft switch: ``ENCRE_PLUGIN_LAZY=0`` restores import-at-discovery.
@@ -156,16 +178,15 @@ def load_cache(root: Path) -> dict[str, dict[str, Any]]:
         entries: dict[str, dict[str, Any]] = {}
         path = cache_path(root)
         try:
-            if path.is_file():
-                doc = json.loads(path.read_text("utf-8"))
-                if isinstance(doc, dict) and doc.get("version") == _FORMAT_VERSION:
-                    raw = doc.get("plugins")
-                    if isinstance(raw, dict):
-                        entries = {
-                            str(name): entry
-                            for name, entry in raw.items()
-                            if isinstance(entry, dict)
-                        }
+            doc = read_json(path, default=None)
+            if isinstance(doc, dict) and doc.get("version") == _FORMAT_VERSION:
+                raw = doc.get("plugins")
+                if isinstance(raw, dict):
+                    entries = {
+                        str(name): entry
+                        for name, entry in raw.items()
+                        if isinstance(entry, dict)
+                    }
         except Exception:
             logger.debug("EA discovery snapshot unreadable; importing as before", exc_info=True)
             entries = {}
@@ -174,18 +195,13 @@ def load_cache(root: Path) -> dict[str, dict[str, Any]]:
 
 
 def save_cache(root: Path, entries: dict[str, dict[str, Any]]) -> None:
-    """Persist *entries* atomically (best effort; a failure only costs speed)."""
+    """Persist *entries* through the store (best effort; failure only costs speed)."""
     path = cache_path(root)
-    tmp = path.with_name(path.name + ".tmp")
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
         doc = {"version": _FORMAT_VERSION, "plugins": entries}
-        tmp.write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")), "utf-8")
-        os.replace(tmp, path)
+        write_json(path, doc, indent=None)
     except Exception:
         logger.debug("Could not write EA discovery snapshot", exc_info=True)
-        with contextlib.suppress(OSError):
-            tmp.unlink(missing_ok=True)
 
 
 def invalidate(name: str) -> None:
@@ -196,12 +212,121 @@ def invalidate(name: str) -> None:
 
 
 def _eager_reason(plugin: EncrePlugin) -> str:
-    """Why *plugin* cannot be snapshotted, or ``""`` when it can."""
+    """Why *plugin* cannot be snapshotted, or ``""`` when it can.
+
+    ``on_activate`` is not listed: :func:`_capture_activation_adapters`
+    decides whether its effects are replayable data (gateway adapter specs)
+    or real code (anything else).
+    """
     cls = type(plugin)
     for method in _UNSAFE_METHODS:
         if getattr(cls, method, None) is not getattr(EncrePlugin, method, None):
             return f"overrides {method}"
     return ""
+
+
+def _overrides_on_activate(plugin: EncrePlugin) -> bool:
+    cls_method = getattr(type(plugin), "on_activate", None)
+    return cls_method is not getattr(EncrePlugin, "on_activate", None)
+
+
+class _RecordedGateway:
+    """Activation host that records adapter registrations."""
+
+    def __init__(self) -> None:
+        self.specs: list[Any] = []
+        self.unsafe = ""
+
+    def plugin_register_gateway_adapter(self, adapter: Any, source: str = "") -> Any:  # noqa: ARG002
+        self.specs.append(adapter)
+        return lambda: None
+
+
+class _ProbeSurface:
+    """Any use of a non-gateway surface marks the activation unreplayable."""
+
+    def __init__(self, recorder: _RecordedGateway, surface: str) -> None:
+        self._recorder = recorder
+        self._surface = surface
+
+    def __getattr__(self, item: str) -> Any:
+        if item.startswith("__"):
+            raise AttributeError(item)
+        self._recorder.unsafe = self._surface
+
+        def _register(*_a: Any, **_k: Any) -> Any:
+            return lambda: None
+
+        return _register
+
+
+def _adapter_spec_data(spec: Any) -> dict[str, Any] | None:
+    """Static, JSON-safe view of one ``GatewayAdapterSpec``-shaped object."""
+    name = str(getattr(spec, "name", "") or "").strip()
+    if not name:
+        return None
+    platform = getattr(spec, "platform", None)
+    ui = getattr(spec, "ui", None)
+    data = {
+        "name": name,
+        "label": str(getattr(spec, "label", "") or name),
+        "platform": str(getattr(platform, "value", platform) or name),
+        "plugin_name": str(getattr(spec, "plugin_name", "") or ""),
+        "required_env": [str(item) for item in (getattr(spec, "required_env", None) or [])],
+        "install_hint": str(getattr(spec, "install_hint", "") or ""),
+        "max_message_length": int(getattr(spec, "max_message_length", 0) or 0),
+        "platform_hint": str(getattr(spec, "platform_hint", "") or ""),
+        "emoji": str(getattr(spec, "emoji", "") or ""),
+        "ui": dict(ui) if isinstance(ui, dict) else {},
+        "has_validate_config": callable(getattr(spec, "validate_config", None)),
+    }
+    try:
+        json.dumps(data, ensure_ascii=False)
+    except Exception:
+        return None
+    return data
+
+
+def _capture_activation_adapters(plugin: EncrePlugin) -> list[dict[str, Any]] | None:
+    """Run ``on_activate`` against a recording host to capture adapter specs.
+
+    Returns ``None`` unless the activation touches nothing but the gateway
+    adapter surface and registered at least one capturable spec.  Such a
+    plugin can be rebuilt from data: its ``on_activate`` is represented by
+    deferred adapter specs whose factories import the package only when a
+    connector is actually used.
+
+    Connector packages import heavy vendor SDKs (telegram, slack_sdk, discord,
+    matrix, ...) at module import; capturing the spec here is what keeps those
+    imports out of every later startup.
+    """
+    from encre.plugins.context import build_context
+
+    recorder = _RecordedGateway()
+    host: dict[str, Any] = {"gateway_adapters": recorder}
+    for surface in _PROBED_SURFACES:
+        host[surface] = _ProbeSurface(recorder, surface)
+    try:
+        context = build_context(
+            plugin.manifest.name, host, manifest=plugin.manifest
+        )
+        plugin.on_activate(context)
+    except Exception:
+        logger.debug(
+            "EA plugin '%s' activation not replayable",
+            plugin.manifest.name,
+            exc_info=True,
+        )
+        return None
+    if recorder.unsafe or not recorder.specs:
+        return None
+    specs = []
+    for spec in recorder.specs:
+        data = _adapter_spec_data(spec)
+        if data is None:
+            return None
+        specs.append(data)
+    return specs
 
 
 def _tool_spec(tool: Any) -> dict[str, Any] | None:
@@ -243,6 +368,12 @@ def capture_entry(plugin: EncrePlugin, pkg: Any, stamp: str) -> dict[str, Any] |
     if reason:
         logger.debug("EA package '%s' stays eager: %s", pkg.name, reason)
         return {"stamp": stamp, "eager": True, "reason": reason}
+    adapters: list[dict[str, Any]] = []
+    if _overrides_on_activate(plugin):
+        captured = _capture_activation_adapters(plugin)
+        if captured is None:
+            return {"stamp": stamp, "eager": True, "reason": "on_activate has non-gateway effects"}
+        adapters = captured
     try:
         tools = []
         for tool in plugin.get_tools() or ():
@@ -261,6 +392,7 @@ def capture_entry(plugin: EncrePlugin, pkg: Any, stamp: str) -> dict[str, Any] |
         "manifest": plugin.manifest.to_dict(),
         "tools": tools,
         "tool_meta": tool_meta,
+        "adapters": adapters,
     }
     try:
         json.dumps(entry, ensure_ascii=False)
@@ -347,7 +479,11 @@ class LazyTool:
             # First call imports the package: keep that off the event loop
             # so a cold tool invocation cannot stall streaming or the UI.
             tool = await asyncio.to_thread(self._owner.resolve_tool, self.name)
-        result = tool.execute(**kwargs)
+        # Plugin tool bodies are author code.  A synchronous one run here
+        # would freeze streaming, Stop and Pause for its whole runtime, so
+        # the call itself always happens off-loop; an async body is awaited
+        # back on the loop.
+        result = await asyncio.to_thread(tool.execute, **kwargs)
         if inspect.isawaitable(result):
             return await result
         return result
@@ -379,6 +515,49 @@ class LazyTool:
         return fn(args) if callable(fn) else None
 
 
+class LazyGatewayAdapterSpec:
+    """Data-complete connector spec that imports its package on first use.
+
+    Bridges through the same ``register_plugin_adapter`` path as a real
+    ``GatewayAdapterSpec``: the setup panel can list the connector (label,
+    icon, env vars, fields) without the vendor SDK loaded.  ``check_fn`` and
+    ``adapter_factory`` resolve the real spec only when the connector is
+    probed or started.
+    """
+
+    def __init__(self, owner: LazyEaPlugin, data: dict[str, Any]) -> None:
+        self._owner = owner
+        self.name = str(data.get("name") or "")
+        self.label = str(data.get("label") or self.name)
+        self.platform = data.get("platform") or self.name
+        self.plugin_name = str(data.get("plugin_name") or owner.manifest.name)
+        self.required_env = [str(item) for item in (data.get("required_env") or [])]
+        self.install_hint = str(data.get("install_hint") or "")
+        self.max_message_length = int(data.get("max_message_length") or 0)
+        self.platform_hint = str(data.get("platform_hint") or "")
+        self.emoji = str(data.get("emoji") or "")
+        self.ui = dict(data.get("ui") or {})
+        if data.get("has_validate_config"):
+            self.validate_config = self._validate
+
+    def adapter_factory(self, cfg: Any) -> Any:
+        real = self._owner.resolve_adapter_spec(self.name)
+        factory = getattr(real, "adapter_factory", None)
+        if not callable(factory):
+            raise RuntimeError(f"adapter spec {self.name!r} lost its factory after import")
+        return factory(cfg)
+
+    def check_fn(self) -> bool:
+        real = self._owner.resolve_adapter_spec(self.name)
+        fn = getattr(real, "check_fn", None)
+        return bool(fn()) if callable(fn) else True
+
+    def _validate(self, cfg: Any) -> bool:
+        real = self._owner.resolve_adapter_spec(self.name)
+        fn = getattr(real, "validate_config", None)
+        return bool(fn(cfg)) if callable(fn) else True
+
+
 class LazyEaPlugin(EncrePlugin):
     """Registered plugin shell whose code is imported on first tool call."""
 
@@ -393,10 +572,12 @@ class LazyEaPlugin(EncrePlugin):
         self._factory = str(entry.get("factory") or getattr(pkg, "factory_target", ""))
         self._tool_specs = list(entry.get("tools") or ())
         self._tool_meta = list(entry.get("tool_meta") or ())
+        self._adapter_specs = list(entry.get("adapters") or ())
         self._lock = threading.RLock()
         self._real: EncrePlugin | None = None
         self._real_error: str = ""
         self._real_tools: dict[str, Any] | None = None
+        self._real_adapters: dict[str, Any] | None = None
         self._tools: list[LazyTool] | None = None
 
     def get_tools(self) -> list[Any]:
@@ -408,6 +589,15 @@ class LazyEaPlugin(EncrePlugin):
 
     def get_tool_meta(self) -> list[dict[str, Any]]:
         return [dict(item) for item in self._tool_meta]
+
+    def on_activate(self, context: Any = None) -> None:
+        if not self._adapter_specs or context is None:
+            return
+        surface = getattr(context, "gateway_adapters", None)
+        if surface is None:
+            return
+        for data in self._adapter_specs:
+            surface.register(LazyGatewayAdapterSpec(self, data))
 
     @property
     def resolved(self) -> bool:
@@ -463,6 +653,41 @@ class LazyEaPlugin(EncrePlugin):
             "after import (its snapshot may be stale)"
         )
 
+    def resolve_adapter_spec(self, name: str) -> Any:
+        """Return the real gateway adapter spec for *name*, importing once.
+
+        Runs the plugin's ``on_activate`` against a recording context; the
+        package was already proven (at snapshot time) to touch only the
+        gateway surface there, so nothing else is lost by not using the
+        app's live host.
+        """
+        if self._real_adapters is not None:
+            found = self._real_adapters.get(name)
+            if found is not None:
+                return found
+        real = self._ensure_real()
+        from encre.plugins.context import build_context
+
+        recorder = _RecordedGateway()
+        context = build_context(
+            self.manifest.name, {"gateway_adapters": recorder}, manifest=real.manifest
+        )
+        real.on_activate(context)
+        with self._lock:
+            if self._real_adapters is None:
+                self._real_adapters = {}
+            for spec in recorder.specs:
+                spec_name = str(getattr(spec, "name", "") or "")
+                if spec_name:
+                    self._real_adapters[spec_name] = spec
+            found = self._real_adapters.get(name)
+        if found is not None:
+            return found
+        raise LookupError(
+            f"adapter {name!r} is not provided by plugin {self.manifest.name!r} "
+            "after import (its snapshot may be stale)"
+        )
+
 
 def build_lazy_plugin(pkg: Any, entry: dict[str, Any]) -> EncrePlugin | None:
     """Rebuild a plugin shell from a snapshot entry, or ``None`` if unusable."""
@@ -473,7 +698,11 @@ def build_lazy_plugin(pkg: Any, entry: dict[str, Any]) -> EncrePlugin | None:
     try:
         plugin = LazyEaPlugin(pkg, entry)
     except Exception:
-        logger.debug("Could not rebuild lazy EA plugin for %r", getattr(pkg, "name", "?"), exc_info=True)
+        logger.debug(
+            "Could not rebuild lazy EA plugin for %r",
+            getattr(pkg, "name", "?"),
+            exc_info=True,
+        )
         return None
     if not plugin.manifest.name:
         return None

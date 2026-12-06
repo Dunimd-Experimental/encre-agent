@@ -1,23 +1,19 @@
-# ea-tool-web-fetch
+# Web Fetch
 
-EA (Encre Agent) system-default plugin providing the `web_fetch` tool.
+Fetches a single URL and returns its content as plain text, markdown, or raw HTML.
 
-## Tools
+## What it does
 
-- `web_fetch` — Fetch a single URL and return its content as plain text,
-  markdown, or raw HTML. Uses the Exa crawler (JS rendering) as the primary
-  path with an SSRF-guarded httpx fallback (manual redirect re-validation,
-  5 MiB body cap, 50k-char output cap).
+A `web_fetch` tool with `text` / `markdown` / `html` actions. It uses the Exa crawler (with JS rendering) as the primary path and an SSRF-guarded `httpx` client as the fallback. This tool lives in the deferred plugin zone — the native base only carries the primitives every agent needs offline (terminal, file read/write/edit, web search), and this one is discovered via `manage(discover)`.
 
-## Tier
+## How to use
 
-`system-default`, deferred activation — the model discovers it via
-`manage(discover)` when a task needs to fetch a specific URL.
+Use it after `web_search` finds a URL, or for known URLs you want to read as text/markdown. Choose the format that fits the task: `markdown` for prose articles, `text` for raw extraction, `html` when you need the underlying markup.
 
-## Install
+## Configuration
 
-```shell
-pip install ea-tool-web-fetch
-```
+Optional dependency group: `httpx>=0.27`, `markdownify`, `beautifulsoup4`, `lxml`.
 
-Dependencies: `encre-harness`, `httpx`, `markdownify`, `beautifulsoup4`, `lxml`.
+## Requirements
+
+Bundled with Encre Agent; `httpx` and the parsing helpers are installed on demand.

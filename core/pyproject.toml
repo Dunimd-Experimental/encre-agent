@@ -23,13 +23,13 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "encre-core"
-version = "0.5.0"
-description = "Encre Core — server layer of the Encre agent (wire protocol, transports, gateway platform adapters)"
+name = "encre-agent"
+version = "0.5.1"
+description = "Encre Agent — flagship product layer built on the encre-harness base (wire protocol, transports, gateway platform adapters)"
 requires-python = ">=3.14"
-license = {text = "Apache-2.0"}
+license = "Apache-2.0"
 dependencies = [
-    "encre-harness==0.5.0",
+    "encre-harness==0.5.1",
     # Gateway platform SDKs (owned by the core layer only).
     "discord.py>=2.3",
     "slack_bolt>=1.18",

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -44,12 +44,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from encre.capabilities.process.sandbox import ConfinedProcess, spawn_confined
-from encre.tools._encoding import decode_bytes
-
-
+from encre.capabilities.process.sandbox import ConfinedProcess, spawn_confined, spawn_plain
 from encre.logging_config import get_logger
-
+from encre.tools._encoding import decode_bytes
 
 logger = get_logger(__name__)
 
@@ -102,9 +99,11 @@ class _ShellRecord:
     reader_tasks: list[asyncio.Task] = field(default_factory=list)
     finished_at: float | None = None
     # Honest isolation report from the Rust confinement core:
-    # "landlock" / "sandbox_init" / "job_object" / "none".  Never faked —
-    # the value comes from the Rust spawn report.
+    # "appcontainer" / "restricted_token" / "landlock" / "sandbox_init" /
+    # "job_object" / "none".  Never faked — comes from the Rust spawn report.
     isolation: str = "none"
+    # Per-dimension confinement report from the Rust spawn.
+    capabilities: dict[str, object] = field(default_factory=dict)
 
     @property
     def running(self) -> bool:
@@ -163,7 +162,14 @@ class BackgroundShellManager:
                 else ["/bin/bash", "-lc", command]
             )
 
-        proc = await spawn_confined(launch, cwd=cwd or None, workspace=workspace)
+        # Same Windows rule as the interactive terminal: PowerShell's CLR
+        # fails under the native restricted spawn (HRESULT 80004005), so the
+        # background shell uses the plain pipe spawn and reports
+        # isolation="none".  POSIX keeps the Landlock / Seatbelt root.
+        if sys.platform == "win32":
+            proc = await spawn_plain(launch, cwd=cwd or None)
+        else:
+            proc = await spawn_confined(launch, cwd=cwd or None, workspace=workspace)
 
         rec = _ShellRecord(
             id=shell_id,
@@ -172,6 +178,7 @@ class BackgroundShellManager:
             started_at=time.time(),
             process=proc,
             isolation=proc.isolation,
+            capabilities=dict(proc.capabilities),
         )
 
         rec.reader_tasks.append(asyncio.create_task(self._drain(rec, "stdout")))
@@ -268,6 +275,7 @@ class BackgroundShellManager:
             "running": rec.running,
             "exit_code": rec.exit_code,
             "isolation": rec.isolation,
+            "capabilities": rec.capabilities,
             "stdout": decode_bytes(out_bytes),
             "stderr": decode_bytes(err_bytes),
             "stdout_total_bytes": len(rec.stdout_buf),
@@ -329,6 +337,7 @@ class BackgroundShellManager:
                 "running": rec.running,
                 "exit_code": rec.exit_code,
                 "isolation": rec.isolation,
+                "capabilities": rec.capabilities,
                 "stdout_total_bytes": len(rec.stdout_buf),
                 "stderr_total_bytes": len(rec.stderr_buf),
             })

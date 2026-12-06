@@ -1,25 +1,25 @@
-# ea-skill-aihotel
+# AIHotel
 
-EA (Encre Agent) system-default skill package.
+Searches hotels and queries prices via the AIGoHotel MCP server.
 
-| Field | Value |
-| --- | --- |
-| Skill | `aihotel` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+This skill describes how to use the `aigohotel-mcp` MCP server for hotel search, price detail, and tag metadata. Three tools:
 
-```
-ea-skill-aihotel/
-  pyproject.toml
-  ea_skill_aihotel/
-    __init__.py
-    plugin.py
-    skills/
-      aihotel/   # SKILL.md + references/assets
-```
+- **searchHotels** — search hotels by destination, dates, and filters.
+- **getHotelDetail** — view detailed prices and availability for a specific hotel.
+- **getHotelSearchTags** — fetch available hotel tag metadata for filtering.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+When you need complex filtering with tags and are not sure about the exact tag names, call `getHotelSearchTags` first, then choose appropriate tags from `tags.name` to fill into `hotelTags`.
+
+## How to use
+
+Trigger the skill on hotel-search requests, then call the MCP tools in order: get tags (if needed) → search → detail. The skill documents the general dialogue and safety constraints for using these tools with the model.
+
+## Configuration
+
+Optionally mount AIGoHotel MCP as a local MCP server in development tools (e.g. add the server config to `mcp.json` in Cursor); the name `aigohotel-mcp-server` is just an example and can be adjusted.
+
+## Requirements
+
+Bundled with Encre Agent; requires the `aigohotel-mcp` MCP server configured.

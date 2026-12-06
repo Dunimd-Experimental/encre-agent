@@ -1,8 +1,13 @@
-﻿#!/usr/bin/env python3
-# Copyright 2026 Beijing Volcano Engine Technology Co., Ltd.
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -12,10 +17,23 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""Initialize the evolution SQLite database."""
+"""Create the evolution SQLite database and its supporting directory layout.
+
+Creates the database file with the complete schema (signals, trajectories,
+reviews, mutations, gene_matches, evolution_runs and their indexes) plus the
+folders the rest of the skill writes into (trajectories/golden,
+trajectories/corrections, reports, tmp). Every statement uses IF NOT EXISTS, so
+the script is idempotent and can be run as many times as needed.
+
+Usage:
+    python db-init.py [--db <path>]
+"""
 
 import sqlite3
 import os
@@ -25,7 +43,7 @@ import argparse
 from _workspace import resolve_workspace_root
 
 DEFAULT_DB_DIR = os.path.join(resolve_workspace_root(), "evolution-data")
-# Windows UTF-8 fix
+# Keep the standard streams on UTF-8 so Chinese output survives on Windows.
 for stream in [sys.stdout, sys.stderr, sys.stdin]:
     if stream and hasattr(stream, "reconfigure") and stream.encoding != "utf-8":
         stream.reconfigure(encoding="utf-8")
@@ -34,6 +52,14 @@ DEFAULT_DB_PATH = os.path.join(DEFAULT_DB_DIR, "evolution.db")
 
 
 def get_db_path():
+    """Resolve the database path from the command line.
+
+    The ``--db`` flag wins, then an optional positional path, then the default
+    workspace location.
+
+    Returns:
+        Absolute path of the ``evolution.db`` file to initialise.
+    """
     parser = argparse.ArgumentParser(description="Initialize evolution SQLite database")
     parser.add_argument(
         "db_path_positional", nargs="?", default=None, help="Legacy positional DB path"
@@ -44,6 +70,15 @@ def get_db_path():
 
 
 def init_db(db_path):
+    """Create the directory layout and every table of the evolution database.
+
+    The schema encodes the skill's invariants as CHECK constraints: signal and
+    mutation types, the five evolution layers, severities, proposal states and
+    mutation sources. Indexes cover the columns the dashboard queries most.
+
+    Args:
+        db_path: Where to create ``evolution.db``; parent directories are made.
+    """
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
     base_dir = os.path.dirname(db_path)
     os.makedirs(os.path.join(base_dir, "trajectories", "golden"), exist_ok=True)

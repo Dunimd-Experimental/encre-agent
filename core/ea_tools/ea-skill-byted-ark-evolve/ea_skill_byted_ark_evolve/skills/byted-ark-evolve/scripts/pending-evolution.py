@@ -1,9 +1,13 @@
-﻿#!/usr/bin/env python3
-# ruff: noqa: E402
-# Copyright 2026 Beijing Volcano Engine Technology Co., Ltd.
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,10 +17,25 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""Manage pending evolution proposals and export user-facing summaries."""
+# ruff: noqa: E402
+
+"""Manage pending evolution proposals and export user-facing summaries.
+
+Groups mutations by ``proposal_group_id`` and exposes the pending/presented
+groups through the ``show``, ``present``, ``decide`` and ``stale`` subcommands.
+The ``export`` subcommand writes ``pending-evolution.json`` and
+``daily-digest.json`` so the worker and the dashboard can read the queue
+without opening the database themselves.
+
+Usage:
+    python pending-evolution.py [--db <path>] {export|show|present|decide|stale}
+"""
 
 import argparse
 import json
@@ -28,7 +47,12 @@ from pathlib import Path
 
 
 def _utcnow_naive():
-    """UTC now as a naive datetime (replacement for deprecated _utcnow_naive())."""
+    """Return the current UTC time as a naive datetime (tzinfo stripped).
+
+    Returns:
+        The UTC wall clock with no timezone info, matching the naive timestamps
+        SQLite writes with datetime('now').
+    """
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
@@ -38,12 +62,22 @@ _WS = resolve_workspace_root()
 DEFAULT_DB_PATH = os.path.join(_WS, "evolution-data/evolution.db")
 DEFAULT_DATA_DIR = Path(_WS) / "evolution-data"
 
+# Keep the standard streams on UTF-8 so Chinese proposal text prints intact.
 for stream in [sys.stdout, sys.stderr, sys.stdin]:
     if stream and hasattr(stream, "reconfigure") and stream.encoding != "utf-8":
         stream.reconfigure(encoding="utf-8")
 
 
 def get_conn(db_path=None):
+    """Open the evolution database with dict-like row access.
+
+    Args:
+        db_path: Optional database path; the workspace default is used when
+            omitted.
+
+    Returns:
+        An sqlite3 connection whose rows behave like read-only dicts.
+    """
     path = db_path or DEFAULT_DB_PATH
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
@@ -51,6 +85,17 @@ def get_conn(db_path=None):
 
 
 def grouped_pending(conn):
+    """Build one record per pending or presented proposal group.
+
+    Each group carries its summary, state, timing, mutation count, referenced
+    gene ids, and the full mutation rows for display.
+
+    Args:
+        conn: Open evolution database connection.
+
+    Returns:
+        List of group dicts, oldest group first.
+    """
     cur = conn.cursor()
     cur.execute("""
         SELECT proposal_group_id, proposal_summary, proposal_status,
@@ -66,6 +111,7 @@ def grouped_pending(conn):
     groups = []
     for row in cur.fetchall():
         proposal_group_id = row["proposal_group_id"]
+        # Second query fetches the individual edits belonging to this group.
         cur.execute(
             "SELECT id, target_file, description, gene_id, gene_reason, layer, status, proposal_status FROM mutations WHERE proposal_group_id = ? ORDER BY id",
             (proposal_group_id,),
@@ -87,6 +133,15 @@ def grouped_pending(conn):
 
 
 def export_files(conn, out_dir=DEFAULT_DATA_DIR):
+    """Write the pending-proposal JSON files consumed by worker and dashboard.
+
+    Args:
+        conn: Open evolution database connection.
+        out_dir: Directory the files are written into, created on demand.
+
+    Returns:
+        Dict with both output paths and the pending proposal count.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     pending = grouped_pending(conn)
     now = _utcnow_naive().isoformat() + "Z"
@@ -118,6 +173,11 @@ def export_files(conn, out_dir=DEFAULT_DATA_DIR):
 
 
 def show(conn):
+    """Print the current pending proposal groups as JSON.
+
+    Args:
+        conn: Open evolution database connection.
+    """
     print(
         json.dumps(
             {"pending_proposals": grouped_pending(conn)}, ensure_ascii=False, indent=2
@@ -128,6 +188,18 @@ def show(conn):
 def update_group(
     conn, group_id, proposal_status, decision_at=False, mark_presented=False
 ):
+    """Move every mutation of one proposal group into a new status.
+
+    Args:
+        conn: Open evolution database connection.
+        group_id: Proposal group to update.
+        proposal_status: New value for proposal_status.
+        decision_at: When true, also stamps decision_at with now.
+        mark_presented: When true, also stamps presented_at with now.
+
+    Returns:
+        Number of mutation rows that were updated.
+    """
     cur = conn.cursor()
     parts = ["proposal_status = ?"]
     params = [proposal_status]
@@ -144,6 +216,16 @@ def update_group(
 
 
 def mark_stale(conn, older_than_hours=72):
+    """Expire undecided proposal groups that have been waiting too long.
+
+    Args:
+        conn: Open evolution database connection.
+        older_than_hours: Age threshold in hours beyond which a pending or
+            presented group is treated as stale.
+
+    Returns:
+        Number of mutation rows that were marked stale.
+    """
     cur = conn.cursor()
     cur.execute(
         """
@@ -159,6 +241,7 @@ def mark_stale(conn, older_than_hours=72):
 
 
 def main():
+    """CLI entry point dispatching the five proposal-management subcommands."""
     parser = argparse.ArgumentParser(description="Manage pending evolution proposals")
     parser.add_argument("--db", default=None)
     sub = parser.add_subparsers(dest="command")

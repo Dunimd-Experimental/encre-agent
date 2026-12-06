@@ -1,25 +1,22 @@
-# ea-skill-claude-api
+# Claude API
 
-EA (Encre Agent) system-default skill package.
+Builds LLM-powered applications with the Claude API by choosing the right surface and writing Claude-native code.
 
-| Field | Value |
-| --- | --- |
-| Skill | `claude-api` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+This skill guides building apps on Claude: choose the surface (Messages API / streaming / tool use) that fits the need, detect the project language, and read the language-specific docs before writing. A key guardrail: when editing an existing file, scan the target for non-Anthropic markers (`import openai`, `from openai`, `langchain_openai`, `OpenAI(`, `gpt-4`, `gpt-5`, `agent-openai.py`, `*-generic.py`, provider-neutral shims). If any is found, stop and tell the user — the code must call Claude through the Anthropic SDK, not a generic provider wrapper.
 
-```
-ea-skill-claude-api/
-  pyproject.toml
-  ea_skill_claude_api/
-    __init__.py
-    plugin.py
-    skills/
-      claude-api/   # SKILL.md + references/assets
-```
+## How to use
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+1. Identify the app's needs (chat, agent loop, tool use, streaming).
+2. Detect the project language and read the matching Anthropic docs.
+3. Before touching a file, scan it for non-Anthropic markers; if present, do not edit it with an Anthropic SDK.
+4. Write the integration so every model call goes through the Anthropic SDK.
+
+## Configuration
+
+Requires an Anthropic API key (`ANTHROPIC_API_KEY`) configured for the agent's backend.
+
+## Requirements
+
+Bundled with Encre Agent; uses the active Anthropic-backed model.

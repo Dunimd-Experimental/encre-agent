@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -24,7 +24,7 @@
  * Server-event stream handling.
  *
  * The bridge between the WebSocket transport and the renderer UI. Registers
- * per-event-type callbacks (adapter tests, automation jobs/history, …), routes
+ * per-event-type callbacks (adapter tests, automation jobs/history), routes
  * every decoded {@link ServerEvent} through `handleEvent` into the state store
  * and the chat view, and owns the "requested session" handshake used to match
  * resume/open responses to the right session.
@@ -35,14 +35,18 @@ import type { PluginPendingEntry, PluginStateEntry } from "./types.js";
 import * as state from "./state.js";
 import { send, getWorkspaceIntent } from "./ws.js";
 import { Chat } from "../chat/chat.js";
+import { metaFor } from "../chat/tool_meta.js";
 import { Tools } from "../features/tools.js";
 import { Permissions } from "../ui/permissions.js";
 import { Settings } from "../settings/settings.js";
-import { t } from "../features/i18n.js";
+import { t, adoptBackendLocale } from "../features/i18n.js";
 import { Dialog } from "../ui/dialog.js";
 import { pruneStaleKeybinds } from "../ui/keybind-scope.js";
 import { handleEngineInstallRequest, handleEngineInstallProgress } from "../features/engine_install.js";
+import { setConfirmedMode, getActiveDockMode } from "../features/pending-dock.js";
+import { setEokMode, EOK_SESSION_ID, isEokSession } from "../chat/eok_profile.js";
 import type { WechatScanResultEvent } from "./types.js";
+import { tryParseJson } from "./json.js";
 
 let _wechatScanCallback: ((event: WechatScanResultEvent) => void) | null = null;
 let _automationJobsCallback: ((jobs: any[]) => void) | null = null;
@@ -171,11 +175,9 @@ export function onAutomationStreamEvent(cb: (event: import("./types.js").Automat
   _automationStreamCallback = cb;
 }
 import { applyServerCommands, applyProjectCommands } from "../ui/slash-commands.js";
-import { resetPluginUi, syncPluginUiProviders } from "../features/plugin_ui.js";
-import { resetPluginContributions, syncPluginContributions } from "../features/plugin_contributions.js";
+import { syncPluginSystem, resetPluginSystem } from "./plugin_lifecycle.js";
 import { setPluginInfo } from "./plugin_info.js";
 import { setMarketIndex } from "./market_index.js";
-import { setToolMetaEntries } from "../chat/tool_meta.js";
 import { dispatchServerSignal } from "./server_signals.js";
 
 let chat: Chat | null = null;
@@ -185,6 +187,17 @@ let _settings: Settings | null = null;
 let permissionResolve: ((allowed: boolean) => void) | null = null;
 let _sessionGeneration = 0;
 let _requestedSessionId = "";
+/**
+ * Tool-call id of the sub-agent view the stream AUTO-opened this run (not
+ * user-selected). While a sub-agent view is open the main transcript's
+ * incremental updates are not painted, so an auto-opened view left open
+ * after its tool call completes would freeze the main view for the rest of
+ * the run. The view auto-closes when the watched tool call finishes (or the
+ * run ends) unless the user has navigated elsewhere.
+ */
+let _subAgentAutoOpenId: string | null = null;
+/** Drive configs seen for non-active sessions during a switch. */
+const _driveBySession = new Map<string, unknown>();
 /**
  * Session whose pre-tail history is still owed by a tail-first open.
  *
@@ -224,20 +237,8 @@ function handleDataShard(topic: string, seq: number, items: any[] | undefined): 
   }
   if (items && items.length > 0) buf.items.push(...items);
   buf.nextSeq = seq + 1;
-  // Bootstrap fill: the first shard of a session list is the newest ~80
-  // rows, exactly what the sidebar window shows. Apply it immediately so the
-  // sidebar populates without waiting for all 5k rows; the final assembled
-  // list replaces it at data_end.
-  if (seq === 0 && !_sessionsArrived) {
-    const listTopic = /^sessions:list:(normal|iwork)$/.exec(topic);
-    if (listTopic && buf.items.length > 0) {
-      handleEvent({
-        type: "sessions_list",
-        sessions: buf.items.slice(),
-        channel: listTopic[1],
-      } as unknown as ServerEvent);
-    }
-  }
+  // Session lists render ONCE at data_end, so the single completed refresh
+  // shows every row instead of a partial first-shard slice.
 }
 
 function handleDataEnd(topic: string): void {
@@ -305,29 +306,54 @@ function handleDataEnd(topic: string): void {
  * instead of either the previous session's stale content or a welcome flash.
  */
 const _pendingResumes = new Set<string>();
+/** Wall time of each pending `resume` send, used for open-latency logging. */
+const _resumeSentAt = new Map<string, number>();
 let _requestedSessionRequestId = "";
 let _activeStreamSessionId = "";
 let _toolCallGeneration: Record<string, number> = {};
 /** Whether the agent-control lock was already announced for the current
  *  turn. Turn-scoped ON PURPOSE: consecutive browser calls in one turn
- *  (start → result → start → …) must announce ONCE, or every re-sent
+ *  (start →result →start →— must announce ONCE, or every re-sent
  *  "active" would be treated by main as a fresh operation and silently
  *  strip a user takeover that happened in between (the "it steals control
  *  back" bug). Released only at the turn boundary (finish). */
 let _browserControlAnnounced = false;
 let _validationPending = new Map<string, { resolve: (v: any) => void; reject: (r: string) => void }>();
+// One-shot waiter for the provider-dialog "fetch models" catalogue probe
+// (`fetch_models` →`models_fetched`).  Only one dialog can be probing at
+// a time, so a single slot instead of a keyed map is enough.
+let _modelsFetchedPending: { resolve: (v: string[]) => void; reject: (r: string) => void } | null = null;
+
+/**
+ * Eok answers arrive whole, never token by token.
+ *
+ * A messenger thread must not show the model "typing out" a reply: each
+ * assistant block is released only once it is complete. Deltas are therefore
+ * collected here and committed in one `appendTextDelta` at the segment
+ * boundary — the next thinking block, the next tool call, or the turn's
+ * `finish`. Every other session streams through the ordinary path untouched.
+ */
+let _eokPendingText = "";
+let _eokPendingSid = "";
+
+function _flushEokPendingText(): void {
+  const text = _eokPendingText;
+  if (!text) return;
+  const sid = _eokPendingSid;
+  _eokPendingText = "";
+  _eokPendingSid = "";
+  state.appendEokTextBlock(text, sid);
+  if (sid) _syncSessionEntry(sid, state.getState(), true);
+  chat?.requestRender();
+}
 
 function _hasSessionId(event: { session_id?: string | null }): event is { session_id: string } {
   return typeof event.session_id === "string" && event.session_id.length > 0;
 }
 
-/** Lifecycle identity of a plugin snapshot for signal deduplication. */
+/** Full snapshot identity for store and signal deduplication. */
 function _pluginStatesSignature(plugins: readonly PluginStateEntry[]): string {
-  let out = "";
-  for (const p of plugins) {
-    out += `${p.name}|${p.version || ""}|${p.state || ""}|${p.installed ? 1 : 0}|${p.enabled === false ? 0 : 1};`;
-  }
-  return out;
+  return JSON.stringify(plugins);
 }
 
 function _shouldRejectSessionScopedEvent(event: ServerEvent): boolean {
@@ -335,8 +361,22 @@ function _shouldRejectSessionScopedEvent(event: ServerEvent): boolean {
   // Session lifecycle notifications must always be handled so the sidebar
   // stays in sync even when no session is currently active.
   if (event.type === "session_deleted" || event.type === "session_exported" || event.type === "sessions_exported_zip" || event.type === "session_renamed") return false;
+  // Data-center trace replies are keyed by the INSPECTED session, not the
+  // active chat session -- the trace page must be able to read any session
+  // (even with no active chat session), so its replies bypass the scope
+  // filter entirely. Same for the session-less survey/rows replies.
+  if (event.type === "datacenter_trace" || event.type === "datacenter_survey" || event.type === "datacenter_rows") return false;
+  // Mode confirmations are keyed by their OWN session id inside the dock
+  // machine, so a frame that lands mid-switch (active sid still outgoing or
+  // momentarily empty) must reach setConfirmedMode instead of being dropped.
+  if (event.type === "mode_changed") return false;
+  // Eok is a direct-send surface. Proactive Eok messages must reach the app
+  // even when that surface is NOT active (or no session is open), so the
+  // frame's session_id is metadata only and never a filter key. Ordinary
+  // eok-main run frames are dropped earlier in handleEvent().
+  if (event.type === "eok_message") return false;
   const activeSid = state.getState().sessionId;
-  // Normalise: JSON null → undefined so falsy checks work correctly
+  // Normalise: JSON null →undefined so falsy checks work correctly
   const eventSid = ((event as any).session_id as string | undefined) || undefined;
 
   // Any event carrying a session_id must belong to the currently active
@@ -380,10 +420,7 @@ function _isSessionBoundStreamEvent(type: ServerEvent["type"]): boolean {
     type === "finish" ||
     type === "error" ||
     type === "plan_update" ||
-    type === "plan_proposal" ||
-    type === "plan_mode_changed" ||
     type === "command_changed" ||
-    type === "plan_resolved" ||
     type === "assistant_boundary" ||
     type === "compact" ||
     type === "compact_starting" ||
@@ -410,13 +447,18 @@ function _requiresExplicitSessionId(type: ServerEvent["type"]): boolean {
 function _ensureAssistantMessage(sessionId?: string): void {
   const st = state.getState();
   // Bail early if the event belongs to a different session than the one
-  // being viewed — never mutate another session's messages from here.
+  // being viewed —never mutate another session's messages from here.
   const resolvedSid = sessionId || st.sessionId;
   if (resolvedSid && resolvedSid !== st.sessionId) return;
 
   const msgs = st.messages;
   const last = msgs[msgs.length - 1];
-  if (last?.role !== "user") return;
+  // Auto-driven rounds (goal/spec state machine) have NO user bubble: the
+  // loop injects a synthetic prompt that the renderer never draws.  Only the
+  // FIRST round follows a user message, so gating on `last.role === "user"`
+  // made every later round's output invisible.  Any non-assistant tail (user
+  // bubble, system notice, tool notice) opens a new assistant message.
+  if (last && last.role === "assistant") return;
   // Create the turn's assistant message only when the boundary after the
   // last user message is still empty.  We deliberately do NOT reuse a
   // streaming assistant found anywhere earlier in the list: a stale one left
@@ -436,7 +478,10 @@ function _eventSessionId(event: { session_id?: string }): string {
 export function setRequestedSessionId(sid: string, requestId = ""): void {
   _requestedSessionId = sid;
   _requestedSessionRequestId = requestId;
-  if (sid) _pendingResumes.add(sid);
+  if (sid) {
+    _pendingResumes.add(sid);
+    _resumeSentAt.set(sid, performance.now());
+  }
 }
 
 /**
@@ -453,16 +498,18 @@ export function isResumePending(sid: string): boolean {
 }
 
 /**
- * Unified data-refresh entry point.
+ * Full-plane data resweep — the explicit "reload" shortcut only.
  *
- * Every mode switch / startup / reconnect goes through this single call so
- * all data planes (config+models, sessions, workspaces) are re-pulled from
- * the backend at once.  Previously each panel pulled its own slice at its own
- * time, which is why after a mode switch some data (e.g. the model selector)
- * stayed stale or half-filled while others refreshed.
+ * Mode switches, page entries and startup do NOT call this: the backend pushes
+ * the affected planes and every panel renders from the store.  Only a user
+ * asking for a reload re-requests all planes at once, so nothing is left
+ * half-filled after a backend restart.
  */
 export function refreshAllData(): void {
-  send({ type: "get_config" });
+  // Pin the snapshot to the session being viewed: the connection-bound
+  // session can drift after reconnects, and a snapshot for the wrong session
+  // starved the general-mode explorer tree of its files-dir root.
+  send({ type: "get_config", session_id: state.getState().sessionId });
   send({ type: "list_sessions" });
   send({ type: "list_all_sessions" });
   send({ type: "list_workspaces" });
@@ -478,7 +525,9 @@ export function refreshAllData(): void {
   send({ type: "get_usage_stats" });
   send({ type: "automation_list_jobs" });
   send({ type: "list_project_rules" });
-  send({ type: "list_project_hooks" } as any);
+  // Hooks live in an encrypted store that outlives the process: pull them at
+  // boot so the panel never shows an empty list until it is opened.
+  send({ type: "list_mode_hooks" });
   send({ type: "list_archived_sessions" });
 }
 
@@ -496,14 +545,15 @@ let _bootFallbackTimer: ReturnType<typeof setTimeout> | null = null;
  *
  * The backend already pushes the complete snapshot on connect
  * (`_push_all_data`: config, sessions, sessions_all, workspaces, models plus
- * every static plane), so the old 13-request burst fired on connect made the
- * same payloads arrive a second time — and every duplicate re-ran the whole
- * state→subscriber→DOM fan-out (measured: config_data ×3, sessions_list ×3,
- * models_list ×2 before the first frame settled).  Boot therefore requests the
+ * every static plane), so a separate connect-time request burst would deliver
+ * the same payloads a second time —and every duplicate re-runs the whole
+ * state→subscriber→DOM fan-out.  Boot therefore requests the
  * single plane the push does not cover (archived sessions) and arms a fallback
  * that asks for the boot-critical planes only if the push never materialised.
- * The full `refreshAllData()` sweep is still used for mode switches, where the
- * fan-out cost is worth paying to guarantee no panel is left stale.
+ * Mode switches and page entries never call `refreshAllData()` either: the
+ * backend re-pushes the affected planes and each panel renders from the store.
+ * The full sweep survives for exactly one caller —the explicit "reload"
+ * shortcut— where re-requesting every plane is the point.
  */
 export function pullBootData(): void {
   if (_bootFallbackTimer !== null) clearTimeout(_bootFallbackTimer);
@@ -514,7 +564,7 @@ export function pullBootData(): void {
     if (!st.connected) return;
     if (!("startup_session_mode" in st.settings)) send({ type: "get_config" });
     // Only re-request when the push never materialised.  An *empty* session
-    // list that arrived normally is a complete answer — re-requesting it
+    // list that arrived normally is a complete answer —re-requesting it
     // makes the backend rebuild and re-broadcast the whole listing for
     // nothing (and zero-session users hit this on every single launch).
     if (!_sessionsArrived) {
@@ -552,8 +602,8 @@ export function init(c: Chat, t: Tools, p: Permissions, s?: Settings): void {
 /**
  * Resolves when the `model_validated` probe payload arrives for the given
  * correlation id.  Requests are keyed by `requestId` (falling back to the
- * model id for legacy callers) so several outstanding validations — one per
- * row in a provider save — can run in parallel and each response is routed
+ * model id) so several outstanding validations —one per
+ * row in a provider save —can run in parallel and each response is routed
  * to its own waiter.  The key MUST be unique per request: model ids repeat
  * across providers (two providers may both list "deepseek-v4-flash"), so
  * keying by model id alone would orphan earlier waiters until they time out
@@ -578,7 +628,26 @@ export function waitForModelValidation(modelId: string, requestId?: string): Pro
 }
 
 /**
- * Boot gate — planes that must not compete with the boot-critical ones.
+ * Resolves when the `models_fetched` catalogue payload arrives for the
+ * provider-dialog "fetch latest models" button.  Only one dialog probes at
+ * a time; a backend failure arrives as a generic `error` frame with
+ * code="api_error", which rejects the waiter below.
+ */
+export function waitForModelsFetched(): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const entry = { resolve, reject };
+    _modelsFetchedPending = entry;
+    setTimeout(() => {
+      if (_modelsFetchedPending === entry) {
+        _modelsFetchedPending = null;
+        reject(t("stream.validationTimedOut"));
+      }
+    }, 45000);
+  });
+}
+
+/**
+ * Boot gate —planes that must not compete with the boot-critical ones.
  *
  * The backend pushes every plane in one snapshot on connect (`_push_all_data`),
  * so these events are already queued behind config/sessions/models while the
@@ -589,13 +658,13 @@ export function waitForModelValidation(modelId: string, requestId?: string): Pro
  * keeps the boot path short without changing what any panel ends up showing
  * (the automation jobs and history planes are deliberately NOT deferred: the
  * automation view is a first-class startup surface and must be fully populated
- * when it is revealed — entering it must never trigger a per-entry refill).
+ * when it is revealed —entering it must never trigger a per-entry refill).
  */
 /**
  * Data-application priorities (lower = earlier). Streaming and boot-critical
  * frames are absent: they apply immediately through the ordered inbound
  * chain. Everything here is panel/cold data that must never compete with a
- * render frame — it is applied in idle slices instead.
+ * render frame —it is applied in idle slices instead.
  */
 const COLD_PLANE_PRIORITY: Readonly<Record<string, number>> = {
   // Visible plugin chrome / tool cards: near-term, still idle-only.
@@ -614,7 +683,7 @@ const COLD_PLANE_PRIORITY: Readonly<Record<string, number>> = {
   profile_data: 3,
   global_rules_list: 4,
   project_rules_list: 4,
-  project_hooks_list: 4,
+  mode_hooks_list: 4,
   archived_sessions_list: 4,
   memory_detail: 4,
   gitignore_content: 4,
@@ -680,7 +749,7 @@ const BOOT_DEFERRED_EVENTS: ReadonlySet<string> = new Set([
   "library_tree",
   "usage_stats",
   "project_rules_list",
-  "project_hooks_list",
+  "mode_hooks_list",
   "archived_sessions_list",
   "profile_data",
   "skills_list",
@@ -856,9 +925,10 @@ function applyConfigSnapshot(cfg: Record<string, unknown>): void {
     state.setProviders(cfg.providers as any[]);
   }
   if (cfg.mcp_servers && Array.isArray(cfg.mcp_servers)) {
-    // Normalize old-format MCP servers to new standard format
+    // Normalize transport-style MCP servers (carrying `transport`) to the
+    // standard `type` shape; entries that already carry `type` pass through.
     const normalized = (cfg.mcp_servers as any[]).map(srv => {
-      if (srv.type) return srv; // already new format
+      if (srv.type) return srv; // already normalized
       return {
         name: srv.name,
         type: srv.transport || "stdio",
@@ -959,9 +1029,16 @@ function applyConfigSnapshot(cfg: Record<string, unknown>): void {
   const _generalKeys = [
     "shortcut_send_mode", "default_link_behavior",
     "auto_expand", "sub_agent_auto_open_view", "automation_auto_open_view",
+    // Assistant execution density (personalization -> timeline).
+    "tool_timeline_mode",
     "startup_session_mode", "startup_session_behavior",
     "default_search_engine", "default_search_engine_url",
-    "language", "language_preference",
+    "language", "language_preference", "sub_agent_language_preference",
+    // The mode drive default and its two turn budgets. A full config_data
+    // snapshot must retain these keys, otherwise the panel would fall back
+    // to its defaults on every restart even though the backend still holds
+    // the persisted values.
+    "goal_mode_max_turns", "spec_mode_max_turns",
     // Model pool + cycling strategy (pool settings dialog reads these).
     "model_pool_enabled", "model_pool_fallback_enabled",
     "model_pool_cycle_order", "model_pool_cooldown_ms",
@@ -987,12 +1064,27 @@ function applyConfigSnapshot(cfg: Record<string, unknown>): void {
     "review_default_filter", "review_max_lines",
     "browser_homepage", "browser_record_history", "browser_do_not_track",
     "browser_deny_site_permissions",
-    "browser_block_popups", "browser_zoom_percent", "browser_ask_before_download",
+    "browser_block_popups", "browser_zoom_percent",
     "browser_download_dir", "browser_block_third_party_cookies", "browser_fresh_session",
     "browser_force_light_page", "browser_identity", "browser_history_limit",
+    "browser_autosave_credentials",
+    // Desktop appearance + shell prefs (durable source of truth is the
+    // backend config; localStorage stays as the fast-path).
+    "theme", "theme_skin", "esd_sidebar_launcher",
+    // Keeps the OS awake during long runs (Flow · System panel). Must be in
+    // this list so the app-level subscription re-applies the wake lock on
+    // cold start from the persisted backend value.
+    "prevent_sleep",
+    // Git workflow guidance (工作区 panel · Git). Persisted like the other UI
+    // settings so a cold start restores them into state.settings and the agent
+    // system prompt reflects the saved branch/commit/force-push guidance.
+    "branch_prefix", "force_push", "commit_message_instruction",
     // Device permissions (general panel).  `device_context_providers` is
     // an array, so the `!== ""` guard below keeps even an empty list.
     "device_context_enabled", "device_context_providers",
+    // Auxiliary-panel home board layout (opaque JSON string; empty string is
+    // skipped by the guard so defaults stay untouched on first run).
+    "assist_tiles",
   ] as const;
   for (const key of _generalKeys) {
     const val = cfg[key];
@@ -1012,10 +1104,36 @@ function applyConfigSnapshot(cfg: Record<string, unknown>): void {
   if (Object.keys(_settingsUpdate).length > 0) {
     state.setSettings({ ...state.getState().settings, ..._settingsUpdate });
   }
-  // Note: locale is a frontend preference stored in localStorage.
-  // The backend's language field is only synced for settings display;
-  // do NOT call setLocale() here or it would override the user's choice
-  // when the backend (default zh) pushes config asynchronously.
+  // Locale: a boot-time guess (OS language) must yield to the backend's
+  // persisted `language` once config lands. adoptBackendLocale() is a no-op
+  // when the user explicitly picked a locale in this profile (localStorage
+  // flag) or the current locale is not a guess, so an async push can never
+  // override a real user choice —it only repairs a lost one.
+  adoptBackendLocale(cfg.language);
+  // Renderer-profile loss recovery: theme/skin ride localStorage for
+  // instant boot, but a hard kill can flush the recent writes. When the
+  // local copy is missing, restore from the unified backend config instead
+  // of falling back to defaults. An existing local choice always wins.
+  if (!localStorage.getItem("encre-theme")) {
+    const th = cfg.theme;
+    if (th === "dark" || th === "light" || th === "system") {
+      if (th === "dark" || th === "light") {
+        state.setTheme(th);
+      } else {
+        state.setTheme(window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      }
+      state.setThemePreference(th);
+    }
+  }
+  if (!localStorage.getItem("encre-theme-skin")) {
+    // Backend profiles from before the V6 convergence may hold a removed
+    // skin id; migrate it to its replacement before validating.
+    const rawSkin = cfg.theme_skin;
+    const skin = typeof rawSkin === "string" ? state.LEGACY_SKIN_MAP[rawSkin] || rawSkin : rawSkin;
+    if (typeof skin === "string" && skin && (state.THEME_SKINS as readonly string[]).includes(skin)) {
+      state.setThemeSkin(skin);
+    }
+  }
   // Sync keybinds from backend config.  Patches that do not carry the
   // keybinds field skip this entirely -- the localStorage fallback below
   // exists for corrupted FULL snapshots, not for absent patch fields.
@@ -1030,7 +1148,7 @@ function applyConfigSnapshot(cfg: Record<string, unknown>): void {
       try {
         const saved = localStorage.getItem("encre_keybinds");
         if (saved) {
-          const parsed = JSON.parse(saved);
+          const parsed = tryParseJson<Record<string, unknown>>(saved);
           if (parsed && typeof parsed === "object" && Array.isArray(parsed.keybinds)) {
             state.setSettings({ ...state.getState().settings, keybinds: pruneStaleKeybinds(parsed) });
           }
@@ -1088,13 +1206,24 @@ export function handleEvent(event: ServerEvent): void {
       state.setSessionFilesDir(fsSid, cfg.session_files_dir);
     }
   }
-  if (event.type === "plan_review") {
+  if (event.type === "review") {
     // Breadcrumb before the session filters: a review card that fails to
     // appear can be dropped either here or by the timeline anchor, and neither
     // was visible before -- see the matching "[review] card suppressed" log.
-    console.log("[stream] plan_review inbound: status=", (event as any).status,
+    console.log("[stream] review inbound: status=", (event as any).status,
       "session_id=", (event as any).session_id, "active=", state.getState().sessionId,
       "review=", (event as any).review?.review_id);
+  }
+  // Trace-worthy activity moments, re-dispatched BEFORE the session-scope
+  // filters: the data center's trace page follows ANY session (adapter /
+  // background ones included), so these must fire even when the session-scope
+  // filter would drop the frame for the active chat UI. Low-frequency by
+  // design -- deltas are excluded, only run/tool/turn boundaries pass.
+  if (
+    event.type === "run_started" || event.type === "tool_call_start"
+    || event.type === "tool_call_end" || event.type === "tool_result" || event.type === "finish"
+  ) {
+    dispatchServerSignal("encre-session-activity", event);
   }
   if (_requiresExplicitSessionId(event.type) && !_hasSessionId(event as { session_id?: string | null })) {
     return;
@@ -1152,7 +1281,11 @@ export function handleEvent(event: ServerEvent): void {
   }
   switch (event.type) {
     case "session_ready": {
-      // New session — increment generation to discard stale tool events.
+      // Open-latency probe: `wait` is the backend round-trip, `state` the
+      // synchronous transform below, `paint` the cost of the render pass that
+      // follows (two rAFs land after style + layout of that pass).
+      const _readyT0 = performance.now();
+      // New session —increment generation to discard stale tool events.
       // Also clear _activeStreamSessionId because the previous stream may
       // belong to a different session (e.g. user clicked a different
       // session while one was running).  Without this reset, the old
@@ -1163,9 +1296,14 @@ export function handleEvent(event: ServerEvent): void {
       _sessionGeneration++;
       const previousSid = state.getState().sessionId;
       const nextSid = event.session_id || "";
+      // Eok presentation follows the session every path lands on (sidebar,
+      // launcher, search, reconnect), so the profile can never be stuck on.
+      setEokMode(nextSid === EOK_SESSION_ID);
       // The backend answered the resume: the loading placeholder (if any)
       // can be considered served from here on.
       _pendingResumes.delete(nextSid);
+      const resumeSentAt = _resumeSentAt.get(nextSid);
+      if (resumeSentAt !== undefined) _resumeSentAt.delete(nextSid);
       const switched = previousSid && previousSid !== nextSid;
       // session_ready is an authoritative load and does NOT apply a pending
       // rollback edit, so a marker left over from an operation in the
@@ -1187,6 +1325,7 @@ export function handleEvent(event: ServerEvent): void {
       if (switched) {
         _activeStreamSessionId = "";
         _toolCallGeneration = {};
+        _subAgentAutoOpenId = null;
         if (!isPendingSubSwitch) {
           state.setSubAgentView(null);
           state.clearSubAgentBreadcrumb();
@@ -1212,7 +1351,29 @@ export function handleEvent(event: ServerEvent): void {
       ) {
         state.markExternalChannelSession(event.session_id);
       }
-      state.setSessionId(event.session_id);
+      // The boot placeholder session_ready (no `messages` key, no
+      // `request_id`) must NOT commit the session: it is a fast-paint chrome
+      // stand-in for the session the backend is about to resume, and
+      // committing it would make the real resume's session_ready (a different
+      // sid) look like a stray sid and get rejected, discarding the loaded
+      // history. Only a real load (messages present) or a user-requested
+      // reply (request_id) commits the id.
+      if (event.messages !== undefined || event.request_id) {
+        state.setSessionId(event.session_id);
+      }
+      // The persisted context composition travels with the open frame, so the
+      // sidebar gauge and the detail panel hydrate on EVERY open path
+      // (sidebar switch, workspace open, iclaw resume, reconnect) instead of
+      // waiting for the next turn and showing "nothing to analyse".
+      const readyCtx = (event as { context_usage?: any }).context_usage;
+      if (readyCtx && state.getState().sessionId === event.session_id) {
+        state.updateContextUsage(
+          Number(readyCtx.context_tokens) || 0,
+          Number(readyCtx.context_window) || 0,
+          event.session_id,
+          readyCtx.breakdown,
+        );
+      }
       // The resume reply carries this session's backend-resolved files dir:
       // record it so the session-inner editor tree roots at the right folder
       // immediately, without a config re-pull after the session switch.
@@ -1245,6 +1406,37 @@ export function handleEvent(event: ServerEvent): void {
         // switching away.  The input was just cleared above so the draft
         // content (text/chip) comes back cleanly for the resumed session.
         _app.restoreDraft?.(event.session_id);
+        // The open frame is authoritative for the mode dock: EVERY
+        // session_ready carries the session's persisted mode, so a switch can
+        // never leave the composer without the bar (or keep the previous
+        // session's).  The machine is session-keyed, so this writes the
+        // incoming session's own entry.  A frame from an older backend may
+        // omit `mode`; then the entry already recorded for THIS session is
+        // used, never another session's state.
+        const readyModeField = (event as any).mode;
+        const dockMode = getActiveDockMode();
+        const readyMode = typeof readyModeField === "string"
+          ? readyModeField
+          : (dockMode?.modeId || "");
+        const readyPaused = typeof (event as any).paused === "boolean"
+          ? Boolean((event as any).paused)
+          : undefined;
+        state.setInputMode(readyMode);
+        _app._persistentMode = readyMode;
+        _app.updateChipState();
+        _app.updatePlaceholder();
+        setConfirmedMode(
+          readyMode || null,
+          event.session_id,
+          readyPaused,
+          (event as any).drive || null,
+          (event as any).elapsed_ms,
+        );
+        const cachedDrive = _driveBySession.get(event.session_id || "");
+        _driveBySession.delete(event.session_id || "");
+        _app.applySessionDrive?.(
+          (event as any).drive || cachedDrive || null,
+        );
       }
       const evState = (event as any).state || "idle";
       if (evState === "idle") {
@@ -1263,6 +1455,18 @@ export function handleEvent(event: ServerEvent): void {
           userIndexOffset: (event as any).earlier_user_count || 0,
         });
         console.log("[stream] loadSessionMessages done, state.messages.length:", state.getState().messages.length);
+        const _readyTState = performance.now();
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            const now = performance.now();
+            console.log(
+              `[perf] open sid=${nextSid} wait=${((resumeSentAt !== undefined ? _readyT0 - resumeSentAt : 0)).toFixed(0)}ms` +
+                ` state=${(_readyTState - _readyT0).toFixed(0)}ms` +
+                ` paint=${(now - _readyTState).toFixed(0)}ms` +
+                ` msgs=${event.messages?.length ?? 0}`,
+            );
+          }),
+        );
         // The tail paints now; the older history lands via the generic
         // sharded-topic channel and must be prepended exactly once, into
         // THIS conversation. Any topic buffers from the previous session
@@ -1324,21 +1528,26 @@ export function handleEvent(event: ServerEvent): void {
       // record; clear the slot when the session has none so a stale card
       // from an earlier resume of this same session cannot linger.
       {
-        const pr = (event as any).plan_review;
-        state.updatePlanReview(pr && pr.review_id ? pr : null, event.session_id);
+        const pr = (event as any).review;
+        state.updateReview(pr && pr.review_id ? pr : null, event.session_id);
       }
       // Restore branch state
       if (event.branches && event.active_branch_id) {
         state.setBranches(event.branches, event.active_branch_id, event.session_id);
       }
       // Render on the next frame instead of synchronously: the state writes
-      // above already queued a render, and a restored transcript used to be
-      // parsed (markdown + highlight.js) in this event handler, freezing the
+      // above already queued a render, and parsing a restored transcript
+      // (markdown + highlight.js) in this event handler would freeze the
       // title bar, sidebar and composer together. Larger sessions first paint
       // as plain text and are upgraded to markdown during idle time.
       if (chat) {
         const restored = event.messages?.length ?? 0;
         chat.deferMarkdown = restored > 20;
+        // A restored session is a fresh navigation: the outgoing session's
+        // `userScrolledUp` (and any scroll events fired while the DOM was
+        // swapped) must not strand the view mid-history. Force the first
+        // render of the loaded transcript to pin to its last turn.
+        chat.requestPinToBottom();
         chat.requestRender();
         if (restored > 20) chat.beginMarkdownUpgrade();
       }
@@ -1372,11 +1581,18 @@ export function handleEvent(event: ServerEvent): void {
       const _activeTdSid = state.getState().sessionId;
       if (_tdSid && _activeTdSid && _tdSid !== _activeTdSid) break;
       state.clearRetryNotice(_tdSid || _activeTdSid);
+      // Eok: hold the text until the whole block is ready — a messenger reply
+      // must appear complete, not grow token by token.
+      if (isEokSession(_tdSid || _activeTdSid)) {
+        _eokPendingSid = _tdSid || _activeTdSid || "";
+        _eokPendingText += event.text;
+        break;
+      }
       _ensureAssistantMessage(_tdSid);
       state.appendTextDelta(event.text, _tdSid);
       // Deltas arrive per-token (dozens per second). A synchronous render on
       // every one saturates the main thread and makes every CSS transition
-      // stutter — coalesce into one render per frame instead.
+      // stutter —coalesce into one render per frame instead.
       chat?.requestRender();
       _syncSessionEntry(_activeTdSid, state.getState(), true);
       break;
@@ -1387,6 +1603,12 @@ export function handleEvent(event: ServerEvent): void {
       const _activeThSid = state.getState().sessionId;
       if (_thSid && _activeThSid && _thSid !== _activeThSid) break;
       state.clearRetryNotice(_thSid || _activeThSid);
+      // Eok paints no reasoning blocks: a thinking delta after text means the
+      // answer block just ended, so release it and drop the delta itself.
+      if (isEokSession(_thSid || _activeThSid)) {
+        _flushEokPendingText();
+        break;
+      }
       _ensureAssistantMessage(_thSid);
       state.appendThinkingDelta(event.text, _thSid);
       chat?.requestRender();
@@ -1395,6 +1617,9 @@ export function handleEvent(event: ServerEvent): void {
     }
 
     case "tool_call_start": {
+      // A tool call closes the answer block that preceded it, so the buffered
+      // Eok text becomes visible now, complete.
+      _flushEokPendingText();
       // Track which session generation this tool call belongs to
       _toolCallGeneration[event.id] = _sessionGeneration;
       state.clearRetryNotice(_eventSessionId(event));
@@ -1419,7 +1644,7 @@ export function handleEvent(event: ServerEvent): void {
       // so the user can see the inner process live (matching the spec the
       // main process produces when it streams). The view is still closable
       // and re-openable via the agent card. Gated by the
-      // ``sub_agent_auto_open_view`` setting (default ON) — when disabled
+      // ``sub_agent_auto_open_view`` setting (default ON) —when disabled
       // the view only opens if the user clicks the agent card manually.
       //
       // Multi-call guard: when the main agent spawns MULTIPLE sub-agents
@@ -1428,7 +1653,7 @@ export function handleEvent(event: ServerEvent): void {
       // auto-open the FIRST one in a turn; the rest must be opened
       // explicitly via the agent card.  A user who has already navigated
       // away (setSubAgentView was set to a different tc) also wins.
-      if (event.name === "agent") {
+      if (metaFor(event.name).card === "agent") {
         const tcf = state.findToolCall(event.id, _eventSessionId(event));
         if (tcf) {
           const raw = state.getState().settings?.sub_agent_auto_open_view;
@@ -1445,17 +1670,23 @@ export function handleEvent(event: ServerEvent): void {
           const dismissed = !!(window as any).__subAgentAutoOpenDismissed;
           if (autoOpen && cur == null && !dismissed) {
             state.setSubAgentView(tcf);
+            _subAgentAutoOpenId = tcf.id;
             chat?.renderForce?.();
           }
         }
       }
-      // Auto-open sidebar + browser tab when the model starts using the
-      // browser tool, so the user can see what the model is doing.
+      // Auto-open sidebar + browser tab on the host live-view event. This is
+      // an engine event routed to the browser feature, not a render dispatch:
+      // the chat card itself is still resolved by declaration (card/body).
       if (event.name === "browser") {
         window.dispatchEvent(new CustomEvent("browser-tool-call"));
-        // Announce "Agent is operating" once per turn: the lock engages on
-        // the FIRST browser call and stays up across every consecutive one.
-        // Re-announcing mid-turn would reset a user takeover in main.
+      }
+      // Announce "Agent is operating" once per turn: the lock engages on the
+      // FIRST operating tool call and stays up across every consecutive one.
+      // Re-announcing mid-turn would reset a user takeover in main.
+      // `computer` drives the real desktop through the accessibility tree and
+      // physical input, so it needs the same isolation the browser gets.
+      if (event.name === "browser" || event.name === "computer") {
         if (!_browserControlAnnounced) {
           _browserControlAnnounced = true;
           window.electronAPI?.agentControlUpdate?.(true);
@@ -1472,7 +1703,7 @@ export function handleEvent(event: ServerEvent): void {
     case "tool_call_delta": {
       // Reject stale tool events from previous sessions
       if (_toolCallGeneration[event.id] !== undefined && _toolCallGeneration[event.id] !== _sessionGeneration) break;
-      // Accumulate params bytes into the tool call — create if not yet seen
+      // Accumulate params bytes into the tool call —create if not yet seen
       let tc = state.findToolCall(event.id, _eventSessionId(event));
       if (!tc) {
         state.addToolCall({
@@ -1489,7 +1720,7 @@ export function handleEvent(event: ServerEvent): void {
         tc.params[key] = (tc.params[key] ?? "") + event.value;
         tc.status = "running";
         tools?.requestRender();
-        // Param fragments stream just like text tokens — throttle the chat
+        // Param fragments stream just like text tokens —throttle the chat
         // re-render the same way so dense tool_call_delta bursts don't
         // freeze transitions.
         if (tc.name) chat?.requestRender();
@@ -1498,7 +1729,7 @@ export function handleEvent(event: ServerEvent): void {
     }
 
     case "question_request": {
-      // The question tool blocks BEFORE tool_call_end fires — end only lands
+      // The question tool blocks BEFORE tool_call_end fires —end only lands
       // after the user answers, so the raw `{` fragment placeholder would sit
       // on screen for the whole wait.  The request carries the fully parsed
       // questions: fill the tool call's params directly and re-render.
@@ -1530,7 +1761,7 @@ export function handleEvent(event: ServerEvent): void {
       // line updates in place. Only the question card derives its markup from
       // params (it cannot be patched incrementally), so only it needs a
       // structural rebuild.
-      if (tc?.name === "question") chat?.renderForce?.();
+      if (tc && metaFor(tc.name).card === "question") chat?.renderForce?.();
       else chat?.requestRender();
       break;
     }
@@ -1592,8 +1823,20 @@ export function handleEvent(event: ServerEvent): void {
       }
       state.updateToolCall(event.id, resultPatch, _eventSessionId(event));
       _syncSubAgentView(event.id);
+      // The auto-opened sub-agent view has served its purpose (live inner
+      // process) once its tool call completes: return to the main transcript
+      // so its updates paint again.  A user-navigated view is left alone.
+      if (_subAgentAutoOpenId === event.id) {
+        _subAgentAutoOpenId = null;
+        const curView = state.getState().subAgentView;
+        if (curView?.id === event.id && !(window as any).__subAgentAutoOpenDismissed) {
+          state.setSubAgentView(null);
+          state.clearSubAgentBreadcrumb();
+          chat?.renderForce?.();
+        }
+      }
       // Note: a browser tool_result does NOT release the agent-control lock
-      // — the turn may issue more browser calls; release is turn-scoped.
+      // —the turn may issue more browser calls; release is turn-scoped.
       tools?.requestRender();
       // Only this card's markup changed (body / error state / info source).
       // Patch that single card rather than repainting every earlier turn.
@@ -1665,7 +1908,9 @@ export function handleEvent(event: ServerEvent): void {
       break;
 
     case "finish": {
-      // Turn boundary — release the browser lock unconditionally, BEFORE any
+      // The turn is over: whatever text is still buffered is the final block.
+      _flushEokPendingText();
+      // Turn boundary —release the browser lock unconditionally, BEFORE any
       // session-scoped early return (a background session finishing must
       // release too, or the overlay would stick). This is the safety net
       // that keeps the lock from outliving a turn that dies mid-tool
@@ -1674,10 +1919,37 @@ export function handleEvent(event: ServerEvent): void {
       window.electronAPI?.agentControlUpdate?.(false);
       if (!_hasSessionId(event)) break;
       state.clearRetryNotice(_eventSessionId(event));
+      // Task-completion notification (task-finished toast, default ON).
+      // Fires on a natural finish only —cancel/error/interrupted paths skip
+      // this on purpose: the user either asked for the stop or gets an error
+      // card, and neither should arrive wrapped in a celebratory ping.
+      // Electron's native Notification in main plays the platform's own
+      // default notification sound (Windows / macOS / Linux).
+      if (event.reason === "complete" || event.reason === "ok" || event.reason === "stop") {
+        const rawNotify = state.getState().settings?.task_complete_notify;
+        const notifyOn = rawNotify === undefined ? true : state.isEnabled(rawNotify);
+        if (notifyOn) {
+          // Name the conversation in the body so the toast says WHICH task
+          // finished: the OS toast already carries the app name as its
+          // header, so repeating "Encre Agent" as the title wasted the only
+          // line that could identify the task.
+          const sid = _eventSessionId(event);
+          const sessions = state.getState().allSessions?.length
+            ? state.getState().allSessions
+            : state.getState().sessionsList || [];
+          const entry = sessions.find((s) => s.session_id === sid);
+          const title = (entry?.name || entry?.preview || "").trim();
+          const appName = "Encre Agent";
+          const body = title
+            ? t("chat.taskCompleteNotifyBody", { title })
+            : t("chat.taskComplete");
+          window.electronAPI?.taskCompleteNotify?.(title || appName, body);
+        }
+      }
       if (event.reason === "error" || event.error) {
         console.log("[stream] finish with error:", event.reason, event.error);
       }
-      // Background session finished — update its snapshot's running flag
+      // Background session finished —update its snapshot's running flag
       // so the state is correct when the user switches back, but don't
       // touch the active session's UI state.
       if (event.session_id && event.session_id !== state.getState().sessionId) {
@@ -1686,6 +1958,18 @@ export function handleEvent(event: ServerEvent): void {
       }
       _activeStreamSessionId = "";
       state.setSessionState("idle", _eventSessionId(event));
+      // Safety net: an auto-opened sub-agent view must never outlive the
+      // run — the main transcript does not paint while it is open, so a
+      // lingering view would keep the finished transcript invisible until
+      // a session switch forces a repaint.
+      if (_subAgentAutoOpenId !== null) {
+        _subAgentAutoOpenId = null;
+        if (state.getState().subAgentView && !(window as any).__subAgentAutoOpenDismissed) {
+          state.setSubAgentView(null);
+          state.clearSubAgentBreadcrumb();
+          chat?.renderForce?.();
+        }
+      }
       // A turn that finishes while boot/session deferral is still running
       // would leave its completed blocks as plain text; upgrade them in the
       // same idle pipeline as the restored history.
@@ -1701,7 +1985,7 @@ export function handleEvent(event: ServerEvent): void {
           state.startAssistantMessage(sid);
         }
       }
-      // Store server-side message ID before finishing — emit() in
+      // Store server-side message ID before finishing —emit() in
       // finishAssistantMessage will trigger segment cache save with this set.
       const lastMsg = state.getLastAssistantMessage(sid);
       if (lastMsg) {
@@ -1785,19 +2069,24 @@ export function handleEvent(event: ServerEvent): void {
     case "queued_run_started": {
       // A drained queue entry began running server-side: render the user
       // bubble and switch to the running state exactly like a local send.
+      _flushEokPendingText();
       const re = event as QueuedRunStartedEvent;
       if (re.session_id && re.session_id !== state.getState().sessionId) break;
-      state.addUserMessage(re.prompt, re.mode || undefined);
-      state.startAssistantMessage();
+      // Eok painted this prompt's bubble the moment it was sent; adopt it
+      // (and start the reply right below it) instead of adding a duplicate.
+      state.beginQueuedTurn(re.prompt, re.mode || undefined);
       state.setSessionState("running");
       _activeStreamSessionId = re.session_id || state.getState().sessionId || "";
       // A brand-new turn: reset the auto-open dismiss guard so the first
       // sub-agent of this turn opens live again (per the auto-open setting).
       (window as any).__subAgentAutoOpenDismissed = false;
+      _subAgentAutoOpenId = null;
       break;
     }
 
     case "run_started": {
+      // A new turn boundary: release any text the previous turn left buffered.
+      _flushEokPendingText();
       // The backend just staged this run's user message; it reports the
       // message's server id here so the newest optimistic user bubble can be
       // stamped with it. Without this the just-sent message can only be
@@ -1824,6 +2113,9 @@ export function handleEvent(event: ServerEvent): void {
 
     case "error":
       {
+        // An error ends the run: release whatever the Eok reply had buffered
+        // so the partial answer stays next to its error card.
+        _flushEokPendingText();
         // A failed resume (e.g. empty model pool) must clear the pending
         // marker, otherwise a later switch to the same session would be
         // treated as "still loading" forever.
@@ -1836,6 +2128,15 @@ export function handleEvent(event: ServerEvent): void {
             : msg;
           _migrationProgress?.fail(friendly || t("settings.storageFailed"));
           _migrationProgress = null;
+          break;
+        }
+        // The fetch-models probe reports network/auth failures as a generic
+        // api_error frame with no correlation id; hand the message to the
+        // waiting provider dialog so it can show an actionable toast.
+        if (_migCode === "api_error" && _modelsFetchedPending) {
+          const entry = _modelsFetchedPending;
+          _modelsFetchedPending = null;
+          entry.reject((event as any).message || "");
           break;
         }
       }
@@ -1877,7 +2178,7 @@ export function handleEvent(event: ServerEvent): void {
       if (!_hasSessionId(event)) break;
       _activeStreamSessionId = "";
       state.clearRetryNotice(_eventSessionId(event));
-      // Background session error — update snapshot without touching active UI.
+      // Background session error —update snapshot without touching active UI.
       if (event.session_id && event.session_id !== state.getState().sessionId) {
         state.setSessionState("idle", event.session_id);
         break;
@@ -1952,10 +2253,11 @@ export function handleEvent(event: ServerEvent): void {
           const raw = (event.config as Record<string, unknown>).permission_settings;
           state.setPermissionPolicies(normalizePermissionPolicies(raw));
         }
-        // Note: locale is a frontend preference stored in localStorage.
-        // The backend's language field is only synced for settings display;
-        // do NOT call setLocale() here or it would override the user's choice
-        // when the backend (default zh) pushes config asynchronously.
+        // Locale: the frontend preference (localStorage) always wins, but a
+        // window that booted before the backend pushed config —the ESD, or a
+        // first run with no stored value —adopts the real setting here.
+        // adoptBackendLocale() is a no-op once the user has picked a language.
+        adoptBackendLocale((event.config as Record<string, unknown>).language);
       }
       break;
 
@@ -1976,38 +2278,26 @@ export function handleEvent(event: ServerEvent): void {
       break;
 
     case "plugin_ui_sync": {
-      syncPluginUiProviders(event.providers || []);
-      const toolMetaChanged = setToolMetaEntries(event.tool_meta || []);
-      syncPluginContributions(event.contributions || []);
-      if (toolMetaChanged) {
-        // A client connecting during plugin warmup painted its transcript
-        // against an empty catalog; every tool card resolves its card shape /
-        // icon / label from that catalog at render time. Announce the real
-        // catalog's arrival so already-rendered cards restyle immediately
-        // instead of waiting for an unrelated view switch to force a rebuild.
-        window.dispatchEvent(new CustomEvent("encre-tool-meta-updated"));
-      }
+      syncPluginSystem(event);
       break;
     }
 
     case "plugin_changed": {
-      // The connect-time replay of the persisted snapshot only carries the
-      // installed-plugin facts (no provider code): apply it without tearing
-      // down mounted plugin UI. A live lifecycle change may carry changed
-      // provider code, so that one still resets everything and lets the
-      // following `plugin_ui_sync` re-mount the fresh set.
-      if (!(event as { cached?: boolean }).cached) {
-        resetPluginUi();
-        resetPluginContributions();
+      const plugins = event.plugins || [];
+      const pluginSignature = _pluginStatesSignature(plugins);
+      const changed = setPluginInfo(plugins, pluginSignature);
+      // Only a real lifecycle change tears down mounted plugin UI; replayed
+      // snapshots still hydrate late subscribers without remounting providers.
+      if (!(event as { cached?: boolean }).cached && changed) {
+        resetPluginSystem();
       }
       // Feed the shared plugin-fact store the fault card reads, then publish
       // the lifecycle snapshot for management surfaces (settings plugins
       // panel) through the same DOM-event dispatch.
-      setPluginInfo(event.plugins || []);
       dispatchServerSignal(
         "encre-plugin-states",
-        event.plugins || [],
-        _pluginStatesSignature(event.plugins || []),
+        plugins,
+        pluginSignature,
       );
       break;
     }
@@ -2033,6 +2323,17 @@ export function handleEvent(event: ServerEvent): void {
       // Lifecycle replies acknowledge user actions; always deliver them.
       window.dispatchEvent(new CustomEvent("encre-plugin-lifecycle-ok", {
         detail: { type: event.type, name: event.name },
+      }));
+      break;
+    }
+
+    case "plugin_config_loaded":
+    case "plugin_config_saved": {
+      // Plugin-config round-trip (desktop settings →backend store →
+      // plugin runtime): always deliver, the auth card listens per open.
+      const cfg = event as { type: string; key?: string; value?: unknown };
+      window.dispatchEvent(new CustomEvent("encre-plugin-config", {
+        detail: { type: cfg.type, key: cfg.key || "", value: cfg.value },
       }));
       break;
     }
@@ -2070,11 +2371,12 @@ export function handleEvent(event: ServerEvent): void {
         generated_at: event.generated_at,
         plugins: event.plugins || [],
       };
-      setMarketIndex(catalog);
+      const catalogSignature = `${catalog.source}|${catalog.index_version}|${catalog.generated_at}|${catalog.plugins.length}`;
+      setMarketIndex(catalog, catalogSignature);
       dispatchServerSignal(
         "encre-market-catalog",
         catalog,
-        `${catalog.source}|${catalog.index_version}|${catalog.generated_at}|${catalog.plugins.length}`,
+        catalogSignature,
       );
       break;
     }
@@ -2103,22 +2405,18 @@ export function handleEvent(event: ServerEvent): void {
       (window as any).__sessionInner?.requestRender?.();
       break;
 
-    case "plan_proposal":
+    case "mode_changed": {
       if (!_hasSessionId(event)) break;
-      state.addPlanProposal(event, _eventSessionId(event));
-      break;
-
-    case "plan_mode_changed":
-      if (!_hasSessionId(event)) break;
-      state.setPlanModeActive(event.active, _eventSessionId(event));
-      (window as any).__sessionInner?.requestRender?.();
-      break;
-
-    case "mode_changed":
-      if (!_hasSessionId(event)) break;
-      // Update the persistent mode in state
+      const evSid = _eventSessionId(event);
+      const isCurrent = evSid === state.getState().sessionId;
+      if (evSid) _driveBySession.set(evSid, event.drive || null);
+      // The dock machine is session-keyed: always record the confirmation,
+      // even while the switch is still in flight (isCurrent false).
+      setConfirmedMode(event.mode || null, evSid, event.paused, event.drive || null, event.elapsed_ms);
+      if (!isCurrent) break;
+      // Composer state is global —only the active session may write it.
       state.setInputMode(event.mode);
-      // Update the toolbar chip via the App instance
+      state.setGoalModeActive(event.mode === "goal", evSid);
       const app = (window as any).__app;
       if (app) {
         app._persistentMode = event.mode;
@@ -2131,7 +2429,9 @@ export function handleEvent(event: ServerEvent): void {
         app.updateChipState();
         app.updatePlaceholder();
       }
+      app?.applySessionDrive(event.drive || null);
       break;
+    }
 
     case "command_changed": {
       // A sticky slash *command* (NOT a mode) was activated/cleared.  Mirror
@@ -2144,12 +2444,6 @@ export function handleEvent(event: ServerEvent): void {
       }
       break;
     }
-
-    case "plan_resolved":
-      if (!_hasSessionId(event)) break;
-      state.removePlanProposal(event.proposal_id, _eventSessionId(event));
-      (window as any).__sessionInner?.requestRender?.();
-      break;
 
     case "models_list":
       state.setAvailableModels(event.models);
@@ -2233,6 +2527,17 @@ export function handleEvent(event: ServerEvent): void {
       break;
     }
 
+    case "session_files_dir": {
+      // Dedicated round trip for the explorer tree root: keyed by the session
+      // the renderer ASKED about, so the general-mode tree always resolves
+      // even when snapshot plumbing drops or misbinds config_data.
+      const dirEv = event as unknown as import("./types.js").SessionFilesDirEvent;
+      if (dirEv.session_id && dirEv.path) {
+        state.setSessionFilesDir(dirEv.session_id, dirEv.path);
+      }
+      break;
+    }
+
     case "config_patch": {
       // Incremental config update: the backend diffs the post-change config
       // against its last full snapshot and sends ONLY the changed top-level
@@ -2296,6 +2601,17 @@ export function handleEvent(event: ServerEvent): void {
       );
       break;
 
+    case "plugin_readme":
+      // An installed plugin package's own README, answering the market detail
+      // page's About tab.  Re-dispatched as a DOM event: that page is the only
+      // consumer and it fills the tab that asked.
+      dispatchServerSignal(
+        "encre-plugin-readme",
+        event,
+        `${(event as { name?: string }).name || ""}|${((event as { body?: string }).body || "").length}`,
+      );
+      break;
+
     case "mcp_updated":
       console.log("[stream] mcp_updated, count:", event.mcp_servers?.length);
       state.setMcpServers((event.mcp_servers as any[] || []).map(srv => {
@@ -2338,6 +2654,39 @@ export function handleEvent(event: ServerEvent): void {
       state.setMemoryGraph(event.graph);
       break;
 
+    case "evolution_event":
+      // Live mirror of the shared engine's events (autonomy runs, funnel
+      // verdicts, new candidates).  The evolution surface re-renders from
+      // the bounded log; no toast, no session notification -- self-produced
+      // activity never competes with the user's conversation.
+      state.pushEvolutionEvent({
+        kind: event.kind,
+        session_id: event.session_id,
+        payload: event.payload,
+        ts: Date.now(),
+      });
+      break;
+
+    case "eok_message": {
+      // A proactive Eok message is an ordinary assistant message for the
+      // conversation that produced it: same bubble, same timestamp, same
+      // actions.  addMessage applies the normal session scope, so the frame
+      // lands live only while its own conversation is open; otherwise the
+      // backend's persisted transcript carries it.
+      const text = event.text;
+      const ts = event.ts ?? Date.now();
+      state.addMessage({
+        id: `eok-msg-${ts}-${crypto.randomUUID()}`,
+        role: "assistant",
+        content: text,
+        segments: [{ kind: "text", text }],
+        isStreaming: false,
+        toolCalls: [],
+        timestamp: ts,
+      }, event.session_id);
+      break;
+    }
+
     case "global_rules_list":
       state.setGlobalRulesList(event.rules);
       break;
@@ -2346,14 +2695,17 @@ export function handleEvent(event: ServerEvent): void {
       state.setProjectRulesList(event.rules);
       break;
 
-    case "project_hooks_list":
-      state.setProjectHooksList(event.hooks);
+    case "mode_hooks_list": {
+      const ev = event as any;
+      state.setModeHooksList(ev.hooks || {});
+      state.setModeHooksWorkspaces(ev.workspaces);
       break;
+    }
 
     case "global_rule_saved":
     case "global_rule_deleted":
       // The backend pushes the refreshed global_rules_list in the same
-      // operation — nothing to fetch here.
+      // operation —nothing to fetch here.
       break;
 
     case "global_rule_content":
@@ -2448,7 +2800,7 @@ export function handleEvent(event: ServerEvent): void {
           to_model: (event as any).to_model || "",
           reason: (event as any).reason || "",
           source: (event as any).source || "manual",
-          // Server id of the message the switch happened after — the line is
+          // Server id of the message the switch happened after —the line is
           // inserted THERE, never below a still-streaming reply.
           anchor_id: (event as any).anchor_id || "",
         },
@@ -2479,7 +2831,12 @@ export function handleEvent(event: ServerEvent): void {
       // conversation is empty" -- reloading with [] would wipe the
       // transcript on screen.
       if (Array.isArray((event as any).messages) && (event as any).messages.length > 0) {
-        state.loadSessionMessages((event as any).messages, _eventSessionId(event as any));
+        // Never shrink a transcript this client already has in full: the
+        // compacted snapshot is shorter by design, and swapping it in
+        // mid-run deletes rounds the user is still watching.
+        if (!state.snapshotMatchesLiveTail((event as any).messages, _eventSessionId(event as any))) {
+          state.loadSessionMessages((event as any).messages, _eventSessionId(event as any));
+        }
       }
       // The backend persists summary-panel data (plan/artifacts/references)
       // independently of the compacted message list, so restore it here to
@@ -2514,18 +2871,18 @@ export function handleEvent(event: ServerEvent): void {
       }
       break;
 
-    case "plan_review":
+    case "review":
       {
         const sev = event as any;
-        console.log("[stream] plan_review accepted:", sev.status, "review=", sev.review?.review_id, "call=", sev.review?.call_id);
+        console.log("[stream] review accepted:", sev.status, "review=", sev.review?.review_id, "call=", sev.review?.call_id);
         if (!sev.review) {
           // Mode closed: the backend dismissed the pending review, so drop
           // the card instead of merging into the stale one.
-          state.updatePlanReview(null, _eventSessionId(sev));
+          state.updateReview(null, _eventSessionId(sev));
           break;
         }
         const review = sev.review || {};
-        const existing = state.getState().planReview || {} as any;
+        const existing = state.getState().reviewCard || {} as any;
         if (
           existing.review_id && review.review_id
           && existing.review_id !== review.review_id && sev.status !== "review"
@@ -2550,7 +2907,7 @@ export function handleEvent(event: ServerEvent): void {
         // Approving, rejecting, cancelling or timing out retires it, and the
         // turn's own output is the record -- a resolved card lingering at
         // the bottom of the transcript reads as a second pending question.
-        state.updatePlanReview(
+        state.updateReview(
           merged.status === "review" || merged.status === "draft" ? merged : null,
           _eventSessionId(sev),
         );
@@ -2559,11 +2916,14 @@ export function handleEvent(event: ServerEvent): void {
 
     case "context_usage":
       if (!_hasSessionId(event as any)) break;
+      // `breakdown` is passed through as-is: undefined (field absent on
+      // mid-turn / post-rollback events) keeps the last known composition,
+      // an explicit null clears it.
       state.updateContextUsage(
         (event as any).context_tokens,
         (event as any).context_window,
         _eventSessionId(event as any),
-        (event as any).breakdown ?? null,
+        (event as any).breakdown,
       );
       (window as any).__sessionInner?.requestRender?.();
       break;
@@ -2613,7 +2973,7 @@ export function handleEvent(event: ServerEvent): void {
         break;
       }
       // Sync session ID and reset running state for reliable subsequent sends.
-      // Do NOT call resetChat() on empty messages — that clears sessionId and
+      // Do NOT call resetChat() on empty messages —that clears sessionId and
       // locks the user out of sending further messages on the same session.
       if (event.session_id) {
         state.setSessionId(event.session_id);
@@ -2622,9 +2982,28 @@ export function handleEvent(event: ServerEvent): void {
       // If this confirms a pending rollback edit, the conversation was
       // truncated: pin the next render to the bottom instead of keeping
       // the pre-rollback scroll offset.
-      if (state.hasPendingRollbackEdit(_eventSessionId(event))) chat?.requestPinToBottom?.();
-      state.loadSessionMessages(state.applyPendingRollbackEdit(event.messages || [], _eventSessionId(event)), _eventSessionId(event));
-      state.setPlanItems(event.plan_items || [], _eventSessionId(event));
+      const _muSid = _eventSessionId(event);
+      const _rollback = state.hasPendingRollbackEdit(_muSid);
+      if (_rollback) chat?.requestPinToBottom?.();
+      // Completion resync exists for clients that missed live deltas.  A
+      // client that DID stream this run already has the authoritative local
+      // transcript; replacing it with the server view let context compaction
+      // show up as "my repeated rounds vanished when I paused".  Keep the
+      // local transcript when both sides end on the same backend message.
+      const _incoming = event.messages || [];
+      // A resync is only for clients that MISSED live deltas.  When the
+      // snapshot's tail is the message this client just streamed, replacing
+      // the local transcript can only lose content (the server view folds
+      // earlier rounds away through compaction), which reads as "the later
+      // messages disappeared mid-run".  Merge instead: keep the live view,
+      // refresh the summary planes.
+      const _sameTail = !_rollback && state.snapshotMatchesLiveTail(_incoming, event.session_id);
+      if (!_sameTail) {
+        state.loadSessionMessages(
+          state.applyPendingRollbackEdit(_incoming, _muSid), _muSid,
+        );
+      }
+      state.setPlanItems(event.plan_items || [], _muSid);
       if (event.artifacts) {
         state.setArtifacts(event.artifacts, _eventSessionId(event));
       }
@@ -2642,7 +3021,11 @@ export function handleEvent(event: ServerEvent): void {
       if (_shouldRejectSessionScopedEvent(event)) break;
       // Server has truncated the session to the chosen commit and persisted it.
       // Mirror that on the client so the UI actually reflects the rollback.
-      if (event.session_id) {
+      // Only reassign when the id actually differs: setSessionId unconditionally
+      // zeroes the context canvas (tokens / window / breakdown), which turned a
+      // same-session rollback into a blank "no conversation" state until the
+      // backend's follow-up context_usage frame arrived.
+      if (event.session_id && event.session_id !== state.getState().sessionId) {
         state.setSessionId(event.session_id);
       }
       state.setSessionState("idle", _eventSessionId(event));
@@ -2658,7 +3041,7 @@ export function handleEvent(event: ServerEvent): void {
       // Restore the last user message into the input box for re-editing
       let userInput = (event as any).user_input as string | undefined;
       // A message submitted with a command chip and no text is stored as
-      // ``<command>name</command>`` — strip it from the restored text and
+      // ``<command>name</command>`` —strip it from the restored text and
       // re-render it as a chip instead of raw markup.
       const rbCmdMatch = userInput ? userInput.match(/^<command>(\w[\w-]*)<\/command>$/s) : null;
       if (userInput && (userInput.includes("<terminal>") || userInput.includes("<attach ") || userInput.includes("<mode>") || rbCmdMatch)) userInput = "";
@@ -2678,11 +3061,10 @@ export function handleEvent(event: ServerEvent): void {
         }
       }
       // Restore attachment chips from the SAME user message whose text was
-      // restored above (the new tail of the truncated conversation).  The
-      // old code scanned backwards past the tail for ANY user message with
-      // refs, so after a rollback + text-only resend it resurrected chips
-      // from an older image message the moment the turn ended (the ghost
-      // image chip bug).  Replace semantics: stale chips never survive.
+      // restored above (the new tail of the truncated conversation).  Scanning
+      // backwards past the tail for ANY user message with refs would resurrect
+      // chips from an older image message the moment the turn ended.
+      // Replace semantics: stale chips never survive.
       {
         const msgs = state.getState().messages;
         let tailRefs: import("./types.js").AttachmentMeta[] | undefined;
@@ -2711,7 +3093,7 @@ export function handleEvent(event: ServerEvent): void {
       break;
 
     case "session_deleted":
-      // Local removal — the server has already deleted it, so don't
+      // Local removal —the server has already deleted it, so don't
       // re-fetch the session list (it may resurrect the session from
       // other data sources like the EventRouter).  Rely on the local
       // state filter to keep the UI consistent.
@@ -2720,13 +3102,21 @@ export function handleEvent(event: ServerEvent): void {
       state.removeArchivedSessionById(event.session_id);
       // If the deleted session is currently open, clear chat immediately.
       if (state.getState().sessionId === event.session_id) {
+        // Leave it the way an explicit session switch would: fold the inner
+        // sidebar, tear down the chat chrome and re-expand the app sidebar.
+        // Runs before the id is cleared because the outgoing draft and the
+        // inner sidebar's tab store are keyed by that id.
+        (window as any).__appLeaveRemovedSession?.(event.session_id);
         state.setSessionId("");
         state.clearMessages();
         state.setSessionState("idle", "");
+        // Repaint from the wiped message list so the welcome screen (not the
+        // last deleted turn) is what the empty content area shows.
+        chat?.renderForce?.();
       }
       chat?.requestRender();
       (window as any).__sessionInner?.requestRender?.();
-      // Refresh automation history — the deleted session may be a sub-agent
+      // Refresh automation history —the deleted session may be a sub-agent
       // session shown in the automation history timeline, which uses its own
       // independent this.history array (not global sessionsList).
       send({ type: "automation_get_history" });
@@ -2805,6 +3195,24 @@ export function handleEvent(event: ServerEvent): void {
       }
       break;
 
+    case "datacenter_survey":
+    case "datacenter_rows":
+    case "datacenter_trace":
+      // One-shot replies to the data-center page's requests, re-dispatched as
+      // DOM signals: the CoreProvider is the only consumer and it resolves
+      // the pending request that asked. No signature dedup here -- every
+      // response must reach its waiter, even when the payload repeats.
+      dispatchServerSignal("encre-datacenter-" + event.type.slice("datacenter_".length), event);
+      break;
+
+    case "eok_status":
+    case "eok_veto":
+      // One-shot replies to the Eok card's requests, same DOM-signal pattern
+      // as the data-center replies: the Eok provider resolves the pending
+      // request that asked; every response must reach its waiter.
+      dispatchServerSignal("encre-eok-" + event.type.slice("eok_".length), event);
+      break;
+
     case "session_renamed":
       // The backend broadcasts the refreshed sessions_list with the rename —
       // nothing to fetch here.
@@ -2812,13 +3220,24 @@ export function handleEvent(event: ServerEvent): void {
       break;
 
     case "model_validated": {
-      // Route by the caller's correlation id first; legacy backends (or
-      // callers) that never sent one still route by model id.
+      // Route by the caller's correlation id first; when none was sent, fall
+      // back to routing by model id.
       const key = ((event as any).request_id as string | undefined) || ((event as any).model_id as string | undefined);
       const entry = key ? _validationPending.get(key) : undefined;
       if (entry) {
         _validationPending.delete(key as string);
         entry.resolve(event);
+      }
+      break;
+    }
+
+    case "models_fetched": {
+      // Provider catalogue probe answered: hand the raw id list to the
+      // waiting provider dialog (if any).
+      if (_modelsFetchedPending) {
+        const entry = _modelsFetchedPending;
+        _modelsFetchedPending = null;
+        entry.resolve((event as any).models || []);
       }
       break;
     }
@@ -2850,7 +3269,7 @@ export function handleEvent(event: ServerEvent): void {
       // with cached iWork rows by enterWorkspaceMode(); clearing between
       // that seed and the authoritative sessions_list (pushed by the
       // backend's unified snapshot below) produced the
-      // "sessions → empty → sessions" flash on every mode switch.
+      // "sessions →empty →sessions" flash on every mode switch.
       // The backend's _push_all_data (sent right after workspace_opened)
       // replaces the seeded list in one step.
       // If a tray-driven resume is pending after opening this workspace, fire it.
@@ -2879,20 +3298,20 @@ export function handleEvent(event: ServerEvent): void {
     case "workspace_closed":
       // Symmetric stale-close guard: if the user already asked for a new
       // workspace (open_workspace sent after this close), this late close
-      // must not drop them back to normal — the pending open will land next.
+      // must not drop them back to normal —the pending open will land next.
       if (getWorkspaceIntent() === "open") {
         (window as any).__sessionInner?.requestRender?.();
         break;
       }
       state.setActiveWorkspace("");
       state.setWorkspaceMode("normal");
-      // NOTE: no setSessionsList([]) — symmetric to workspace_opened.
+      // NOTE: no setSessionsList([]) —symmetric to workspace_opened.
       // exitWorkspaceMode() already seeded the sidebar with cached normal
       // rows; clearing here flashed "no sessions" until the backend's
       // unified push (sent after workspace_closed) refilled the list.
       // Back to the global/normal context: the backend's _push_all_data
       // triggered by close_workspace refreshes sidebar / model selector /
-      // settings from the global state — no explicit re-pull needed.
+      // settings from the global state —no explicit re-pull needed.
       state.setSessionState("idle");
       (window as any).__sessionInner?.requestRender?.();
       break;
@@ -2904,14 +3323,13 @@ export function handleEvent(event: ServerEvent): void {
 
     case "workspace_config":
       state.setWorkspaceConfig(event.path, event.config);
-      if (event.files) state.setWorkspaceFiles(event.path, event.files);
       (window as any).__workspaceMgr?.refresh?.();
       break;
 
     case "workspace_removed":
       state.setWorkspaces(event.workspaces);
       // If the deleted workspace was active, clean up state.  The backend
-      // pushes the unified snapshot after removal — nothing to fetch here,
+      // pushes the unified snapshot after removal —nothing to fetch here,
       // and no list clear: the pushed sessions_list replaces the rows in
       // one step (clearing would flash an empty sidebar first).
       if (state.getState().activeWorkspace === (event as any).path) {
@@ -2923,8 +3341,8 @@ export function handleEvent(event: ServerEvent): void {
       break;
 
     case "assistant_boundary":
-      // Intra-turn segment marker — no longer creates a new message bubble.
-      // The session now keeps a single assistant message per user turn, so
+      // Intra-turn segment marker; it does not create a new message bubble.
+      // The session keeps a single assistant message per user turn, so
       // splitting on this boundary would leave an orphan "empty" bubble and
       // duplicate the assistant output in the timeline.
       _syncSessionEntry(state.getState().sessionId, state.getState());
@@ -2938,7 +3356,8 @@ export function handleEvent(event: ServerEvent): void {
       // During retry (running=true), the frontend manages messages locally
       // (removes old assistant + streams new), and replacing them would
       // orphan the streaming placeholder.
-      if (ev.messages && !state.getState().running) {
+      if (ev.messages && !state.getState().running
+          && !state.snapshotMatchesLiveTail(ev.messages, ev.session_id)) {
         state.loadSessionMessages(ev.messages, ev.session_id);
       }
       chat?.requestRender();
@@ -2985,7 +3404,7 @@ export function handleEvent(event: ServerEvent): void {
 
     case "automation_jobs_list":
       // Single source of truth: the automation panel reads jobs from state
-      // (same as automationHistory) — no separate callback cache.
+      // (same as automationHistory) —no separate callback cache.
       state.setAutomationJobs(event.jobs);
       break;
 
@@ -3144,7 +3563,7 @@ function _syncSessionEntry(sessionId: string, st: ReturnType<typeof state.getSta
   // Light mode (per-token delta path): skip the sidebar rebuild unless the
   // message count changed. Content-only changes carry no information the
   // sidebar displays (preview comes from the first user message), yet each
-  // one re-renders the entire session list — that was the other half of the
+  // one re-renders the entire session list —that was the other half of the
   // mid-stream animation freeze.
   if (light && _lastSync.startsWith(`${sessionId}:${snapMsgs.length}:`)) return;
   _lastSync = key;

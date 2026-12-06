@@ -62,7 +62,7 @@ The input box at the bottom is the main entry point:
 
 | Command | Purpose |
 | --- | --- |
-| `/plan` | Plan mode: makes a plan first, executes when ready |
+| `/goal` | Goal mode: state a one-line goal and drive it to done, no approval |
 | `/spec` | Spec mode: writes a spec before implementing |
 | `/new-session` | New session |
 | `/clear-session` | Clear the current session |
@@ -86,8 +86,8 @@ Multiple cards running at once means the agent is doing **parallel tasks**; queu
 ### Deep thinking (thought strip)
 In sessions using a reasoning model, a collapsible "deep thinking" strip appears above messages. Expand it to review the agent's reasoning.
 
-### Plan / spec components
-In `/plan` or `/spec` mode, replies render as checkable task lists (plans) or structured specs.
+### Goal / spec components
+In `/goal` and `/spec` modes, progress renders as a checkable task list; spec adds the artifact files under review.
 
 ## Errors and retries
 

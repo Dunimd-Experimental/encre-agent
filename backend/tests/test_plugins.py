@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,19 +21,19 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-from __future__ import annotations
+"""Tests for the plugin subsystem, from the manifest model up to the registry.
 
-"""Tests for the plugin system: manifest, plugin protocol, and registry.
-
-The plugin stack is exercised layer by layer.  First the ``PluginManifest``
-data model: its defaults, its optional fields and its ``to_dict``
-serialisation.  Second the ``EncrePlugin`` base class contract for
-declaring tools, skills, hooks and backends.  Third the ``PluginRegistry``
-lifecycle: registration, activation, lookup, aggregation and reset.
-Fourth the market-facing truth in :meth:`PluginRegistry.snapshot_states` —
-what counts as installed on this machine, and the enable/disable ledger
-adoption that decision implies.
+The plugin stack is exercised layer by layer. The ``PluginManifest`` data model
+is tested first: its defaults, every optional field and its ``to_dict``
+serialisation. Next the ``EncrePlugin`` base class contract for declaring
+tools, skills, hooks and backends. Then the ``PluginRegistry`` lifecycle:
+registration, activation, lookup, aggregation and reset. Finally the
+market-facing truth in :meth:`PluginRegistry.snapshot_states` — what counts as
+installed on this machine, and the enable/disable ledger adoption that
+decision implies.
 """
+
+from __future__ import annotations
 
 from encre.plugins.registry import PluginRegistry
 from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource, PluginState
@@ -42,20 +42,20 @@ from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource, Plugi
 class TestPluginManifest:
     """Tests for ``PluginManifest`` construction and serialisation.
 
-    Covers the defaults applied to a minimal manifest, the preservation of
+    Verifies the defaults applied to a minimal manifest, the preservation of
     every optional field on a fully specified one, the string value of each
     ``PluginSource`` member, and the faithfulness of ``to_dict``.
     """
 
     def test_verify_manifest_create_minimal(self):
-        """A minimal manifest applies the INSTALLED default source."""
+        """A manifest built with only name and version defaults to INSTALLED."""
         m = PluginManifest(name="test-plugin", version="0.1.0")
         assert m.name == "test-plugin"
         assert m.version == "0.1.0"
         assert m.source == PluginSource.INSTALLED
 
     def test_verify_manifest_create_full(self):
-        """A fully specified manifest preserves every optional field."""
+        """Every optional field survives a fully populated manifest."""
         m = PluginManifest(
             name="full-plugin",
             version="1.0.0",
@@ -81,14 +81,14 @@ class TestPluginManifest:
         assert "db_query" in m.provides_tools
 
     def test_verify_manifest_plugin_source_enum(self):
-        """Each ``PluginSource`` member maps to its documented string value."""
+        """Each ``PluginSource`` member exposes its documented string value."""
         assert PluginSource.BUNDLED.value == "bundled"
         assert PluginSource.INSTALLED.value == "installed"
         assert PluginSource.PROJECT.value == "project"
         assert PluginSource.USER.value == "user"
 
     def test_verify_manifest_to_dict(self):
-        """``to_dict`` serialises the manifest faithfully."""
+        """``to_dict`` round-trips the manifest into a plain mapping."""
         m = PluginManifest(name="dict-test", version="0.1.0")
         d = m.to_dict()
         assert d["name"] == "dict-test"
@@ -99,14 +99,13 @@ class TestPluginManifest:
 class TestEncrePlugin:
     """Tests for the ``EncrePlugin`` base class contract.
 
-    Confirms that a subclass can declare tools and hooks, that the base
-    class supplies empty defaults for interfaces a subclass does not
-    override, and that the manifest attribute is carried through to the
-    instance.
+    Confirms that a subclass can declare tools and hooks, that the base class
+    supplies empty defaults for interfaces a subclass does not override, and
+    that the manifest attribute is carried through to the instance.
     """
 
     def test_verify_plugin_with_tools(self):
-        """A plugin subclass can declare and return tools."""
+        """A plugin subclass can declare and return its tool list."""
         class MyPlugin(EncrePlugin):
             """Plugin that advertises a single fake tool."""
 
@@ -121,7 +120,7 @@ class TestEncrePlugin:
         assert plugin.get_tools() == ["fake_tool"]
 
     def test_verify_plugin_with_hooks(self):
-        """A plugin subclass can declare and return hooks."""
+        """A plugin subclass can declare and return its hook list."""
         class HookPlugin(EncrePlugin):
             """Plugin that advertises a single session-start hook."""
 
@@ -137,7 +136,7 @@ class TestEncrePlugin:
         assert hooks[0][0] == "on_session_start"
 
     def test_verify_plugin_default_returns_empty(self):
-        """Unimplemented interface methods return sensible empty defaults."""
+        """Interface methods left unimplemented fall back to empty defaults."""
         class EmptyPlugin(EncrePlugin):
             """Plugin that overrides nothing and relies on every base default."""
 
@@ -154,20 +153,19 @@ class TestPluginRegistry:
     """Tests for the ``PluginRegistry`` lifecycle operations.
 
     Covers the empty-registry invariants, registration and duplicate-name
-    suppression, activation and deactivation, unregistration, lookup by
-    name, full manifest listing, aggregate tool/skill/hook/backend
-    collection from active plugins, and the full clear performed by
-    reset.
+    suppression, activation and deactivation, unregistration, lookup by name,
+    full manifest listing, aggregate tool/skill/hook/backend collection from
+    active plugins, and the full clear performed by reset.
     """
 
     def test_verify_registry_empty(self):
-        """A new registry has zero count and zero active count."""
+        """A fresh registry starts with zero total and zero active plugins."""
         registry = PluginRegistry()
         assert registry.count == 0
         assert registry.active_count == 0
 
     def test_verify_registry_register_plugin(self):
-        """Registering a plugin increments the count."""
+        """Registering a plugin increments the registry count."""
         class TestPlugin(EncrePlugin):
             """Plain plugin used to check that registration is counted."""
 
@@ -178,7 +176,7 @@ class TestPluginRegistry:
         assert registry.count == 1
 
     def test_verify_registry_register_duplicate_name(self):
-        """Duplicate registration under the same name is suppressed."""
+        """Registering a second plugin under an existing name is ignored."""
         class DupPlugin(EncrePlugin):
             """Plugin name reused on purpose to trigger duplicate suppression."""
 
@@ -333,8 +331,8 @@ class TestPluginRegistry:
 class TestPluginInstalledTruth:
     """``snapshot_states`` presence and the enable/disable ledger adoption.
 
-    The market's 已安装 tab reads ``installed`` straight off this snapshot, so
-    these two fields decide what a user sees when they open it: presence on
+    The market's installed tab reads ``installed`` straight off this snapshot,
+    so these two fields decide what a user sees when they open it: presence on
     this machine (not ``installed.json`` membership, which only market/zip
     installs ever wrote), and a switch that persists for anything present.
     """
@@ -377,6 +375,44 @@ class TestPluginInstalledTruth:
         assert entry["installed"] is True
         # Nobody ever disabled it, so the absent record means enabled.
         assert entry["enabled"] is True
+
+    def test_verify_snapshot_presence_stats_each_parent_once(self, tmp_path, monkeypatch):
+        """Repeated snapshots reuse presence until the shared parent changes."""
+        import os
+        import shutil
+        from pathlib import Path
+
+        registry = self._registry(tmp_path, monkeypatch)
+        root = tmp_path / "plugins"
+        root.mkdir()
+        packages = []
+        for name in ("one", "two", "three"):
+            pkg = root / name
+            pkg.mkdir()
+            packages.append(pkg)
+            self._register(registry, name, pkg_dir=str(pkg))
+
+        calls = []
+        original = Path.is_dir
+
+        def counted(path):
+            if path.parent == root:
+                calls.append(path)
+            return original(path)
+
+        monkeypatch.setattr(Path, "is_dir", counted)
+        assert all(entry["installed"] for entry in registry.snapshot_states())
+        assert len(calls) == 3
+        assert all(entry["installed"] for entry in registry.snapshot_states())
+        assert len(calls) == 3, "unchanged parent must reuse cached presence"
+
+        shutil.rmtree(packages[1])
+        stat = root.stat()
+        os.utime(root, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+        entries = {entry["name"]: entry for entry in registry.snapshot_states()}
+        assert entries["one"]["installed"] is True
+        assert entries["two"]["installed"] is False
+        assert entries["three"]["installed"] is True
 
     def test_verify_entry_point_install_without_pkg_dir_is_installed(self, tmp_path, monkeypatch):
         """A pip/entry-point install has no scanned dir but is installed."""

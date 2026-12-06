@@ -1,5 +1,5 @@
 """EA info Plugin (system-default)."""
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_info.tool import info_tool
 
 
@@ -12,7 +12,7 @@ class _InfoPlugin(EncrePlugin):
         name="ea-tool-info",
         display_name="Info",
         icon="badge-info",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: info.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

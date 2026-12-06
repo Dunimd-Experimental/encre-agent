@@ -24,10 +24,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "encre-harness"
-version = "0.5.0"
+version = "0.5.1"
 description = "Encre Harness — embeddable Python agent harness library"
 requires-python = ">=3.14"
-license = {text = "Apache-2.0"}
+license = "Apache-2.0"
 dependencies = [
     # --- HTTP / networking core ---
     "httpx>=0.27",
@@ -43,34 +43,12 @@ dependencies = [
     "beautifulsoup4>=4.12",
     "markdownify>=0.12",
     "lxml>=5.1",
-    # --- PDF (file_read builtin) ---
-    "pypdf>=4.0",
-    "PyPDF2>=3.0",
-    # --- Imaging / OCR (desktop + ocr) ---
-    "Pillow>=10.0",
-    "pytesseract>=0.3",
-    # --- Windows OCR (winrt 3.x splits each namespace into its own
-    #     package; all three projections are required by ocr.py).
-    #     Windows Runtime builds (C++/MSVC) cannot compile on macOS/Linux,
-    #     so every winrt projection is gated to win32 or pip tries to build
-    #     them there and dies with "Unsupported compiler: unix". ---
-    "winrt-runtime>=3.0; sys_platform == 'win32'",
-    "winrt-Windows.Media.Ocr>=1.0; sys_platform == 'win32'",
-    "winrt-Windows.Graphics.Imaging>=1.0; sys_platform == 'win32'",
-    "winrt-Windows.Storage.Streams>=1.0; sys_platform == 'win32'",
-    # --- Desktop automation (harness computer module) ---
-    "mss>=9.0",
-    "pyautogui>=0.9",
-    "uiautomation>=2.0; sys_platform == 'win32'",  # UIA is a Windows-only API
-    "pyperclip>=1.8",
     # --- System observability ---
     "psutil>=6.0",
     "watchfiles>=0.21",
     # --- Tokens / logging ---
     "tiktoken>=0.5",
     "loguru>=0.7",
-    # --- Cloud (bedrock backend, lazy import) ---
-    "boto3>=1.34",
 ]
 
 [tool.setuptools.packages.find]
@@ -78,8 +56,10 @@ where = ["."]
 include = ["encre*"]
 
 [tool.setuptools.package-data]
-"encre" = ["*.txt", "py.typed"]
+"encre" = ["*.txt", "py.typed", "_native.pyd", "_native.pyi"]
+"encre.plugins" = ["trust/*.json"]
 "encre.prompts" = ["**/*.prompt"]
+"encre.safety" = ["*.txt"]
 "encre.skills.builtin" = ["**/*.md"]
 
 [project.entry-points."encre.plugins"]
@@ -97,9 +77,27 @@ include = ["encre*"]
 # (manual: _native.pyd is copied into harness/encre/ during setup)
 
 [project.optional-dependencies]
+# Capability extras: a core install (`pip install encre-harness`) is
+# network/config/crypto only.  Heavy, platform-specific capabilities are
+# opt-in and every import site is lazy, so a missing extra degrades to a
+# clear error at call time instead of breaking import.
+pdf = ["pypdf>=4.0", "PyPDF2>=3.0"]
+ocr = [
+    "Pillow>=10.0",
+    # HEIC/HEIF decoder: iPhone photos are HEIC by default and no provider
+    # accepts them, so they are transcoded to PNG/JPEG before sending.
+    "pillow-heif>=0.18",
+    "pytesseract>=0.3",
+]
+desktop = [
+    "mss>=9.0",
+    "pyautogui>=0.9",
+    "uiautomation>=2.0; sys_platform == 'win32'",  # UIA is a Windows-only API
+    "pyperclip>=1.8",
+]
 anthropic = ["anthropic>=0.30"]
 ollama = ["ollama>=0.1"]
-native = ["encre-native==0.5.0"]
+native = ["encre-native==0.5.1"]
 aiohttp = ["aiohttp>=3.9"]
 local = ["torch>=2.0", "transformers>=4.36"]
 aws = ["boto3>=1.34"]
@@ -114,9 +112,13 @@ byted = ["ark-sdk>=1.0", "veadk>=1.0", "volcengine-sdk-ark>=1.0", "volcengine-sd
 #   pip install encre-harness[windows]    # Windows
 #   pip install encre-harness[macos]      # macOS
 windows = [
-    # Core OCR winrt projections moved to the main dependency list so any
-    # install path (not only the [windows] extra) gets them.  This extra
-    # now carries the remaining Windows-only niceties.
+    # OCR projections (winrt 3.x splits each namespace into its own package;
+    # all three are required by `computer/ocr.py`).  Windows Runtime builds
+    # (C++/MSVC) cannot compile on macOS/Linux, so they stay gated to win32.
+    "winrt-runtime>=3.0; sys_platform == 'win32'",
+    "winrt-Windows.Media.Ocr>=1.0; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Imaging>=1.0; sys_platform == 'win32'",
+    "winrt-Windows.Storage.Streams>=1.0; sys_platform == 'win32'",
     "winrt-Windows.Devices.Geolocation>=1.0; sys_platform == 'win32'",  # Native GPS location
     "winrt-Windows.Devices.Sensors>=1.0; sys_platform == 'win32'",      # Accelerometer/gyro/light sensors
     "pywin32>=306; sys_platform == 'win32'",   # GPU/sensor/display info via WMI
@@ -148,7 +150,7 @@ database-all = [
 ]
 
 all = [
-    "encre-harness[anthropic,ollama,native,aiohttp,local,aws,tracing,whisper,byted,skills,windows,macos,database-all]",
+    "encre-harness[anthropic,ollama,native,aiohttp,local,aws,tracing,whisper,byted,skills,pdf,ocr,desktop,windows,macos,database-all]",
 ]
 dev = [
     "pytest>=8",
@@ -157,6 +159,9 @@ dev = [
     "mypy>=1.10",
     "pre-commit>=3.7",
     "pyinstaller>=6.0",
+    # Full local capability set: the built-in file/OCR/desktop tools must work
+    # in a development checkout; core-only installs deliberately omit them.
+    "encre-harness[pdf,ocr,desktop]",
 ]
 
 # ── Test configuration ──────────────────────────────────────────────────────

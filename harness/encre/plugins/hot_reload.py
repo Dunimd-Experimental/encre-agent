@@ -22,8 +22,8 @@
 
 """Hot-reload for plugin directories.
 
-Watches ``ea_tools/``, ``./.encre/plugins/``, and
-``~/.dunimd/encre/plugins/`` for filesystem changes.  When a plugin's
+Watches ``ea_tools/``, ``./.encre/plugins/``, and the user plugin directory
+under the data root for filesystem changes.  When a plugin's
 files are created/modified/deleted, the affected plugin is deactivated,
 re-discovered, and re-activated — without restarting the agent.
 
@@ -101,10 +101,13 @@ class PluginHotReloader:
     @staticmethod
     def _default_paths() -> list[Path]:
         from encre.plugins.ea_scan import ea_tools_root
+
+        # ``ea_tools_root()`` is already ``<data_root>/plugins`` -- the single
+        # install directory.  Watching it a second time by hand-resolving the
+        # data path only produced a duplicate watcher entry.
         return [
             ea_tools_root(),
             Path(".encre/plugins"),
-            Path.home() / ".dunimd" / "encre" / "plugins",
         ]
 
     async def start(self) -> None:
@@ -190,7 +193,7 @@ class PluginHotReloader:
                 # root: the direct child visited just before this one is the
                 # plugin package.  Returning None here used to silently
                 # disable hot reload for .encre/plugins and
-                # ~/.dunimd/encre/plugins sub-plugins.
+                # <data_root>/plugins sub-plugins.
                 return prev
             prev = parent
         return None

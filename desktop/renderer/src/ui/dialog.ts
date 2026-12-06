@@ -1,11 +1,11 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
+ * You may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -15,7 +15,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
@@ -28,7 +28,7 @@
  * scope decides both where it paints and what happens to it when the user
  * switches views (see core/scope.ts). `options.container` only overrides the
  * paint target for a dialog confined to a widget (a sidebar, a tab body); it
- * never carries ownership any more.
+ * never carries ownership.
  *
  * Each mount element maintains its own independent priority queue, so dialogs
  * from different scopes can coexist (e.g. one global confirm and one session
@@ -83,6 +83,9 @@ export interface DialogOptions {
    *  dialog alive across a switch to another conversation (it comes back only
    *  while that session is still running). */
   restore?: boolean;
+  /** Extra element appended to the right edge of the title row (e.g. an
+   *  inline action button such as a search toggle). */
+  titleExtra?: HTMLElement;
 }
 
 export interface ConfirmOptions extends DialogOptions {
@@ -398,8 +401,9 @@ export class Dialog {
    * Shows a confirm dialog; resolves `true` for the primary button,
    * `false` otherwise.
    *
-   * @param options.container - Element to mount the overlay in (must be
-   *                            position:relative). Defaults to #app.
+   * @param options.container - Widget container to mount the overlay in (must
+   *                            be a positioned element); defaults to the
+   *                            scope's root surface.
    * @param options.inline    - Use smaller card styling + click-outside-to-
    *                            dismiss (for narrow containers like sidebars).
    */
@@ -521,6 +525,82 @@ export class Dialog {
     options?: { primary?: string; secondary?: string; placeholder?: string; inputClass?: string },
   ): Promise<string | null> {
     return this.prompt(title, message, { ...options, defaultValue, container, inline: true });
+  }
+
+  /**
+   * Multi-field prompt: one modal with several labeled text inputs, returned
+   * together on save. Used where two sequential prompts are clunky — e.g. the
+   * ESD browser bookmark editor must show 名称 and 网址 side by side so both
+   * are visibly editable in a single dialog.
+   *
+   * Resolves the array of field values on save, or `null` when cancelled.
+   */
+  static promptFields(
+    title: string,
+    fields: Array<{ label: string; value?: string; placeholder?: string }>,
+    options?: DialogOptions & { primary?: string; secondary?: string },
+  ): Promise<string[] | null> {
+    const mount = this.resolveMount(options);
+    return this.enqueue<string[] | null>(mount, options?.priority ?? "normal", (resolve) => {
+      const overlay = this.makeOverlay();
+      const card = this.card(overlay);
+      if (options?.inline) this.applyInline(overlay, card);
+      this.titleEl(card, title);
+
+      const inputs: HTMLInputElement[] = [];
+      fields.forEach((f, idx) => {
+        const lbl = document.createElement("div");
+        lbl.textContent = f.label;
+        // Vertical rhythm is owned by the LABELS ONLY: the shared
+        // `.encre-dialog-input` carries `margin-bottom:18px` (sized for the
+        // single-field prompt), which here stacked with the next label's top
+        // margin into a huge hole between the two fields.
+        lbl.style.cssText =
+          "font-size:12px;opacity:.65;margin:0 0 4px;" + (idx > 0 ? "margin-top:10px;" : "");
+        card.appendChild(lbl);
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "encre-dialog-input";
+        input.style.marginBottom = "0";
+        input.value = f.value ?? "";
+        if (f.placeholder) input.placeholder = f.placeholder;
+        if (idx === fields.length - 1) input.style.marginBottom = "14px";
+        card.appendChild(input);
+        inputs.push(input);
+      });
+
+      const { primaryBtn, secondaryBtn } = this.buttons(
+        card,
+        options?.primary || t("dialog.save"),
+        options?.secondary ?? t("dialog.cancel"),
+      );
+
+      const readAll = () => inputs.map((i) => i.value);
+      const done = (vals: string[] | null) => {
+        this.dismissAnimated(mount.container, overlay, () => resolve(vals));
+      };
+
+      primaryBtn.addEventListener("click", () => done(readAll()));
+      if (secondaryBtn) secondaryBtn.addEventListener("click", () => done(null));
+      inputs.forEach((input, idx) => {
+        input.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") done(readAll());
+          if (e.key === "Escape") done(null);
+          // Enter in any field submits; keep the focus flow natural.
+          if (e.key === "Enter" && idx < inputs.length - 1) e.preventDefault();
+        });
+      });
+      setTimeout(() => {
+        inputs[0]?.focus();
+        inputs[0]?.setSelectionRange(0, inputs[0].value.length);
+      }, 100);
+
+      overlay.addEventListener("click", (e) => {
+        if (e.target === overlay) done(null);
+      });
+
+      return overlay;
+    });
   }
 
   /** Shows an informational alert with a single OK button. */
@@ -895,6 +975,56 @@ export class Dialog {
         });
       }
       closeBtn.focus();
+
+      return overlay;
+    });
+  }
+
+  /** Shows a dialog whose body is an arbitrary HTML element and whose footer
+   *  is a caller-defined button row; resolves on close.  `buttons` entries
+   *  receive a `close()` callback — calling it dismisses and resolves. */
+  static showCustomDialog(
+    title: string,
+    contentEl: HTMLElement,
+    buttons: Array<{ label: string; primary?: boolean; onClick: (close: () => void) => void }>,
+    options?: DialogOptions,
+  ): Promise<void> {
+    const mount = this.resolveMount(options);
+    return this.enqueue<void>(mount, options?.priority ?? "normal", (resolve) => {
+      const overlay = this.makeOverlay();
+      const card = this.card(overlay);
+      if (options?.inline) this.applyInline(overlay, card);
+      this.titleEl(card, title);
+      if (options?.titleExtra) {
+        const h = card.querySelector(".encre-dialog-title");
+        if (h) h.appendChild(options.titleExtra);
+      }
+      card.appendChild(contentEl);
+
+      const footer = document.createElement("div");
+      footer.className = "encre-dialog-footer";
+      card.appendChild(footer);
+
+      const done = () => {
+        this.dismissAnimated(mount.container, overlay, () => resolve());
+      };
+
+      for (const b of buttons) {
+        const btn = document.createElement("button");
+        btn.className = "btn" + (b.primary ? " btn--primary" : "");
+        btn.textContent = b.label;
+        btn.addEventListener("click", () => b.onClick(done));
+        footer.appendChild(btn);
+      }
+      overlay.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") done();
+      });
+      if (options?.inline) {
+        overlay.addEventListener("click", (e) => {
+          if (e.target === overlay) done();
+        });
+      }
+      (footer.lastElementChild as HTMLElement | null)?.focus();
 
       return overlay;
     });

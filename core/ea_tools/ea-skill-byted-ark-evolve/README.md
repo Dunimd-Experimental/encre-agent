@@ -1,25 +1,26 @@
-# ea-skill-byted-ark-evolve
+# Byted Ark Evolve
 
-EA (Encre Agent) system-default skill package.
+Guides agent self-evolution: the unit of change is the whole Agent Identity + Context + Protocol + Capability + Runtime.
 
-| Field | Value |
-| --- | --- |
-| Skill | `byted-ark-evolve` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A self-evolution skill that treats the agent's entire identity/runtime as one evolvable unit. Core principles:
 
-```
-ea-skill-byted-ark-evolve/
-  pyproject.toml
-  ea_skill_byted_ark_evolve/
-    __init__.py
-    plugin.py
-    skills/
-      byted-ark-evolve/   # SKILL.md + references/assets
-```
+- **Priorities** — Quality > Reliability > Efficiency > Cost.
+- **Pareto constraint** — a proposed change that degrades a higher-priority dimension is blocked and the user is asked.
+- **Immediate effect** — a write takes effect immediately and loads in the next session.
+- **Align-before-execute** — proposals are aligned with the user before executing.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+It supports `/evolve init`, a sequential first-install flow, and direct tracking of user-made changes. Reference files are read on demand rather than loaded with the session.
+
+## How to use
+
+Trigger it when the user wants the agent to improve itself. Init the evolve flow, let it propose changes, confirm the Pareto constraint, and apply aligned proposals.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

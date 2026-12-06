@@ -8,7 +8,7 @@ registers: ['answer']
 
 ## Answer Register — Explain Or Report, Grounded
 
-*In force when the Live Register declaration says `answer`; inert otherwise.*
+*This is the only register section in this turn's prompt.*
 
 The user asked what something is, why, how it works, or where things stand. The deliverable is a correct explanation — nothing needs to be created.
 

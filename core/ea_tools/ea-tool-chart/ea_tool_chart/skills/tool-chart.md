@@ -31,8 +31,10 @@ Renders a chart from data you already hold and returns either an inline base64 P
 | `title` | string | no | Chart title shown at the top. |
 | `x_label` | string | no | X-axis label. |
 | `y_label` | string | no | Y-axis label. |
-| `data` | object | yes | The payload: `data.x` (x labels/values), `data.series` (list of `{name, values, color?, marker?, style?, alpha?, bins?}`), `data.matrix` (2-D list) plus `data.y_labels` for heatmaps. |
+| `data` | object | yes | The payload: `data.x` (x labels/values), `data.series` (list of `{name, values, color?, marker?, style?, alpha?, bins?, size?}`), `data.matrix` (2-D list) plus `data.y_labels` for heatmaps. |
 | `output_path` | string | no | Save path, e.g. `chart.png`. When omitted, the image is returned as base64. |
+| `palette` | array of strings | no | Colors cycled across series (`["#4C72B0", "#DD8452", ...]`); for `pie` it colors wedges in order. Per-series `color` wins. |
+| `style` | object | no | Appearance overrides: `legend` (`"best"`, `"upper right"`, `"lower left"`, ... or `"none"` to hide), `grid` (bool, default true), `background` (figure background color), `text_color` (title/label/tick color), `font_size` (base points, default 10), `colormap` (heatmap colormap, default `viridis`). |
 | `width` | number | no | Figure width in inches (default 10). |
 | `height` | number | no | Figure height in inches (default 6). |
 | `format` | string enum | no | `png` (default), `svg`, `pdf` — applies when saving. |
@@ -42,6 +44,9 @@ Renders a chart from data you already hold and returns either an inline base64 P
 ### Parameter Notes
 
 - `data.series` is the multi-series path: one entry per line/bar group, each with its own `name` (legend), `values`, and optional styling.
+- Unnamed series are auto-labeled `series 1`, `series 2`, ... so every series always shows up in the legend — but prefer explicit names.
+- CJK text (Chinese/Japanese/Korean titles, labels, legends) renders correctly: an OS-appropriate CJK font is picked automatically (Microsoft YaHei on Windows, PingFang SC on macOS, Noto Sans CJK on Linux).
+- `bar` annotates every bar with its value; `pie` puts a legend beside the pie listing `name — value (pct%)` per slice, with in-slice percentages for slices >= 4%.
 - For `heatmap`, supply `data.matrix` (rows of numbers) and `data.y_labels` if the row labels are meaningful. `data.x` supplies column ticks.
 - For `pie`, the label count in `data.x` must equal the value count in the series — a mismatch renders incorrectly or errors.
 - `bins` can be set globally or per series inside `data.series`; the per-series value wins.
@@ -85,6 +90,8 @@ Heatmap:
 ```
 
 ## Best Practices
+
+- Full styling control: `palette` recolors everything, `style.legend` repositions or hides the legend, `style.background` + `style.text_color` adapt the chart to dark backgrounds (e.g. `"#1e1e1e"` background with `"#f5f5f5"` text).
 
 - Save to `output_path` whenever the chart is bigger than a thumbnail or you will reference it more than once; base64 inflates the transcript.
 - Label axes and give every series a `name`; an unlabeled multi-series chart is unreadable in a report.

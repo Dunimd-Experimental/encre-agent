@@ -1,12 +1,35 @@
+/**
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ * 
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
 // @ts-nocheck -- methods relocated from the Chat class in chat.ts; private
-// members are reached through the instance (`self`). Runtime semantics are
-// byte-identical to the original in-class implementations.
+// members are reached through the instance (`self`). Runtime semantics match
+// the in-class Chat methods they mirror.
 import type { Chat } from "./chat.js";
 import type { TimelineItem } from "./timeline.js";
 import { getState } from "../core/state.js";
 import { t } from "../features/i18n.js";
 import { escapeHtml } from "./chat_markdown.js";
 import { getFileIcon } from "../features/files.js";
+import { modelTableCell } from "../ui/primitives.js";
 
 export function renderSpecCardImpl(self: Chat, item: Extract<TimelineItem, { kind: "spec_card" }>): string {
   const spec = item.spec;
@@ -55,7 +78,7 @@ export function renderSpecCardImpl(self: Chat, item: Extract<TimelineItem, { kin
         <div class="q-field-text">${sectionsHtml}</div>
       </div>
       ${feedbackHtml}
-      <div class="review-state review-state--ok"><i data-lucide="check-circle"></i> ${t("chat.reviewExecuted") || "Executed"}</div>
+      <div class="badge badge-success"><i data-lucide="check-circle"></i> ${t("chat.reviewExecuted") || "Executed"}</div>
     </div>`;
   } else if (isRejected) {
     bodyHtml = `<div class="question-card-body">
@@ -65,7 +88,7 @@ export function renderSpecCardImpl(self: Chat, item: Extract<TimelineItem, { kin
         <div class="q-field-text">${sectionsHtml}</div>
       </div>
       ${feedbackHtml}
-      <div class="review-state review-state--no"><i data-lucide="x-circle"></i> ${t("chat.reviewCancelled") || "Cancelled"}</div>
+      <div class="badge badge-error"><i data-lucide="x-circle"></i> ${t("chat.reviewCancelled") || "Cancelled"}</div>
     </div>`;
   } else {
     bodyHtml = `<div class="question-card-body">${sectionsHtml}</div>`;
@@ -82,19 +105,18 @@ export function renderSpecCardImpl(self: Chat, item: Extract<TimelineItem, { kin
   </div>`;
 }
 
-export function renderPlanCardImpl(self: Chat, item: Extract<TimelineItem, { kind: "plan_card" }>): string {
+export function renderReviewCardImpl(self: Chat, item: Extract<TimelineItem, { kind: "review_card" }>): string {
   const review = item.review;
   const status = review.status === "approved" || review.status === "rejected" || review.status === "cancelled"
     ? review.status
     : "review";
-  const isSpec = review.mode === "spec";
   const rid = review.review_id || "";
-  // One-shot card: it exists only while the decision is owed. `plan_review`
+  // One-shot card: it exists only while the decision is owed. `review`
   // clears the slot on every terminal status, and `session_ready` only
   // replays pending ones, so a decided record never renders a card.
   if (status !== "review") return "";
-  const cardId = `plan-card-${rid}`;
-  const title = isSpec ? t("chat.reviewSpecMain") : t("chat.reviewPlanMain");
+  const cardId = `review-card-${rid}`;
+  const title = t("chat.reviewSpecMain");
 
   // Artifact rows come from the model's submit_review call.  Records
   // persisted before that flow only carry the three fixed section names,
@@ -117,7 +139,7 @@ export function renderPlanCardImpl(self: Chat, item: Extract<TimelineItem, { kin
     const name = path ? (path.split(/[/\\]/).pop() || f.label) : f.label;
     return `
     <div class="model-table-row model-table-row--file"${path ? ` data-md-path="${escapeHtml(path)}" title="${escapeHtml(path)}"` : ""}>
-      <div class="model-table-cell model-cell-name">
+      ${modelTableCell("name")}
         <span class="review-file-icon"><img src="${getFileIcon(path || name)}" alt=""></span>
         <span class="model-name-text">${escapeHtml(name)}</span>
       </div>
@@ -133,12 +155,12 @@ export function renderPlanCardImpl(self: Chat, item: Extract<TimelineItem, { kin
 
   // Header mirrors the question card: icon + fixed tool name in plain
   // English (same convention as "Question"), not translated. The long
-  // status copy ("plan generated, proceed?") belongs to the body.
-  const headerTitle = isSpec ? "Spec Review" : "Plan Review";
+  // status copy belongs to the body.
+  const headerTitle = "Spec Review";
 
   return `<div class="question-card review-card" id="${cardId}" data-review-id="${escapeHtml(rid)}">
     <div class="question-card-header">
-      <i data-lucide="${isSpec ? "file-text" : "list-checks"}" class="question-card-icon"></i>
+      <i data-lucide="file-text" class="question-card-icon"></i>
       <span class="question-card-title">${escapeHtml(headerTitle)}</span>
     </div>
     <div class="question-card-body">
@@ -156,29 +178,41 @@ export function renderWorkflowCardImpl(_self: Chat, _item: Extract<TimelineItem,
   const doneCount = wf.completedCount + wf.failedCount + wf.skippedCount;
   const status = wf.active ? "running" : (wf.success ? "completed" : "failed");
   const statusIcon = status === "running" ? "loader-circle" : status === "completed" ? "check-circle" : "x-circle";
-  const statusColor = status === "running" ? "#3b82f6" : status === "completed" ? "#22c55e" : "#ef4444";
+  // Workflow status maps onto the app's semantic status vocabulary:
+  // running -> --info (in progress), completed -> --success, failed -> --error.
+  // Tints use color-mix so they follow the token instead of an alpha-suffix hex.
+  const statusVar = status === "running" ? "var(--info)" : status === "completed" ? "var(--success)" : "var(--error)";
+  const statusTint = `color-mix(in srgb, ${statusVar} 12%, transparent)`;
   const statusLabel = status === "running" ? t("chat.workflowRunning") || "Running" : status === "completed" ? t("chat.workflowDone") || "Completed" : t("chat.workflowFailed") || "Failed";
+  // Translate the per-task status instead of showing the raw backend enum.
+  const taskStatusLabel: Record<string, string> = {
+    pending: t("chat.taskPending") || "Pending",
+    running: t("chat.workflowRunning") || "Running",
+    completed: t("chat.workflowDone") || "Completed",
+    failed: t("chat.workflowFailed") || "Failed",
+    skipped: t("chat.taskSkipped") || "Skipped",
+  };
   const taskList = wf.tasks.map(task => {
     const dotCls = task.status === "completed" ? "wf-dot--done"
       : task.status === "running" ? "wf-dot--running"
       : task.status === "failed" ? "wf-dot--failed"
       : task.status === "skipped" ? "wf-dot--skipped"
       : "wf-dot--pending";
-    const dot = `<span class="wf-dot ${dotCls}" data-tooltip="${escapeHtml(task.taskName)}: ${task.status}"></span>`;
+    const dot = `<span class="wf-dot ${dotCls}" data-tooltip="${escapeHtml(task.taskName)}: ${taskStatusLabel[task.status] || task.status}"></span>`;
     return `<div class="wf-task">
       ${dot}
       <span class="wf-task-name">${escapeHtml(task.taskName || task.taskId)}</span>
-      <span class="wf-task-status">${task.status}</span>
+      <span class="wf-task-status">${taskStatusLabel[task.status] || task.status}</span>
     </div>`;
   }).join("");
   return `<div class="workflow-card" id="wf-${wf.workflowId}">
     <div class="workflow-card-header">
-      <i data-lucide="${statusIcon}" class="workflow-card-icon" style="color:${statusColor}"></i>
+      <i data-lucide="${statusIcon}" class="workflow-card-icon" style="color:${statusVar}"></i>
       <span class="workflow-card-goal">${escapeHtml(wf.goal)}</span>
-      <span class="workflow-card-badge" style="background:${statusColor}20;color:${statusColor}">${statusLabel}</span>
+      <span class="workflow-card-badge" style="background:${statusTint};color:${statusVar}">${statusLabel}</span>
     </div>
     <div class="workflow-progress-bar">
-      <div class="workflow-progress-fill" style="width:${pct}%;background:${statusColor}"></div>
+      <div class="workflow-progress-fill" style="width:${pct}%;background:${statusVar}"></div>
     </div>
     <div class="workflow-progress-text">${doneCount}/${wf.totalTasks} tasks — ${wf.completedCount} done, ${wf.failedCount} failed, ${wf.skippedCount} skipped</div>
     <div class="workflow-task-list">${taskList}</div>

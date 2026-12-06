@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,32 +23,32 @@
 
 from __future__ import annotations
 
-"""Build the Slack app manifest for the Encre gateway.
+"""Construct the Slack app manifest JSON the gateway uploads to Slack.
 
-Slack apps are configured declaratively: scopes, event subscriptions, slash
-commands, and the assistant view all live in a single JSON manifest that the
-user pastes into (or uploads to) the Slack app dashboard.  Generating that JSON
-from the same command registry the gateway actually dispatches means the
-manifest cannot drift from the running bot -- every slash command the adapter
-answers appears in the manifest, and every scope the adapter needs is
-requested.
+Slack declares an app with a single JSON document: bot scopes, subscribed
+events, slash commands, and the assistant view are all fields in that one
+file an operator pastes into, or uploads to, the app dashboard. This
+module builds that document from the same registry the gateway uses to
+dispatch commands, so the manifest cannot drift from the live bot: each slash
+command the adapter handles shows up in the manifest and every scope the
+adapter requires is listed.
 
-The manifest targets Socket Mode (no public request URL), which is how the
-gateway connects; a request-URL flow can be requested via the keyword
-arguments for completeness.
+The generated manifest assumes Socket Mode (no public request URL), matching
+how the gateway connects. A request-URL deployment can still be produced by
+passing the relevant keyword arguments.
 """
 
 from typing import Any, Iterable
 
 __all__ = ["_build_full_manifest", "build_slack_manifest"]
 
-# Bot scopes the adapter relies on.  Grouped by feature in comments so a scope
-# regression is easy to spot against the adapter's event handlers.
+# Bot scopes the adapter requires, grouped by feature so a missing scope is
+# easy to trace back to the handler that needs it.
 _DEFAULT_BOT_SCOPES = [
-    # Mentions and assistant threads.
+    # Required to react to mentions and drive assistant threads.
     "app_mentions:read",
     "assistant:write",
-    # Channel / group / DM messaging.
+    # Read and post across public channels, groups and DMs.
     "channels:history",
     "channels:read",
     "groups:history",
@@ -56,24 +56,24 @@ _DEFAULT_BOT_SCOPES = [
     "im:history",
     "im:read",
     "im:write",
-    # Group DMs (multi-person IMs) -- required for mpim events and history.
+    # Multi-person IMs, needed for mpim events and history.
     "mpim:history",
     "mpim:read",
     "mpim:write",
-    # Sending and reacting.
+    # Send messages and react to them.
     "chat:write",
     "chat:write.public",
     "commands",
     "reactions:read",
     "reactions:write",
-    # Files shared into the bot.
+    # Read files shared with the bot.
     "files:read",
-    # User directory lookups.
+    # Look up the user directory, email addresses included.
     "users:read",
     "users:read.email",
 ]
 
-# Events the gateway subscribes to.  Mirror of the ``@app.event(...)``
+# Events the gateway subscribes to, matching the ``@app.event(...)``
 # registrations in the Slack adapter.
 _DEFAULT_BOT_EVENTS = [
     "app_mention",
@@ -97,16 +97,16 @@ _SUGGESTED_PROMPTS = [
     {"title": "Summarise a thread", "message": "Summarise the key points of this thread."},
 ]
 
-# Slack enforces these limits on manifest string fields.
+# Length limits enforced by Slack's manifest validation.
 _MAX_COMMAND_NAME = 32
 _MAX_TEXT = 2000
 
 
 def _slash_commands() -> list[dict[str, str]]:
-    """Build the manifest ``slash_commands`` entries from the command registry.
+    """Build the manifest ``slash_commands`` list from the command registry.
 
-    Always includes the legacy ``/encre`` escape hatch so the bot is reachable
-    even if the registry import fails or a command name is filtered out.
+    The ``/encre`` entry is always appended so the bot stays reachable even
+    if the registry import fails or a name is filtered out.
     """
     entries: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -132,18 +132,18 @@ def _slash_commands() -> list[dict[str, str]]:
         for name, description, _extra in slack_native_slashes():
             _add(name, description)
     except Exception:
-        # ``encre.commands`` pulls in the skill registry; when that is
-        # unavailable (or the helper is missing) fall back to the slash
-        # registry so the manifest still lists every builtin command.
+        # ``encre.commands`` pulls in the skill registry; when that import is
+        # unavailable, or the helper is absent, the slash registry provides the
+        # fallback so the manifest still lists every builtin command.
         try:
-            from encre.slash_commands import BUILTIN_SLASH_COMMANDS
+            from encre import BUILTIN_SLASH_COMMANDS
 
             for command in BUILTIN_SLASH_COMMANDS:
                 _add(getattr(command, "name", ""), getattr(command, "description", ""))
         except Exception:
             pass
 
-    # Guarantee the primary entry point exists regardless of registry content.
+    # Ensure the primary entry point exists regardless of registry output.
     _add("encre", "Talk to Encre Agent")
     return entries
 
@@ -159,7 +159,11 @@ def _build_full_manifest(
     extra_events: Iterable[str] = (),
     extra_slash_commands: Iterable[tuple[str, str]] = (),
 ) -> dict[str, Any]:
-    """Assemble the Slack app manifest.
+    """Build the Slack app manifest dict.
+
+    Merges the default scopes and events with any extras, deduplicates them in
+    insertion order, then assembles the manifest sections (bot user, app home,
+    assistant view, slash commands, OAuth scopes, and event settings).
 
     Args:
         bot_name: Display name of the bot user.
@@ -239,5 +243,5 @@ def _build_full_manifest(
     }
 
 
-# Public alias for callers that prefer a descriptive name.
+# Public alias so callers can use the underscore-free name.
 build_slack_manifest = _build_full_manifest

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -54,8 +54,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from encre.tools.base import build_tool
-from encre.tools._encoding import decode_bytes
+from encre.pluginapi.encoding import decode_bytes
+from encre.pluginapi.tools import build_tool
 
 
 async def _diagram_execute(**kwargs: Any) -> str:
@@ -284,14 +284,15 @@ async def _handle_graphviz(source: str, output_path: str, output_format: str) ->
         # The dot CLI reads the graph definition from stdin and writes
         # the rendered output to the file specified by -o.
         proc = await asyncio.create_subprocess_exec(
-            "dot", "-T" + output_format, "-o", output_path,
+            "dot",
+            "-T" + output_format,
+            "-o",
+            output_path,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await asyncio.wait_for(
-            proc.communicate(input=source.encode("utf-8")), timeout=30
-        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(input=source.encode("utf-8")), timeout=30)
 
         if proc.returncode == 0:
             return f"Graphviz diagram rendered to {output_path}"
@@ -332,7 +333,11 @@ async def _handle_plantuml(source: str, output_path: str) -> str:
         Path(tmp_file).write_text(source, encoding="utf-8")
 
         proc = await asyncio.create_subprocess_exec(
-            "plantuml", "-tpng", tmp_file, "-o", str(Path(output_path).parent),
+            "plantuml",
+            "-tpng",
+            tmp_file,
+            "-o",
+            str(Path(output_path).parent),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -383,8 +388,14 @@ diagram_tool = build_tool(
                 "enum": ["mermaid", "graphviz", "plantuml"],
                 "description": "Diagram language matching the source syntax; drives which renderer CLI is invoked. Defaults to mermaid.",
             },
-            "source": {"type": "string", "description": "Diagram source code in the chosen DSL (Mermaid, DOT, or PlantUML syntax); required for both generate and save_source."},
-            "output_path": {"type": "string", "description": "Output file path for the rendered image (generate) or saved source (save_source); defaults to a temp file or working-directory file when omitted."},
+            "source": {
+                "type": "string",
+                "description": "Diagram source code in the chosen DSL (Mermaid, DOT, or PlantUML syntax); required for both generate and save_source.",
+            },
+            "output_path": {
+                "type": "string",
+                "description": "Output file path for the rendered image (generate) or saved source (save_source); defaults to a temp file or working-directory file when omitted.",
+            },
             "width": {"type": "integer", "description": "Output image width in pixels; Mermaid only. Defaults to 0 (auto)."},
             "theme": {
                 "type": "string",

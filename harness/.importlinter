@@ -1,8 +1,8 @@
 ; import-linter contracts for the Encre Agent Harness.
 ;
 ; Optional gate: `pip install import-linter` then `lint-imports` from harness/.
-; The same rules are enforced by `python harness/tools/arch_check.py --strict`
-; (stdlib-only, always available) and by harness/tests/test_architecture.py.
+; The same rules are enforced by `python harness/tools/arch_check.py`
+; (stdlib-only, blocking by default) and by harness/tests/test_architecture.py.
 
 [importlinter]
 root_package = encre

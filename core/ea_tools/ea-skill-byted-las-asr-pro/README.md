@@ -1,25 +1,25 @@
-# ea-skill-byted-las-asr-pro
+# Byted LAS ASR Pro
 
-EA (Encre Agent) system-default skill package.
+Runs enhanced automatic speech recognition via `las-cli` — noise reduction, VAD, punctuation, language ID, emotion recognition, and speaker diarization.
 
-| Field | Value |
-| --- | --- |
-| Skill | `byted-las-asr-pro` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+An enhanced ASR skill wrapping the Volcano Engine `las-cli` for production-grade speech-to-text with:
 
-```
-ea-skill-byted-las-asr-pro/
-  pyproject.toml
-  ea_skill_byted_las_asr_pro/
-    __init__.py
-    plugin.py
-    skills/
-      byted-las-asr-pro/   # SKILL.md + references/assets
-```
+- **Noise reduction** and **voice-activity detection (VAD)**.
+- **Punctuation restoration** and **language identification**.
+- **Emotion recognition** and **speaker diarization**.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+It enforces a strict workflow: Step 0 checks prerequisites (install `@volcengine/las-cli@0.3.8`, verify the version, and confirm auth), Step 1 initializes/prepares the input (upload the `.wav` to a TOS URL), Step 2 estimates the price and **must get user confirmation**, Step 3 executes and presents results directly (never simplified), Step 4 troubleshoots.
+
+## How to use
+
+Trigger it when the user needs enhanced transcription. Follow the strict Step 0–4 order, getting explicit price confirmation before running the job.
+
+## Configuration
+
+Requires `las-cli` installed and authenticated (`npm i -g @volcengine/las-cli@0.3.8`; auth auto-injected at runtime or via `las-cli config show` with `las.apiKey` + `volcengine.region`).
+
+## Requirements
+
+Bundled with Encre Agent; requires Node.js/npm and the `las-cli` package.

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -39,13 +39,13 @@ from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from encre.capabilities.process import TerminalSessionManager
-from encre.compact.loop_state.transition import TurnTransition
 from encre.events.lifecycle import TurnEnded
 from encre.features import adapters as _features
 from encre.logging_config import get_logger
 from encre.loop.phase_api import LoopPhase, PhaseContext, PhaseResult
+from encre.loop.stability import BudgetState, build_grace_message
 from encre.loop.turn_ctx import TurnContext
-from encre.loop_stability import BudgetState, build_grace_message
+from encre.loop.turn_state.transition import TurnTransition
 from encre.prompts.loader import PromptLoader
 from encre.utils.backend_clone import thinking_off_clone as _thinking_off_clone
 from encre.utils.loop_helpers import (
@@ -92,6 +92,10 @@ _MEMORY_SCORER_PROMPT = PromptLoader().load("memory_scorer", category="memdir")
 _MEMORY_SCORE_KEEP_THRESHOLD = 0.5
 
 
+# Precompiled: called once per turn on the raw model answer.
+_SCORE_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
+
+
 def _parse_memory_score(text: str) -> float:
     """Extract the model's worth score from its answer.
 
@@ -107,7 +111,7 @@ def _parse_memory_score(text: str) -> float:
     Returns:
         The clamped worth score in ``[0.0, 1.0]``.
     """
-    match = re.search(r"\d+(?:\.\d+)?", text or "")
+    match = _SCORE_NUMBER_RE.search(text or "")
     if not match:
         return 0.0
     value = float(match.group())
@@ -243,6 +247,10 @@ class PhaseEndOfTurnMixin:
         # id namespace.  Retry paths that skip this phase (END_TURN/EXIT) keep
         # the current token on purpose so a re-issued call reuses its card.
         t.rotate_tool_id_token()
+        # Clean turn end: drop the turn-resume checkpoint.  A surviving marker
+        # past this point would wrongly tell the next turn start that steps
+        # are pending when the turn actually finished cleanly.
+        self.session.clear_tool_resume()
         turn_latency = (time.time() - t.turn_start) * 1000
 
         # ── Repetitive tool-call loop detection + guardrail ladder ──
@@ -431,7 +439,7 @@ class PhaseEndOfTurnMixin:
             _input_est = estimate_tokens(t.prompt or "")
             _output_est = estimate_tokens(t.assistant_content or "")
             t.backend_usage = {"input_tokens": _input_est, "output_tokens": _output_est}
-        self.telemetry.record_turn(
+        self._emit_turn_metrics(
             turn_number=self.session.turn_count,
             event_count=t.turn_events,
             latency_ms=turn_latency,
@@ -461,6 +469,39 @@ class PhaseEndOfTurnMixin:
             tool_results=tool_outcomes,
         )
 
+        # Evolution: pair a surviving answer with any pending rejection so a
+        # rollback -> re-answer sequence becomes a lesson.  The turn ending
+        # cleanly (no rollback since it started) is the "second attempt half"
+        # of the signal.  Best effort; never blocks the turn.
+        if not getattr(t, "was_rolled_back", False):
+            try:
+                from encre.features.adapters import get_shared_lesson_store
+                get_shared_lesson_store().note_accepted_answer(
+                    t.prompt, t.assistant_content or "",
+                )
+            except Exception:
+                logger.debug("exception suppressed", exc_info=True)
+
+        # ── Diurnal autonomy (strict sidecar, user path untouched) ──
+        # Record the activity timestamp on the shared governor (a user turn
+        # is both the idle-clock reset and the engagement signal for past
+        # autonomous runs) and ensure this loop's heartbeat task is running.
+        # Both calls are additive, non-blocking and failure-isolated: any
+        # autonomy-side fault logs and moves on, never affecting the turn.
+        _engine = self.evolution_engine
+        _proactive = getattr(_engine, "proactive", None) if _engine is not None else None
+        if _proactive is not None:
+            try:
+                _proactive.note_activity()
+            except Exception:
+                logger.debug("exception suppressed", exc_info=True)
+            try:
+                from encre.improve.eok.governor import get_shared_eok_governor
+
+                get_shared_eok_governor(self.evolution_engine).ensure_started()
+            except Exception:
+                logger.debug("exception suppressed", exc_info=True)
+
         await self.hook_system.emit_turn_end(self.session.turn_count)
         self.event_stream.publish(TurnEnded(
             turn=self.session.turn_count, event_count=t.turn_events,
@@ -478,6 +519,26 @@ class PhaseEndOfTurnMixin:
         # call sites (execute / tools / tool executor); this single turn-tail
         # hook covers all of them without touching any of those sites.
         self._dispatch_safety_reflow()
+        # Turn-end backbone trigger: the graph curator and the competence
+        # tracker run their per-turn passes on the ``phase:turn_end`` kind.
+        # The typed stream's TurnEnded event carries a ``lifecycle:`` kind and
+        # is a UI projection, so this must be published directly on the
+        # backbone -- without it the per-turn curation pass never fires.
+        _bus = self._resolve_event_bus()
+        if _bus is not None:
+            try:
+                _publish = getattr(_bus, "publish", None)
+                if callable(_publish):
+                    _publish(
+                        "phase:turn_end",
+                        session_id=getattr(self.session, "id", "") or "",
+                        payload={"turn": self.session.turn_count},
+                    )
+            except Exception:
+                logger.debug(
+                    "[end_of_turn] turn-end trigger publish failed",
+                    exc_info=True,
+                )
         # Commit BEFORE the significance judge runs: the judge persists memory
         # nodes asynchronously, and those must belong to the turn they were
         # judged from -- not to whatever turn happens to be in flight when the
@@ -527,6 +588,15 @@ class PhaseEndOfTurnMixin:
         """
         session_id = getattr(self.session, "id", "") or ""
         experiences: list[Experience] = []
+        # Self-evolution observation (satellites, both exception-isolated and
+        # never allowed to disturb judgment): the style tracker folds the
+        # user's message into rolling script/length statistics.
+        style_tracker = getattr(self, "style_tracker", None)
+        if style_tracker is not None and t.prompt:
+            try:
+                style_tracker.observe_user_message(t.prompt)
+            except Exception:
+                logger.debug("[end_of_turn] style observation failed", exc_info=True)
         # ``t.prompt`` is run-scoped and therefore re-seen on every turn of
         # the same run.  Judge it only once per distinct prompt: otherwise a
         # neutral prompt would be mistaken for a "repeated pattern" on the
@@ -595,9 +665,27 @@ class PhaseEndOfTurnMixin:
             judge = _features.SignificanceJudge(
                 recall_engine=getattr(self, "recall_engine", None),
                 verifier=_make_memory_verifier(getattr(self, "backend", None)),
+                replay_sink=getattr(self, "arbitration_replay_sink", None),
             )
             self._significance_judge = judge
         experiences = self._collect_turn_experiences(t)
+        # Competence observation: the mechanical shape of this turn (which
+        # tools ran, how many failed) feeds the task-class growth curves.
+        # Exception-isolated like every satellite; scoring itself happens on
+        # the turn-end event through the bus.
+        competence = getattr(self, "competence_tracker", None)
+        if competence is not None:
+            try:
+                tool_names = [str(p.get("name") or "") for p in t.prepared if p.get("name")]
+                tool_errors = sum(1 for p in t.prepared if p.get("is_error"))
+                if tool_names or tool_errors:
+                    competence.observe_turn_activity(
+                        getattr(self.session, "id", "") or "",
+                        tool_names=tool_names,
+                        tool_errors=tool_errors,
+                    )
+            except Exception:
+                logger.debug("[end_of_turn] competence observation failed", exc_info=True)
         if not experiences:
             return
         try:
@@ -607,6 +695,20 @@ class PhaseEndOfTurnMixin:
                 "[end_of_turn] significance judgment dispatch failed",
                 exc_info=True,
             )
+        # Opportunistic arbitration: a small, bounded slice of the funnel is
+        # drained off the critical path so edge-band and contradiction tasks
+        # do not wait for the nightly window.  Without a model the tasks stay
+        # pending (the executor holds them); fully exception-isolated.
+        executor = getattr(self, "arbitration_executor", None)
+        if executor is not None:
+            try:
+                task = asyncio.get_running_loop().create_task(executor.drain_async(3))
+                # Retained so the fire-and-forget drain cannot be GC'd mid-run.
+                self._arbitration_drains = getattr(self, "_arbitration_drains", set())
+                self._arbitration_drains.add(task)
+                task.add_done_callback(self._arbitration_drains.discard)
+            except RuntimeError:
+                pass
 
     def _dispatch_safety_reflow(self) -> None:
         """Compile newly learned corrections into permission policies.

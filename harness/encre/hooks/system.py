@@ -32,12 +32,13 @@ order.  File-backed hooks are loaded into it via
 """
 
 import asyncio
-import contextlib
 import logging
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from encre.events.ledger import HandlerCircuitBreaker
+from encre.events.stream import EventStream
 from encre.hooks.types import (
     HookEventType,
     HookHandler,
@@ -126,7 +127,14 @@ class EncreHookSystem:
         # register/unregister.  Invalidated by both mutation paths.
         self._ordered_handlers: dict[HookEventType, list[tuple[int, tuple[str, HookHandler]]]] = {}
         self._handler_metadata: dict[str, dict[str, Any]] = {}
-        self._event_handlers: list[callable] = []
+        # Single transport for hook lifecycle events: every HookStarted /
+        # HookResponse event is published onto one shared EventStream
+        # (``encre.events.stream``).  Observers subscribe through ``on`` /
+        # ``on_event`` -- there is no private callback side-channel, so the
+        # hook bus and every other consumer see the same ordered flow.
+        self._stream: EventStream[HookStartedEvent | HookResponseEvent] = EventStream(
+            "hooks", buffer_size=1024
+        )
         self._enabled = True
         # Per-handler circuit breaker: repeated failures open a cooldown that
         # doubles on every re-open; successes reset it.  It only gates
@@ -224,9 +232,36 @@ class EncreHookSystem:
                 out.append(meta)
         return out
 
-    def on_event(self, callback: callable) -> None:
-        """Register a global event observer (receives all HookStartedEvent/HookResponseEvent)."""
-        self._event_handlers.append(callback)
+    def on_event(self, callback: callable) -> Callable[[], None]:
+        """Register a global observer (receives every hook lifecycle event).
+
+        The callback runs inline in publish order, exactly like the
+        historical private callback list, but is delivered through the
+        shared :class:`~encre.events.stream.EventStream` bus.
+
+        Returns:
+            An unsubscribe callable that detaches the observer.
+        """
+        return self._stream.add_tap(callback)
+
+    def on(self, event_type: HookEventType, callback: callable) -> Callable[[], None]:
+        """Register a synchronous observer filtered to one hook event type.
+
+        Delivers both halves of a dispatch (the
+        :class:`~encre.hooks.types.HookStartedEvent` and the matching
+        :class:`~encre.hooks.types.HookResponseEvent`) whose ``event_type``
+        equals *event_type*.  Unknown event types are accepted but never
+        fire, matching the permissiveness of the handler registry towards
+        external buses (e.g. the evolution event store's ``wire_hooks``).
+
+        Returns:
+            An unsubscribe callable that detaches the observer.
+        """
+        return self._stream.add_tap(
+            lambda ev: callback(ev)
+            if getattr(ev, "event_type", None) == event_type
+            else None
+        )
 
     # --- Tool hooks ---
 
@@ -553,6 +588,5 @@ class EncreHookSystem:
         return results
 
     def _dispatch_event(self, event: HookStartedEvent | HookResponseEvent) -> None:
-        for cb in self._event_handlers:
-            with contextlib.suppress(Exception):
-                cb(event)
+        """Publish a hook lifecycle event onto the shared EventStream bus."""
+        self._stream.publish(event)

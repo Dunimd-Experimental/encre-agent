@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -27,7 +27,7 @@ from __future__ import annotations
 
 These tests exercise the canonical inbound entry point: source normalization
 when an event arrives without a SessionSource, dispatch to a registered
-message handler or the legacy process_with_stream, and the two-level guard that
+message handler or the process_with_stream fallback, and the two-level guard that
 queues follow-up messages per session key until the active turn drains.
 
 They also verify that messages from different chats run concurrently, that
@@ -95,7 +95,7 @@ async def test_verify_handle_message_dispatches_event_even_when_source_is_missin
         seen.append(event)
 
     a.set_message_handler(handler)
-    # No source on the event.
+    # The event carries no source, so dispatch must proceed without it.
     event = MessageEvent(text="hi")
     await a.handle_message(event)
     assert len(seen) == 1
@@ -137,7 +137,7 @@ async def test_verify_handle_message_logs_warning_and_drops_when_no_handler():
     """
     a = _StubAdapter()
     event = _dm_event("hello", chat_id="9", user_id="u1")
-    # Should not raise - just logs warning
+    # A missing handler must be tolerated: the call logs and drops, never raises.
     await a.handle_message(event)
 
 
@@ -171,7 +171,7 @@ async def test_verify_concurrent_message_on_same_session_is_queued_not_dispatche
     t1 = asyncio.create_task(a.handle_message(_dm_event("first", chat_id="1")))
     await first_started.wait()
 
-    # Second message on the same session_key should queue (same chat_id "1").
+    # A second message on the same session_key must queue (same chat_id "1").
     t2 = asyncio.create_task(a.handle_message(_dm_event("second", chat_id="1")))
     await asyncio.sleep(0)  # let t2 run to the guard (queues, returns)
     await t2
@@ -212,11 +212,11 @@ async def test_verify_messages_from_different_chats_run_concurrently():
 
     ta = asyncio.create_task(a.handle_message(_dm_event("a", chat_id="1")))
     await asyncio.sleep(0)
-    # Different chat_id -> different session key -> runs concurrently.
+    # A different chat_id produces a different session key, so it runs concurrently.
     tb = asyncio.create_task(a.handle_message(_dm_event("b", chat_id="2")))
     await asyncio.sleep(0)
     assert "a" in started
-    assert "b" in started  # Both started since different session keys
+    assert "b" in started  # Both started since they use different session keys
     release.set()
     await ta
     await tb
@@ -248,7 +248,7 @@ async def test_verify_bypass_command_runs_after_drain_not_immediately():
     t1 = asyncio.create_task(a.handle_message(_dm_event("running", chat_id="1")))
     await first_started.wait()
 
-    # /stop arrives while session "1" is active -- queued by guard.
+    # /stop arrives while session "1" is active -- queued by the guard.
     stop_event = MessageEvent(
         text="/stop",
         source=SessionSource(platform="stub", chat_id="1", chat_type="dm", user_id="42"),
@@ -297,7 +297,7 @@ async def test_verify_pending_messages_are_drained_in_order_after_completion():
 
     t1 = asyncio.create_task(a.handle_message(_dm_event("first", chat_id="c")))
     await first_started.wait()
-    # Queue two messages while active.
+    # Queue two messages while the first is active.
     t_q1 = asyncio.create_task(a.handle_message(_dm_event("q1", chat_id="c")))
     t_q2 = asyncio.create_task(a.handle_message(_dm_event("q2", chat_id="c")))
     await asyncio.sleep(0)
@@ -308,7 +308,7 @@ async def test_verify_pending_messages_are_drained_in_order_after_completion():
 
     release.set()
     await t1
-    # Both queued messages get drained (in order).
+    # Both queued messages get drained in order.
     for _ in range(20):
         await asyncio.sleep(0)
         if len(handled) >= 3:

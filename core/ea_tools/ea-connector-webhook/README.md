@@ -1,29 +1,19 @@
-# ea-connector-webhook
+# Webhook
 
-System-default generic Webhook connector plugin for Encre Agent.
+Starts a Webhook listener to receive HTTP callbacks from external systems — an inbound HTTP edge for the agent.
 
-Stands up an aiohttp HTTP listener that accepts POSTs from any external
-system that can speak HTTP (GitHub, GitLab, JIRA, Stripe, Supabase,
-monitoring stacks, other Encre instances) and turns each accepted event
-into one agent run. Every route is protected by HMAC signature validation,
-per-route rate limiting, body-size gates, and declarative filters with
-optional transform scripts; answers can be delivered cross-platform or
-straight through without an agent turn (`deliver_only`). Ships as a plugin
-so the connector lifecycle (registration, start/stop, teardown) follows the
-plugin system instead of being compiled into the core gateway.
+## What it does
+
+A generic webhook platform adapter. Where every other adapter wraps a vendor SDK, this one **is the vendor**: it stands up an aiohttp HTTP server, accepts `POST`s from any external system that can speak HTTP (GitHub, GitLab, JIRA, Stripe, Supabase, monitoring stacks, other Encre instances), and turns each accepted event into one agent run. Nothing outside the gateway talks to the Encre Agent Core; this adapter is how a purely programmatic caller gets reasoning without an IM account. The request pipeline enforces ordering: size bounds, signature verification, and deduplication before the event is mapped to a `MessageEvent`.
+
+## How to use
+
+Enable the Webhook connector in the gateway config and point any HTTP-capable system at the listener URL. Each accepted `POST` triggers one agent run.
 
 ## Configuration
 
-Configuration lives in `config.yaml` under `platforms.webhook.extra`.
-Adapter-wide keys: `secret`, `port`, `host`, `rate_limit`,
-`max_body_bytes`, `script_timeout_seconds`. The `routes` map defines one
-entry per route: `events`, `secret` (required), `prompt`, `skills`,
-`filters`, `script`, `deliver`, `deliver_extra`, `deliver_only`.
+No required environment variables; the listener host/port is set under `platforms.webhook.extra`. Optional dependency group `all`: `aiohttp>=3.9`.
 
-Dynamic subscriptions are hot-reloaded from
-`webhook_subscriptions.json` under the data directory.
+## Requirements
 
-Security notes: per-route HMAC secrets are validated at startup; the
-legacy body-only V1 signature is deprecated; setting a secret to
-`INSECURE_NO_AUTH` skips validation (testing only) and is refused on
-non-loopback binds.
+Bundled with Encre Agent; requires only an external system that can issue HTTP POSTs.

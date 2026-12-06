@@ -53,6 +53,10 @@ ignore = ["UP009", "RUF001", "RUF002", "RUF003"]
 # noqa directives (RUF100), broad try/except-pass blocks (SIM105) and
 # mutable default tables (RUF012) — all pre-existing structure.
 "core/encre/transport/ws.py" = ["UP009", "E402", "I001", "RUF100", "SIM105", "RUF012"]
+# datacenter.py opens with the same protected header (docstring after
+# `from __future__`), pushing its imports below the banner — pre-existing
+# structure shared with the rest of the server surface.
+"core/encre/server/datacenter.py" = ["E402"]
 
 [tool.mypy]
 python_version = "3.14"

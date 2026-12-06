@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -37,7 +37,7 @@ tool entry -- this is a naming convention rather than a functional
 difference.
 """
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_lsp.tool import lsp_tool
 
 
@@ -65,7 +65,7 @@ class _LspPlugin(EncrePlugin):
         name="ea-tool-lsp",
         display_name="Lsp",
         icon="code",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: lsp.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

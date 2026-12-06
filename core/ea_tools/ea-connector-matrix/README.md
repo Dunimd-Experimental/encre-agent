@@ -1,30 +1,23 @@
-# ea-connector-matrix
+# Matrix
 
-System-default Matrix connector plugin for Encre Agent.
+Connects Encre Agent to the Matrix decentralized communication network to join rooms and auto-respond to messages.
 
-Bridges any Matrix homeserver (self-hosted or matrix.org) into the Encre Agent
-gateway as a first-class platform adapter via the mautrix Python SDK, with
-optional end-to-end encryption (E2EE). Ships as a plugin so the connector
-lifecycle (registration, start/stop, teardown) follows the plugin system
-instead of being compiled into the core gateway.
+## What it does
+
+A Matrix platform adapter that connects to any Matrix homeserver (self-hosted or matrix.org) via the `mautrix` Python SDK.
+
+- Joins rooms and auto-responds to messages sent in them.
+- Supports optional end-to-end encryption (E2EE) when installed with `pip install "mautrix[encryption]"`.
+- Uses aiohttp (plus aiohttp-socks for proxy support), markdown for rendering, and asyncpg/aiosqlite for state storage.
+
+## How to use
+
+Enable the Matrix connector in the gateway config and set the homeserver URL and access token. The adapter then joins rooms and auto-responds to messages.
 
 ## Configuration
 
-Required environment variables (or per-adapter settings):
+Required environment variables: `MATRIX_HOMESERVER`, `MATRIX_ACCESS_TOKEN`. Optional dependency group `all`: `mautrix[encryption]>=0.20`, `aiohttp>=3.9`, `aiohttp-socks>=0.8`, `markdown>=3.4`, `asyncpg>=0.27`, `aiosqlite>=0.19`.
 
-- `MATRIX_HOMESERVER` — Homeserver URL (e.g. `https://matrix.example.org`)
-- `MATRIX_ACCESS_TOKEN` — Access token (preferred auth method)
+## Requirements
 
-Alternative auth (instead of an access token): `MATRIX_USER_ID` plus
-`MATRIX_PASSWORD`.
-
-Optional extras: `MATRIX_E2EE_MODE` (off | optional | required),
-`MATRIX_DEVICE_ID`, `MATRIX_PROXY`, `MATRIX_ALLOWED_USERS`,
-`MATRIX_ALLOWED_ROOMS`, `MATRIX_HOME_ROOM`, `MATRIX_REQUIRE_MENTION`,
-`MATRIX_AUTO_THREAD`, `MATRIX_MAX_MESSAGE_LENGTH`, and more — see the
-adapter module docstring for the full list.
-
-Dependencies (E2EE needs the extras):
-`pip install "mautrix[encryption]" asyncpg aiosqlite Markdown aiohttp-socks`
-
-Reference: https://matrix.org/
+Bundled with Encre Agent; requires a Matrix account. Install `mautrix[encryption]` for end-to-end encrypted rooms.

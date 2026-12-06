@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -15,6 +15,9 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
  */
 
 /**
@@ -42,10 +45,15 @@ import { send } from "../core/ws.js";
 import type { PluginUiResult } from "../core/types.js";
 import type { ContextMenuItemSpec } from "../ui/context-menu.js";
 import { pluginIconHtml } from "../ui/plugin_assets.js";
+import { settingsCard, settingsItemDivider, settingsItemInfo, settingsItemRow, settingsItemControl } from "../ui/primitives.js";
 import { compileSlotTemplate, registerSlotOverride, clearAllSlotOverrides } from "../core/ui_slots.js";
+import { registerLocation, clearAllLocations } from "../core/plugin_locations.js";
+import { escapeAttr as esc } from "../core/text.js";
+import { notifyContributionsChanged } from "../core/plugin_events.js";
 import { reportUiFault } from "../core/ui_boundary.js";
 import { sanitizeThemeCss } from "../core/plugin_html.js";
 import type { PluginContributionKind } from "../plugin_sdk/contract.js";
+import { CONTRIBUTION_KIND } from "../plugin_sdk/slots.js";
 import { syncPluginRuntime, stopPluginRuntime, type PluginJsModule } from "../core/plugin_runtime.js";
 import { renderColorPickerImpl, bindColorPickerImpl } from "../ui/color-picker.js";
 import { renderDropdownImpl, bindDropdownImpl } from "../ui/dropdown.js";
@@ -118,12 +126,36 @@ export interface PluginThemeSpec {
  * first-party render site (see core/ui_slots.ts).  The template reuses the
  * slot's first-party CSS classes; `{{token}}` placeholders are substituted
  * with HTML-escaped context values by the renderer.
+ *
+ * `mode: "append"` extends the SAME contribution into an additive location
+ * (see core/plugin_locations.ts): instead of replacing the fragment, the
+ * template is appended alongside every other plugin's fragment.  `anchor`
+ * defaults to `slot`, so the six declared slots become additive without any
+ * host-side change; a plugin may also declare any other anchor id or a CSS
+ * selector to reach a position the host never enumerated.  Omitting `mode`
+ * keeps the original single-winner override behaviour byte-for-byte.
  */
 export interface PluginOverrideSpec {
   slot: string;
   template: string;
   /** Higher wins; ties keep the first registered override. */
   priority?: number;
+  /** "override" (default) replaces the slot; "append" adds a fragment. */
+  mode?: "override" | "append";
+  /** Additive position; defaults to `slot`.  Bare id or CSS selector. */
+  anchor?: string;
+  /** Lower first among appended fragments. */
+  order?: number;
+  /** Fragment kind, used by the host for styling/layout hints. */
+  kind?: "inline" | "section" | "tab" | "menu-item" | "panel";
+  /** Insertion relative to the anchor container. */
+  position?: "append" | "prepend" | "before" | "after" | "replace";
+  /** Plugin-scoped CSS. Omit to keep the untouched first-party look. */
+  style?: string;
+  /** Extra classes on the fragment wrapper. */
+  className?: string;
+  title?: string;
+  icon?: string;
 }
 
 /**
@@ -151,8 +183,9 @@ export interface PluginContribution {
   spec: PluginContributionSpec;
 }
 
-/** DOM event fired whenever the contribution set changes. */
-export const CONTRIBUTIONS_CHANGED = "encre-contributions-changed";
+/** DOM event fired whenever the contribution set changes.  The name lives in
+ *  core/plugin_events.ts (single source); re-exported for compatibility. */
+export { CONTRIBUTIONS_CHANGED } from "../core/plugin_events.js";
 
 /** Instance methods injected by the settings view (kept as an interface to avoid a circular import). */
 export interface SettingsHelpers {
@@ -169,16 +202,12 @@ function settingsValue(plugin: string, row: PluginSettingRow): string {
   return row.default === undefined ? "" : String(row.default);
 }
 
-function esc(text: string): string {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
 // ── Theme injection ─────────────────────────────────────────────────────────
 
 function applyThemeStyles(next: PluginContribution[]): void {
   document.querySelectorAll("style[data-plugin-theme]").forEach((el) => el.remove());
   for (const c of next) {
-    if (c.kind !== "theme") continue;
+    if (c.kind !== CONTRIBUTION_KIND.theme) continue;
     const spec = c.spec as PluginThemeSpec;
     const css = sanitizeThemeCss(spec?.css);
     if (!css) continue;
@@ -195,10 +224,7 @@ function applyThemeStyles(next: PluginContribution[]): void {
 function renderRow(plugin: string, row: PluginSettingRow, helpers: SettingsHelpers): string {
   const key = `plugin.${plugin}.${row.key || row.id}`;
   const value = settingsValue(plugin, row);
-  const info = `<div class="settings-item-info">
-      <div class="settings-item-title">${esc(row.label)}</div>
-      ${row.desc ? `<div class="settings-item-desc">${esc(row.desc)}</div>` : ""}
-    </div>`;
+  const info = settingsItemInfo(esc(row.label), row.desc ? esc(row.desc) : "");
   let control = "";
   if (row.type === "toggle") {
     const checked = value === "true" || value === "1";
@@ -230,7 +256,7 @@ function renderRow(plugin: string, row: PluginSettingRow, helpers: SettingsHelpe
   } else {
     control = `<input type="text" class="settings-text-input" data-plugin-setting="${esc(key)}" value="${esc(value)}" placeholder="${esc(row.placeholder || "")}" />`;
   }
-  return `<div class="settings-item-row">${info}<div class="settings-item-control">${control}</div></div>`;
+  return settingsItemRow(info, `${settingsItemControl()}${control}</div>`);
 }
 
 /** Binds change/dropdown events for rows rendered by {@link renderRowsHtml}. */
@@ -291,7 +317,7 @@ export function renderRowsHtml(plugin: string, rows: PluginSettingRow[], helpers
       return "";
     }
   }).filter(Boolean);
-  return `<div class="ea-plugin-settings-rows" data-ea-plugin="${esc(plugin)}">${rendered.join('\n<div class="settings-item-divider"></div>\n')}</div>`;
+  return `<div class="ea-plugin-settings-rows" data-ea-plugin="${esc(plugin)}">${rendered.join(`\n${settingsItemDivider()}\n`)}</div>`;
 }
 
 // ── Dedicated pages (page: "new") ───────────────────────────────────────────
@@ -325,7 +351,7 @@ function ensurePluginPage(c: PluginContribution, helpers: SettingsHelpers): void
     card.innerHTML = renderRowsHtml(c.plugin, spec.rows, helpers);
   } catch (e) {
     reportUiFault("plugin-settings", `${c.plugin}:page`, e);
-    card.innerHTML = `<div class="settings-item-row"><div class="settings-item-info"><div class="settings-item-title">${esc(spec.title || c.plugin)}</div><div class="settings-item-desc">This plugin's settings could not be rendered.</div></div></div>`;
+    card.innerHTML = settingsItemRow(settingsItemInfo(esc(spec.title || c.plugin), "This plugin's settings could not be rendered."));
   }
   panel.innerHTML = `<div class="settings-section-title">${pluginIconHtml(spec.icon, c.plugin, { extraClass: "section-title-icon" })} ${esc(spec.title || c.plugin)}</div>`;
   panel.appendChild(card);
@@ -340,7 +366,7 @@ function ensurePluginPage(c: PluginContribution, helpers: SettingsHelpers): void
  */
 export function mountPluginSettingPages(helpers: SettingsHelpers): void {
   for (const c of _contribs) {
-    if (c.kind !== "settings") continue;
+    if (c.kind !== CONTRIBUTION_KIND.settings) continue;
     const spec = c.spec as PluginSettingsSpec;
     if (spec.page !== "new" || !spec.rows?.length) continue;
     try {
@@ -356,7 +382,7 @@ export function mountPluginSettingPages(helpers: SettingsHelpers): void {
 function prunePluginPages(next: PluginContribution[]): void {
   const live = new Set<string>();
   for (const c of next) {
-    if (c.kind !== "settings") continue;
+    if (c.kind !== CONTRIBUTION_KIND.settings) continue;
     const spec = c.spec as PluginSettingsSpec;
     if (spec.page === "new" && spec.rows?.length) live.add(c.plugin);
   }
@@ -372,14 +398,14 @@ function prunePluginPages(next: PluginContribution[]): void {
 export function generalSectionsHtml(helpers: SettingsHelpers): string {
   const parts: string[] = [];
   for (const c of _contribs) {
-    if (c.kind !== "settings") continue;
+    if (c.kind !== CONTRIBUTION_KIND.settings) continue;
     const spec = c.spec as PluginSettingsSpec;
     if (spec.page !== "general" || !spec.rows?.length) continue;
     // One malformed plugin section is omitted; the rest of General renders.
     try {
       parts.push(
         `<div class="settings-section-title">${pluginIconHtml(spec.icon, c.plugin, { extraClass: "section-title-icon" })} ${esc(spec.title || c.plugin)}</div>` +
-        `<div class="settings-card" data-plugin-settings-card="${esc(c.plugin)}" data-ea-plugin="${esc(c.plugin)}">${renderRowsHtml(c.plugin, spec.rows, helpers)}</div>`,
+        `${settingsCard(` data-plugin-settings-card="${esc(c.plugin)}" data-ea-plugin="${esc(c.plugin)}"`)}${renderRowsHtml(c.plugin, spec.rows, helpers)}</div>`,
       );
     } catch (e) {
       reportUiFault("plugin-settings", c.plugin, e);
@@ -388,7 +414,7 @@ export function generalSectionsHtml(helpers: SettingsHelpers): string {
   return parts.join("\n");
 }
 
-/** Binds the plugin sections previously injected into the General page. */
+/** Binds the plugin sections `generalSectionsHtml()` rendered into the General page. */
 export function bindGeneralSections(container: HTMLElement, helpers: SettingsHelpers): void {
   container.querySelectorAll<HTMLElement>("[data-plugin-settings-card]").forEach((card) => bindRows(card, helpers));
 }
@@ -399,7 +425,7 @@ export function bindGeneralSections(container: HTMLElement, helpers: SettingsHel
 export function pluginContextMenuItems(surface: string): { plugin: string; label: string; icon?: string; danger?: boolean; action?: string }[] {
   const out: { plugin: string; label: string; icon?: string; danger?: boolean; action?: string }[] = [];
   for (const c of _contribs) {
-    if (c.kind !== "context_menu") continue;
+    if (c.kind !== CONTRIBUTION_KIND.contextMenu) continue;
     const spec = c.spec as PluginContextMenuSpec;
     if (spec.surface && spec.surface !== surface) continue;
     out.push({ plugin: c.plugin, label: spec.label, icon: spec.icon, danger: spec.danger, action: spec.action });
@@ -436,7 +462,7 @@ export function pluginMenuSpecs(surface: string, payload: Record<string, unknown
 export function pluginSearchModes(): { plugin: string; id: string; label: string; description?: string; icon?: string }[] {
   const out: { plugin: string; id: string; label: string; description?: string; icon?: string }[] = [];
   for (const c of _contribs) {
-    if (c.kind !== "search_mode") continue;
+    if (c.kind !== CONTRIBUTION_KIND.searchMode) continue;
     const spec = c.spec as PluginSearchModeSpec;
     out.push({ plugin: c.plugin, id: spec.id, label: spec.label, description: spec.description, icon: spec.icon });
   }
@@ -451,14 +477,22 @@ export function pluginSearchModes(): { plugin: string; id: string; label: string
  * WS handler (`encre.ws_handlers.register("plugin_ui_action", ...)`), so
  * contributed UI is fully operational — not merely visual.
  */
-export function sendPluginUiAction(kind: string, plugin: string, action: string, payload?: Record<string, unknown>): void {
+export function sendPluginUiAction(
+  kind: string,
+  plugin: string,
+  action: string,
+  payload?: Record<string, unknown>,
+  requestId?: string,
+): void {
   try {
-    send({ type: "plugin_ui_action", kind, plugin, action, payload });
+    send({ type: "plugin_ui_action", kind, plugin, action, payload, ...(requestId ? { request_id: requestId } : {}) });
   } catch {
     // Not connected — the action is dropped silently; UI must not break.
   }
   // Local surfaces (iframe bridges) can also observe the interaction.
-  window.dispatchEvent(new CustomEvent("encre-plugin-ui-action", { detail: { kind, plugin, action, payload } }));
+  window.dispatchEvent(
+    new CustomEvent("encre-plugin-ui-action", { detail: { kind, plugin, action, payload, requestId } }),
+  );
 }
 
 /** Handler for `plugin_ui_result` events pushed by the backend. */
@@ -514,18 +548,36 @@ export function onPluginUiResult(handler: PluginUiResultHandler): () => void {
  */
 function applySlotOverrides(next: PluginContribution[]): void {
   clearAllSlotOverrides();
+  clearAllLocations();
   for (const c of next) {
-    if (c.kind !== "ui_override") continue;
+    if (c.kind !== CONTRIBUTION_KIND.uiOverride) continue;
     const spec = c.spec as PluginOverrideSpec;
     if (!spec || typeof spec.slot !== "string" || !spec.slot || typeof spec.template !== "string" || !spec.template) continue;
     if (spec.template.length > 65536) continue;
     try {
-      registerSlotOverride(
-        spec.slot,
-        c.plugin,
-        compileSlotTemplate(spec.template),
-        Number.isFinite(Number(spec.priority)) ? Number(spec.priority) : 0,
-      );
+      if (spec.mode === "append") {
+        // Additive locations are NOT limited to the six declared slots:
+        // `anchor` may be any id or CSS selector, so a plugin can declare a
+        // position the host never enumerated.  Omitting it keeps the slot id.
+        registerLocation(c.plugin, {
+          anchor: typeof spec.anchor === "string" && spec.anchor ? spec.anchor : spec.slot,
+          kind: spec.kind,
+          template: spec.template,
+          order: spec.order,
+          position: spec.position,
+          style: spec.style,
+          className: spec.className,
+          title: spec.title,
+          icon: spec.icon,
+        });
+      } else {
+        registerSlotOverride(
+          spec.slot,
+          c.plugin,
+          compileSlotTemplate(spec.template),
+          Number.isFinite(Number(spec.priority)) ? Number(spec.priority) : 0,
+        );
+      }
     } catch {
       // One broken override must not block the rest of the sync.
     }
@@ -568,7 +620,7 @@ export function syncPluginContributions(list: PluginContribution[]): void {
   try {
     const modules: PluginJsModule[] = [];
     for (const c of next) {
-      if (c.kind !== "js_module") continue;
+      if (c.kind !== CONTRIBUTION_KIND.jsModule) continue;
       const code = (c.spec as { code?: unknown }).code;
       if (typeof code === "string" && code) modules.push({ plugin: c.plugin, code });
     }
@@ -577,7 +629,7 @@ export function syncPluginContributions(list: PluginContribution[]): void {
     stopPluginRuntime();
   }
   try {
-    window.dispatchEvent(new CustomEvent(CONTRIBUTIONS_CHANGED));
+    notifyContributionsChanged();
   } catch {
     // Listener errors are their own; dispatch itself cannot throw, but stay safe.
   }
@@ -590,14 +642,38 @@ export function resetPluginContributions(): void {
     prunePluginPages([]);
     document.querySelectorAll("style[data-plugin-theme]").forEach((el) => el.remove());
     clearAllSlotOverrides();
+    clearAllLocations();
     stopPluginRuntime();
   } catch {
     // Teardown is best-effort; the contribution set is already empty.
   }
-  window.dispatchEvent(new CustomEvent(CONTRIBUTIONS_CHANGED));
+  notifyContributionsChanged();
 }
 
 /** Current contribution count (diagnostics). */
 export function pluginContributionCount(): number {
   return _contribs.length;
+}
+
+/** One plugin-contributed settings page, addressable as a settings panel. */
+export interface PluginPageEntry {
+  plugin: string;
+  /** Settings panel id (`plugin-…`), accepted by `open-settings-panel`. */
+  panelId: string;
+  title: string;
+  icon?: string;
+}
+
+/** Enumerate plugins that contribute a dedicated (`page: "new"`) settings
+ *  page — the launcher targets for home-board tiles bound to a plugin. */
+export function pluginSettingPages(): PluginPageEntry[] {
+  const out: PluginPageEntry[] = [];
+  for (const c of _contribs) {
+    if (c.kind !== CONTRIBUTION_KIND.settings) continue;
+    const spec = c.spec as PluginSettingsSpec;
+    if (spec.page !== "new" || !spec.rows?.length) continue;
+    const rawId = (spec.page_id || c.plugin).replace(/[^a-z0-9_-]/gi, "");
+    out.push({ plugin: c.plugin, panelId: `plugin-${rawId}`, title: spec.title || c.plugin, icon: spec.icon });
+  }
+  return out;
 }

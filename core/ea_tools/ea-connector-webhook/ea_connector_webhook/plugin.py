@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,31 +21,30 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-"""Plugin registration for the ea-connector-webhook connector.
-
-This module defines the ``_WebhookConnectorPlugin`` class, which extends
-``EncrePlugin`` to declare its manifest metadata and register the Webhook
-adapter spec through the S8 gateway-adapter surface
-(``context.gateway_adapters.register``) at activation time.
-
-The ``create_plugin`` factory is the entry point called by the plugin
-loader. It returns a fully configured plugin instance without requiring
-the caller to know about the internal ``_WebhookConnectorPlugin`` class.
-"""
-
 from __future__ import annotations
 
-from encre.gateway.config import Platform
-from encre.gateway.platform_registry import GatewayAdapterSpec
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+"""Plugin registration for the ``ea-connector-webhook`` connector.
+
+This module defines ``_WebhookConnectorPlugin``, which extends ``EncrePlugin``
+to declare its manifest metadata and register the Webhook adapter spec through
+the gateway-adapter surface (``context.gateway_adapters.register``) at
+activation time.
+
+``create_plugin`` is the entry point the plugin loader calls. It returns a
+fully configured plugin instance so callers never need to reference the
+internal ``_WebhookConnectorPlugin`` class directly.
+"""
+
+from encre.pluginapi import EncrePlugin, GatewayAdapterSpec, Platform, PluginManifest, PluginSource
 
 from .adapter import WebhookAdapter, check_webhook_requirements
 
-#: Adapter spec bridged into the platform registry at activation.  Carries
-#: ``plugin_name`` for ownership display and teardown filtering; the runner's
-#: ``sync_plugin_adapters`` turns it into a first-class ``PlatformEntry``.
-#: ``ui`` mirrors the desktop renderer's ADAPTER_DEFS entry so the connector
-#: card renders without the renderer knowing about this plugin.
+#: Spec registered into the platform registry at activation. ``plugin_name``
+#: ties the spec to this plugin so the runner can filter adapters by owning
+#: plugin on teardown; ``sync_plugin_adapters`` promotes the spec into a
+#: first-class ``PlatformEntry``. The ``ui`` mapping mirrors the desktop
+#: renderer's ``ADAPTER_DEFS`` entry so the connector card renders without the
+#: renderer importing this plugin.
 WEBHOOK_ADAPTER_SPEC = GatewayAdapterSpec(
     name="webhook",
     label="Webhook",
@@ -58,6 +57,20 @@ WEBHOOK_ADAPTER_SPEC = GatewayAdapterSpec(
         "desc": "Start a Webhook listener to receive HTTP callbacks from external systems",
         "docs": "",
         "qr": False,
+        "auth": {
+            "permissions": [
+                {
+                    "icon": "webhook",
+                    "label": "Receive HTTP callbacks",
+                    "desc": "Accept webhook events sent to your endpoint",
+                },
+                {
+                    "icon": "key-round",
+                    "labelKey": "connector.permCfg",
+                    "descKey": "connector.permCfgDesc",
+                },
+            ],
+        },
         "fields": [
             {
                 "key": "listen_path",
@@ -79,11 +92,10 @@ WEBHOOK_ADAPTER_SPEC = GatewayAdapterSpec(
 def create_plugin() -> EncrePlugin:
     """Instantiate and return the Webhook connector plugin.
 
-    The plugin loader calls this factory to obtain a configured
-    ``EncrePlugin`` instance. Wrapping the class in a factory isolates
-    the constructor from import-time side effects and gives the loader
-    a single, stable entry point regardless of how the internal class
-    is structured.
+    The plugin loader calls this factory to obtain a configured ``EncrePlugin``
+    instance. Wrapping the class in a factory keeps the constructor free of
+    import-time side effects and gives the loader a single stable entry point
+    regardless of how the internal class is structured.
 
     Returns:
         A configured ``_WebhookConnectorPlugin`` instance ready for
@@ -95,22 +107,22 @@ def create_plugin() -> EncrePlugin:
 class _WebhookConnectorPlugin(EncrePlugin):
     """Encre plugin that provides the Webhook gateway connector.
 
-    This class is the implementation counterpart to ``create_plugin``.
-    It inherits from ``EncrePlugin`` and supplies:
+    This class is the implementation counterpart to ``create_plugin``. It
+    inherits from ``EncrePlugin`` and supplies:
 
-    * A ``manifest`` (class-level ``PluginManifest``) that describes the
-      plugin's identity, capabilities, dependency graph, and safety
-      classification, including the ``provides_gateways`` declaration and
-      the ``gateways:register`` permission the S8 surface gates on.
-    * An ``on_activate`` hook that registers :data:`WEBHOOK_ADAPTER_SPEC`
-      so the gateway runner bridges it into the platform registry.
+    * A ``manifest`` (class-level ``PluginManifest``) describing the plugin's
+      identity, capabilities, dependency graph, and safety classification,
+      including the ``provides_gateways`` declaration and the
+      ``gateways:register`` permission the gateway-adapter surface gates on.
+    * An ``on_activate`` hook that registers ``WEBHOOK_ADAPTER_SPEC`` so the
+      gateway runner bridges it into the platform registry.
     """
 
     manifest = PluginManifest(
         name="ea-connector-webhook",
         display_name="Webhook",
         icon="webhook",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default connector: Webhook.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",
@@ -126,7 +138,7 @@ class _WebhookConnectorPlugin(EncrePlugin):
     )
 
     def on_activate(self, context) -> None:
-        """Register the adapter spec through the S8 gateway-adapter surface.
+        """Register the adapter spec through the gateway-adapter surface.
 
         The gateway runner's ``sync_plugin_adapters`` reads the host
         accumulator this populates and bridges the spec into the platform

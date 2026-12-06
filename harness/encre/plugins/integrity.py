@@ -19,16 +19,19 @@
 
 """Plugin integrity verification.
 
-Computes a SHA-256 hash over all ``.py`` files in a plugin package directory.
-The hash is persisted to ``~/.dunimd/encre/integrity.json`` and verified on
-subsequent loads.  This detects tampering or corruption of plugin source
-code between loads.
+Two verification sources, in priority order:
 
-Trusted tiers (``mandatory`` / ``system-default``) are exempt: they ship
-with the application and their code is reviewed alongside the core.  Only
-``user`` and project-local plugins are verified.
+1. **Ed25519 signature** — a package that ships ``encre-plugin.sig`` is
+   verified against the trusted public keys (:mod:`encre.plugins.signing`)
+   and the current package digest.  A bad signature is fatal.
+2. **Digest baseline** — an unsigned package falls back to a persisted
+   SHA-256 baseline keyed by ``name@version`` (stored in
+   ``<data_root>/integrity.json``, resolved through :mod:`encre.paths`).  The
+   first run records the digest; later runs must match it.
 
-Integrity checking can be disabled with ``ENCRE_INTEGRITY_CHECK=0``.
+No tier is skipped: mandatory and system-default packages are verified with
+exactly the same rules as third-party ones.  Integrity checking can be
+disabled with ``ENCRE_INTEGRITY_CHECK=0``.
 """
 
 from __future__ import annotations
@@ -41,18 +44,26 @@ from pathlib import Path
 from typing import Any
 
 from encre.logging_config import get_logger
+from encre.plugins import signing
+from encre.storage.io import read_json, write_text
 
 logger = get_logger("encre.plugins.integrity")
 
-_TRUSTED_TIERS = frozenset({"mandatory", "system-default"})
-_CHUNK = 65536
-_CACHE_DIR = Path.home() / ".dunimd" / "encre"
-_CACHE_FILE = _CACHE_DIR / "integrity.json"
-#: On-disk memo of computed package hashes, keyed by a cheap
-#: (relpath, mtime_ns, size) fingerprint.  Any content/size/rename change
-#: invalidates the entry; unchanged packages are not re-read and re-hashed
-#: on every startup — the dominant discovery cost for user-tier plugins.
-_HASH_CACHE_FILE = _CACHE_DIR / "integrity_hash_cache.json"
+def _cache_paths() -> tuple[Path, Path]:
+    """Resolve the baseline and hash-memo files through the data root.
+
+    The hash memo is keyed by a cheap ``(relpath, mtime_ns, size)``
+    fingerprint: any content/size/rename change invalidates the entry, so
+    unchanged packages are not re-read and re-hashed on every startup — the
+    dominant discovery cost for user-tier plugins.
+    """
+    from encre.paths import get_data_dir
+
+    return (
+        get_data_dir("integrity.json", ensure=False),
+        get_data_dir("integrity_hash_cache.json", ensure=False),
+    )
+
 
 #: In-process memos (loaded once, flushed at exit / on write).
 _BASELINE_MEM: dict[str, str] | None = None
@@ -61,25 +72,24 @@ _HASH_DIRTY = False
 
 
 def _load_json_cache(path: Path) -> dict[str, Any]:
-    """Load a JSON cache file, returning {} on any failure."""
+    """Load a JSON cache document through the active store ({} on failure)."""
     try:
-        if path.exists():
-            data = json.loads(path.read_text("utf-8"))
-            if isinstance(data, dict):
-                return data
+        data = read_json(path, default=None)
+        if isinstance(data, dict):
+            return data
     except Exception:
         logger.debug("Failed to load cache %s", path, exc_info=True)
     return {}
 
 
 def _flush_hash_cache() -> None:
-    """Persist the computed-hash memo to disk when it has new entries."""
+    """Persist the computed-hash memo through the store when it has new entries."""
     global _HASH_DIRTY
     if not _HASH_DIRTY or _HASH_MEM is None:
         return
     try:
-        _CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        _HASH_CACHE_FILE.write_text(json.dumps(_HASH_MEM), "utf-8")
+        _baseline_file, hash_file = _cache_paths()
+        write_text(hash_file, json.dumps(_HASH_MEM))
         _HASH_DIRTY = False
     except Exception:
         logger.debug("Failed to save integrity hash cache", exc_info=True)
@@ -88,71 +98,39 @@ def _flush_hash_cache() -> None:
 atexit.register(_flush_hash_cache)
 
 
-def _iter_hash_files(pkg_dir: Path) -> list[Path]:
-    """Deterministic file list hashed for a package.
-
-    Source (``.py``), bundled skill docs (``skills/*.md``) and — since the
-    frontend SDK can execute plugin JS — every UI asset under ``ui/`` are
-    part of the trust boundary.  Without the last group a tampered
-    ``ui/plugin.js`` would never invalidate the package hash.
-    """
-    py_files = sorted(pkg_dir.rglob("*.py"))
-    md_files = sorted((pkg_dir / "skills").rglob("*.md")) if (pkg_dir / "skills").is_dir() else []
-    ui_root = pkg_dir / "ui"
-    ui_exts = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".html", ".css", ".json", ".svg"}
-    ui_files = (
-        sorted(p for p in ui_root.rglob("*") if p.is_file() and p.suffix.lower() in ui_exts)
-        if ui_root.is_dir()
-        else []
-    )
-    return py_files + md_files + ui_files
-
-
-def _hash_fingerprint(files: list[Path], pkg_dir: Path) -> str:
+def _hash_fingerprint(files: list[tuple[str, Path]]) -> str:
     """Cheap validity digest over each file's (relpath, mtime_ns, size)."""
-    h = hashlib.sha1()
-    for f in files:
+    fingerprint = hashlib.sha1()
+    for rel, path in files:
         try:
-            st = f.stat()
-            h.update(f"{f.relative_to(pkg_dir)}\0{st.st_mtime_ns}\0{st.st_size}\n".encode())
+            stat = path.stat()
+            fingerprint.update(f"{rel}\0{stat.st_mtime_ns}\0{stat.st_size}\n".encode())
         except OSError:
-            h.update(f"{f.relative_to(pkg_dir)}\0missing\n".encode())
-    return h.hexdigest()
+            fingerprint.update(f"{rel}\0missing\n".encode())
+    return fingerprint.hexdigest()
 
 
 def compute_package_hash(pkg_dir: Path) -> str:
-    """Compute SHA-256 over all ``.py`` and ``skills/*.md`` files in *pkg_dir*.
+    """Return the canonical SHA-256 digest of *pkg_dir*.
 
-    Memoised per process and on disk, keyed by a fingerprint over each
-    file's (relpath, mtime_ns, size): stat-ing the package is orders of
-    magnitude cheaper than streaming every byte, so unchanged packages skip
-    the read entirely.  The hash itself is byte-identical to the uncached
-    computation (same file order, same streaming content), so existing
-    baselines and pinned hashes stay valid.
+    The digest itself is produced by
+    :func:`encre.plugins.signing.package_digest` — the single implementation
+    shared with signing — and memoised per process and on disk, keyed by a
+    fingerprint over each file's (relpath, mtime_ns, size): stat-ing the
+    package is orders of magnitude cheaper than streaming every byte, so
+    unchanged packages skip the read entirely.
     """
     global _HASH_DIRTY, _HASH_MEM
     key = str(pkg_dir)
-    files = _iter_hash_files(pkg_dir)
-    fp = _hash_fingerprint(files, pkg_dir)
+    files = signing.iter_package_files(pkg_dir)
+    fp = _hash_fingerprint(files)
     if _HASH_MEM is None:
-        _HASH_MEM = _load_json_cache(_HASH_CACHE_FILE)
+        _, hash_file = _cache_paths()
+        _HASH_MEM = _load_json_cache(hash_file)
     entry = _HASH_MEM.get(key)
     if isinstance(entry, dict) and entry.get("fp") == fp and entry.get("hash"):
         return str(entry["hash"])
-    h = hashlib.sha256()
-    for f in files:
-        h.update(str(f.relative_to(pkg_dir)).encode("utf-8"))
-        h.update(b"\0")
-        try:
-            with open(f, "rb") as fh:
-                while True:
-                    chunk = fh.read(_CHUNK)
-                    if not chunk:
-                        break
-                    h.update(chunk)
-        except OSError:
-            continue
-    digest = h.hexdigest()
+    digest = signing.package_digest(pkg_dir)
     _HASH_MEM[key] = {"fp": fp, "hash": digest}
     _HASH_DIRTY = True
     return digest
@@ -162,7 +140,8 @@ def _load_cache() -> dict[str, str]:
     """Load the integrity hash baseline cache (memoised per process)."""
     global _BASELINE_MEM
     if _BASELINE_MEM is None:
-        _BASELINE_MEM = {str(k): str(v) for k, v in _load_json_cache(_CACHE_FILE).items()}
+        baseline_file, _ = _cache_paths()
+        _BASELINE_MEM = {str(k): str(v) for k, v in _load_json_cache(baseline_file).items()}
     return _BASELINE_MEM
 
 
@@ -171,79 +150,91 @@ def _save_cache(cache: dict[str, str]) -> None:
     global _BASELINE_MEM
     _BASELINE_MEM = dict(cache)
     try:
-        _CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        _CACHE_FILE.write_text(json.dumps(cache, indent=2), "utf-8")
+        baseline_file, _ = _cache_paths()
+        write_text(baseline_file, json.dumps(cache, indent=2))
     except Exception:
         logger.debug("Failed to save integrity cache", exc_info=True)
 
 
-def forget_integrity(name: str) -> None:
-    """Drop the stored baseline hash for *name*.
+def forget_integrity_many(names: list[str] | set[str] | tuple[str, ...]) -> None:
+    """Drop every stored baseline hash for each plugin in *names*, in one write.
 
-    Used by the hot-reload path: the developer has intentionally modified
-    the plugin source, so the next discovery re-baselines instead of
-    failing the (now guaranteed) mismatch and rejecting the plugin.
+    Baselines are keyed by ``name@version``; this removes each such entry
+    (and any legacy plain-``name`` key) so the next discovery re-baselines.
+    Used by the hot-reload path and by bundled deployment: both re-establish
+    the package content from a trusted source, so a fresh baseline is the
+    correct outcome instead of rejecting the (now guaranteed) mismatch.
     """
+    if not names:
+        return
     cache = _load_cache()
-    if name in cache:
-        cache.pop(name)
-        _save_cache(cache)
-        logger.debug("Dropped integrity baseline for plugin '%s'", name)
+    removed: list[str] = []
+    for name in names:
+        removed.extend(key for key in cache if key == name or key.startswith(f"{name}@"))
+    if not removed:
+        return
+    for key in removed:
+        cache.pop(key, None)
+    _save_cache(cache)
+    logger.debug("Dropped %d integrity baseline(s)", len(removed))
+
+
+def forget_integrity(name: str) -> None:
+    """Drop every stored baseline hash for plugin *name*.
+
+    Thin single-name wrapper over :func:`forget_integrity_many` so both the
+    hot-reload path and bundled deployment share one implementation.
+    """
+    forget_integrity_many([name])
 
 
 def verify_integrity(manifest: Any, pkg_dir: Path) -> bool:
-    """Verify that *pkg_dir*'s hash matches the expected integrity value.
+    """Verify that *pkg_dir* is intact and trusted for *manifest*.
 
-    Two verification sources, in priority order:
+    Checks, in order:
 
-    1. **Pinned hash** — a non-empty ``manifest.integrity`` (SHA-256 hex).
-       The computed hash must match it exactly; no baseline is written, so
-       a distributor can ship a tamper-evident package.
-    2. **Persisted baseline** — the cache in
-       ``~/.dunimd/encre/integrity.json``.  On first run (no cached hash)
-       the computed hash is stored as the baseline; later runs must match.
+    1. ``ENCRE_INTEGRITY_CHECK=0`` disables verification entirely.
+    2. A package carrying ``encre-plugin.sig`` must pass signature
+       verification against the trusted key table; any failure is fatal.
+    3. An unsigned package falls back to the ``name@version`` digest
+       baseline: the first run records the digest, later runs must match.
 
-    Returns ``True`` when:
-    - The plugin tier is trusted (exempt from checking), or
-    - Integrity checking is disabled via env, or
-    - The pinned hash matches, or
-    - No baseline exists (first run — computes and persists), or
-    - The computed hash matches the baseline.
-
-    Returns ``False`` and logs a warning when a hash mismatches.
+    Tiers are irrelevant here — every plugin goes through the same checks.
+    Returns ``False`` and logs a warning when verification fails.
     """
     if os.environ.get("ENCRE_INTEGRITY_CHECK", "1") == "0":
         return True
-    tier = getattr(manifest, "tier", "user")
-    if tier in _TRUSTED_TIERS:
-        return True
     name = getattr(manifest, "name", "?")
-    try:
-        computed = compute_package_hash(pkg_dir)
-    except Exception:
-        logger.warning("Integrity hash could not be computed for %s; refusing the plugin (fail-closed)", pkg_dir, exc_info=True)
-        return False
-    pinned = str(getattr(manifest, "integrity", "") or "").strip().lower()
-    if pinned:
-        if computed != pinned:
+    version = str(getattr(manifest, "version", "") or "")
+    pkg_path = Path(pkg_dir)
+    if (pkg_path / signing.SIGNATURE_FILENAME).is_file():
+        ok, reason = signing.verify_package_signature(pkg_path, signing.load_trusted_keys())
+        if not ok:
             logger.warning(
-                "Integrity mismatch for plugin '%s': pinned %s, got %s",
-                name,
-                pinned[:16],
-                computed[:16],
+                "Signature verification failed for plugin '%s': %s", name, reason
             )
             return False
         return True
+    try:
+        computed = compute_package_hash(pkg_path)
+    except Exception:
+        logger.warning(
+            "Integrity digest could not be computed for %s; refusing the plugin (fail-closed)",
+            pkg_dir,
+            exc_info=True,
+        )
+        return False
+    cache_key = f"{name}@{version}"
     cache = _load_cache()
-    stored = cache.get(name, "")
+    stored = cache.get(cache_key, "")
     if not stored:
-        cache[name] = computed
+        cache[cache_key] = computed
         _save_cache(cache)
         return True
     if computed != stored:
         logger.warning(
             "Integrity mismatch for plugin '%s': expected %s, got %s",
-            name,
+            cache_key,
             stored[:16],
             computed[:16],
         )

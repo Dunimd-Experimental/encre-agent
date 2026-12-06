@@ -1,11 +1,11 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
+ * You may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -15,34 +15,44 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
 
 /**
- * The submit queue as a pending-panel source.
+ * The submit queue, exposed as an execution-dock source.
  *
  * The queue itself lives server-side (persisted across restarts and mirrored
  * into `state.queuedPrompts` by the `queued_submits` broadcast), so nothing
  * here mutates the list locally: every row action goes out as a `queue_*`
- * message and the refreshed snapshot that comes back repaints the card.
+ * message and the refreshed snapshot that comes back repaints the dock.
  */
 
 import { getState } from "../core/state.js";
 import { send } from "../core/ws.js";
 import { t } from "../features/i18n.js";
-import { registerPendingSource, type PendingRow, type PendingRowAction } from "../features/pending-panel.js";
+import { registerDockSource, type PendingRow, type PendingRowAction } from "../features/pending-dock.js";
 
-/** The composer, as seen from the queue: the host puts a pulled-back prompt
- *  back on screen and takes the caret with it. */
+/**
+ * Host bridge used by the queue dock to pull a prompt back into the composer.
+ *
+ * @example
+ * ```ts
+ * host.loadForEdit(prompt.text, prompt.mode);
+ * ```
+ */
 export interface QueueEditHost {
+  /** Loads `text` into the composer for editing and moves the caret to it. */
   loadForEdit(text: string, mode?: string): void;
 }
 
 /**
- * Send one queued prompt now: take it to the head, and — if a turn is running —
- * cancel that turn so the backend's drain picks this entry up.
+ * Sends one queued prompt immediately: moves it to the head of the queue and,
+ * when a turn is already running, cancels that turn so the backend's drain
+ * picks this entry up next.
+ *
+ * @param index Zero-based position of the prompt in `state.queuedPrompts`.
  */
 function sendDirectly(index: number): void {
   const st = getState();
@@ -53,7 +63,7 @@ function sendDirectly(index: number): void {
     const btnStop = document.getElementById("btn-stop");
     if (btnStop) {
       btnStop.classList.add("cancelling");
-      btnStop.style.pointerEvents = "none";
+      (btnStop as HTMLButtonElement).disabled = true;
     }
     send({ type: "cancel", session_id: st.sessionId });
   } else {
@@ -61,12 +71,19 @@ function sendDirectly(index: number): void {
   }
 }
 
+/**
+ * Registers the submit queue as the `"exec"` dock source.
+ *
+ * Builds one {@link PendingRow} per queued prompt with edit, steer (mid-turn
+ * only), send-now and delete actions, and forwards drag reorder requests to
+ * the backend as `queue_move` messages.
+ *
+ * @param host Bridge used to load a prompt back into the composer on edit.
+ */
 export function registerQueueSource(host: QueueEditHost): void {
-  registerPendingSource({
+  registerDockSource("exec", {
     id: "queue",
     icon: "clock",
-    // Empty string = rows carry no leading icon (the text alone is the row).
-    rowIcon: "",
     name: () => t("chat.queueTitle"),
     status: () => t("chat.waitingToSend"),
     watch: ["queuedPrompts", "running"],
@@ -75,9 +92,9 @@ export function registerQueueSource(host: QueueEditHost): void {
       const sessionId = st.sessionId;
       return st.queuedPrompts.map((p, i) => {
         const actions: PendingRowAction[] = [
-          // Take the prompt back out of the queue and into the composer.  The
-          // removal is server-side, so the entry cannot linger in a queue the
-          // user already thinks they are editing.
+          // Edit: remove the prompt from the queue server-side and load it
+          // into the composer. Removing first prevents the entry from
+          // lingering in a queue the user believes they are editing.
           {
             icon: "pen-line",
             tooltip: t("chat.edit"),
@@ -103,6 +120,7 @@ export function registerQueueSource(host: QueueEditHost): void {
           },
           {
             icon: "trash-2",
+            variant: "remove",
             tooltip: t("common.delete"),
             run: () => send({ type: "queue_remove", session_id: sessionId, index: i }),
           },

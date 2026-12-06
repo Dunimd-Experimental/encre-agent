@@ -30,7 +30,7 @@
     <img alt="License" src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square"/>
 </a>
 
-**Encre Agent** — 强大的 AI Agent 平台，支持 51 个主流 LLM 提供商、74 个内置工具、24 个聊天平台集成，以及拥有 256 个官方插件的插件市场。无论是编程开发、桌面自动化、跨平台消息，还是多智能体协作，Encre Agent 都能胜任。
+**Encre Agent** — 跨平台 Agentic AI 客户端。一套 Rust 原生引擎、一套 Python Agent 库、一个带 28 个聊天平台集成的 Python 运行时、53 个 LLM 提供商、256 个插件包，以及一个 Electron 桌面端。编程开发、调研、桌面自动化、定时任务与多智能体协作都跑在同一条回合循环上。
 
 </div>
 
@@ -38,179 +38,192 @@
 
 ### 一句话简介
 
-Encre Agent 是一个 AI Agent 平台 —— 告诉它你想做什么，它会自动分析、调用工具、执行任务并将结果交付给你。
+Encre Agent 是一个 AI Agent 平台。你说出想要的结果，它会规划步骤、挑选工具、在权限规则下执行，然后把结果交给你。
 
 ### 核心能力
 
 <div align="center">
 
-| 能力 | 说明 |
+| 能力 | 具体做什么 |
 |:------|:------|
-| 🧠 **51 个 AI 模型** | 支持 OpenAI、Anthropic Claude、Google Gemini、DeepSeek、Qwen、GLM 以及本地模型等，自由切换 |
-| 🛠️ **74 个内置工具** | 文件操作、Shell 执行、浏览器自动化（CDP 引擎）、代码编辑、网页搜索、数据库、调度、Docker、Git、图片生成、邮件，开箱即用 |
-| 💬 **24 个聊天平台** | 接入 Telegram、Discord、Slack、钉钉、微信、WhatsApp、QQ Bot、Matrix、邮件，随时随地与 Agent 对话 |
-| 🖥️ **桌面自动化** | 控制桌面应用、操作浏览器、读取屏幕截图，模拟人工操作 |
-| 🤝 **多智能体协作** | 多个 Agent 同时运行，分工协作完成复杂项目 |
-| 💾 **持久化记忆** | Agent 会记住你的偏好、习惯与项目信息，越用越聪明 |
-| 🛡️ **安全与控制** | 7 种权限模式，精确控制 Agent 的能力边界 |
+| 🧠 **53 个 LLM 提供商** | OpenAI、Anthropic Claude、Google Gemini、DeepSeek、Qwen、GLM、Kimi，本地可跑 Ollama 与 LM Studio，随时切换或故障转移 |
+| 💬 **28 个聊天平台** | Telegram、Discord、Slack、钉钉、飞书、企业微信、微信、WhatsApp、QQ Bot、Matrix、邮件、短信等 |
+| 🧩 **256 个插件包** | 185 个 `ea-skill-*` 技能、47 个 `ea-tool-*` 能力工具、24 个 `ea-connector-*` 聊天连接器 |
+| 🖥️ **桌面客户端** | Electron + TypeScript：聊天、Monaco 编辑器、内嵌终端、设置、托盘 |
+| 🤝 **多智能体** | 角色化子智能体、共享黑板、共识投票与 DAG 任务拆解 |
+| 💾 **持久化记忆** | 带置信度衰减的加权知识图谱，用得越久越准 |
+| 🛡️ **安全与控制** | 9 种权限模式、SSRF 防护、Docker 与 Landlock 沙箱、AI 风险分类 |
 
 </div>
 
 ### 应用场景
 
-- **代码开发助手** — 拿到一段代码，发现一个 bug → 告诉 Encre Agent → 它自动读代码、跑 LSP 诊断、打补丁、跑测试，告诉你怎么修好的
-- **浏览器调研** — 给它一句提示词 "调研一下现在最好的 AI 编程工具" → 它自己打开浏览器、搜 Google、翻结果、点链接、读文章、最后给你一张对比表
-- **桌面自动化** — 批量文件处理、自动填表、截图归档
-- **跨平台聊天机器人** — 同时接入微信、Telegram、钉钉、Slack，从一个平台跟 Agent 对话
-- **数据分析** — "读一下这份 PDF / Excel，帮我总结关键数据"
-- **长期任务调度** — "每小时检查一次服务器，CPU 超过 80% 就在微信上通知我"
-- **多智能体协作** — 架构师 Agent 规划、程序员 Agent 写代码、评审 Agent 审查，共享黑板一起干活
+- **代码助手** —— 指着一个 bug，它读代码、跑 LSP 诊断、打补丁、跑测试，并解释怎么修好的
+- **浏览器调研** —— 一句提示词，它打开浏览器、搜索、读页面，最后给出对比表
+- **桌面自动化** —— 批量文件处理、自动填表、截图归档
+- **跨平台机器人** —— 同时桥接微信、Telegram、Slack 与钉钉，从任何平台跟同一个 Agent 对话
+- **文档处理** —— "读一下这份 PDF 和表格，把关键数字总结出来"
+- **定时任务** —— "每小时查一次服务器，CPU 超过 80% 就在微信上通知我"
+- **多智能体项目** —— 架构师规划、程序员实现、评审者审查，共用一块黑板
 
 <h2 align="center">⭐ 核心特性</h2>
 
-#### 🧠 51 个 AI 后端，自由切换
+#### 🧱 系统架构
 
-支持 **51 个主流 AI 提供商**，包括 OpenAI、Anthropic Claude、Google Gemini、DeepSeek、阿里 Qwen、腾讯混元、小米 MiMo、月之暗面 Kimi、智谱 GLM、MiniMax 等。
+四层结构，每层都能独立替换：
 
-- **全球领先**：OpenAI、Anthropic、Google、Groq、AWS Bedrock、GitHub Copilot
-- **中文与区域**：阿里 Qwen、腾讯、小米 MiMo、月之暗面、智谱、MiniMax
-- **自托管**：Ollama、LM Studio、HuggingFace Transformers
-- **聚合服务**：OpenRouter、AI Gateway、Kilocode、OpenCode
-- **高级特性**：自动故障转移、按成本路由、透明重试
+| 层 | 技术 | 职责 |
+|:------|:------|:------|
+| **Encre Agent Core** | Rust | 异步引擎：文件 I/O、搜索、diff、Token 计数、权限判定、沙箱 Shell、LSP 组帧 |
+| **Encre Agent Harness** | Python | Agent 本体：回合循环、后端、工具、技能、记忆、委派、插件 API |
+| **Encre Agent** | Python | 运行时本体：WebSocket/HTTP 服务器、IM 适配器、设置、市场目录。运行命令 `python -m encre.server.app --port 7110` |
+| **Encre Agent Desktop** | Electron + TypeScript | 聊天界面、Monaco 编辑器、终端、设置、托盘 |
 
-#### 🤖 6 个内置 Agent 角色
+依赖方向只有一条：桌面 → 运行时 → Harness → 原生引擎。`desktop/` 不含 Agent 逻辑，`harness/` 不含 UI 与 IM 代码。
 
-Encre Agent 内置了专用角色，每个角色都配有专属的提示词与能力：
+#### 📂 仓库结构
 
-- **通用模式**：`coder`、`researcher`、`critic`
-- **工作区模式**：`architect`、`planner`
-- **计划 / 规范模式**：`spec-writer`
+| 路径 | 组件 | 语言 |
+|:------|:------|:------|
+| `native/crates/encre-core` | Encre Agent Core —— 原生引擎 | Rust |
+| `native/crates/encre-py` | PyO3 绑定，扩展模块 `_native` | Rust |
+| `harness/encre` | Encre Agent Harness —— 循环、工具、记忆 | Python |
+| `core/encre` | Encre Agent 运行时本体 —— WS/HTTP 协议、IM 网关、设置 | Python |
+| `core/ea_tools` | 256 个内置插件包 | Python |
+| `desktop` | Encre Agent Desktop | TypeScript / Electron |
+| `sdk` | 插件 UI SDK | TypeScript |
+| `cli/ea_plugin_cli` | `encre-plugin` 工具链 | Python |
+| `ea-cwh` | 离线插件目录 | Python |
+| `backend/tests`、`harness/tests` | 测试套件 | Python |
 
-#### 🛠️ 74 个开箱即用的工具
+#### 🧠 53 个 AI 提供商
+
+提供商目录（`core/encre/provider_catalog.py`）内置 **53 条经过核验的条目**，每条都带独立的上下文与输出 Token 上限：
+
+- **国际**：OpenAI、Anthropic、Google、Groq、AWS Bedrock、GitHub Copilot
+- **中国与区域**：阿里 Qwen、腾讯、火山引擎、小米 MiMo、月之暗面 Kimi、智谱 GLM、MiniMax、DeepSeek
+- **自托管**：Ollama、LM Studio、HuggingFace、本地运行时
+- **聚合**：OpenRouter、AI Gateway、Kilocode、OpenCode、Novita、GMI、Arcee
+- **韧性**：流式适配、退避重试、连接健康监测、自动故障转移、成本感知路由
+
+任何 OpenAI 兼容端点都能接入同一个兼容适配器。
+
+#### 💬 28 个聊天平台
+
+每个平台都是 `Platform` 枚举的一等成员（`harness/encre/contracts/gateway.py`），各配一个适配器：
+
+**国际**：Telegram、Discord、Slack、WhatsApp、Signal、Matrix、Microsoft Teams（MSGraph）、Google Chat、Mattermost、Line、IRC、ntfy、SimpleX、Photon、Raft、Home Assistant
+
+**中国**：钉钉、飞书、企业微信、微信、QQ Bot
+
+**通用**：邮件（IMAP + SMTP）、短信、Webhook、iMessage（BlueBubbles）、API Server、Relay 桥接
+
+每个平台都是一个 `ea-connector-*` 插件，自行注册到 `PlatformRegistry`。重型 SDK 延迟加载，网关启动保持轻快，新增平台不需要改动核心。
+
+#### 🛠️ 47 个能力工具
 
 | 类别 | 工具 |
 |:------|:------|
-| **文件** | 读取、写入、编辑、补丁、搜索、PDF / Excel 处理 |
-| **终端** | Shell 命令、后台任务、Docker、部署 |
-| **网络** | 网页抓取、网页搜索（基于 MCP）、浏览器自动化（CDP） |
-| **开发辅助** | LSP 诊断、IPython Notebook、数据库查询 |
-| **任务** | 创建 / 获取 / 列出 / 更新 / 停止任务，含 bash / agent / workflow 执行器 |
-| **调度与记忆** | 定时任务、待办清单、记忆管理 |
-| **桌面** | 桌面控制（pyautogui）、图像识别（OCR）、浏览器自动化 |
-| **集成** | Git、REST API、MCP 外部协议 |
+| **文件** | `glob`、`grep`、`apply-patch`、`diff`、`archive` |
+| **终端与环境** | `ssh`、`env-manager`、`docker`、`deploy`、`test-runner`、`lint-format` |
+| **网络与浏览器** | `web-fetch`、`browser`、`github`、`rest-client` |
+| **数据** | `database`、`spreadsheet`、`json-tool`、`hash-crypto` |
+| **文档与媒体** | `document`、`pdf`、`presentation`、`image`、`media`、`media-api`、`generate-image`、`chart`、`diagram`、`qr-code` |
+| **开发辅助** | `lsp`、`notebook`、`git-tool`、`skill`、`workflow`、`task`、`todo`、`cron`、`question`、`info`、`notify`、`agent`、`cloud-storage`、`device`、`computer-use`、`email`、`translation`、`platform-api` |
 
-#### 💬 24 个聊天平台集成
+Harness 内另有 8 个工具包（`file_read`、`file_write`、`file_edit`、`terminal`、`web_search`、`memory`、`manage`、`plugin_api`）和 2 个循环控制工具。
 
-将 Encre Agent 接入你常用的消息平台：
-
-**国际**：Discord、Slack、Telegram、WhatsApp、Signal、Matrix、Microsoft Teams、Google Chat、Mattermost、Line、IRC、ntfy、SimpleX、Photon、Raft、Home Assistant
-
-**中国**：钉钉、企业微信、微信、QQ Bot
-
-**通用**：邮件（IMAP + SMTP）、短信、Webhook、iMessage（BlueBubbles）
-
-每个平台都有专属的适配器，在消息送达 Agent 前进行归一化处理。
-
-#### 🛡️ 7 级安全控制
+#### 🛡️ 9 级权限控制
 
 | 模式 | 说明 |
 |:------|:------|
-| `bypass` | 无检查（完全开放） |
-| `dont_ask` | 自动允许（无需确认） |
+| `bypass` | 不做检查（完全开放） |
+| `dont_ask` | 自动允许，无需确认 |
 | `accept_edits` | 自动允许文件编辑 |
-| `plan` | 先规划再执行 |
+| `goal` | 目标驱动的自主执行 |
 | `spec` | 先写规范文档再实现 |
 | `auto` | AI 智能判断 |
+| `blacklist` | 黑名单限制操作 |
+| `custom` | 用户自定义权限规则 |
 | `default` | **推荐** —— 每次操作前询问 |
 
 额外保护：
 
-- **SSRF 防护**：DNS 解析 + CIDR 黑名单
-- **沙箱隔离**：Docker 容器沙箱 + Linux Landlock 内核级限制
-- **AI 安全分类器**：Agent 自主评估操作风险等级
-- **限流**：防止 API 调用失控
+- **SSRF 防护** —— DNS 解析加 CIDR 黑名单
+- **沙箱隔离** —— Docker 容器沙箱与 Linux Landlock 内核限制
+- **AI 风险分类器** —— Agent 在执行前自行评估风险等级
+- **限流** —— 限制失控的 API 调用
 
-#### 💾 持久化 Agent 记忆
+所有判定都在 Rust 侧计算（`encre.native`），Python 只负责询问。
 
-Encre Agent 拥有独立的记忆系统 —— 随着使用愈加了解你：
+#### 💾 持久化记忆
 
-- 记忆以带权知识图谱存储 —— 情节、事实、偏好、决策、教训，每个节点都带置信度
-- **置信度衰减与强化**：久未使用的记忆自动衰减，任务结果会强化或修正既有信念
-- **语义检索**：通过语义理解快速定位相关记忆
-- **实体枢纽与交叉关联**：相关记忆按共现与语义相似度自动连线，支持一跳召回
+一张带权知识图谱，不是消息日志：
 
-#### 🎯 9 个专业技能
+- 节点覆盖情节、事实、偏好、决策与教训，每个都带置信度
+- **衰减与强化** —— 久未使用的记忆会淡化，任务结果会强化或修正既有信念
+- **语义检索** —— 在层存储上跑单一词法打分器
+- **实体枢纽与交叉关联** —— 相关记忆按共现自动连线，支持一跳召回
+- **空闲合并** —— 合并与剪枝在回合之间进行，不占用回合本身
 
-Agent 提供 9 个可调用的技能：
+#### 🎯 技能与角色
 
-`debug`、`loop`、`stuck`、`code-review`、`refactor`、`gen-test`、`verify`、`write-docs`、`chart-visualization`
+插件集包含 185 个 `ea-skill-*` 包。8 个一方技能覆盖日常开发闭环：
 
-**优先级覆盖**：托管（managed）> 用户 > 项目 > 内置 —— 满足你的个性化需求。
+`debug`、`stuck`、`code-review`、`refactor`、`gen-test`、`verify`、`write-docs`、`chart-visualization`
+
+**优先级覆盖**：托管 > 用户 > 项目 > 内置。
+
+11 个内置子智能体定义 —— `coder`、`researcher`、`critic`、`architect`、`planner`、`spec-writer`、`automation`、`monitor`、`executor`、`scheduler`、`general-purpose` —— 各自带提示词与工具集。Swarm 角色注册表另有 `architect`、`coder`、`reviewer`、`tester`、`researcher`、`debugger` 与 `general`，带逐角色工具白名单。
 
 #### 🤝 多智能体协作
 
-- **Swarm 系统**：多个 Agent 并发执行，互不干扰
-- **共享黑板**：所有 Agent 共享状态，完全透明
-- **共识协议**：多个 Agent 对提案投票，选出最佳方案
-- **任务规划器**：自动将复杂任务拆解为子任务树
-- **6 个内置角色**：每个角色都有专属的提示词与能力
-
-#### 🧱 Encre Agent Core（Rust 原生）
-
-Encre Agent Core —— 性能关键模块由 Rust 实现，带来极致速度与内存安全：
-
-- 极速文件 I/O，支持 offset / limit
-- 正则搜索与 Glob 快速定位内容
-- SIMD 加速文本匹配（硬件级）
-- Unified Diff 精确计算代码差异
-- 在安全环境中沙箱化执行 Shell
-- 通过 Linux Landlock 进行内核级文件系统限制
-- 智能 Token 计数（英文 / 中文 / 数字 / 代码）
-- 文本语义相似度比较
-- LSP 协议解析（JSON-RPC 2.0）
+- **Swarm 系统** —— 多个 Agent 并发运行，互不干扰
+- **共享黑板** —— 所有 Agent 读写同一个状态面
+- **共识协议** —— 多个 Agent 对提案投票
+- **任务规划器** —— 复杂任务拆成 DAG 子任务
+- **隔离** —— 每个子智能体有自己的工作树与缓存上下文
 
 #### 🖥️ Encre Agent Desktop
 
-基于 Electron + React 19 构建的全功能 AI 聊天桌面应用：
+Electron + TypeScript 应用：
 
-- **聊天界面**：Markdown 渲染、代码高亮、文件附件
-- **多会话**：并发聊天，支持分支与模糊搜索
-- **设置面板**：模型配置、网关、Agent、MCP 服务器、技能、规则、记忆
-- **iClaw 模式**：自动化运行器，支持批量操作
-- **内嵌终端**：xterm.js + node-pty，带工作目录浏览
-- **代码编辑器**：Monaco Editor，支持 16+ 种语言（TypeScript、JavaScript、Python、Rust、Go、Java、C/C++、PHP、Ruby、Swift、Kotlin、SQL 等）
-- **11 种界面语言**：英文、简体中文、繁体中文、日语、韩语、德语、西班牙语、葡萄牙语、土耳其语、阿拉伯语、希伯来语，支持运行时切换
-- **Git 集成**：状态与 diff，带缓存
-- **系统托盘**：通知 + 语音输入支持
-- **加密存储**：AES-256-GCM 加密的浏览器 Cookie
-- **跨平台**：Windows（NSIS）、macOS（.pkg）、Linux（.deb / .rpm）
+- **聊天** —— Markdown 渲染、代码高亮、文件附件
+- **多会话** —— 并发聊天，支持分支与模糊搜索
+- **设置** —— 模型、网关、Agent、MCP 服务器、技能、规则、记忆
+- **iClaw 模式** —— 支持批量操作的自动化运行器
+- **内嵌终端** —— xterm.js 与 node-pty，带工作目录浏览
+- **代码编辑器** —— Monaco，支持 16+ 种语言（TypeScript、JavaScript、Python、Rust、Go、Java、C/C++、PHP、Ruby、Swift、Kotlin、SQL 等）
+- **11 种界面语言** —— 英文、简体中文、繁体中文、日语、韩语、德语、西班牙语、葡萄牙语、土耳其语、阿拉伯语、希伯来语，运行时可切换
+- **Git 集成** —— 状态与 diff，带缓存
+- **系统托盘** —— 通知与语音输入
+- **加密存储** —— AES-256-GCM 加密浏览器 Cookie
+- **打包** —— Windows（NSIS）、macOS（.pkg）、Linux（.deb / .rpm）
 
-#### 🧩 插件市场与中央仓库
+#### 🧩 插件市场
 
-基于 PyPI 中央仓库的开放插件生态——可直接在内置市场安装技能与工具：
+市场天生离线：桌面端读已安装的目录，渲染时不联网。
 
-- **一个 Wheel，全版本兼容**：所有市场包都是通用纯 Python wheel，支持 **Python 3.11+**——一次构建，处处安装
-- **ea-plugin-cli**：插件统一工具链，覆盖脚手架、构建、验证、发布全流程——[ea-plugin-cli](https://github.com/mf2023/ea-plugin-cli)
-- **ea-cwh 中央仓库**：以 PyPI 数据包形式分发的权威插件目录，市场 UI 完全离线读取——[ea-cwh](https://github.com/mf2023/ea-cwh)
-- **256 个官方插件**：`ea-skill-*` / `ea-tool-*` / `ea-connector-*` 包覆盖数据、媒体、网页、开发、出行、金融与消息平台等领域
-- **全链路校验**：sha256 摘要核验、沙箱化安装验证、CI 门禁合并——插件必须经过验证管线才能上架
+- **一个 Wheel，通吃** —— 每个市场包都是纯 Python wheel，支持 **Python 3.11+**
+- **ea-plugin-cli** —— 脚手架、构建、验证、发布一条龙：[ea-plugin-cli](https://github.com/mf2023/ea-plugin-cli)
+- **ea-cwh 目录** —— 权威插件目录，以数据包形式分发：[ea-cwh](https://github.com/mf2023/ea-cwh)
+- **256 个官方包** —— `ea-skill-*`、`ea-tool-*`、`ea-connector-*` 覆盖数据、媒体、网页、开发、出行、金融与消息领域
+- **全链路校验** —— sha256 摘要核验、沙箱安装验证、CI 门禁合并
 
 #### ⚙️ 开发者工具链
 
-- **上下文压缩**：9 种策略，智能管理对话上下文
-- **LSP 客户端**：16+ 种语言服务器自动发现，提供实时代码诊断
-- **会话记忆索引**：BM25 检索，快速召回历史会话
-- **进化系统**：元认知、反射循环、策略优化
-- **反馈学习器**：基于 Jaccard 相似度的错误修正
-- **交互式 Notebook**：IPython 内核，支持实时执行代码
-- **插件系统**：市场驱动的可扩展架构，配备经 CI 校验的插件中央仓库
-- **用户画像**：人格推断与灵魂系统
-- **规范引擎**：结构化规范文档管理
-- **WebSocket 服务器**：实时通信 + 管理 HTTP API
+- **上下文压缩** —— 四阶段流水线：自动压缩判定、工具结果预算、上下文折叠、微压缩
+- **LSP 客户端** —— 自动发现 16+ 种语言服务器，提供实时诊断
+- **进化系统** —— 元认知、反射循环、策略优化、单一受控心跳
+- **反馈学习器** —— 基于 Jaccard 相似度的纠错匹配
+- **Notebook** —— IPython 内核，实时执行代码
+- **用户画像** —— 人格推断与灵魂系统
+- **规范引擎** —— 结构化规范文档管理
+- **WebSocket 服务器** —— 实时传输加管理 HTTP API
 
 <h2 align="center">🚀 快速开始</h2>
 
-### 3 步开始使用
+### 三步开始
 
 **步骤 1：克隆仓库**
 
@@ -225,86 +238,69 @@ cd encre-agent
 python build.py
 ```
 
-一条命令即可构建 Rust 扩展、安装 Python 包并打包桌面应用。
+一条命令构建 Rust 扩展、安装 Python 包并打包 Encre Agent Desktop。
 
 **步骤 3：启动**
 
 ```bash
 # 桌面应用
 cd desktop && npm start
-
-# 或使用 CLI（iClaw 模式）
-python -m encre.iclaw --help
 ```
+
+### 环境要求
+
+完整源码构建需要 **Python 3.14+**、**Rust 1.65+** 与 **Node 20**。桌面端连接 `ws://127.0.0.1:7110/ws`；单独启动网关用 `python -m encre.server.app --port 7110`。
 
 ### 基础用法
 
-通过桌面应用开始与 Agent 对话，或将其接入你常用的聊天平台。配置好 AI 模型提供商和权限模式，即可立即使用。
+打开 Encre Agent Desktop，选好模型提供商与权限模式即可开始。想在聊天平台上用同一个 Agent，就到设置里启用对应连接器并填入凭据。
 
 ### 配置
 
-配置以加密 JSON 文件的形式存储在数据目录（`~/.dunimd/encre/config/`）下，通常通过 Encre Agent Desktop 的设置面板管理：
+Agent **只能**从 Encre Agent Desktop 启动，没有 CLI 入口。配置以**加密** JSON 文件的形式放在数据目录（`~/.dunimd/encre/config/`）下，只能从设置面板管理，这些文件不适合手工编辑：
 
-```json
-{
-  "providers": [
-    {
-      "backend_type": "openai",
-      "name": "OpenAI",
-      "api_key": "<your-api-key>",
-      "models": [
-        { "name": "GPT-6 Astra", "model_id": "gpt-6-astra", "enabled": true },
-        { "name": "GPT-6 Luna", "model_id": "gpt-6-luna", "enabled": true },
-        { "name": "GPT-6 Sol", "model_id": "gpt-6-sol", "enabled": true }
-      ]
-    }
-  ]
-}
-```
+- `models.json` —— 模型端点、当前模型、故障转移
+- `agents.json` —— 人格、子智能体、系统提示词、技能
+- `adapters.json` —— 平台适配器凭据
+- `mcp.json` —— MCP 服务器定义
+- `ui.json` —— 界面偏好
+- `runtime.json` —— 行为开关、权限及其它运行时字段
 
-`<data_dir>/config/` 下的配置文件：
-1. `models.json` —— 模型端点、当前模型、故障转移
-2. `agents.json` —— 智能体人格、子智能体、系统提示词、技能
-3. `adapters.json` —— 平台适配器凭据
-4. `mcp.json` —— MCP 服务器定义
-5. `ui.json` —— 界面偏好
-6. `runtime.json` —— 行为开关、权限及其它运行时字段
-
-环境变量使用 `ENCRE_` 前缀（如 `ENCRE_DATA_DIR`、`ENCRE_PROFILE`），可覆盖数据目录与配置档案的选择。
+环境变量使用 `ENCRE_` 前缀（`ENCRE_DATA_DIR`、`ENCRE_PROFILE`），覆盖数据目录与配置档案的选择。API Key 只留在本地加密数据目录，切勿提交到仓库。
 
 <h2 align="center">❓ 常见问题</h2>
 
 **问：Encre Agent 支持哪些 AI 模型？**
 
-答：**51 个提供商**，包括 OpenAI、Anthropic Claude、Google Gemini、DeepSeek、阿里 Qwen、腾讯混元、小米 MiMo、月之暗面 Kimi、智谱 GLM、MiniMax、Ollama、LM Studio、HuggingFace、AWS Bedrock、OpenRouter 等。Encre Agent 是完全原生开发的，不是任何项目的套壳（如 Codex）。
+答：内置目录里有 **53 个提供商**，包括 OpenAI、Anthropic Claude、Google Gemini、DeepSeek、阿里 Qwen、腾讯混元、火山引擎、小米 MiMo、月之暗面 Kimi、智谱 GLM、MiniMax、Ollama、LM Studio、HuggingFace、AWS Bedrock、OpenRouter 等。任何 OpenAI 兼容端点都能走兼容适配器。Encre Agent 完全自研，不是 Codex 或任何项目的套壳。
 
 **问：Encre Agent 能做什么？**
 
-答：熟练助手能做的一切 —— 读写编辑代码、运行 shell 命令、打开浏览器做调研、自动化桌面、管理文件、调度任务、与其他 Agent 协作，等等。它内置 **74 个工具**和 **185 个技能包**，几乎可以处理任何任务。
+答：读写编辑代码、运行 Shell 命令、驱动浏览器做调研、自动化桌面、管理文件、调度任务、与其他 Agent 协作。**47 个能力工具**、**185 个技能包**与 **24 个聊天连接器**覆盖其余场景。
 
-**问：能否在喜欢的聊天平台上使用 Encre Agent？**
+**问：能在自己的聊天平台上用吗？**
 
-答：可以！Encre Agent 支持 **24 个聊天平台**，包括 Telegram、Discord、Slack、钉钉、企业微信、微信、WhatsApp、QQ Bot、邮件、Matrix 等。每个平台都有专属的适配器。
+答：能。支持 **28 个平台集成**，包括 Telegram、Discord、Slack、钉钉、飞书、企业微信、微信、WhatsApp、QQ Bot、邮件、Matrix、Microsoft Teams 等，每个平台都有独立适配器，以 `ea-connector-*` 插件形式发布。
 
-**问：Encre Agent 使用起来安全吗？**
+**问：用起来安全吗？**
 
-答：安全是头等大事。Encre Agent 提供 **7 种权限模式**，从完全开放到每次操作都需要确认。额外保护还包括 SSRF 防护、Docker 沙箱、Landlock 内核限制以及 AI 风险分类。
+答：**9 种权限模式**，从完全开放（`bypass`）到每次操作都要确认（`default`），还有 `blacklist` 与 `custom` 做细粒度控制。此外还有 SSRF 防护、Docker 沙箱、Landlock 内核限制与 AI 风险分类。
 
-**问：Encre Agent 会在会话之间记忆信息吗？**
+**问：会话之间会记住东西吗？**
 
-答：是的。Encre Agent 拥有 **持久化记忆系统**，可存储重要信息、学习你的偏好，并在对话间保持上下文。随着时间推移，它会变得更聪明、更个性化。
+答：会。**持久化记忆系统**保存一张带置信度衰减的加权知识图谱，学习你的偏好，并在对话之间保持上下文。
 
-**问：多个 Agent 能否协同工作？**
+**问：多个 Agent 能协同工作吗？**
 
-答：当然。Encre Agent 通过 Swarm 系统支持 **多智能体协作**。你可以派生出多个不同角色的 Agent（coder、researcher、critic 等），它们共享信息并协同完成复杂任务。
+答：能。Swarm 系统可以派生多个角色化 Agent，共用黑板、对提案投票，协作完成复杂任务。
 
 **问：有桌面应用吗？**
 
-答：有！**Encre Agent Desktop** 是一个全功能的 Electron + React 应用，包含聊天界面、代码编辑器（Monaco）、内嵌终端、文件浏览器、设置面板等。支持 Windows、macOS 和 Linux。
+答：有。**Encre Agent Desktop** 是 Electron + TypeScript 应用，包含聊天、Monaco 编辑器、内嵌终端、文件浏览器与设置面板，支持 Windows、macOS 与 Linux。
 
-**问：能使用自己的 AI 模型吗？**
+**问：能用自己的模型吗？**
 
-答：可以。你可以使用任何 OpenAI 兼容的 API，通过 Ollama / LM Studio 自托管模型，或接入自定义后端。Encre Agent 设计为后端无关。
+答：能。接入任意 OpenAI 兼容 API，用 Ollama 或 LM Studio 自托管，或注册自定义后端。Agent 层不绑定任何后端。
 
 <h2 align="center">🌏 社区与许可</h2>
 
@@ -329,50 +325,73 @@ python -m encre.iclaw --help
 
 ### 依赖许可协议
 
-下表汇总了 **Python 框架**、**Encre Agent Core**（Rust 原生引擎）与 **Encre Agent Desktop**（Electron 应用）所使用的依赖包。版本号与精确的许可文本不在此处固定，请以各上游项目为准。
+下表列出 **Encre Agent**（运行时本体）、**Encre Agent Harness**、**Encre Agent Core**（Rust 引擎）与 **Encre Agent Desktop** 的主要依赖。版本号与精确的许可文本不在此处固定，请以各上游项目为准。
 
 <div align="center">
 
 | 包名 | 协议 | 包名 | 协议 |
 |:-----------|:-----------|:-----------|:-----------|
-| httpx | BSD-3-Clause | pydantic | MIT |
-| beautifulsoup4 | MIT | markdownify | MIT |
-| lxml | BSD-3-Clause | tomli | MIT |
-| tomli-w | MIT | pyyaml | MIT |
-| cryptography | Apache-2.0 / BSD | zero-api-key-web-search | Apache-2.0 |
-| pathspec | MPL-2.0 | websockets | BSD-3-Clause |
-| Pillow | Historical | (built-in) | CDP 浏览器引擎 |
-| tiktoken | MIT | numpy | BSD-3-Clause |
-| loguru | MIT | openai | Apache-2.0 |
-| anthropic | MIT | google-generativeai | Apache-2.0 |
-| ollama | MIT | groq | MIT |
-| aiohttp | Apache-2.0 | discord.py | MIT |
-| slack_bolt | MIT | slack_sdk | MIT |
-| python-telegram-bot | GPL-3.0 | dingtalk-stream | MIT |
-| aioimaplib | BSD-3-Clause | aiosmtplib | MIT |
+| httpx | BSD-3-Clause | httpx-ws | MIT |
+| websockets | BSD-3-Clause | certifi | MPL-2.0 |
+| tomli | MIT | tomli-w | MIT |
+| pyyaml | MIT | pathspec | MPL-2.0 |
+| cryptography | Apache-2.0 / BSD | beautifulsoup4 | MIT |
+| markdownify | MIT | lxml | BSD-3-Clause |
+| pydantic | MIT | tiktoken | MIT |
+| loguru | MIT | numpy | BSD-3-Clause |
+| Pillow | HPND | pillow-heif | BSD-3-Clause |
+| pytesseract | Apache-2.0 | mss | MIT |
+| pyautogui | BSD-3-Clause | uiautomation | Apache-2.0 |
+| pyperclip | BSD-3-Clause | pyzbar | MIT |
+| qrcode | BSD-3-Clause | imageio | BSD-2-Clause |
+| openai | Apache-2.0 | anthropic | MIT |
+| google-genai | Apache-2.0 | ollama | MIT |
+| groq | MIT | boto3 | Apache-2.0 |
+| aiohttp | Apache-2.0 | aiohttp-socks | Apache-2.0 |
+| discord.py | MIT | slack_bolt | MIT |
+| slack_sdk | MIT | python-telegram-bot | GPL-3.0 |
+| dingtalk-stream | MIT | mautrix | AGPL-3.0 |
+| twilio | MIT | aioimaplib | BSD-3-Clause |
+| aiosmtplib | BSD-3-Clause | google-api-python-client | Apache-2.0 |
+| google-auth | Apache-2.0 | httplib2 | MIT |
+| google-cloud-pubsub | Apache-2.0 | google-cloud-storage | Apache-2.0 |
+| azure-storage-blob | MIT | requests | Apache-2.0 |
+| python-dotenv | BSD-3-Clause | tqdm | MIT |
+| markdown | BSD-3-Clause | python-docx | MIT |
+| python-pptx | MIT | openpyxl | MIT |
+| xlsx (SheetJS) | Apache-2.0 | pdfplumber | MIT |
+| pypdf | BSD-3-Clause | PyPDF2 | BSD-3-Clause |
+| playwright | Apache-2.0 | plyer | MIT |
+| aiosqlite | MIT | asyncpg | Apache-2.0 |
+| aiomysql | MIT | pymssql | LGPL-2.1 |
+| oracledb | Apache-2.0 / UPL | duckdb | MIT |
+| clickhouse-driver | MIT | motor | Apache-2.0 |
+| pymongo | Apache-2.0 | redis | MIT |
+| PyNaCl | Apache-2.0 | winrt-* | MIT |
+| pywin32 | PSF-2.0 | pyobjc-* | MIT |
 | torch | BSD-3-Clause | transformers | Apache-2.0 |
-| boto3 | Apache-2.0 | pytest | MIT |
+| deep-translator | MIT | youtube-transcript-api | MIT |
+| librosa | ISC | soundfile | BSD-3-Clause |
+| opentelemetry-* | Apache-2.0 | pytest | MIT |
 | pytest-asyncio | Apache-2.0 | ruff | MIT |
 | mypy | MIT | pre-commit | MIT |
-| mss | MIT | openpyxl | MIT |
-| pdfplumber | MIT | pyautogui | BSD-3-Clause |
-| pypdf | BSD-3-Clause | PyPDF2 | BSD-3-Clause |
-| pytesseract | Apache-2.0 | uiautomation | MIT |
-| watchfiles | MIT | | |
+| watchfiles | MIT | pyinstaller | GPL-2.0（含例外） |
 | serde | MIT/Apache-2.0 | serde_json | MIT/Apache-2.0 |
 | regex | MIT/Apache-2.0 | walkdir | MIT/Apache-2.0 |
 | similar | MIT | glob | MIT/Apache-2.0 |
 | tempfile | MIT/Apache-2.0 | candle-core | Apache-2.0 |
 | tokenizers | Apache-2.0 | wide | MIT/Apache-2.0 |
-| pyo3 | MIT/Apache-2.0 | | |
+| pyo3 | MIT/Apache-2.0 | landlock | MIT/Apache-2.0 |
 | electron | MIT | electron-builder | MIT |
 | esbuild | MIT | typescript | Apache-2.0 |
 | @xterm/xterm | MIT | @xterm/addon-fit | MIT |
 | @xterm/addon-webgl | MIT | node-pty | MIT |
-| markdown-it | MIT | highlight.js | BSD-3-Clause |
-| minisearch | MIT | monaco-editor | MIT |
-| react | MIT | react-dom | MIT |
-| simple-icons | CC0-1.0 | | |
+| monaco-editor | MIT | codemirror 6（含语言包） | MIT |
+| highlight.js | BSD-3-Clause | markdown-it | MIT |
+| minisearch | MIT | chart.js | MIT |
+| mammoth | BSD-2-Clause | ws | MIT |
+| devicon | MIT | @vscode/codicons | CC-BY-4.0 |
+| simple-icons | CC0-1.0 | @baybreezy/file-extension-icon | MIT |
 
 </div>
 

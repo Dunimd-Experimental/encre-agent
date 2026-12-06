@@ -28,7 +28,7 @@ Encre Agent ships with predefined roles that cooperate automatically:
 
 - **General**: coder, researcher, critic
 - **Workspace**: architect, planner
-- **Plan/spec**: spec-writer
+- **Spec**: spec-writer
 - **Automation**: monitor, executor, scheduler
 
 ## Agent config in session info

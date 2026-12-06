@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -171,6 +171,45 @@ class TestInitCommand:
         assert py["project"]["name"] == "ea-plugin-demo"
         assert find_ea_entrypoint(py) == ("demo", "ea_plugin_demo.plugin:create_plugin")
 
+    def test_full_scaffold_is_a_working_panel(self, tmp_path, capsys):
+        cli_main(["init", "pomodoro", "--kind", "full", "--dir", str(tmp_path)])
+        pkg = tmp_path / "ea-plugin-pomodoro"
+        panel = pkg / "ea_plugin_pomodoro" / "ui" / "panel.html"
+        assert panel.is_file()
+        html = panel.read_text(encoding="utf-8")
+        assert "window.encre.post" in html
+        assert "Pause" in html and "Reset" in html
+        py = read_pyproject(pkg)
+        assert py["project"]["name"] == "ea-plugin-pomodoro"
+        assert find_ea_entrypoint(py) == ("pomodoro", "ea_plugin_pomodoro.plugin:create_plugin")
+        plugin_src = (pkg / "ea_plugin_pomodoro" / "plugin.py").read_text(encoding="utf-8")
+        assert '"mount_point": "sidebar"' in plugin_src
+        assert 'provides_tools' in plugin_src
+        readme = (pkg / "README.md").read_text(encoding="utf-8")
+        assert "plugin_activate" in readme
+        out = capsys.readouterr().out
+        assert "plugin_activate" in out
+
+    def test_tool_scaffold_applies_prefix_once(self, tmp_path):
+        cli_main(["init", "ea-tool-pomodoro", "--kind", "tool", "--dir", str(tmp_path)])
+        assert not (tmp_path / "ea-plugin-ea-tool-pomodoro").exists()
+        pkg = tmp_path / "ea-tool-pomodoro"
+        assert (pkg / "ea_tool_pomodoro" / "tool.py").is_file()
+        assert (pkg / "ea_tool_pomodoro" / "skills" / "tool-pomodoro.md").is_file()
+        py = read_pyproject(pkg)
+        assert py["project"]["name"] == "ea-tool-pomodoro"
+        assert find_ea_entrypoint(py)[0] == "pomodoro"
+
+    def test_skill_scaffold_ships_skill_md(self, tmp_path):
+        cli_main(["init", "notes", "--kind", "skill", "--dir", str(tmp_path)])
+        pkg = tmp_path / "ea-skill-notes"
+        skill = pkg / "ea_skill_notes" / "skills" / "notes" / "SKILL.md"
+        assert skill.is_file()
+        assert "name: notes" in skill.read_text(encoding="utf-8")
+        py = read_pyproject(pkg)
+        assert py["project"]["name"] == "ea-skill-notes"
+        assert find_ea_entrypoint(py)[0] == "notes"
+
 
 class TestCatalogCommand:
     """``encre-plugin catalog regen`` validates before writing."""
@@ -200,7 +239,7 @@ class TestCatalogCommand:
             cli_main(["catalog", "regen", "--registry", str(reg), "--out", str(tmp_path / "catalog.json")])
 
 
-# ── registry integration: CLI PR flow + CI tooling ───────────────────
+# ── registry integration: CLI PR flow + CI tooling ─────────────
 
 
 def _entry(name="demo", version="0.1.0", pkg="ea-plugin-demo") -> dict:
@@ -365,14 +404,14 @@ class TestPluginUiSdk:
         src.write_text('const html = `<div class="ea-ui-nope"></div>`;', encoding="utf-8")
         out.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
         with pytest.raises(SystemExit):
-            cli_main_mod._validate_ui_contract(tmp_path, src, out)
+            cli_main_mod._validate_ui_contract(src, out)
 
     def test_contract_accepts_known_class_and_rpc(self, tmp_path):
         out = tmp_path / "plugin.js"
         src = tmp_path / "index.ts"
         src.write_text('const html = `<div class="ea-ui-card"></div>`; call("dialog.confirm", "t", "m");', encoding="utf-8")
         out.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
-        report = cli_main_mod._validate_ui_contract(tmp_path, src, out)
+        report = cli_main_mod._validate_ui_contract(src, out)
         assert "ea-ui-card" in report["classes"]
         assert "dialog.confirm" in report["rpc"]
 
@@ -387,7 +426,7 @@ class TestPluginUiSdk:
         src.write_text('call("dialog.nope", "t");', encoding="utf-8")
         out.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
         with pytest.raises(SystemExit):
-            cli_main_mod._validate_ui_contract(tmp_path, src, out)
+            cli_main_mod._validate_ui_contract(src, out)
 
     def test_wheel_ui_asset_check(self, tmp_path):
         wheel = tmp_path / "demo.whl"

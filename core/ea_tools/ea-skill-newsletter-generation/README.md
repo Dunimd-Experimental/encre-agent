@@ -1,25 +1,24 @@
-# ea-skill-newsletter-generation
+# Newsletter Generation
 
-EA (Encre Agent) system-default skill package.
+Generates researched newsletters, email digests, weekly roundups, and industry briefings.
 
-| Field | Value |
-| --- | --- |
-| Skill | `newsletter-generation` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A two-phase research-and-curation workflow that combines multiple sources with original commentary and formats the result for email or web.
 
-```
-ea-skill-newsletter-generation/
-  pyproject.toml
-  ea_skill_newsletter_generation/
-    __init__.py
-    plugin.py
-    skills/
-      newsletter-generation/   # SKILL.md + references/assets
-```
+- **Phase 1 — Planning:** pin the parameters (topic, audience, cadence, length) and choose the structure (top stories, quick links, deep dive).
+- **Phase 2 — Research and Curation:** gather candidates with several searches per topic (varying phrasing, date constraints, English + local language), then verify each item before including it.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+It aims for **2–3× the number of items intended to publish**, so curation is a real choice rather than a filler. Output is ready-to-publish Markdown.
+
+## How to use
+
+Trigger it on "write a newsletter", "weekly digest", "industry briefing", or "email roundup". If the user didn't specify parameters, state the defaults once at the top so they can correct them.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; uses the agent's web search and web-fetch tools.

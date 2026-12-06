@@ -47,7 +47,7 @@ context: inline
 ```json
 {
   "operation": "find_references",
-  "file_path": "D:/encre/harness/encre/loop_skills.py",
+  "file_path": "/home/user/project/harness/encre/loop_skills.py",
   "line": 153,
   "character": 4
 }

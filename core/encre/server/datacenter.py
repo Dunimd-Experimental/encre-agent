@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -27,47 +27,60 @@ from __future__ import annotations
 
 Encre keeps all state as files under the data root (``data/`` or
 ``~/.dunimd/encre`` -- no database).  This module is the single place that
-inspects that tree, serving two admin routes mounted by
-:func:`encre.server.admin.handle_admin`:
+inspects that tree, serving the desktop data-center page's data plane over
+the unified WebSocket protocol through the
+:class:`encre.protocol.handlers.datacenter.DataCenterHandlers` domain:
 
-* ``GET /datacenter/survey`` -> :func:`survey` -- file/byte counts grouped by
+* ``datacenter_survey`` -> :func:`survey` -- file/byte counts grouped by
   category and module.  This backs the desktop data-center overview page, and
   it counts *files and bytes only*.  Encrypted stores (``*.enc``) cannot be
   counted record-by-record without decrypting them, which the survey refuses to
   do: every number it reports is directly observable on disk, so the page can
   never display a fabricated count.
-* ``GET /datacenter/module`` -> :func:`module_rows` -- the records behind one
+* ``datacenter_module`` -> :func:`module_rows` -- the records behind one
   store.  Here the browser stores are deliberately decrypted, because the
   data-center module page is the operator's inspection surface for exactly
   that data and the renderer is not allowed to touch the filesystem itself.
 
 Category and module ids are a wire contract with the renderer's registry
 (``desktop/renderer/src/features/datacenter/registry.ts``) and are joined by
-id, so renaming one side breaks the join silently rather than loudly.
+id, so renaming one side silently breaks the join rather than failing loudly.
 """
 
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
 
-from encre.paths import get_data_dir
+from encre import get_data_dir
+from encre.server.session_manager import EOK_SESSION_ID
 
 logger = logging.getLogger("encre.server.datacenter")
+
+# Short-lived result caches. The data root is written concurrently by the
+# live backend, so the TTL is deliberately brief: these only smooth repeat
+# opens within one page visit (page swaps, tab round-trips), never serve a
+# stale view across visits. Every cached value remains directly
+# observable on disk at generation time.
+_CACHE_TTL = 5.0
+_survey_cache: tuple[float, dict[str, Any]] | None = None
+_session_rows_cache: tuple[float, list[dict[str, Any]]] | None = None
+_trace_cache_sig: tuple[str, float, tuple[tuple[str, int], ...]] | None = None
+_trace_cache_payload: dict[str, Any] | None = None
 
 # Safety valve: the largest real tree (rollback/) holds ~7.7k entries; a
 # hard cap keeps a pathological directory from pinning a worker thread.
 _MAX_ENTRIES = 50_000
 
-# Loose files that sit directly in the data root.  They do not belong to
-# any dedicated subtree, so they are reported under the ``cache`` module.
+# Loose files that sit directly in the data root.  They belong to no
+# dedicated subtree, so they are counted under the ``cache`` module.
 _ROOT_LOOSE_FILES = (
     "ea_manifest_cache.json",
     "keybinds.json",
     "autostart.json",
-    "dsp_cache.bin",
     "gateway_routing.db",
     "mcp.json",
     "yimd.pid",
@@ -79,11 +92,10 @@ def _walk_stats(path: Path) -> tuple[int, int]:
     """Return ``(files, bytes)`` for *path*, recursing into subdirectories.
 
     An iterative ``os.scandir`` walk rather than ``os.walk``: the explicit
-    stack keeps memory flat on deep trees and lets the
-    :data:`_MAX_ENTRIES` cap interrupt the walk mid-traversal instead of
-    after it.  Symlinks are never followed in either check, so a planted
-    symlink farm cannot be counted as local state or used to escape the
-    data root.
+    stack keeps memory flat on deep trees and lets the :data:`_MAX_ENTRIES`
+    cap interrupt the walk mid-traversal instead of after it.  Symlinks are
+    never followed in either test, so a planted symlink farm cannot be
+    counted as local state or used to escape the data root.
 
     Args:
         path: The root of the tree to measure.
@@ -114,20 +126,56 @@ def _walk_stats(path: Path) -> tuple[int, int]:
     return files, total
 
 
-def _dir_count(path: Path) -> int:
-    """Count direct child directories of *path* (0 when missing).
+def _dir_tree_stats(path: Path) -> tuple[int, int]:
+    """Return ``(child_dirs, bytes)`` for a directory-shaped store in one pass.
 
-    Used for directory-shaped stores (``sessions/``, ``iwork/``,
-    ``sub_agents/``, ``rollback/``) where each child directory is one
-    logical record -- an open session, a workspace, a rollback snapshot --
-    not one file.  Counting files there would misrepresent the unit the
-    UI is presenting.
+    Directory stores (``sessions/``, ``iwork/``, ``sub_agents/``,
+    ``rollback/``) report child directories as their record unit *and* their
+    bytes via a single walk.  The root's direct child directories are
+    counted while the stack descent collects bytes, under the same
+    :data:`_MAX_ENTRIES` cap and symlink rules as :func:`_walk_stats`.
+
+    Args:
+        path: The root of the tree to measure.
+
+    Returns:
+        ``(direct_child_dir_count, total_bytes)``. Missing paths report
+        ``(0, 0)``; unreadable entries are skipped rather than raised.
     """
+    child_dirs = 0
+    files = 0
+    total = 0
+    stack: list[Path] = []
     try:
         with os.scandir(path) as it:
-            return sum(1 for e in it if e.is_dir(follow_symlinks=False))
+            for entry in it:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        child_dirs += 1
+                        stack.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False):
+                        files += 1
+                        total += entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    continue
     except OSError:
-        return 0
+        return 0, 0
+    while stack and files < _MAX_ENTRIES:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            files += 1
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return child_dirs, total
 
 
 def _file_stats(path: Path) -> tuple[int, int]:
@@ -148,8 +196,8 @@ def _module(mid: str, paths: list[tuple[Path, str]]) -> dict[str, Any]:
     """Aggregate one module over its on-disk locations.
 
     *paths* is a list of ``(path, kind)`` where *kind* is ``"file"``,
-    ``"tree"`` or ``"dirs"``.  ``"dirs"`` counts child directories (session
-    stores) instead of individual files.
+    ``"tree"`` or ``"dirs"``.  The ``"dirs"`` kind counts child directories
+    (session stores) instead of individual files.
 
     Args:
         mid: The module id reported to the renderer.
@@ -157,8 +205,8 @@ def _module(mid: str, paths: list[tuple[Path, str]]) -> dict[str, Any]:
 
     Returns:
         ``{"id", "files", "bytes"}`` summed over every location.  A module
-        whose locations all miss therefore reports zeros, which is the
-        correct signal for "not yet created".
+        whose locations all miss reports zeros, which is the correct signal
+        for "not yet created".
     """
     files = 0
     total = 0
@@ -166,10 +214,7 @@ def _module(mid: str, paths: list[tuple[Path, str]]) -> dict[str, Any]:
         if kind == "file":
             f, b = _file_stats(path)
         elif kind == "dirs":
-            f, b = _dir_count(path), 0
-            if f:
-                # Directory stores still report their bytes via a full walk.
-                _, b = _walk_stats(path)
+            f, b = _dir_tree_stats(path)
         else:
             f, b = _walk_stats(path)
         files += f
@@ -193,37 +238,50 @@ def survey() -> dict[str, Any]:
           ]
         }
 
-    Category and module ids match the renderer registry
+    Category and module ids correspond to the renderer registry
     (``desktop/renderer/src/features/datacenter/registry.ts``).
 
     Returns:
-        The payload above, with ``total_bytes`` as the sum of category
-        bytes (not of the whole tree -- some subtrees are not covered by
-        any module and are intentionally not double-counted).
+        The payload above, with ``total_bytes`` as the sum of category bytes
+        (not of the whole tree -- some subtrees are not covered by any module
+        and are intentionally not double-counted).
 
     Note:
         Runs inside a worker thread off the event loop; see the
         ``asyncio.to_thread`` call in :mod:`encre.server.app`.  Every
-        filesystem call here degrades to zero on ``OSError`` because the
-        tree is written concurrently by the live backend.
+        filesystem call here degrades to zero on ``OSError`` because the tree
+        is written concurrently by the live backend.  The result is memoized
+        for :data:`_CACHE_TTL` seconds: page swaps and tab round-trips inside
+        one visit replay the last survey rather than re-walking the whole tree.
     """
+    global _survey_cache
+    now = time.monotonic()
+    if _survey_cache is not None and now - _survey_cache[0] < _CACHE_TTL:
+        return _survey_cache[1]
+    result = _survey_uncached()
+    _survey_cache = (now, result)
+    return result
+
+
+def _survey_uncached() -> dict[str, Any]:
+    """Run the uncached scan behind :func:`survey` (same scan, same contract)."""
     root = get_data_dir(ensure=False)
 
-    # Inline location builders keep the spec table below readable: the
-    # table is the actual contract with the renderer.
+    # Inline location builders keep the spec table below legible: the table
+    # is the actual contract with the renderer.
     root_file = lambda name: (root / name, "file")  # noqa: E731
     root_tree = lambda name: (root / name, "tree")  # noqa: E731
 
     module_specs: dict[str, dict[str, list[tuple[Path, str]]]] = {
         # Browser stores are one encrypted file each, created on demand --
-        # a missing file is a truthful 0, not an error.
+        # a missing file is a truthful zero rather than an error.
         "browser": {
             "logins": [(root / "browser" / "passwords.enc", "file")],
             "cookies": [(root / "browser" / "cookies.enc", "file")],
             "storage": [(root / "browser" / "localstorage.enc", "file")],
             "bookmarks": [(root / "browser" / "bookmarks.enc", "file")],
             "history": [(root / "browser" / "history.enc", "file")],
-            # Permissions live in the main process, not on disk here.
+            # Permissions live in the main process, not on disk under this tree.
             "perms": [],
         },
         "logs": {
@@ -231,7 +289,7 @@ def survey() -> dict[str, Any]:
             "events": [root_tree("events")],
             "telemetry": [root_tree("telemetry")],
             "audit": [root_tree("audit")],
-            "evolution": [root_tree("evolution")],
+            "evolution": [root_tree("evolution"), root_tree("memory/evolution")],
             "fillaudit": [(root / "telemetry" / "fill.jsonl", "file")],
         },
         "runtime": {
@@ -267,12 +325,14 @@ def survey() -> dict[str, Any]:
             cat_bytes += m["bytes"]
             out_modules.append(m)
         grand_total += cat_bytes
-        categories.append({
-            "id": cat_id,
-            "files": cat_files,
-            "bytes": cat_bytes,
-            "modules": out_modules,
-        })
+        categories.append(
+            {
+                "id": cat_id,
+                "files": cat_files,
+                "bytes": cat_bytes,
+                "modules": out_modules,
+            }
+        )
 
     return {
         "root": str(root),
@@ -280,15 +340,6 @@ def survey() -> dict[str, Any]:
         "total_bytes": grand_total,
         "categories": categories,
     }
-
-
-def _cli() -> None:  # pragma: no cover - manual inspection helper
-    """Print the survey as JSON for local diagnostics.
-
-    Lets an operator verify what the data-center page will show without
-    booting the server: ``python -m encre.server.datacenter``.
-    """
-    print(json.dumps(survey(), ensure_ascii=False, indent=2))
 
 
 # ---------------------------------------------------------------------------
@@ -299,24 +350,28 @@ def _cli() -> None:  # pragma: no cover - manual inspection helper
 # Electron main process (see ``main.ts::encryptCookies``): raw 32-byte AES-256
 # key at ``browser/key``, payload laid out as ``iv(16) | tag(16) | ct``.
 # Reading them here keeps the data-center page's *entire* data path inside
-# core -- the renderer never touches the filesystem, per the architecture rule.
+# core -- the renderer never touches the filesystem, by the architecture rule.
 
 _BROWSER_DIR_NAME = "browser"
 _MAX_ROWS = 5_000
 
-# Fixed mask for password-class values.  The real secret never leaves core.
+# Fixed mask for password-class values.  The real secret stays inside core.
 _PASSWORD_MASK = "••••••••"
 
 
 def _load_browser_key(key_path: Path) -> bytes:
-    """Load the browser AES sub-key, unwrapping/migrating it as needed.
+    """Load the browser AES sub-key, healing the file to the shared contract.
 
-    Legacy key files hold the raw 32-byte AES-256 key in plaintext; new
-    files hold ``encrypt_raw(key)`` (``nonce(12) | ct | tag(16)``).  A
-    legacy plaintext key is re-wrapped in place on first read (one-time
-    self-migration).  If the stored blob cannot be unwrapped the error
-    propagates -- fail-closed, never fall back to treating garbage as
-    the key.
+    The key file belongs to the **desktop main process** (``main.ts``
+    ``getBrowserEncryptionKey``), whose contract is: ``browser/key`` is always
+    the *raw* 32-byte AES-256 key.  The main process re-reads the file on
+    every save and silently regenerates it when the length is wrong, so this
+    side must never rewrite the file into any shape other than that raw key.
+
+    When the file is not 32 bytes it is unwrapped with
+    :func:`encre.crypto.decrypt_raw`; if it unwraps to exactly 32 bytes the
+    raw key is written back, restoring the contract shape.  Any other shape
+    fails closed instead of being treated as a key.
 
     Args:
         key_path: ``<data root>/browser/key``.
@@ -330,16 +385,18 @@ def _load_browser_key(key_path: Path) -> bytes:
             a wrong key must surface as a hard error rather than a silent
             empty table.
     """
-    from encre.crypto import decrypt_raw, encrypt_raw
+    from encre.crypto import decrypt_raw
 
     key_bytes = key_path.read_bytes()
     if len(key_bytes) == 32:
-        # Legacy plaintext key: wrap it at rest and rewrite the file once.
-        key_path.write_bytes(encrypt_raw(key_bytes))
+        # The contract shape: a raw key, used as-is, never rewritten.
         return key_bytes
     key = decrypt_raw(key_bytes)  # raises on failure -- fail-closed
     if len(key) != 32:
         raise ValueError("browser key file does not unwrap to a 32-byte key")
+    # Heal the wrapped shape back to the raw-key contract so the main
+    # process finds the key it expects on its next save.
+    key_path.write_bytes(key)
     return key
 
 
@@ -348,7 +405,7 @@ def _load_browser_json(root: Path, filename: str) -> Any:
 
     Returns ``None`` when the store does not exist yet (these files are
     created on demand -- a missing file is a truthful empty table, not an
-    error) or when decryption/parsing fails.
+    error) or when decryption or parsing fails outright.
 
     Args:
         root: The data root; stores live under ``root/browser/``.
@@ -371,7 +428,7 @@ def _load_browser_json(root: Path, filename: str) -> Any:
     if len(data) < 33:
         return None
     key = _load_browser_key(key_path)
-    # Wire layout written by the desktop main process: iv(16) | tag(16) | ct.
+    # Wire layout used by the desktop main process: iv(16) | tag(16) | ct.
     nonce, tag, ct = data[:16], data[16:32], data[32:]
     plain = AESGCM(key).decrypt(nonce, ct + tag, None)
     return json.loads(plain.decode("utf-8"))
@@ -388,8 +445,8 @@ def _rows_for_cookies(root: Path) -> list[dict[str, Any]]:
         root: The data root.
 
     Returns:
-        One row per stored cookie, empty when the store is absent or has
-        the wrong shape.
+        One row per stored cookie, empty when the store is absent or
+        malformed.
     """
     data = _load_browser_json(root, "cookies.enc")
     if not isinstance(data, list):
@@ -399,14 +456,16 @@ def _rows_for_cookies(root: Path) -> list[dict[str, Any]]:
         if not isinstance(c, dict):
             continue
         exp = c.get("expirationDate")
-        out.append({
-            "name": c.get("name", ""),
-            "value": c.get("value", ""),
-            "domain": c.get("domain", ""),
-            "expires": float(exp) if isinstance(exp, (int, float)) else 0,
-            "secure": bool(c.get("secure")),
-            "httpOnly": bool(c.get("httpOnly")),
-        })
+        out.append(
+            {
+                "name": c.get("name", ""),
+                "value": c.get("value", ""),
+                "domain": c.get("domain", ""),
+                "expires": float(exp) if isinstance(exp, int | float) else 0,
+                "secure": bool(c.get("secure")),
+                "httpOnly": bool(c.get("httpOnly")),
+            }
+        )
     return out
 
 
@@ -414,8 +473,7 @@ def _rows_for_history(root: Path) -> list[dict[str, Any]]:
     """Project the visit history store into presentation rows.
 
     The on-disk records use snake_case keys written by the desktop browser
-    backend; the wire rows use camelCase to match the renderer's table
-    column model.
+    backend; the wire rows use camelCase to fit the renderer's column model.
 
     Args:
         root: The data root.
@@ -430,12 +488,14 @@ def _rows_for_history(root: Path) -> list[dict[str, Any]]:
     for h in data:
         if not isinstance(h, dict):
             continue
-        out.append({
-            "title": h.get("title", ""),
-            "url": h.get("url", ""),
-            "visitTime": int(h.get("visit_time", 0)),
-            "visitCount": int(h.get("visit_count", 0)),
-        })
+        out.append(
+            {
+                "title": h.get("title", ""),
+                "url": h.get("url", ""),
+                "visitTime": int(h.get("visit_time", 0)),
+                "visitCount": int(h.get("visit_count", 0)),
+            }
+        )
     return out
 
 
@@ -444,8 +504,8 @@ def _flatten_bookmark_node(node: Any, folder: str, out: list[dict[str, Any]]) ->
 
     Chrome stores bookmarks as a nested tree of folders and URLs; the table
     cannot render that shape, so it is linearised while carrying the
-    enclosing folder name along for provenance.  Non-dict entries (a
-    hand-edited store) are dropped rather than raising.
+    enclosing folder name for provenance.  Non-dict entries (a hand-edited
+    store) are dropped rather than raised.
 
     Args:
         node: The current tree node.
@@ -455,19 +515,21 @@ def _flatten_bookmark_node(node: Any, folder: str, out: list[dict[str, Any]]) ->
     if not isinstance(node, dict):
         return
     if node.get("type") == "url" or (node.get("url") and node.get("type") != "folder"):
-        # Chrome stores date_added as WebKit microseconds since 1601-01-01.
+        # Chrome records date_added as WebKit microseconds from 1601-01-01.
         raw = node.get("date_added")
         ms = 0
         try:
             ms = int((int(raw) / 1000) - 11_644_473_600_000)
         except (TypeError, ValueError):
             ms = 0
-        out.append({
-            "name": node.get("name", ""),
-            "url": node.get("url", ""),
-            "folder": folder,
-            "dateAdded": ms,
-        })
+        out.append(
+            {
+                "name": node.get("name", ""),
+                "url": node.get("url", ""),
+                "folder": folder,
+                "dateAdded": ms,
+            }
+        )
         return
     name = node.get("name", "")
     child_folder = folder or name
@@ -479,8 +541,8 @@ def _rows_for_bookmarks(root: Path) -> list[dict[str, Any]]:
     """Flatten every top-level bookmark root into presentation rows.
 
     Chrome keeps several parallel roots (bookmark bar, other bookmarks,
-    mobile), so all of them are traversed and concatenated into one flat
-    list; the enclosing folder name is what tells them apart.
+    mobile), so all of them are traversed and merged into one flat list; the
+    enclosing folder name is what separates them.
 
     Args:
         root: The data root.
@@ -500,7 +562,7 @@ def _rows_for_bookmarks(root: Path) -> list[dict[str, Any]]:
 
 def _rows_for_logins(root: Path) -> list[dict[str, Any]]:
     """Login credentials.  Password values are masked *in core*: the real
-    secret never crosses the admin boundary, by design."""
+    secret stays inside the admin boundary."""
     data = _load_browser_json(root, "passwords.enc")
     if not isinstance(data, list):
         return []
@@ -509,12 +571,14 @@ def _rows_for_logins(root: Path) -> list[dict[str, Any]]:
         if not isinstance(e, dict):
             continue
         has_pw = bool(e.get("password"))
-        out.append({
-            "origin": e.get("origin") or e.get("url", ""),
-            "username": e.get("username", ""),
-            "kind": str(e.get("kind") or "password"),
-            "password": _PASSWORD_MASK if has_pw else "",
-        })
+        out.append(
+            {
+                "origin": e.get("origin") or e.get("url", ""),
+                "username": e.get("username", ""),
+                "kind": str(e.get("kind") or "password"),
+                "password": _PASSWORD_MASK if has_pw else "",
+            }
+        )
     return out
 
 
@@ -524,17 +588,17 @@ def _rows_for_storage(root: Path) -> list[dict[str, Any]]:
     The desktop main process snapshots each origin's own localStorage, so the
     store is normally ``{origin: {key: value}}`` and every row carries the
     origin it came from.  A flat mapping and a list of records are still
-    accepted, so a store written by an older build degrades to a visible table
-    rather than an empty one.  Values are clipped to 500 characters because the
-    page renders them inline in a table cell and a megabyte-sized entry
-    would stall the renderer for nothing.
+    accepted, so a differently shaped store degrades to a visible table
+    rather than an empty one.  Values are clipped to 500 characters because
+    the page renders them inline in a table cell and a megabyte-sized entry
+    would stall the renderer needlessly.
 
     Args:
         root: The data root.
 
     Returns:
-        ``{"origin", "key", "value"}`` rows, empty when the store is absent or
-        has an unrecognised shape.
+        ``{"origin", "key", "value"}`` rows, empty when the store is absent
+        or has an unrecognised shape.
     """
     data = _load_browser_json(root, "localstorage.enc")
     if isinstance(data, dict):
@@ -548,7 +612,11 @@ def _rows_for_storage(root: Path) -> list[dict[str, Any]]:
         return rows
     if isinstance(data, list):
         return [
-            {"origin": "", "key": str(e.get("key", "")) if isinstance(e, dict) else "", "value": json.dumps(e, ensure_ascii=False)[:500] if not isinstance(e, dict) else str(e.get("value", ""))[:500]}
+            {
+                "origin": "",
+                "key": str(e.get("key", "")) if isinstance(e, dict) else "",
+                "value": json.dumps(e, ensure_ascii=False)[:500] if not isinstance(e, dict) else str(e.get("value", ""))[:500],
+            }
             for e in data
         ]
     return []
@@ -563,18 +631,264 @@ _BROWSER_ROW_READERS = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Session rows
+# ---------------------------------------------------------------------------
+
+# Desktop sessions are spread over several stores that all follow the same
+# layout (``index.json`` summary table + one directory per session carrying
+# an encrypted ``meta.json``): the global tree, the iClaw tree where the
+# gateway persists IM-adapter conversations, and one tree per registered
+# iWork workspace.  The sessions module page spans all of them so the
+# operator sees every conversation the app holds, archived sessions included.
+_EXCLUDED_SESSION_CHANNELS = frozenset({"automation", "sub_agent", "eok"})
+
+
+def _is_autonomy_session_meta(meta_metadata: Any) -> bool:
+    """Mirror of ``SessionManager._is_autonomy_session_meta``.
+
+    Self-produced sessions (the diurnal-autonomy IDLE self-runs) are stamped
+    ``origin=autonomy`` plus ``origin_run``.  They never enter the user-facing
+    conversation surface, so they must not appear in the data center's session
+    table either -- the evolution graph is their only entry point.
+
+    Args:
+        meta_metadata: The ``metadata`` bag decoded from ``meta.json``.
+
+    Returns:
+        ``True`` when the bag marks a machine-initiated session.
+    """
+    if not isinstance(meta_metadata, dict):
+        return False
+    if str(meta_metadata.get("origin") or "") == "autonomy":
+        return True
+    return bool(str(meta_metadata.get("origin_run") or "").strip())
+
+
+def _iter_sessions_stores(root: Path) -> Any:
+    """Yield every sessions directory that can hold desktop sessions.
+
+    The union mirrors ``SessionManager._all_sessions_dirs``: the global
+    store, the iClaw store (where gateway/IM conversations persist), and one
+    store per iWork workspace directory.  Missing stores are skipped -- an
+    install with no iWork workspaces has no rows to lose.
+
+    Args:
+        root: The data root.
+
+    Yields:
+        Existing sessions directory paths.
+    """
+    yield root / "sessions"
+    yield root / "iclaw" / "sessions"
+    iwork = root / "iwork"
+    try:
+        for ws_dir in iwork.iterdir():
+            if ws_dir.is_dir():
+                yield ws_dir / "sessions"
+    except OSError:
+        pass
+
+
+def _session_source_fields(source: Any) -> tuple[str, str]:
+    """Project a gateway ``SessionSource`` bag into display fields.
+
+    The renderer's channel column already names the platform for adapter
+    sessions, so the source column carries the routing identity that
+    separates two conversations on the same platform: the chat id.
+
+    Args:
+        source: The ``metadata["source"]`` value -- a dict for gateway
+            sessions, ``None`` for desktop sessions.
+
+    Returns:
+        ``(platform, display)``.  ``platform`` is the bare platform id the
+        renderer's badge maps to a label (``""`` for desktop sessions);
+        ``display`` is ``"platform:chat_id"``, the raw string form for any
+        other shape, and ``""`` when the bag has nothing.
+    """
+    if isinstance(source, dict):
+        platform = str(source.get("platform") or "")
+        if not platform:
+            return "", ""
+        chat_id = str(source.get("chat_id") or "")
+        return platform, (f"{platform}:{chat_id}" if chat_id else platform)
+    return "", str(source or "")
+
+
+def _rows_for_sessions(root: Path) -> list[dict[str, Any]]:
+    """Project every session store into presentation rows.
+
+    One row per session directory with a readable ``meta.json``, drawn from
+    every store :func:`_iter_sessions_stores` yields, **archived sessions
+    included** -- the data center is the inspection surface where a hidden
+    session must still be visible.  Four machine-initiated or hollow kinds
+    are excluded to match the authoritative listing semantics in
+    ``protocol/handlers/sessions.py``: routing channels (``automation``,
+    ``sub_agent``), autonomy self-runs, ephemeral temp chats, and sessions
+    with no recorded message at all (an opened-and-never-used shell is not
+    a conversation).
+
+    Fields come primarily from ``meta.json`` (the per-session truth that is
+    rewritten on every save); the store's encrypted ``index.json`` is the
+    fallback for rows whose meta lacks a field.  A directory without a
+    readable ``meta.json`` is skipped rather than given a synthetic row:
+    fabricating one would put a phantom conversation in a table whose whole
+    contract is "directly observable on disk".
+
+    Args:
+        root: The data root.
+
+    Returns:
+        Rows sorted newest-activity first.  ``channel`` keeps the raw wire
+        value (``normal`` / ``iwork`` / ``iclaw`` / platform name) so the
+        filter dropdown shows exactly what the store holds.
+    """
+    from encre.secure_io import read_json
+
+    rows: list[dict[str, Any]] = []
+    for store in _iter_sessions_stores(root):
+        if not store.is_dir():
+            continue
+        # The encrypted summary table: fallback field source and the only
+        # source of the cached preview.  An absent or undecodable file becomes
+        # an empty map.
+        index: dict[str, Any] = {}
+        raw_index = read_json(store / "index.json")
+        if isinstance(raw_index, dict):
+            index = raw_index
+        try:
+            with os.scandir(store) as it:
+                children = [e for e in it if e.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+        for entry in children:
+            sid = entry.name
+            if sid.startswith(".") or sid == EOK_SESSION_ID:
+                continue
+            meta = read_json(Path(entry.path) / "meta.json")
+            if not isinstance(meta, dict):
+                continue
+            md = meta.get("metadata") if isinstance(meta.get("metadata"), dict) else {}
+            if md.get("temp_chat"):
+                continue
+            idx = index.get(sid) if isinstance(index.get(sid), dict) else {}
+            channel = str(md.get("channel") or idx.get("channel") or "normal")
+            if channel in _EXCLUDED_SESSION_CHANNELS:
+                continue
+            if _is_autonomy_session_meta(md):
+                continue
+            created = meta.get("created_at") or idx.get("created_at") or 0
+            updated = meta.get("updated_at") or idx.get("last_active") or created
+            msg_count = meta.get("message_count")
+            if msg_count is None:
+                msg_count = idx.get("message_count") or 0
+            # A session with no recorded message is an empty shell (opened
+            # and never used), not a real conversation: it joins no listing,
+            # no filter option, and no count.
+            if int(msg_count) <= 0:                continue
+            platform, source_text = _session_source_fields(md.get("source"))
+            ws_path = str(md.get("workspace") or idx.get("workspace") or "")
+            rows.append(
+                {
+                    "id": sid,
+                    "name": str(md.get("name") or idx.get("name") or sid[:12]),
+                    "channel": channel,
+                    "source": source_text,
+                    "platform": platform,
+                    "workspace": ws_path.replace("\\", "/").rstrip("/").rpartition("/")[2],
+                    "ws_path": ws_path.replace("\\", "/"),
+                    "archived": bool(md.get("archived") or idx.get("archived")),
+                    "messages": int(msg_count),
+                    "created": created,
+                    "updated": updated,
+                }
+            )
+    rows.sort(key=lambda r: r["updated"], reverse=True)
+    return rows
+
+
+def _rows_for_workspaces(root: Path) -> list[dict[str, Any]]:
+    """Project every registered workspace into one session-list row.
+
+    The display name comes from the encrypted workspace registry (the same
+    source the sidebar uses), never from the ``iwork/<id>`` directory name,
+    which is a storage key, not a name.  One row per registry entry; the
+    conversation count is the number of session dirs with a readable
+    ``meta.json`` under that workspace's ``iwork/<id>/sessions``, and
+    ``updated`` is the newest such meta mtime -- a workspace's activity equals
+    its conversations' activity.  ``created`` is the registry's own
+    ``created_at`` (the record's own timestamp, not a stat guess).
+
+    Args:
+        root: The data root (unused; the registry resolves its own paths).
+
+    Returns:
+        Rows sorted newest-activity first; a workspace with no conversations
+        sorts last with an em-dash timestamp.
+    """
+    del root  # the workspace registry resolves its own paths
+    from encre.protocol.handlers.workspace_store import _get_workspace_dir, _load_workspaces
+
+    rows: list[dict[str, Any]] = []
+    for ws in _load_workspaces():
+        ws_id = str(ws.get("id") or "")
+        if not ws_id:
+            continue
+        ws_dir = Path(_get_workspace_dir(ws_id))
+        count = 0
+        updated = 0.0
+        try:
+            with os.scandir(ws_dir / "sessions") as it:
+                for entry in it:
+                    if entry.name.startswith(".") or not entry.is_dir(follow_symlinks=False):
+                        continue
+                    try:
+                        st = (Path(entry.path) / "meta.json").stat()
+                    except OSError:
+                        continue
+                    count += 1
+                    updated = max(updated, st.st_mtime)
+        except OSError:
+            pass
+        rows.append(
+            {
+                "id": ws_id,
+                "name": str(ws.get("name") or ws_id),
+                "channel": "iwork",
+                "source": "",
+                "platform": "",
+                "workspace": str(ws.get("name") or ws_id),
+                "path": str(ws.get("path") or "").replace("\\", "/"),
+                "archived": False,
+                "messages": count,
+                "created": int(float(ws.get("created_at") or 0)),
+                "updated": int(updated),
+            }
+        )
+    rows.sort(key=lambda r: r["updated"], reverse=True)
+    return rows
+
+
+_ROW_READERS = {
+    **_BROWSER_ROW_READERS,
+    "sessions": _rows_for_sessions,
+    "workspaces": _rows_for_workspaces,
+}
+
+
 def module_rows(module_id: str) -> dict[str, Any]:
     """Serve one module's records for the data-center module page.
 
-    Only the browser stores have readers today; every other module returns
-    ``unsupported: true`` and the page keeps its open-folder action until
-    its reader lands.  A missing store yields an empty row set -- it is a
-    truthful zero, never invented data.
+    The browser stores and the sessions module have readers; every other
+    module returns ``unsupported: true`` and the page keeps its open-folder
+    action until its reader lands.  A missing store yields an empty row set
+    -- it is a truthful zero, never fabricated data.
 
     Args:
-        module_id: Registry id from the ``id=`` query parameter, already
-            validated as alphanumeric by the caller in
-            :func:`encre.server.admin.handle_admin`.
+        module_id: Registry id from the ``datacenter_module`` frame, already
+            validated as alphanumeric by the handler in
+            :mod:`encre.protocol.handlers.datacenter`.
 
     Returns:
         ``{"id", "rows", "total", "truncated"}`` for a supported module,
@@ -584,10 +898,21 @@ def module_rows(module_id: str) -> dict[str, Any]:
         response is truncated instead of silently losing records.
     """
     root = get_data_dir(ensure=False)
-    reader = _BROWSER_ROW_READERS.get(module_id)
+    reader = _ROW_READERS.get(module_id)
     if reader is None:
         return {"id": module_id, "unsupported": True, "rows": [], "total": 0}
-    rows = reader(root)
+    global _session_rows_cache
+    if reader is _rows_for_sessions:
+        # The session table reads every store's meta.json; repeated opens of
+        # the page replay the cached projection for the TTL window.
+        now = time.monotonic()
+        if _session_rows_cache is not None and now - _session_rows_cache[0] < _CACHE_TTL:
+            rows = _session_rows_cache[1]
+        else:
+            rows = reader(root)
+            _session_rows_cache = (now, rows)
+    else:
+        rows = reader(root)
     total = len(rows)
     truncated = total > _MAX_ROWS
     return {
@@ -598,5 +923,436 @@ def module_rows(module_id: str) -> dict[str, Any]:
     }
 
 
-if __name__ == "__main__":  # pragma: no cover
-    _cli()
+# --- session trace (read-only conversation inspector) --------------------
+#
+# The data-center session list is a table of *stores*; the trace is the
+# table of *contents*: every ``turn_NNNN.json`` of one session, served
+# verbatim from disk (decrypted in-process like the module route, key never
+# leaves the server).  This surface is strictly read-only -- nothing here
+# writes, rewrites or reorders anything; the only transformations are length
+# clips and image-payload omission, the same redaction class the module
+# route applies to passwords.
+
+#: Session ids are uuid-shaped hex/hyphen strings used to build a filesystem
+#: path, so any value outside that shape is rejected outright.
+_SESSION_ID_RE = re.compile(r"^[0-9a-fA-F][0-9a-zA-Z-]{7,63}$")
+
+#: Presentation clips.  Previews stay summary-sized; the detail payload
+#: clips per-field so one huge tool result cannot stall the renderer, and
+#: the omission is declared rather than left silent.
+_TRACE_PREVIEW_CLIP = 160
+_TRACE_CONTENT_CLIP = 100_000
+
+#: Overview cap.  A pathological session with thousands of turn files
+#: receives a truncated overview (flagged) rather than an unbounded response.
+_TRACE_MAX_TURNS = 500
+
+#: The flat event stream's caps and preview width.  One event per message
+#: (or per tool call with its result folded in), each carrying a short
+#: preview so the renderer paints the whole stream in one response.
+_TRACE_EVENT_PREVIEW_CLIP = 100
+_TRACE_MAX_EVENTS = 3000
+
+#: A tool result whose text opens with one of these is flagged as a failure
+#: *for display only* -- the payload itself is passed through untouched, the
+#: flag just saves the operator a read.
+# The crash tombstone text harness/session/persistence.py writes for tool
+# calls that never completed. It starts with "[" so the Error/Traceback
+# prefixes above cannot match it, and those placeholders are excluded from
+# the "normal" row classification on purpose.
+_CRASH_TOMBSTONE_PREFIX = "[Tool execution was interrupted by a crash"
+_TOOL_ERROR_PREFIXES = ("Error", "Traceback (most recent call last)", _CRASH_TOMBSTONE_PREFIX)
+
+
+def _find_session_dir(root: Path, sid: str) -> Path | None:
+    """Locate one session's directory across every sessions store.
+
+    Args:
+        root: The data root.
+        sid: The validated session id (``_SESSION_ID_RE`` matched by the
+            route before this runs).
+
+    Returns:
+        The first existing directory named *sid* under any store
+        :func:`_iter_sessions_stores` yields, otherwise ``None``.
+    """
+    for store in _iter_sessions_stores(root):
+        cand = store / sid
+        if cand.is_dir() and not cand.is_symlink():
+            return cand
+    return None
+
+
+def _read_turn_messages(fpath: Path) -> list[dict[str, Any]]:
+    """Read and decode one ``turn_NNNN.json`` file.
+
+    The same read as ``history._build_search_texts``: plaintext when it
+    parses as JSON, decrypted otherwise, and one corrupt file yields an
+    empty list rather than an exception -- a single bad turn must not break
+    the whole trace.
+
+    Args:
+        fpath: Path to the turn file.
+
+    Returns:
+        The decoded message dicts, or ``[]``.
+    """
+    try:
+        raw = fpath.read_text(encoding="utf-8").strip()
+    except OSError:
+        return []
+    if not raw:
+        return []
+    if not raw.startswith("["):
+        try:
+            from encre.crypto import decrypt
+
+            raw = decrypt(raw)
+        except Exception:  # corrupt turn -> empty, not raise
+            return []
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _message_text(content: Any) -> str:
+    """Return the plain text of a message body, mirroring the search reader."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
+def _tool_call_items(msg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Project a message's ``tool_calls`` into the trace's wire shape.
+
+    Args:
+        msg: The raw message dict.
+
+    Returns:
+        One ``{"id", "name", "arguments"}`` per call, in call order.
+        ``arguments`` keeps the model's raw string form, clipped at
+        :data:`_TRACE_CONTENT_CLIP` with the omission marked.
+    """
+    out: list[dict[str, Any]] = []
+    for tc in msg.get("tool_calls") or []:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        args = fn.get("arguments", "")
+        if isinstance(args, str) and len(args) > _TRACE_CONTENT_CLIP:
+            args = args[:_TRACE_CONTENT_CLIP] + (f"…[+{len(args) - _TRACE_CONTENT_CLIP} chars omitted]")
+        out.append(
+            {
+                "id": str(tc.get("id") or ""),
+                "name": str(fn.get("name") or ""),
+                "arguments": args if isinstance(args, str) else json.dumps(args, ensure_ascii=False),
+            }
+        )
+    return out
+
+
+def _tool_errored(text: str) -> bool:
+    """Report the display-only failure flag for a tool result's text."""
+    return text.startswith(_TOOL_ERROR_PREFIXES)
+
+
+def _clip_blocks(content: list[Any]) -> list[dict[str, Any]]:
+    """Pass a block-form content list through, minus the heavy payloads.
+
+    Text blocks are clipped; image blocks keep only their type marker -- the
+    base64 payload is transport weight the inspector never needs, and the
+    ``omitted`` marker states so honestly rather than pretending the block is
+    absent.
+
+    Args:
+        content: The raw block list.
+
+    Returns:
+        The clipped block list.
+    """
+    blocks: list[dict[str, Any]] = []
+    for b in content:
+        if not isinstance(b, dict):
+            continue
+        btype = str(b.get("type") or "unknown")
+        if btype == "text":
+            text = str(b.get("text") or "")
+            blocks.append({"type": "text", "text": text[:_TRACE_CONTENT_CLIP]})
+        else:
+            blocks.append({"type": btype, "omitted": True})
+    return blocks
+
+
+def _trace_turn_events(turn_index: int, msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Project one turn's messages into the trace's flat event stream.
+
+    The stream reads like a network inspector's request log: one row per
+    assistant/user/system message, one row per tool call with the paired
+    result folded in (matched by ``tool_call_id``).  A result whose call
+    lives in an earlier turn file stays a row of its own -- nothing is
+    dropped to keep the pairing tidy.
+
+    Args:
+        turn_index: The turn file's index (0-based), kept on every event
+            so the renderer can fetch the turn's detail for inspection.
+        msgs: The decoded messages of the turn file.
+
+    Returns:
+        ``msg`` events (role, preview) and ``call`` events (name, args,
+        result, start/end timestamps, failure flag), in message order.
+    """
+    results: dict[str, dict[str, Any]] = {}
+    called_ids: set[str] = set()
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        if str(m.get("role") or "") == "tool" and m.get("tool_call_id"):
+            results[str(m["tool_call_id"])] = m
+        elif str(m.get("role") or "") == "assistant":
+            for call in _tool_call_items(m):
+                called_ids.add(call["id"])
+
+    events: list[dict[str, Any]] = []
+    for j, m in enumerate(msgs):
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "")
+        ts = m.get("created_at") or m.get("timestamp") or 0
+        text = _message_text(m.get("content"))
+        if role == "assistant":
+            if text:
+                events.append(
+                    {
+                        "kind": "msg",
+                        "role": "assistant",
+                        "turn": turn_index,
+                        "step": j + 1,
+                        "call": -1,
+                        "ts": ts,
+                        "end": ts,
+                        "preview": text[:_TRACE_EVENT_PREVIEW_CLIP],
+                        "error": False,
+                    }
+                )
+            for k, call in enumerate(_tool_call_items(m)):
+                res = results.get(call["id"])
+                rtext = _message_text(res.get("content")) if isinstance(res, dict) else ""
+                rend = (res.get("created_at") or res.get("timestamp") or 0) if isinstance(res, dict) else 0
+                events.append(
+                    {
+                        "kind": "call",
+                        "name": call["name"],
+                        "turn": turn_index,
+                        "step": j + 1,
+                        "call": k,
+                        "ts": ts,
+                        "end": rend,
+                        "args": call["arguments"][:_TRACE_EVENT_PREVIEW_CLIP],
+                        "result": rtext[:_TRACE_EVENT_PREVIEW_CLIP],
+                        "error": _tool_errored(rtext),
+                    }
+                )
+        elif role == "tool":
+            tcid = str(m.get("tool_call_id") or "")
+            if tcid not in called_ids:
+                # Orphaned result -- its call is not in this turn file.
+                # It stays visible rather than vanishing silently.
+                events.append(
+                    {
+                        "kind": "msg",
+                        "role": "tool",
+                        "turn": turn_index,
+                        "step": j + 1,
+                        "call": -1,
+                        "ts": ts,
+                        "end": ts,
+                        "preview": (text or "")[:_TRACE_EVENT_PREVIEW_CLIP],
+                        "error": _tool_errored(text),
+                    }
+                )
+        elif role in ("user", "system"):
+            if not text and isinstance(m.get("content"), list):
+                kinds = ", ".join(f"[{b.get('type')}]" for b in m["content"] if isinstance(b, dict) and b.get("type") != "text")
+                text = kinds
+            if text:
+                events.append(
+                    {
+                        "kind": "msg",
+                        "role": role,
+                        "turn": turn_index,
+                        "step": j + 1,
+                        "call": -1,
+                        "ts": ts,
+                        "end": ts,
+                        "preview": text[:_TRACE_EVENT_PREVIEW_CLIP],
+                        "error": False,
+                    }
+                )
+    return events
+
+
+def _trace_signature(sid: str, d: Path, turn_files: list[Path]) -> tuple[str, float, tuple[tuple[str, int], ...]]:
+    """Build the invalidation signature for one session's cached overview.
+
+    Stat-only: reading ``st_mtime_ns`` of ``meta.json`` and every turn file
+    is orders of magnitude cheaper than decrypting all turn payloads, which
+    is what a cache miss costs.  Any rewrite of the meta or a turn file
+    changes the signature; an unchanged tree replays the cached overview.
+
+    Args:
+        sid: The session id (part of the key so two sessions never collide).
+        d: The session directory.
+        turn_files: The sorted turn files found in ``d``.
+
+    Returns:
+        ``(sid, meta_mtime_ns, ((file_name, mtime_ns), ...))``.
+    """
+    parts: list[tuple[str, int]] = []
+    for p in turn_files:
+        try:
+            parts.append((p.name, p.stat().st_mtime_ns))
+        except OSError:
+            parts.append((p.name, 0))
+    try:
+        meta_sig = (d / "meta.json").stat().st_mtime_ns
+    except OSError:
+        meta_sig = 0.0
+    return sid, meta_sig, tuple(parts)
+
+
+def session_trace(sid: str, turn: int | None = None) -> dict[str, Any]:
+    """Serve one session's conversation trace, read-only and verbatim.
+
+    Two modes are served through one wire message (``datacenter_session``):
+
+    * overview (``turn`` omitted) -- the session's meta plus one summary
+      per turn file: message count, tool-call names, a first-prose preview,
+      the failure flag, and whether the turn carries the assembled system
+      prompt (turn 0 usually does).
+    * detail (``turn`` given) -- every message of that one turn, full body:
+      text, block list (image payloads omitted, stated), tool calls with
+      the model's raw arguments, and the tool results.
+
+    Args:
+        sid: The session id, already validated against
+            :data:`_SESSION_ID_RE` by the route.
+        turn: The turn index for detail mode, or ``None`` for overview.
+
+    Returns:
+        The overview or detail payload.  ``{"id", "error": "not_found"}``
+        when the session has no directory; ``{"id", "error": "bad_turn"}``
+        when the detail index has no file; ``{"id", "error": "no_turns"}``
+        for a session that has a directory but no turn files at all.
+    """
+    root = get_data_dir(ensure=False)
+    d = _find_session_dir(root, sid)
+    if d is None:
+        return {"id": sid, "error": "not_found"}
+
+    from encre.secure_io import read_json
+
+    meta: dict[str, Any] = {}
+    raw_meta = read_json(d / "meta.json")
+    if isinstance(raw_meta, dict):
+        meta = raw_meta
+    md = meta.get("metadata") if isinstance(meta.get("metadata"), dict) else {}
+    idx: dict[str, Any] = {}
+    raw_idx = read_json(d / "index.json")
+    if isinstance(raw_idx, dict):
+        idx = raw_idx
+
+    try:
+        turn_files = sorted(p for p in d.iterdir() if p.name.startswith("turn_") and p.suffix == ".json" and p.is_file())
+    except OSError:
+        turn_files = []
+
+    if turn is None:
+        global _trace_cache_sig, _trace_cache_payload
+        sig = _trace_signature(sid, d, turn_files)
+        if _trace_cache_sig is not None and _trace_cache_sig == sig and _trace_cache_payload is not None:
+            return _trace_cache_payload
+        turns: list[dict[str, Any]] = []
+        events: list[dict[str, Any]] = []
+        for i, fp in enumerate(turn_files[:_TRACE_MAX_TURNS]):
+            msgs = _read_turn_messages(fp)
+            tools: list[str] = []
+            error = False
+            has_system = False
+            preview = ""
+            ts = 0
+            for m in msgs:
+                if not isinstance(m, dict):
+                    continue
+                role = str(m.get("role") or "")
+                text = _message_text(m.get("content"))
+                calls = _tool_call_items(m)
+                tools.extend(c["name"] for c in calls)
+                if role == "tool" and _tool_errored(text):
+                    error = True
+                if role == "system":
+                    has_system = True
+                if not preview and role in ("user", "assistant") and text:
+                    preview = text[:_TRACE_PREVIEW_CLIP]
+                mts = m.get("created_at") or m.get("timestamp") or 0
+                if mts:
+                    ts = mts
+            turns.append(
+                {
+                    "index": i,
+                    "file": fp.name,
+                    "count": len(msgs),
+                    "tools": tools,
+                    "tool_count": len(tools),
+                    "preview": preview,
+                    "ts": ts,
+                    "error": error,
+                    "has_system": has_system,
+                }
+            )
+            events.extend(_trace_turn_events(i, msgs))
+        event_cap = len(events) > _TRACE_MAX_EVENTS
+        payload = {
+            "id": sid,
+            "name": str(md.get("name") or idx.get("name") or sid[:12]),
+            "channel": str(md.get("channel") or idx.get("channel") or "normal"),
+            "created": meta.get("created_at") or idx.get("created_at") or 0,
+            "updated": meta.get("updated_at") or idx.get("last_active") or 0,
+            "messages": meta.get("message_count") or idx.get("message_count") or 0,
+            "turn_count": len(turn_files),
+            "truncated": len(turn_files) > _TRACE_MAX_TURNS,
+            "turns": turns,
+            "events": events[:_TRACE_MAX_EVENTS],
+            "events_truncated": event_cap,
+            "error": "no_turns" if not turn_files else "",
+        }
+        _trace_cache_sig = sig
+        _trace_cache_payload = payload
+        return payload
+
+    if turn < 0 or turn >= len(turn_files):
+        return {"id": sid, "error": "bad_turn"}
+    msgs = _read_turn_messages(turn_files[turn])
+    entries: list[dict[str, Any]] = []
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "")
+        content = m.get("content")
+        text = _message_text(content)
+        entry: dict[str, Any] = {
+            "role": role,
+            "name": str(m.get("name") or ""),
+            "tool_call_id": str(m.get("tool_call_id") or ""),
+            "ts": m.get("created_at") or m.get("timestamp") or 0,
+            "text": text[:_TRACE_CONTENT_CLIP],
+            "error": role == "tool" and _tool_errored(text),
+            "tool_calls": _tool_call_items(m),
+        }
+        if isinstance(content, list):
+            entry["blocks"] = _clip_blocks(content)
+        entries.append(entry)
+    return {"id": sid, "turn": turn, "file": turn_files[turn].name, "entries": entries}

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -27,11 +27,11 @@ from __future__ import annotations
 
 ``EncreSafetyPolicyReflow`` resolved its default document through
 ``get_data_dir("safety", "learned_policies.json")`` -- a helper that *creates*
-every path it returns.  The file name was therefore created as an empty
+every path it returns. The file name was therefore created as an empty
 directory, and every atomic write then failed on ``os.replace`` with
-``PermissionError: [WinError 5]`` (Windows refuses to replace a directory with
-a file; POSIX refuses with ``EISDIR``).  The turn-tail hook logged the failure
-at debug level and carried on, so learned policies lived only in memory and
+``PermissionError: [WinError 5]`` (Windows refuses to replace a directory with a
+file; POSIX refuses with ``EISDIR``). The turn-tail hook logged the failure at
+debug level and carried on, so learned policies lived only in memory and
 vanished on restart.
 
 Covered here:
@@ -46,7 +46,7 @@ Covered here:
    the turn-tail hook instead of being swallowed.
 
 Nothing is mocked except ``os.replace`` (to inject a failure) and the hook's
-logger (to assert the level).  ``ENCRE_DATA_DIR`` points the data root at
+logger (to assert the level). ``ENCRE_DATA_DIR`` points the data root at
 ``tmp_path``; the production resolver is used untouched.
 """
 
@@ -57,7 +57,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from encre.loop.phases.end_of_turn import PhaseEndOfTurnMixin
-from encre.safety_policy import EncreSafetyPolicyReflow, PolicyEntry
+from encre.safety.policy import EncreSafetyPolicyReflow, PolicyEntry
 from encre.secure_io import read_bytes, read_json, write_bytes
 
 POLICY_NAME = "learned_policies.json"

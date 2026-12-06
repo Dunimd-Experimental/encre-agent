@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -45,7 +45,7 @@ workflow primitive for Encre Agent.
 
 from __future__ import annotations
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_workflow.tool import workflow_tool
 
 
@@ -83,7 +83,7 @@ class _WorkflowPlugin(EncrePlugin):
         icon="workflow",
         # SemVer version of the plugin. Bumped on every published
         # release; the desktop UI uses this to sort and filter.
-        version="0.5.0",
+        version="0.5.1",
         # Short description shown in the marketplace listing. Kept to
         # one sentence so it fits in the marketplace card.
         description="EA (Encre Agent) system-default tools: workflow.",

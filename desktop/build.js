@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -48,6 +48,58 @@ const desktop = __dirname;
 // no release artifact exists yet, build it with cargo first.
 // ---------------------------------------------------------------------------
 const repoRoot = path.resolve(desktop, "..");
+
+// ---------------------------------------------------------------------------
+// Mode icon contract (hard gate).
+//
+// The goal/spec glyphs are defined in THREE places that must stay in sync:
+// the renderer's builtin table, the Python builtin table shipped to the
+// renderer, and normalizeServerCommand (which preserves the server-provided
+// icon instead of substituting its own).  A build with any of those out of
+// sync fails loudly instead of shipping a regression.
+// ---------------------------------------------------------------------------
+function assertModeIconContract() {
+  const expected = { goal: "goal", spec: "clipboard-list" };
+  const tsPath = path.join(desktop, "renderer", "src", "ui", "slash-commands.ts");
+  const pyPath = path.join(repoRoot, "harness", "encre", "slash_commands.py");
+  const cssPath = path.join(desktop, "renderer", "styles.css");
+  const ts = fs.readFileSync(tsPath, "utf8");
+  const py = fs.readFileSync(pyPath, "utf8");
+  const css = fs.readFileSync(cssPath, "utf8");
+
+  for (const [id, icon] of Object.entries(expected)) {
+    const tsBlock = new RegExp(`id:\\s*"${id}"[\\s\\S]*?icon:\\s*"([^"]+)"`).exec(ts);
+    if (!tsBlock || tsBlock[1] !== icon) {
+      throw new Error(
+        `[icon-contract] renderer builtin "${id}" icon must be "${icon}", got "${tsBlock ? tsBlock[1] : "<missing>"}"`,
+      );
+    }
+    const pyBlock = new RegExp(`SlashCommandDef\\(\\s*"${id}"[\\s\\S]*?"mode",\\s*"([^"]+)"`).exec(py);
+    if (!pyBlock || pyBlock[1] !== icon) {
+      throw new Error(
+        `[icon-contract] backend builtin "${id}" icon must be "${icon}", got "${pyBlock ? pyBlock[1] : "<missing>"}"`,
+      );
+    }
+  }
+
+  const normalize = /function normalizeServerCommand[\s\S]*?\n\}/.exec(ts);
+  if (!normalize || !/icon:\s*s\.icon\s*\|\|\s*"wand-2"/.test(normalize[0])) {
+    throw new Error(
+      "[icon-contract] normalizeServerCommand must preserve the server icon (`icon: s.icon || \"wand-2\"`); a hardcoded icon silently overwrites goal/spec",
+    );
+  }
+  if (/data-input-mode="plan"|data-mode="plan"/.test(css)) {
+    throw new Error("[icon-contract] styles.css still keys a mode accent to the deleted plan mode");
+  }
+  if (!/data-input-mode="goal"/.test(css) || !/data-mode="goal"/.test(css)) {
+    throw new Error("[icon-contract] styles.css is missing the goal accent selectors");
+  }
+  if (!/RESERVED_MODE_IDS/.test(ts) || !/_RESERVED_MODE_NAMES/.test(py)) {
+    throw new Error("[icon-contract] built-in mode names must stay reserved against user overrides");
+  }
+  console.log("mode icon contract: ok");
+}
+assertModeIconContract();
 const nativeReleaseDir = path.join(repoRoot, "native", "target", "release");
 const harnessPkg = path.join(repoRoot, "harness", "encre");
 const isWin = process.platform === "win32";
@@ -71,34 +123,82 @@ function findNativeArtifact() {
 }
 
 let nativeArtifact = findNativeArtifact();
-if (!nativeArtifact) {
-  console.log("native: no release artifact -> cargo build --release -p encre-py ...");
-  const { execSync } = require("child_process");
-  execSync("cargo build --release -p encre-py", {
-    cwd: path.join(repoRoot, "native"),
-    stdio: "inherit",
-  });
-  nativeArtifact = findNativeArtifact();
+
+// A release artifact that predates the Rust sources is stale: `cargo build`
+// was skipped on an earlier run, so a newly added PyO3 symbol is missing even
+// though the file exists.  Rebuild whenever any `.rs`/`.toml`/`Cargo.lock`
+// under `native/` is newer than the artifact.
+function newestRustSourceMtime(root) {
+  let newest = 0;
+  const stack = [root];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      if (entry.name === "target" || entry.name === "node_modules") continue;
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (/\.(rs|toml)$/.test(entry.name) || entry.name === "Cargo.lock") {
+        newest = Math.max(newest, fs.statSync(full).mtimeMs);
+      }
+    }
+  }
+  return newest;
 }
+
+const rustSourceMtime = newestRustSourceMtime(path.join(repoRoot, "native"));
+const artifactMtime = nativeArtifact ? fs.statSync(nativeArtifact).mtimeMs : 0;
+if (nativeArtifact && artifactMtime < rustSourceMtime) {
+  // Stale but present.  `python build.py` is the single compilation point, so
+  // the desktop build refuses to compile Rust on its own side rather than
+  // risking two different permission engines; it warns and stages what exists.
+  console.warn(
+    "native: release artifact is older than the Rust sources. Run `python build.py` " +
+    "to rebuild it; staging the existing artifact for now."
+  );
+}
+
 if (!nativeArtifact) {
+  // `python build.py` is the single compilation point for the native module;
+  // the desktop build only stages the artifact it produced.  Compiling here as
+  // well meant two independent cargo invocations with different flags, which is
+  // exactly how a desktop build ends up shipping a different permission engine
+  // than the Python build.
   console.error(
-    "FATAL: native extension not found in native/target/release after cargo build; " +
-    "refusing to build a native-less app (permission engine lives in Rust)."
+    "FATAL: no native release artifact found. Run `python build.py` (or " +
+    "`cargo build --release -p encre-py` in native/) first; the desktop build " +
+    "deliberately does not compile Rust itself so there is one build owner."
   );
   process.exit(1);
 }
 const nativeDst = path.join(harnessPkg, `_native${nativeExt}`);
-try {
-  fs.copyFileSync(nativeArtifact, nativeDst);
-  console.log(
-    `native: synced ${path.basename(nativeArtifact)} -> harness/encre/_native${nativeExt}`
-  );
-} catch (err) {
-  console.error(
-    `FATAL: could not sync native extension (${err.message}). ` +
-    "Close any running Encre instance so the module is unlocked, then retry."
-  );
-  process.exit(1);
+// SKIP_NATIVE_SYNC=1 bypasses the copy entirely (for frontend-only rebuilds).
+// A locked destination that ALREADY exists is also non-fatal: the running
+// instance holds the .pyd, but a previously-synced copy is still valid, so we
+// warn and continue to the frontend bundle instead of aborting the whole build.
+if (process.env.SKIP_NATIVE_SYNC) {
+  console.log("native: SKIP_NATIVE_SYNC set -> skipping native extension sync");
+} else {
+  try {
+    fs.copyFileSync(nativeArtifact, nativeDst);
+    console.log(
+      `native: synced ${path.basename(nativeArtifact)} -> harness/encre/_native${nativeExt}`
+    );
+  } catch (err) {
+    if (fs.existsSync(nativeDst)) {
+      console.warn(
+        `native: could not sync (${err.message}) but ${path.basename(nativeDst)} ` +
+        "already exists — a running Encre instance likely holds it. " +
+        "Continuing with the frontend build; the existing native module stays in place."
+      );
+    } else {
+      console.error(
+        `FATAL: could not sync native extension (${err.message}) and no existing ` +
+        `${path.basename(nativeDst)} is present. Close any running Encre instance, then retry.`
+      );
+      process.exit(1);
+    }
+  }
 }
 
 // Locale filter passed from build.py via LOCALES env var (comma-separated).
@@ -139,10 +239,9 @@ esbuild.buildSync({
 //   splitting; much smaller after heavy libs move to lazy chunks).
 // - define:BUILD_LOCALES — compile-time locale list; only matched locales
 //   are kept in the bundle via tree-shaking.
-// esbuild only ever *adds* hashed chunk files, so every rebuild used to leave
-// the previous build's chunks behind (62 of the 72 files on disk were dead
-// duplicates of 6 libraries). Clear the directory first so the renderer only
-// ships chunks the current entry actually references.
+// esbuild only ever *adds* hashed chunk files, so stale chunks from earlier
+// builds accumulate in the output directory. Clear it first so the renderer
+// only ships chunks the current entry actually references.
 const chunksDir = path.join(desktop, "renderer", "chunks");
 if (fs.existsSync(chunksDir)) {
   fs.rmSync(chunksDir, { recursive: true, force: true });
@@ -258,6 +357,70 @@ function copyRecursive(src, dst) {
 }
 
 // Generate tray icon
-require("./gen_icon.js");
+require("./scripts/gen_icon.js");
+
+// ---------------------------------------------------------------------------
+// Developer-run taskbar icon.
+//
+// An unpackaged run launches electron.exe, and Windows paints the taskbar
+// button from the executable's EMBEDDED icon -- BrowserWindow.icon and
+// win.setIcon() only reach the window frame / Alt+Tab, so a dev build showed
+// Electron's atom logo on the taskbar no matter what the app set at runtime.
+// Rewrite the embedded icon once so `npm start` matches the branded experience
+// a packaged build gets from electron-builder (`win.icon`).
+//
+// Idempotent: the resource directory is compared before rcedit runs, and every
+// failure is a warning -- a dev launch must never be blocked by cosmetics. A
+// fresh `npm install` restores Electron's own binary, and the next build
+// re-applies the icon.
+// ---------------------------------------------------------------------------
+function ensureDevExeIcon() {
+  if (!isWin) return;
+  const electronExe = path.join(desktop, "node_modules", "electron", "dist", "electron.exe");
+  const iconPath = path.join(desktop, "renderer", "assets", "Encre.ico");
+  if (!fs.existsSync(electronExe) || !fs.existsSync(iconPath)) return;
+
+  // Marker written beside the exe by a previous successful patch. Comparing
+  // the icon asset's size+mtime catches both "never patched" (no marker) and
+  // "asset changed since patching" (marker mismatch).
+  const markerPath = electronExe + ".encre-icon";
+  const stamp = (() => {
+    const st = fs.statSync(iconPath);
+    return `${st.size}:${Math.round(st.mtimeMs)}`;
+  })();
+  try {
+    if (fs.readFileSync(markerPath, "utf8").trim() === stamp) return;
+  } catch { /* no marker -> patch below */ }
+
+  // electron-winstaller vendors rcedit; fall back to a PATH copy.
+  const rceditCandidates = [
+    path.join(desktop, "node_modules", "electron-winstaller", "vendor", "rcedit.exe"),
+    "rcedit",
+  ];
+  const rcedit = rceditCandidates.find(
+    (p) => p === "rcedit" || fs.existsSync(p)
+  );
+  if (!rcedit) {
+    console.warn("exe-icon: rcedit unavailable; taskbar will show Electron's icon in dev runs.");
+    return;
+  }
+  try {
+    // A running instance holds a lock on electron.exe; the shell would then
+    // show the old icon until the next build. Warn instead of failing.
+    require("child_process").execFileSync(rcedit, [electronExe, "--set-icon", iconPath], {
+      stdio: "pipe",
+      timeout: 60000,
+    });
+    fs.writeFileSync(markerPath, stamp);
+    console.log("exe-icon: embedded renderer/assets/Encre.ico into electron.exe.");
+  } catch (err) {
+    console.warn(
+      `exe-icon: could not patch electron.exe (${err && err.message}). ` +
+      "Close any running Encre instance and rebuild to fix the dev taskbar icon."
+    );
+  }
+}
+
+ensureDevExeIcon();
 
 console.log("Build complete.");

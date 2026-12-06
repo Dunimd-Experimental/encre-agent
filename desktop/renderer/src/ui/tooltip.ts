@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -184,23 +184,46 @@ function renderText(text: string, icon?: string): void {
  */
 function hardEllipsis(el: HTMLElement, text: string): void {
   el.textContent = text;
-  // +1px tolerance for sub-pixel rounding between scrollWidth/clientWidth.
-  if (el.scrollWidth <= el.clientWidth + 1) return;
+  // Fractional, zoom-correct measurement.  scrollWidth/clientWidth return
+  // rounded INTEGERS, and under a non-1 page zoom (the ESD pins its host at
+  // 0.85) that rounding is several px off for long CJK runs — enough for the
+  // binary search below to accept a prefix that paints past the panel.  Both
+  // boxes are measured with getBoundingClientRect, whose fractions match the
+  // device layout the eye actually sees.
+  const avail = () => el.getBoundingClientRect().width;
+  const content = (s: string) => {
+    el.textContent = s;
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    return r.getBoundingClientRect().width;
+  };
+  // Not overflowing → nothing to do.
+  if (content(text) <= avail() + 0.5) {
+    el.textContent = text;
+    return;
+  }
   const chars = Array.from(text);
   let lo = 1;
   let hi = chars.length;
   let best = 1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    el.textContent = chars.slice(0, mid).join("") + "…";
-    if (el.scrollWidth <= el.clientWidth + 1) {
+    const probe = chars.slice(0, mid).join("") + "…";
+    if (content(probe) <= avail() + 0.5) {
       best = mid;
       lo = mid + 1;
     } else {
       hi = mid - 1;
     }
   }
-  el.textContent = chars.slice(0, best).join("") + "…";
+  let out = chars.slice(0, best).join("") + "…";
+  // Final polish: drop single characters until the line truly fits, so even
+  // an off-by-fractions glyph metrics can never leave a visible spill.
+  while (best > 1 && content(out) > avail() + 0.5) {
+    best -= 1;
+    out = chars.slice(0, best).join("") + "…";
+  }
+  el.textContent = out;
 }
 
 /**
@@ -221,23 +244,30 @@ function renderModel(model: TooltipModel): void {
   body.textContent = "";
 
   // ── header: icon + title ─────────────────────────────────────────
-  // The measurement-critical boxes carry their layout inline: even with a
-  // fully dead stylesheet every line still has a real box, one shared left
-  // inset (icon 14px + gap 6px) and one shared right edge — so the JS cut
-  // below lands on the same vertical line for title and URL.
+  // Grid — the SAME mechanism the URL row uses — not flex. Under flex the
+  // title is a flex child whose width depends on the whole `min-width:0` flex
+  // chain holding up; in the ESD that chain breaks and a long CJK title
+  // paints past the fixed-width panel, while the URL row (a grid track)
+  // truncates fine. In a grid, the title cell's width IS the track: the same
+  // deterministic box, the same ellipsis behaviour, whichever window renders.
+  // Inline geometry stays authoritative (dead-stylesheet proof).
   const head = document.createElement("div");
   head.className = "tt-head";
   head.style.cssText =
-    "display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;";
+    "display:grid;grid-template-columns:minmax(0,1fr);column-gap:6px;align-items:center;min-width:0;overflow:hidden;";
   const headIcon = model.icon ? makeIcon(model.icon, "tt-head-icon") : null;
   if (headIcon) {
-    headIcon.style.cssText = "width:14px;height:14px;flex-shrink:0;";
+    // An icon shifts the title into a second, fixed-width column so both
+    // windows render identical indentation.
+    head.style.gridTemplateColumns = "14px minmax(0,1fr)";
+    headIcon.style.cssText = "width:14px;height:14px;grid-column:1;align-self:center;flex-shrink:0;";
     head.appendChild(headIcon);
   }
   const title = document.createElement("span");
   title.className = "tt-title";
   title.style.cssText =
-    "display:block;flex:1;min-width:0;overflow:hidden;white-space:nowrap;font-weight:600;";
+    "display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;" +
+    (headIcon ? "grid-column:2;" : "grid-column:1;");
   head.appendChild(title);
   body.appendChild(head);
   hardEllipsis(title, model.title);
@@ -276,6 +306,17 @@ function renderModel(model: TooltipModel): void {
   // Icon-only chips: the icon alone identifies the permission (camera,
   // location, mic…); a text caption next to every icon is noise.
   if (model.permissions && model.permissions.length) {
+    // The divider is a REAL full-bleed element, not a border on the perms
+    // box: borders + negative-margin hacks kept floating short of the panel
+    // edges depending on the cascade. Inline geometry is authoritative here
+    // (same reason the width is set inline), so draw the rule the same way:
+    // -11px each side lands exactly on the panel's 11px padding, edge to
+    // edge, and `flex-shrink:0` means nothing can squeeze it.
+    const divider = document.createElement("div");
+    divider.className = "tt-divider";
+    divider.style.cssText =
+      "height:1px;flex-shrink:0;background:var(--border-control);margin-inline:-11px;";
+    body.appendChild(divider);
     const perms = document.createElement("div");
     perms.className = "tt-perms";
     for (const perm of model.permissions) {

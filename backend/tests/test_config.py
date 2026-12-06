@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -50,6 +50,9 @@ class TestEncreConfigDefaults:
 
         An empty default forces the caller to select a model explicitly,
         keeping the product vendor-agnostic.
+
+        Raises:
+            AssertionError: If config.model is not an empty string by default.
         """
         config = EncreConfig()
         assert config.model == ""
@@ -59,6 +62,9 @@ class TestEncreConfigDefaults:
 
         backend_type is a denormalized convenience field, populated only after
         a model is chosen so the config object stays consistent.
+
+        Raises:
+            AssertionError: If config.backend_type is not an empty string by default.
         """
         config = EncreConfig()
         assert config.backend_type == ""
@@ -68,6 +74,9 @@ class TestEncreConfigDefaults:
 
         Small enough to avoid excess API cost on default runs while still
         accommodating short tool-call chains.
+
+        Raises:
+            AssertionError: If config.max_tokens is not 4096 by default.
         """
         config = EncreConfig()
         assert config.max_tokens == 4096
@@ -77,6 +86,9 @@ class TestEncreConfigDefaults:
 
         Temperature belongs to the backend-specific model config; asserting its
         absence keeps callers from depending on a field in another layer.
+
+        Raises:
+            AssertionError: If the top-level config exposes a temperature field.
         """
         config = EncreConfig()
         assert not hasattr(config, "temperature")
@@ -86,6 +98,9 @@ class TestEncreConfigDefaults:
 
         This matches the developer-oriented posture of the agent and keeps
         integration tests from blocking on permission responses.
+
+        Raises:
+            AssertionError: If config.permission_mode is not 'bypass' by default.
         """
         config = EncreConfig()
         assert config.permission_mode == "bypass"
@@ -95,6 +110,9 @@ class TestEncreConfigDefaults:
 
         Quota enforcement code relies on 0 consistently meaning "no limit"
         rather than an arbitrary positive integer.
+
+        Raises:
+            AssertionError: If config.max_turns is not 0 by default.
         """
         config = EncreConfig()
         assert config.max_turns == 0
@@ -104,6 +122,9 @@ class TestEncreConfigDefaults:
 
         Sandboxing is a security requirement, so unconfigured deployments must
         not run arbitrary commands without containment.
+
+        Raises:
+            AssertionError: If config.sandbox_enabled is not True by default.
         """
         config = EncreConfig()
         assert config.sandbox_enabled is True
@@ -113,6 +134,9 @@ class TestEncreConfigDefaults:
 
         Telemetry drives product metrics and error tracking unless the operator
         explicitly opts out.
+
+        Raises:
+            AssertionError: If config.telemetry_enabled is not True by default.
         """
         config = EncreConfig()
         assert config.telemetry_enabled is True
@@ -121,12 +145,19 @@ class TestEncreConfigDefaults:
         """The default log_level is 'INFO', a balanced observability setting.
 
         INFO captures enough structure for debugging without the noise of DEBUG.
+
+        Raises:
+            AssertionError: If config.log_level is not 'INFO' by default.
         """
         config = EncreConfig()
         assert config.log_level == "INFO"
 
     def test_verify_default_enable_prompt_caching_is_true(self):
-        """The default enable_prompt_caching is True, reducing repeated-prefix API cost."""
+        """The default enable_prompt_caching is True, reducing repeated-prefix API cost.
+
+        Raises:
+            AssertionError: If config.enable_prompt_caching is not True by default.
+        """
         config = EncreConfig()
         assert config.enable_prompt_caching is True
 
@@ -135,6 +166,9 @@ class TestEncreConfigDefaults:
 
         The cap prevents unbounded growth in long-running sessions while still
         offering enough rollback depth for typical workflows.
+
+        Raises:
+            AssertionError: If config.checkpoint_max_count is not 10 by default.
         """
         config = EncreConfig()
         assert config.checkpoint_max_count == 10
@@ -143,6 +177,9 @@ class TestEncreConfigDefaults:
         """The default tool_result_max_chars is 80000, capping tool output size.
 
         Truncating oversized tool results prevents context-window exhaustion.
+
+        Raises:
+            AssertionError: If config.tool_result_max_chars is not 80000 by default.
         """
         config = EncreConfig()
         assert config.tool_result_max_chars == 80000
@@ -152,6 +189,9 @@ class TestEncreConfigDefaults:
 
         A 24-hour TTL balances persistent context against stale-session
         resource leakage.
+
+        Raises:
+            AssertionError: If config.session_max_age_hours is not 24.0 by default.
         """
         config = EncreConfig()
         assert config.session_max_age_hours == 24.0
@@ -161,6 +201,9 @@ class TestEncreConfigDefaults:
 
         A blank default prevents accidentally picking up a developer's local key
         and makes credential-leak regressions visible.
+
+        Raises:
+            AssertionError: If config.api_key is not an empty string by default.
         """
         config = EncreConfig()
         assert config.api_key == ""
@@ -170,6 +213,9 @@ class TestEncreConfigDefaults:
 
         Leaving it blank lets the backend choose its own canonical endpoint and
         prevents unintended proxy routing.
+
+        Raises:
+            AssertionError: If config.base_url is not an empty string by default.
         """
         config = EncreConfig()
         assert config.base_url == ""
@@ -179,6 +225,9 @@ class TestEncreConfigDefaults:
 
         Workspace defines the root directory the agent operates in; leaving it
         unset stops the agent from silently working in the wrong directory.
+
+        Raises:
+            AssertionError: If config.workspace is not an empty string by default.
         """
         config = EncreConfig()
         assert config.workspace == ""
@@ -197,6 +246,9 @@ class TestEncreConfigKeywordOverrides:
 
         Model selection is the most fundamental override, so the keyword route
         must reach the field without intermediate transformation.
+
+        Raises:
+            AssertionError: If the override does not reach config.model.
         """
         config = EncreConfig(model="gpt-4o-mini")
         assert config.model == "gpt-4o-mini"
@@ -206,6 +258,9 @@ class TestEncreConfigKeywordOverrides:
 
         Doubling the default budget confirms the override path handles values
         above the default without clamping.
+
+        Raises:
+            AssertionError: If the override does not reach config.max_tokens.
         """
         config = EncreConfig(max_tokens=8192)
         assert config.max_tokens == 8192
@@ -215,6 +270,9 @@ class TestEncreConfigKeywordOverrides:
 
         A finite limit replaces the default unlimited (0) so the loop's
         termination check sees the new value.
+
+        Raises:
+            AssertionError: If the override does not reach config.max_turns.
         """
         config = EncreConfig(max_turns=5)
         assert config.max_turns == 5
@@ -224,6 +282,9 @@ class TestEncreConfigKeywordOverrides:
 
         Permission mode controls whether the agent prompts before tool
         execution, so the override must reach the safety layer intact.
+
+        Raises:
+            AssertionError: If the override does not reach config.permission_mode.
         """
         config = EncreConfig(permission_mode="bypass")
         assert config.permission_mode == "bypass"
@@ -233,12 +294,19 @@ class TestEncreConfigKeywordOverrides:
 
         Backend type selects the function-calling protocol and message format,
         so the routing layer depends on this propagating correctly.
+
+        Raises:
+            AssertionError: If the override does not reach config.backend_type.
         """
         config = EncreConfig(backend_type="anthropic")
         assert config.backend_type == "anthropic"
 
     def test_verify_log_level_override_applies_correctly(self):
-        """Passing log_level='DEBUG' sets config.log_level to that value."""
+        """Passing log_level='DEBUG' sets config.log_level to that value.
+
+        Raises:
+            AssertionError: If the override does not reach config.log_level.
+        """
         config = EncreConfig(log_level="DEBUG")
         assert config.log_level == "DEBUG"
 
@@ -247,6 +315,9 @@ class TestEncreConfigKeywordOverrides:
 
         Overrides must flip the flag so the execution wrapper can skip the
         containment layer when a trusted environment is used.
+
+        Raises:
+            AssertionError: If the override does not reach config.sandbox_enabled.
         """
         config = EncreConfig(sandbox_enabled=False)
         assert config.sandbox_enabled is False
@@ -255,6 +326,9 @@ class TestEncreConfigKeywordOverrides:
         """Passing telemetry_enabled=False disables telemetry collection.
 
         Privacy-sensitive runs must be able to suppress metrics.
+
+        Raises:
+            AssertionError: If the override does not reach config.telemetry_enabled.
         """
         config = EncreConfig(telemetry_enabled=False)
         assert config.telemetry_enabled is False
@@ -264,6 +338,9 @@ class TestEncreConfigKeywordOverrides:
 
         Confirms floating-point overrides are preserved without integer
         truncation.
+
+        Raises:
+            AssertionError: If the override does not reach config.session_max_age_hours.
         """
         config = EncreConfig(session_max_age_hours=48.0)
         assert config.session_max_age_hours == 48.0
@@ -273,6 +350,9 @@ class TestEncreConfigKeywordOverrides:
 
         Combined overrides are the common production path; three independent
         fields must each retain their supplied value in one constructor call.
+
+        Raises:
+            AssertionError: If any combined override is lost or overwritten.
         """
         config = EncreConfig(model="deepseek-chat", max_tokens=32000, permission_mode="accept_edits")  # noqa: E501
         assert config.model == "deepseek-chat"
@@ -289,7 +369,11 @@ class TestEncreConfigBackendKwargs:
     """
 
     def test_verify_default_backend_kwargs_is_an_empty_dict(self):
-        """backend_kwargs defaults to an empty dict rather than None."""
+        """backend_kwargs defaults to an empty dict rather than None.
+
+        Raises:
+            AssertionError: If config.backend_kwargs is not an empty dict by default.
+        """
         config = EncreConfig()
         assert config.backend_kwargs == {}
 
@@ -298,6 +382,9 @@ class TestEncreConfigBackendKwargs:
 
         The dict is forwarded to the HTTP client, so mutation during storage
         would silently change the transport parameters.
+
+        Raises:
+            AssertionError: If the supplied dict is not stored verbatim.
         """
         config = EncreConfig(backend_kwargs={"temperature": 0.7, "top_p": 0.9})
         assert config.backend_kwargs == {"temperature": 0.7, "top_p": 0.9}
@@ -307,6 +394,9 @@ class TestEncreConfigBackendKwargs:
 
         backend_kwargs is transport-layer passthrough; it must not shortcut the
         explicit model field, which would make resolution ambiguous.
+
+        Raises:
+            AssertionError: If a backend_kwargs 'model' key leaks into config.model.
         """
         config = EncreConfig(backend_kwargs={"model": "fake"})
         assert config.model == ""  # passthrough must not touch the explicit field
@@ -326,6 +416,9 @@ class TestEncreConfigToDict:
 
         Callers depend on standard dict methods; a custom mapping would break
         JSON serialization and keyword unpacking.
+
+        Raises:
+            AssertionError: If to_dict() does not return a plain dict.
         """
         config = EncreConfig()
         result = config.to_dict()
@@ -336,6 +429,9 @@ class TestEncreConfigToDict:
 
         The serialized form is used for diffs and audits, so default values
         must appear explicitly without a schema lookup.
+
+        Raises:
+            AssertionError: If a default field is missing or wrong in the output.
         """
         config = EncreConfig()
         result = config.to_dict()
@@ -349,6 +445,9 @@ class TestEncreConfigToDict:
 
         Overrides must survive serialization so persistence carries the caller's
         intent.
+
+        Raises:
+            AssertionError: If an override is not reflected in the serialized output.
         """
         config = EncreConfig(model="claude-sonnet-4-20250514", backend_type="anthropic")
         result = config.to_dict()
@@ -360,6 +459,9 @@ class TestEncreConfigToDict:
 
         Transport-layer settings must travel with the config, or the HTTP client
         would reset to defaults on reconstruction.
+
+        Raises:
+            AssertionError: If backend_kwargs is dropped from the output.
         """
         config = EncreConfig(backend_kwargs={"timeout": 60})
         result = config.to_dict()
@@ -370,6 +472,9 @@ class TestEncreConfigToDict:
 
         Round-trip fidelity is the persistence contract: the reconstructed
         config must match the original on the key fields.
+
+        Raises:
+            AssertionError: If the reconstructed config differs from the original.
         """
         config1 = EncreConfig(model="gemini-pro", max_tokens=10000, permission_mode="dont_ask")
         data = config1.to_dict()
@@ -392,6 +497,9 @@ class TestEncreConfigSpecialization:
 
         None is the sentinel callers branch on, so the field must exist rather
         than raising AttributeError.
+
+        Raises:
+            AssertionError: If thinking_config is not None by default.
         """
         config = EncreConfig()
         assert config.thinking_config is None
@@ -401,6 +509,10 @@ class TestEncreConfigSpecialization:
 
         Storing by reference lets the agent inspect enabled, min_tokens and
         max_tokens at runtime without re-parsing.
+
+        Raises:
+            AssertionError: If the instance is not stored by reference or its
+            fields are not readable.
         """
         from encre.utils.types import AdaptiveThinking
         tc = AdaptiveThinking(enabled=True, min_tokens=1024, max_tokens=8192)
@@ -409,6 +521,10 @@ class TestEncreConfigSpecialization:
         assert config.thinking_config.enabled is True
 
     def test_verify_enable_prompt_caching_is_settable_to_false(self):
-        """enable_prompt_caching can be overridden to False at construction time."""
+        """enable_prompt_caching can be overridden to False at construction time.
+
+        Raises:
+            AssertionError: If the override does not reach config.enable_prompt_caching.
+        """
         config = EncreConfig(enable_prompt_caching=False)
         assert config.enable_prompt_caching is False

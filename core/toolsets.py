@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -26,8 +26,8 @@ from __future__ import annotations
 """Toolset resolution shim.
 
 The canonical implementation lives in :mod:`encre.tools.toolset`.  This
-top-level module re-exports it so legacy ``from toolsets import resolve_toolset``
-call sites keep working.
+top-level module re-exports it so ``from toolsets import resolve_toolset`` call
+sites keep working.
 """
 
 from encre.tools.toolset import list_available_sets, resolve_toolset

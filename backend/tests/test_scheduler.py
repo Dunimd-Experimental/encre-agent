@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -66,12 +66,12 @@ class TestCronScheduleParse:
 
     This test class exercises cron-expression parsing across 11 scenarios
     covering valid expressions (wildcards, specific times, ranges, steps,
-    named days, comma lists, round-trip serialization) and invalid inputs
-    (too few fields, too many fields, empty string, whitespace-only). The
-    design ensures the parser correctly maps the five-field cron format to
-    the ``CronSchedule`` dataclass fields and rejects malformed input with
-    a clear ``ValueError`` so that job scheduling never proceeds with an
-    ambiguous or unparseable expression.
+    named days, comma lists, round-trip serialization) and invalid inputs (too
+    few fields, too many fields, empty string, whitespace-only). The design
+    ensures the parser correctly maps the five-field cron format to the
+    ``CronSchedule`` dataclass fields and rejects malformed input with a clear
+    ``ValueError`` so that job scheduling never proceeds with an ambiguous or
+    unparseable expression.
     """
 
     def test_verify_parse_every_minute(self):
@@ -91,8 +91,8 @@ class TestCronScheduleParse:
     def test_verify_parse_specific_time(self):
         """Validate that explicit numeric fields are parsed correctly.
 
-        The test exercises ``"30 9 15 3 *"`` and asserts each field maps to
-        its corresponding position because explicit cron expressions must be
+        The test exercises ``"30 9 15 3 *"`` and asserts each field maps to its
+        corresponding position because explicit cron expressions must be
         interpreted literally without field shifting or default substitution.
         """
         cs = CronSchedule.parse("30 9 15 3 *")
@@ -117,8 +117,8 @@ class TestCronScheduleParse:
         """Validate that step expressions (``*/N``) are preserved correctly.
 
         The test exercises ``"*/5 * * * *"`` and asserts ``minute`` is
-        ``"*/5"`` because step syntax must survive parsing so the matcher
-        can compute divisibility at fire-time evaluation.
+        ``"*/5"`` because step syntax must survive parsing so the matcher can
+        compute divisibility at fire-time evaluation.
         """
         cs = CronSchedule.parse("*/5 * * * *")
         assert cs.minute == "*/5"
@@ -148,8 +148,8 @@ class TestCronScheduleParse:
         """Validate that an expression with fewer than five fields raises ``ValueError``.
 
         The test exercises ``"0 9 * *"``, a four-field string, and asserts a
-        ``ValueError`` containing ``"Expected 5 fields"`` is raised because
-        the cron grammar strictly requires exactly five space-separated tokens.
+        ``ValueError`` containing ``"Expected 5 fields"`` is raised because the
+        cron grammar strictly requires exactly five space-separated tokens.
         """
         with pytest.raises(ValueError, match="Expected 5 fields"):
             CronSchedule.parse("0 9 * *")
@@ -205,11 +205,11 @@ class TestMatchField:
     """Engineered to validate ``CronSchedule._match_field`` pattern matching.
 
     This test class exercises the field-matching logic across 7 scenarios
-    covering wildcards, exact matches, step expressions, step-with-base,
-    range expressions, comma lists, and invalid integer inputs. The design
-    ensures the matcher correctly evaluates each cron field token against
-    a concrete integer value so that the scheduler fires only on intended
-    calendar ticks without false positives.
+    covering wildcards, exact matches, step expressions, step-with-base, range
+    expressions, comma lists, and invalid integer inputs. The design ensures the
+    matcher correctly evaluates each cron field token against a concrete integer
+    value so that the scheduler fires only on intended calendar ticks without
+    false positives.
     """
 
     def test_verify_star_matches_all_values(self):
@@ -237,8 +237,8 @@ class TestMatchField:
     def test_verify_step_expression_matches_correctly(self):
         """Validate that ``*/5`` matches multiples of 5 and rejects others.
 
-        The test exercises values 0, 5, and 7 against ``"*/5"`` and asserts
-        0 and 5 return ``True`` while 7 returns ``False`` because step syntax
+        The test exercises values 0, 5, and 7 against ``"*/5"`` and asserts 0
+        and 5 return ``True`` while 7 returns ``False`` because step syntax
         means ``start..end step N`` from zero, matching only exact remainders.
         """
         cs = CronSchedule.parse("* * * * *")
@@ -263,7 +263,8 @@ class TestMatchField:
 
         The test exercises boundary values 8, 9, 17, and 18 against ``"9-17"``
         and asserts the in-range values return ``True`` while the out-of-range
-        values return ``False`` because range expressions are inclusive on both ends.
+        values return ``False`` because range expressions are inclusive on both
+        ends.
         """
         cs = CronSchedule.parse("* * * * *")
         assert cs._match_field(10, "9-17") is True
@@ -304,9 +305,9 @@ class TestNormalizeDOW:
 
     This test class exercises named-day conversion across 10 scenarios covering
     each weekday abbreviation, case insensitivity, mixed ranges like ``mon-fri``,
-    and numeric passthrough. The design ensures that human-readable cron expressions
-    are normalized to numeric day-of-week values before matching so that the
-    integer-based ``_match_field`` logic can evaluate them uniformly.
+    and numeric passthrough. The design ensures that human-readable cron
+    expressions are normalized to numeric day-of-week values before matching so
+    that the integer-based ``_match_field`` logic can evaluate them uniformly.
     """
 
     def test_verify_sun_maps_to_zero(self):
@@ -403,18 +404,18 @@ class TestWeekdayCron:
     """Engineered to validate ``CronSchedule._weekday_cron`` calendar mapping.
 
     This test class exercises the Python ``datetime`` weekday-to-cron-weekday
-    conversion across 3 scenarios using known calendar dates. The design
-    ensures the helper correctly maps Python's ``weekday()`` (Monday=0) to
-    cron's ``wday`` (Sunday=0) so that next-fire calculations align with
-    the cron day-of-week field semantics.
+    conversion across 3 scenarios using known calendar dates. The design ensures
+    the helper correctly maps Python's ``weekday()`` (Monday=0) to cron's
+    ``wday`` (Sunday=0) so that next-fire calculations align with the cron
+    day-of-week field semantics.
     """
 
     def test_verify_known_monday_date(self):
         """Validate that 2024-01-01 (Monday) maps to cron weekday 1.
 
         The test exercises the known date and asserts the result is 1 because
-        Python's Monday=0 must become cron's Monday=1 to align with the
-        cron day-of-week numbering where Sunday is 0.
+        Python's Monday=0 must become cron's Monday=1 to align with the cron
+        day-of-week numbering where Sunday is 0.
         """
         wday = CronSchedule._weekday_cron(2024, 1, 1)
         assert wday == 1  # Monday is numbered 1 in cron
@@ -446,10 +447,10 @@ class TestNextFire:
     """Engineered to validate ``CronSchedule.next_fire`` future-tick computation.
 
     This test class exercises the next-fire calculation across 6 scenarios
-    covering every-minute, specific-minute, daily-9am, weekdays-only, Monday-only,
-    and future-only guarantees. The design ensures the scheduler computes the
-    next valid cron tick strictly after the reference timestamp so that jobs
-    never fire on past occurrences and never return a time in the past.
+    covering every-minute, specific-minute, daily-9am, weekdays-only,
+    Monday-only, and future-only guarantees. The design ensures the scheduler
+    computes the next valid cron tick strictly after the reference timestamp so
+    that jobs never fire on past occurrences and never return a time in the past.
     """
 
     def test_verify_next_fire_every_minute_is_within_62_seconds(self):
@@ -487,8 +488,8 @@ class TestNextFire:
         """Validate that ``0 9 * * *`` lands at 9:00 AM on the next day.
 
         The test exercises a daily-9am schedule and asserts the result has
-        ``tm_hour == 9`` and ``tm_min == 0`` because the next occurrence of
-        a fixed-hour schedule must align precisely to that wall-clock time.
+        ``tm_hour == 9`` and ``tm_min == 0`` because the next occurrence of a
+        fixed-hour schedule must align precisely to that wall-clock time.
         """
         cs = CronSchedule.parse("0 9 * * *")
         now = time.time()
@@ -501,8 +502,8 @@ class TestNextFire:
     def test_verify_next_fire_weekdays_only(self):
         """Validate that ``0 9 * * 1-5`` lands on a weekday at 9:00 AM.
 
-        The test exercises a weekday-only schedule and asserts the result is
-        a weekday (Python ``tm_wday`` 0-4) at hour 9 because the ``1-5``
+        The test exercises a weekday-only schedule and asserts the result is a
+        weekday (Python ``tm_wday`` 0-4) at hour 9 because the ``1-5``
         day-of-week filter must exclude Saturday and Sunday from firing.
         """
         cs = CronSchedule.parse("0 9 * * 1-5")
@@ -517,8 +518,8 @@ class TestNextFire:
         """Validate that ``0 12 * * mon`` lands on Monday at 12:00 PM.
 
         The test exercises a Monday-only schedule and asserts the result has
-        ``tm_wday == 0`` (Python Monday) and ``tm_hour == 12`` because named
-        day normalization must correctly restrict firing to the target weekday.
+        ``tm_wday == 0`` (Python Monday) and ``tm_hour == 12`` because named day
+        normalization must correctly restrict firing to the target weekday.
         """
         cs = CronSchedule.parse("0 12 * * mon")
         now = time.time()
@@ -532,8 +533,8 @@ class TestNextFire:
         """Validate that ``next_fire`` never returns a timestamp at or before now.
 
         The test exercises an every-minute schedule and asserts the result is
-        strictly greater than ``now`` because the next-fire algorithm must
-        skip the current tick and return the next occurrence in the future.
+        strictly greater than ``now`` because the next-fire algorithm must skip
+        the current tick and return the next occurrence in the future.
         """
         cs = CronSchedule.parse("* * * * *")
         now = time.time()
@@ -548,20 +549,20 @@ class TestNextFire:
 class TestLeapYearHandling:
     """Engineered to validate leap-year-aware next-fire computation.
 
-    This test class exercises February 29 scheduling across 3 scenarios
-    covering leap-year matches, non-leap-year skipping, and February 28
-    regular firing. The design ensures the scheduler correctly handles the
-    4-year leap-cycle boundary so that ``29 2 *`` only fires in years
-    divisible by 4 (with century rules), preventing infinite loops or
-    missed occurrences when the target date does not exist in a given year.
+    This test class exercises February 29 scheduling across 3 scenarios covering
+    leap-year matches, non-leap-year skipping, and February 28 regular firing.
+    The design ensures the scheduler correctly handles the 4-year leap-cycle
+    boundary so that ``29 2 *`` only fires in years divisible by 4 (with century
+    rules), preventing infinite loops or missed occurrences when the target date
+    does not exist in a given year.
     """
 
     def test_verify_feb_29_matches_in_leap_year(self):
         """Validate that ``0 12 29 2 *`` fires on 2024-02-29.
 
         The test exercises a schedule targeting Feb 29 starting from 2024-02-28
-        11:59 and asserts the next fire lands on 2024-02-29 at noon because
-        2024 is a leap year and the date exists in that calendar year.
+        11:59 and asserts the next fire lands on 2024-02-29 at noon because 2024
+        is a leap year and the date exists in that calendar year.
         """
         cs = CronSchedule.parse("0 12 29 2 *")
         from datetime import datetime
@@ -576,9 +577,9 @@ class TestLeapYearHandling:
     def test_verify_feb_29_skips_non_leap_year(self):
         """Validate that ``0 12 29 2 *`` skips 2023 and fires in 2024.
 
-        The test exercises a Feb 29 schedule starting from 2023-12-01 and
-        asserts the next fire lands in 2024 (the next leap year) because
-        2023 is not a leap year and Feb 29 does not exist there.
+        The test exercises a Feb 29 schedule starting from 2023-12-01 and asserts
+        the next fire lands in 2024 (the next leap year) because 2023 is not a
+        leap year and Feb 29 does not exist there.
         """
         cs = CronSchedule.parse("0 12 29 2 *")
         from datetime import datetime
@@ -593,9 +594,9 @@ class TestLeapYearHandling:
     def test_verify_feb_28_fires_in_all_years(self):
         """Validate that ``0 12 28 2 *`` fires normally in a leap year.
 
-        The test exercises a Feb 28 schedule starting from 2024-02-27 and
-        asserts the next fire lands on 2024-02-28 at noon because Feb 28
-        exists in every year and is unaffected by leap-year rules.
+        The test exercises a Feb 28 schedule starting from 2024-02-27 and asserts
+        the next fire lands on 2024-02-28 at noon because Feb 28 exists in every
+        year and is unaffected by leap-year rules.
         """
         cs = CronSchedule.parse("0 12 28 2 *")
         from datetime import datetime
@@ -615,11 +616,11 @@ class TestScheduledJob:
     """Engineered to validate ``ScheduledJob`` serialization and construction.
 
     This test class exercises job creation, dict serialization, and dict
-    deserialization across 6 scenarios covering one-shot jobs, recurring
-    jobs, full metadata, missing fields, and round-trip fidelity. The design
-    ensures that jobs can be persisted to and restored from JSON without
-    losing schedule type, cron expression, fire-at timestamp, or metadata,
-    which is critical for durable scheduler restarts.
+    deserialization across 6 scenarios covering one-shot jobs, recurring jobs,
+    full metadata, missing fields, and round-trip fidelity. The design ensures
+    that jobs can be persisted to and restored from JSON without losing schedule
+    type, cron expression, fire-at timestamp, or metadata, which is critical for
+    durable scheduler restarts.
     """
 
     def test_verify_create_one_shot_job(self):
@@ -643,10 +644,10 @@ class TestScheduledJob:
     def test_verify_create_recurring_job(self):
         """Validate that a recurring job stores the parsed ``CronSchedule``.
 
-        The test exercises construction of a ``RECURRING`` job with a parsed
-        cron expression and asserts ``schedule_type`` is ``RECURRING`` and
-        ``cron`` is non-None because recurring jobs must carry a valid
-        schedule object to compute next-fire times.
+        The test exercises construction of a ``RECURRING`` job with a parsed cron
+        expression and asserts ``schedule_type`` is ``RECURRING`` and ``cron`` is
+        non-None because recurring jobs must carry a valid schedule object to
+        compute next-fire times.
         """
         cs = CronSchedule.parse("0 9 * * 1-5")
         job = ScheduledJob(
@@ -691,9 +692,9 @@ class TestScheduledJob:
         """Validate that ``from_dict`` reconstructs a recurring job from JSON.
 
         The test exercises a full dict representation of a recurring job and
-        asserts the reconstructed object has the correct id, schedule type,
-        and parsed cron minute field because deserialization must restore
-        the job to an operational state identical to its construction.
+        asserts the reconstructed object has the correct id, schedule type, and
+        parsed cron minute field because deserialization must restore the job to
+        an operational state identical to its construction.
         """
         data = {
             "id": "test2",
@@ -775,19 +776,19 @@ class TestEncreSchedulerBasic:
     This test class exercises job scheduling, cancellation, listing, and
     retrieval across 11 scenarios to ensure the in-memory scheduler maintains
     correct job state transitions and supports filtered queries. The design
-    validates that recurring and one-shot jobs are created with proper IDs,
-    that cancellation transitions jobs to ``CANCELLED``, and that listing
-    with state filters returns only matching jobs so the UI can present
-    an accurate job roster.
+    validates that recurring and one-shot jobs are created with proper IDs, that
+    cancellation transitions jobs to ``CANCELLED``, and that listing with state
+    filters returns only matching jobs so the UI can present an accurate job
+    roster.
     """
 
     def test_verify_schedule_recurring_job(self):
         """Validate that scheduling a recurring job returns a non-empty ID.
 
-        The test exercises ``schedule()`` with a cron expression and asserts
-        the returned ID is non-empty and the job can be retrieved with the
-        correct name and ``RECURRING`` type because recurring job creation
-        must persist the schedule and make the job queryable immediately.
+        The test exercises ``schedule()`` with a cron expression and asserts the
+        returned ID is non-empty and the job can be retrieved with the correct
+        name and ``RECURRING`` type because recurring job creation must persist
+        the schedule and make the job queryable immediately.
         """
         sched = EncreScheduler()
         job_id = sched.schedule(
@@ -805,10 +806,10 @@ class TestEncreSchedulerBasic:
     def test_verify_schedule_one_shot_job(self):
         """Validate that scheduling a one-shot job stores the fire_at time.
 
-        The test exercises ``schedule()`` with an explicit ``fire_at`` and
-        asserts the retrieved job has ``ONE_SHOT`` type and a non-None
-        ``fire_at`` because one-shot jobs must record their execution time
-        so the scheduler loop can fire them at the correct moment.
+        The test exercises ``schedule()`` with an explicit ``fire_at`` and asserts
+        the retrieved job has ``ONE_SHOT`` type and a non-None ``fire_at`` because
+        one-shot jobs must record their execution time so the scheduler loop can
+        fire them at the correct moment.
         """
         sched = EncreScheduler()
         job_id = sched.schedule(
@@ -840,10 +841,10 @@ class TestEncreSchedulerBasic:
     def test_verify_cancel_existing_job(self):
         """Validate that canceling an existing job transitions it to ``CANCELLED``.
 
-        The test exercises ``cancel()`` on a freshly scheduled recurring job
-        and asserts the method returns ``True`` and the job state becomes
-        ``CANCELLED`` because cancellation must be observable via both the
-        return value and the persisted state transition.
+        The test exercises ``cancel()`` on a freshly scheduled recurring job and
+        asserts the method returns ``True`` and the job state becomes
+        ``CANCELLED`` because cancellation must be observable via both the return
+        value and the persisted state transition.
         """
         sched = EncreScheduler()
         job_id = sched.schedule(name="Cancel me", prompt="...", cron="0 9 * * *")
@@ -855,8 +856,8 @@ class TestEncreSchedulerBasic:
         """Validate that canceling a non-existent job returns ``False``.
 
         The test exercises ``cancel()`` with an unknown ID and asserts ``False``
-        is returned because the cancel operation must be a no-op for missing
-        jobs rather than raising an exception, allowing idempotent cancel calls.
+        is returned because the cancel operation must be a no-op for missing jobs
+        rather than raising an exception, allowing idempotent cancel calls.
         """
         sched = EncreScheduler()
         assert sched.cancel("nonexistent") is False
@@ -864,8 +865,8 @@ class TestEncreSchedulerBasic:
     def test_verify_cancel_all_clears_all_jobs(self):
         """Validate that ``cancel_all()`` transitions every job to ``CANCELLED``.
 
-        The test exercises scheduling five jobs then calling ``cancel_all()``
-        and asserts the return count is 5 and every job's state is ``CANCELLED``
+        The test exercises scheduling five jobs then calling ``cancel_all()`` and
+        asserts the return count is 5 and every job's state is ``CANCELLED``
         because bulk cancellation must be exhaustive and return the number of
         jobs it affected so the caller knows how many were actually present.
         """
@@ -879,9 +880,9 @@ class TestEncreSchedulerBasic:
     def test_verify_list_jobs_returns_all_active_jobs(self):
         """Validate that ``list_jobs()`` returns all non-cancelled jobs.
 
-        The test exercises scheduling two jobs and asserts ``list_jobs()``
-        returns exactly 2 because the default list should include all jobs
-        that are not in a terminal state so the UI shows active work.
+        The test exercises scheduling two jobs and asserts ``list_jobs()`` returns
+        exactly 2 because the default list should include all jobs that are not in
+        a terminal state so the UI shows active work.
         """
         sched = EncreScheduler()
         sched.schedule(name="A", prompt="A", cron="* * * * *")
@@ -893,9 +894,9 @@ class TestEncreSchedulerBasic:
         """Validate that ``list_jobs(state=...)`` returns only matching jobs.
 
         The test exercises scheduling a job, canceling it, then filtering by
-        ``CANCELLED`` and ``PENDING`` states and asserts the counts are 1 and
-        0 respectively because state-filtered queries must isolate jobs by
-        their lifecycle position for dashboard grouping.
+        ``CANCELLED`` and ``PENDING`` states and asserts the counts are 1 and 0
+        respectively because state-filtered queries must isolate jobs by their
+        lifecycle position for dashboard grouping.
         """
         sched = EncreScheduler()
         jid = sched.schedule(name="A", prompt="A", cron="* * * * *")
@@ -910,8 +911,8 @@ class TestEncreSchedulerBasic:
 
         The test schedules a one-shot, sets its state to ``COMPLETED``, and
         asserts it is excluded from the default list but included when
-        ``include_finished=True`` because finished jobs must be opt-in to
-        keep the default view focused on active work.
+        ``include_finished=True`` because finished jobs must be opt-in to keep
+        the default view focused on active work.
         """
         sched = EncreScheduler()
         job_id = sched.schedule(name="Finished", prompt="...", fire_at=time.time() + 60)
@@ -925,9 +926,9 @@ class TestEncreSchedulerBasic:
     def test_verify_get_job_nonexistent_returns_none(self):
         """Validate that querying a non-existent job returns ``None``.
 
-        The test exercises ``get_job()`` with an unknown ID and asserts the
-        result is ``None`` because missing-job lookups must be safe no-ops
-        that callers can check with a simple truthiness test.
+        The test exercises ``get_job()`` with an unknown ID and asserts the result
+        is ``None`` because missing-job lookups must be safe no-ops that callers
+        can check with a simple truthiness test.
         """
         sched = EncreScheduler()
         assert sched.get_job("nonexistent") is None
@@ -942,10 +943,10 @@ class TestEncreSchedulerDurability:
 
     This test class exercises save-load cycles, cancellation persistence,
     parent-directory creation, missing-file handling, corrupted-JSON recovery,
-    and bad-entry skipping across 6 scenarios. The design ensures that job
-    state survives process restarts by writing to a JSON file on every
-    mutation and reading it back on construction, so that long-running
-    scheduler instances recover their full job roster after a crash or deploy.
+    and bad-entry skipping across 6 scenarios. The design ensures that job state
+    survives process restarts by writing to a JSON file on every mutation and
+    reading it back on construction, so that long-running scheduler instances
+    recover their full job roster after a crash or deploy.
     """
 
     def test_verify_durable_save_and_load(self):
@@ -953,9 +954,9 @@ class TestEncreSchedulerDurability:
 
         The test exercises creating two jobs (one recurring, one one-shot) in
         ``sched1``, then constructing ``sched2`` with the same ``durable_path``
-        and asserting both jobs are retrievable with their original names,
-        types, and cron values because disk persistence must round-trip all
-        job metadata through the JSON store.
+        and asserting both jobs are retrievable with their original names, types,
+        and cron values because disk persistence must round-trip all job metadata
+        through the JSON store.
         """
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "jobs.json")
@@ -980,9 +981,9 @@ class TestEncreSchedulerDurability:
         """Validate that a canceled job remains canceled after restart.
 
         The test exercises scheduling a job, canceling it in ``sched1``, then
-        loading from the same path in ``sched2`` and asserting the job state
-        is still ``CANCELLED`` because cancellation is a state mutation that
-        must be persisted to disk just like any other state transition.
+        loading from the same path in ``sched2`` and asserting the job state is
+        still ``CANCELLED`` because cancellation is a state mutation that must be
+        persisted to disk just like any other state transition.
         """
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "jobs2.json")
@@ -999,9 +1000,9 @@ class TestEncreSchedulerDurability:
         """Validate that the scheduler creates missing parent directories for the store file.
 
         The test exercises a ``durable_path`` inside a non-existent nested
-        directory and asserts the JSON file is created after scheduling a
-        job because the persistence layer must be self-initializing so users
-        do not need to pre-create directory structures.
+        directory and asserts the JSON file is created after scheduling a job
+        because the persistence layer must be self-initializing so users do not
+        need to pre-create directory structures.
         """
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "subdir", "nested", "jobs.json")
@@ -1012,9 +1013,9 @@ class TestEncreSchedulerDurability:
     def test_verify_durable_no_file_no_error(self):
         """Validate that a missing store file does not raise on scheduler construction.
 
-        The test exercises a ``durable_path`` pointing to a non-existent JSON
-        file and asserts ``_jobs`` is an empty dict because a fresh scheduler
-        must start cleanly even when no prior persistence file exists.
+        The test exercises a ``durable_path`` pointing to a non-existent JSON file
+        and asserts ``_jobs`` is an empty dict because a fresh scheduler must
+        start cleanly even when no prior persistence file exists.
         """
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "nonexistent.json")
@@ -1060,11 +1061,11 @@ class TestRecurringMissedOccurrences:
     """Engineered to validate that missed recurring occurrences are skipped, not fired late.
 
     This test class exercises three post-startup scenarios to ensure the
-    scheduler never executes a recurring job for a time that passed before
-    the process was running. The design enforces that ``_started_at`` acts
-    as a lower bound: any occurrence whose scheduled time is before the
-    session start is considered missed and the reference advances past it
-    without spawning the job, preventing backlog explosions on restart.
+    scheduler never executes a recurring job for a time that passed before the
+    process was running. The design enforces that ``_started_at`` acts as a lower
+    bound: any occurrence whose scheduled time is before the session start is
+    considered missed and the reference advances past it without spawning the
+    job, preventing backlog explosions on restart.
     """
 
     def _run_one_poll(self, sched: EncreScheduler, monkeypatch: pytest.MonkeyPatch) -> list[ScheduledJob]:
@@ -1096,8 +1097,8 @@ class TestRecurringMissedOccurrences:
         The test sets the reference time to 12:05 on 2026-08-07, schedules a
         daily 10:00 job created at 09:30 that never fired, and runs one poll
         iteration. It asserts no job is spawned, the state remains ``PENDING``,
-        and ``last_fired`` advances to 10:00 because the missed occurrence
-        must be skipped and the internal reference must move past it.
+        and ``last_fired`` advances to 10:00 because the missed occurrence must
+        be skipped and the internal reference must move past it.
         """
         now = time.mktime(time.strptime("2026-08-07 12:05:30", "%Y-%m-%d %H:%M:%S"))
         monkeypatch.setattr("encre.scheduler.time.time", lambda: now)
@@ -1119,11 +1120,11 @@ class TestRecurringMissedOccurrences:
     def test_verify_occurrence_before_session_start_with_previous_run_is_skipped(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         """Validate that a missed today-10:00 occurrence is skipped when the last fire was yesterday.
 
-        The test sets ``last_fired`` to 2026-08-06 10:00 and the session start
-        to 2026-08-07 12:05, then runs one poll. It asserts no job is spawned,
-        state stays ``PENDING``, and ``last_fired`` advances to today's 10:00
-        because even a job with a prior fire history must skip occurrences
-        that fall before the current session started.
+        The test sets ``last_fired`` to 2026-08-06 10:00 and the session start to
+        2026-08-07 12:05, then runs one poll. It asserts no job is spawned, state
+        stays ``PENDING``, and ``last_fired`` advances to today's 10:00 because
+        even a job with a prior fire history must skip occurrences that fall
+        before the current session started.
         """
         now = time.mktime(time.strptime("2026-08-07 12:05:30", "%Y-%m-%d %H:%M:%S"))
         monkeypatch.setattr("encre.scheduler.time.time", lambda: now)
@@ -1145,10 +1146,10 @@ class TestRecurringMissedOccurrences:
     def test_verify_occurrence_within_session_fires_normally(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         """Validate that an occurrence that fell during the active session fires normally.
 
-        The test sets the session start to 09:00 on 2026-08-07 (before the
-        10:00 target) and runs one poll. It asserts the job is spawned because
-        the 10:00 occurrence happened while the scheduler was online and must
-        be executed as part of normal catch-up behavior.
+        The test sets the session start to 09:00 on 2026-08-07 (before the 10:00
+        target) and runs one poll. It asserts the job is spawned because the
+        10:00 occurrence happened while the scheduler was online and must be
+        executed as part of normal catch-up behavior.
         """
         now = time.mktime(time.strptime("2026-08-07 12:05:30", "%Y-%m-%d %H:%M:%S"))
         monkeypatch.setattr("encre.scheduler.time.time", lambda: now)
@@ -1178,8 +1179,8 @@ class TestJobCallbacks:
     retention across job deletion, and history override precedence across 6
     scenarios. The design ensures that external observers can hook into job
     completion, that scheduled jobs carry arbitrary metadata and agent
-    configuration, and that execution history is preserved independently of
-    job lifecycle so that audit logs survive job deletion.
+    configuration, and that execution history is preserved independently of job
+    lifecycle so that audit logs survive job deletion.
     """
 
     def test_verify_on_job_complete_callback_registered(self):
@@ -1187,8 +1188,8 @@ class TestJobCallbacks:
 
         The test exercises registering a callback and asserts that ``_on_complete``
         holds the exact same function object because the callback registry must
-        preserve the reference so it can be invoked when a job transitions to
-        a terminal state.
+        preserve the reference so it can be invoked when a job transitions to a
+        terminal state.
         """
         sched = EncreScheduler()
         results: list[ScheduledJob] = []
@@ -1306,8 +1307,8 @@ class TestJobCallbacks:
         The test exercises creating a job, appending a ``JobExecution`` directly
         to the scheduler's history, deleting the job, and asserting the history
         still contains the execution record with the correct job ID and name
-        because execution history is a global audit log that must outlive individual
-        job records for post-mortem analysis.
+        because execution history is a global audit log that must outlive
+        individual job records for post-mortem analysis.
         """
         scheduler = EncreScheduler(durable_path=str(tmp_path / "jobs.json"))
         job_id = scheduler.schedule(name="Keep history", prompt="Run", fire_at=time.time() + 60)
@@ -1326,14 +1327,14 @@ class TestJobCallbacks:
         assert history[0].name == "Keep history"
 
     def test_verify_reloading_history_preserves_renamed_execution(self, tmp_path: Path):
-        """Validate that dedicated automation history overrides legacy job-execution titles.
+        """Validate that dedicated automation history overrides embedded job-execution titles.
 
-        The test exercises writing both a legacy job with an execution entry titled
+        The test exercises writing both a job with an execution entry titled
         ``"Original name"`` and a separate ``automation_history.json`` with a
         matching entry titled ``"Renamed execution"``, then loading the scheduler
         and asserting the returned history uses the dedicated-history title because
-        the explicit automation history file must win over legacy embedded data
-        to allow users to rename executions without touching the job store.
+        the explicit automation history file must win over embedded data to
+        allow users to rename executions without touching the job store.
         """
         path = tmp_path / "jobs.json"
         timestamp = 1234.5
@@ -1388,9 +1389,9 @@ class TestEnums:
     def test_verify_schedule_type_values_are_distinct(self):
         """Validate that ``ScheduleType`` members are non-None and distinct.
 
-        The test asserts ``ONE_SHOT`` and ``RECURRING`` are both non-None and
-        not equal to each other because enum members must form a valid disjoint
-        set so that schedule-type checks are unambiguous.
+        The test asserts ``ONE_SHOT`` and ``RECURRING`` are both non-None and not
+        equal to each other because enum members must form a valid disjoint set so
+        that schedule-type checks are unambiguous.
         """
         assert ScheduleType.ONE_SHOT is not None
         assert ScheduleType.RECURRING is not None
@@ -1399,9 +1400,9 @@ class TestEnums:
     def test_verify_job_state_values_are_non_null(self):
         """Validate that all ``JobState`` members are non-None.
 
-        The test asserts ``PENDING``, ``RUNNING``, ``COMPLETED``, ``FAILED``,
-        and ``CANCELLED`` are all non-None because every lifecycle state must
-        be a valid enum member so state-transition logic can compare against them.
+        The test asserts ``PENDING``, ``RUNNING``, ``COMPLETED``, ``FAILED``, and
+        ``CANCELLED`` are all non-None because every lifecycle state must be a
+        valid enum member so state-transition logic can compare against them.
         """
         assert JobState.PENDING is not None
         assert JobState.RUNNING is not None

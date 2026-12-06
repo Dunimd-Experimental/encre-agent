@@ -1,25 +1,21 @@
-# ea-skill-algorithmic-art
+# Algorithmic Art
 
-EA (Encre Agent) system-default skill package.
+Creates original algorithmic / generative art in p5.js using seeded randomness, flow fields, particle systems, and interactive parameter exploration.
 
-| Field | Value |
-| --- | --- |
-| Skill | `algorithmic-art` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+The skill is a two-stage generative-art pipeline. First it produces an **algorithmic philosophy** — a `.md` manifesto for a computational aesthetic movement (computational processes, emergent behavior, mathematical beauty, seeded randomness, noise fields, organic systems, particles / flows / fields / forces, parametric variation and controlled chaos). It then **expresses that philosophy as a p5.js generative algorithm**, emitting a self-contained interactive `.html` viewer built from the bundled `templates/viewer.html` (Anthropic branding, seed controls, parameter sidebar) plus a `.js` generator. Outputs are `.md` (philosophy), `.html` (interactive viewer), and `.js` (generative algorithms).
 
-```
-ea-skill-algorithmic-art/
-  pyproject.toml
-  ea_skill_algorithmic_art/
-    __init__.py
-    plugin.py
-    skills/
-      algorithmic-art/   # SKILL.md + references/assets
-```
+Craftsmanship rules baked into the skill: always seed `randomSeed`/`noiseSeed` for reproducibility, tune every parameter deliberately, keep a balanced composition with thoughtful color palettes, and let the algorithm flow from the philosophy rather than picking a pattern from a menu.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it when users request art created with code, generative art, algorithmic art, flow fields, or particle systems. Always create **original** work rather than copying an existing artist's work, to avoid copyright violations.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 # Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,22 +25,22 @@ from __future__ import annotations
 
 """Shared CLI helpers and configuration plumbing for the ACEP API tool.
 
-Every command module in this package imports ``cli_common`` as ``cli``
-and uses a small set of utilities to:
+Every command module in this package imports ``cli_common`` as ``cli`` and
+leans on a small toolkit here:
 
-* resolve credentials and optional TOS settings from environment
-  variables or a ``config.json`` file (``get_client`` / ``load_config``),
-* inject common request parameters such as ``ProductId`` into API
-  calls (``request_kwargs``),
-* format API responses as indented JSON for stdout (``print_result``),
-* parse user-supplied CLI values into typed Python objects
+* resolve credentials and optional TOS settings from environment variables or
+  a ``config.json`` file (``get_client`` / ``load_config``),
+* inject common request parameters such as ``ProductId`` into API calls
+  (``request_kwargs``),
+* render API responses as indented JSON on stdout (``print_result``),
+* coerce user-supplied CLI strings into typed Python values
   (``parse_csv_values``, ``parse_bool_flag``, ``parse_json_option``,
-  ``parse_key_value_params``, ``parse_app_list``, etc.).
+  ``parse_key_value_params``, ...).
 
-The module keeps a single ``_config_path_override`` global so that
-tests can inject an alternate config path without touching the
-environment.  The override is set by ``set_config_path`` and takes
-precedence over the default ``config.json`` lookup.
+A single module-level ``_config_path_override`` global lets tests point
+``load_config`` at a fixture file without touching the process environment.
+The override is installed by ``set_config_path`` and always wins over the
+default ``config.json`` lookup.
 """
 
 import argparse
@@ -56,25 +56,34 @@ _config_path_override: Optional[str] = None
 
 
 def set_config_path(config_path: Optional[str]) -> None:
-    """Override the config-file search path for subsequent ``load_config`` calls.
+    """Override the config-file search path for later ``load_config`` calls.
 
-    Primarily used by test suites to point at a fixture file without
-    mutating the real environment.  Passing ``None`` clears the
-    override and restores default behaviour.
+    Test suites use this to aim the loader at a fixture file instead of
+    mutating the real environment. Passing ``None`` clears the override and
+    restores the default lookup.
+
+    Args:
+        config_path: The explicit config file path to use, or ``None``
+            to drop any existing override.
     """
     global _config_path_override
     _config_path_override = config_path
 
 
 def _config_candidates(config_path: str) -> list[Path]:
-    """Build the ordered list of directories to probe for the config file.
+    """Build the ordered list of locations to probe for the config file.
 
-    An absolute path is returned as a single-element list.  A relative
-    path is first looked up in the current working directory, then
-    walked up the package-tree starting from this module's own
-    location, so the CLI finds ``config.json`` whether it is invoked
-    from the repo root, the ``scripts/`` directory, or any other
-    ancestor.
+    An absolute path yields a single-element list. A relative path is first
+    resolved against the current working directory, then walked up the
+    package tree from this module's own location, so the CLI finds
+    ``config.json`` whether it is invoked from the repository root, the
+    ``scripts/`` directory, or any other ancestor.
+
+    Args:
+        config_path: The configured relative or absolute config path.
+
+    Returns:
+        Ordered list of candidate file paths, earlier entries preferred.
     """
     candidate = Path(config_path).expanduser()
     if candidate.is_absolute():
@@ -90,18 +99,18 @@ def _config_candidates(config_path: str) -> list[Path]:
 def load_config(config_path: Optional[str] = None) -> dict:
     """Load and parse the JSON configuration file.
 
-    Resolution order: explicit ``config_path`` argument >
-    ``_config_path_override`` global > ``config.json``.  The first
-    existing file in the candidate list wins; if none exist an empty
-    dict is returned so callers can fall back to environment variables
-    or defaults without an extra conditional.
+    Resolution order is: explicit ``config_path`` argument, then the
+    ``_config_path_override`` global, then ``config.json``. The first
+    existing file in the candidate list wins. When nothing exists an empty
+    dict is returned so callers can fall back to environment variables or
+    built-in defaults without an extra conditional.
 
     Args:
-        config_path: Optional explicit path.  ``None`` triggers the
+        config_path: Optional explicit path. ``None`` triggers the
             override / default lookup described above.
 
     Returns:
-        Parsed JSON object (typically a ``dict``).  Empty dict if no
+        Parsed JSON object (typically a ``dict``). Empty dict if no
         config file was found.
     """
     config_path = config_path or _config_path_override or "config.json"
@@ -117,20 +126,36 @@ def config_value(
 ) -> Optional[str]:
     """Look up a configuration value by canonical key, env-style key, or default.
 
-    This two-lookup helper lets config.json use either ``access_key``
-    (canonical) or ``VOLC_ACCESS_KEY`` (env-style) without duplicating
-    parsing logic at every call site.
+    This two-step lookup lets ``config.json`` spell a setting either as
+    ``access_key`` (canonical) or ``VOLC_ACCESS_KEY`` (env-style) while
+    call sites avoid duplicating parsing logic.
+
+    Args:
+        config: The parsed configuration dict.
+        key: The canonical (dotted or snake_case) config key.
+        env_key: The environment-style fallback key.
+        default: Value returned when both lookups miss.
+
+    Returns:
+        The first non-empty value among ``config[key]``, ``config[env_key]``
+        and ``default``.
     """
     return config.get(key) or config.get(env_key) or default
 
 
 def request_kwargs(args) -> dict:
-    """Build a kwargs dict with ``ProductId`` if the parser captured one.
+    """Build a kwargs dict carrying ``ProductId`` when the parser captured one.
 
-    Every command that needs the product context calls this helper
-    instead of constructing the dict inline, which keeps the spread
-    operator ``**cli.request_kwargs(args)`` a single, uniform pattern
-    across all command modules.
+    Every command needing product context calls this helper instead of
+    assembling the dict inline, which keeps
+    ``**cli.request_kwargs(args)`` a single uniform pattern across all
+    command modules.
+
+    Args:
+        args: Parsed CLI namespace (``argparse.Namespace``).
+
+    Returns:
+        Dict ready to be spread into an API call; may contain ``ProductId``.
     """
     kwargs = {}
     product_id = getattr(args, "product_id", None)
@@ -142,18 +167,20 @@ def request_kwargs(args) -> dict:
 def get_client() -> VePhoneClient:
     """Create an authenticated ``VePhoneClient`` from env vars or config.
 
-    Credentials resolution follows a strict priority chain:
+    Credential resolution follows a strict priority chain:
 
     1. Environment variables (``VOLC_ACCESS_KEY``, ``VOLC_SECRET_KEY``,
-       ``VOLC_REGION``, optional TOS settings).
-    2. If any credential env var is missing, ``load_config()`` is
-       invoked and the missing values are back-filled from the config
-       file.  ``config_value`` checks both the canonical key and the
-       env-style key so either spelling in config.json works.
+       ``VOLC_REGION``, plus optional TOS settings).
+    2. When either credential env var is missing, ``load_config()`` runs and
+       the missing values are back-filled from the config file.
+       ``config_value`` probes both the canonical key and the env-style key,
+       so either spelling in ``config.json`` works.
 
-    If credentials are still unavailable after both passes the CLI
-    exits with a message directing the user to set env vars or create
-    a config file.
+    If credentials are still unavailable after both passes the CLI prints a
+    hint and exits, telling the user to set env vars or create a config file.
+
+    Returns:
+        A configured ``VePhoneClient`` bound to the resolved credentials.
     """
     default_region = "cn-north-1"
     access_key = os.getenv("VOLC_ACCESS_KEY")
@@ -194,9 +221,13 @@ def get_client() -> VePhoneClient:
 def print_result(result: dict, indent: int = 2):
     """Serialize an API response as pretty-printed JSON and write it to stdout.
 
-    ``ensure_ascii=False`` is critical because the API returns Chinese
-    characters (app names, descriptions) that must remain human-readable
-    in the terminal rather than being escaped as ``\\uXXXX`` sequences.
+    ``ensure_ascii=False`` is deliberate: the API returns Chinese text (app
+    names, descriptions) that must stay human-readable in the terminal
+    instead of being escaped into ``\\uXXXX`` sequences.
+
+    Args:
+        result: The API response object to render.
+        indent: Number of spaces per nesting level in the output.
     """
     print(json.dumps(result, indent=indent, ensure_ascii=False))
 
@@ -204,10 +235,19 @@ def print_result(result: dict, indent: int = 2):
 def parse_string_params(items: Optional[list], option_name: str = "--payload") -> dict:
     """Parse ``Key=value`` items into a string-keyed dict.
 
-    Used for ad-hoc payload parameters where both key and value are
-    opaque strings (no JSON interpretation).  Raises ``SystemExit`` on
-    malformed input so the user sees a clear CLI error rather than an
-    API 400.
+    Intended for ad-hoc payload parameters where both key and value are
+    opaque strings (no JSON interpretation). Malformed input raises
+    ``SystemExit`` so the user gets a clear CLI error rather than an API 400.
+
+    Args:
+        items: Raw ``Key=value`` CLI items, or ``None`` for an empty result.
+        option_name: The CLI option name used in error messages.
+
+    Returns:
+        Dict mapping each key to its raw string value.
+
+    Raises:
+        SystemExit: If an item lacks ``=`` or has an empty key.
     """
     params = {}
     for item in items or []:
@@ -223,10 +263,16 @@ def parse_string_params(items: Optional[list], option_name: str = "--payload") -
 def parse_csv_values(value: Optional[str], value_type=str):
     """Split a comma-separated string into a list of typed items.
 
-    Empty strings and trailing commas produce empty entries that are
-    silently dropped.  ``None`` input returns ``None`` (not an empty
-    list) so callers can distinguish "not provided" from "provided
-    but empty".
+    Empty strings and trailing commas produce empty entries that are dropped
+    silently. ``None`` input returns ``None`` (not an empty list) so callers
+    can distinguish "not provided" from "provided but empty".
+
+    Args:
+        value: Raw comma-separated string, or ``None``.
+        value_type: Callable applied to each non-empty item.
+
+    Returns:
+        List of typed items, or ``None`` when ``value`` is empty/``None``.
     """
     if not value:
         return None
@@ -234,18 +280,35 @@ def parse_csv_values(value: Optional[str], value_type=str):
 
 
 def parse_csv(value: str) -> list:
-    """Simple comma-splitter that filters empty tokens."""
+    """Simple comma splitter that drops empty tokens.
+
+    Args:
+        value: Raw comma-separated string.
+
+    Returns:
+        List of non-empty tokens.
+    """
     return [item for item in value.split(",") if item]
 
 
 def parse_bool_flag(value: str) -> bool:
-    """Parse a CLI boolean flag accepting multiple true/false spellings.
+    """Parse a CLI boolean flag accepting several true/false spellings.
 
-    If ``value`` is already a ``bool`` (as argparse can produce for
-    ``store_true`` / ``store_false`` actions), it is returned as-is.
-    Otherwise the string is normalised via ``lower()`` and matched
-    against common truthy/falsy tokens.  Unrecognised values raise
-    ``ArgumentTypeError`` which argparse surfaces as a usage error.
+    A value that is already a ``bool`` (as argparse produces for
+    ``store_true`` / ``store_false`` actions) is returned unchanged.
+    Otherwise the string is normalised with ``lower()`` and matched against
+    the common truthy/falsy tokens. Anything else raises
+    ``ArgumentTypeError``, which argparse renders as a usage error.
+
+    Args:
+        value: The raw CLI value to interpret.
+
+    Returns:
+        The interpreted boolean.
+
+    Raises:
+        argparse.ArgumentTypeError: If ``value`` is not a recognised
+            boolean spelling.
     """
     if isinstance(value, bool):
         return value
@@ -262,11 +325,21 @@ def parse_json_option(
 ) -> Any:
     """Parse a JSON string and optionally validate its top-level type.
 
-    Raises ``SystemExit`` (not ``JSONDecodeError``) so argparse
-    displays the error cleanly without a traceback.  When
-    ``expected_type`` is given, the parsed object must be an instance
-    of that type, which catches cases like passing a JSON object where
-    a list was expected.
+    Raises ``SystemExit`` (rather than ``JSONDecodeError``) so argparse shows
+    the message cleanly without a traceback. When ``expected_type`` is given,
+    the decoded object must be an instance of it — this catches cases such as
+    passing a JSON object where a list was expected.
+
+    Args:
+        value: The JSON string to parse, or ``None``.
+        option_name: The CLI option name used in error messages.
+        expected_type: Optional type the parsed value must satisfy.
+
+    Returns:
+        The decoded object, or ``None`` when ``value`` is ``None``.
+
+    Raises:
+        SystemExit: If the JSON is malformed or fails the type check.
     """
     if value is None:
         return None
@@ -282,10 +355,16 @@ def parse_json_option(
 def parse_json_like_value(value: str) -> Any:
     """Best-effort parse of a value that *may* be JSON.
 
-    If the stripped value is non-empty and valid JSON, the decoded
-    object is returned (e.g. numbers, booleans, lists, dicts).
-    Otherwise the raw string is returned unchanged, which lets callers
-    pass plain text keys without quoting.
+    When the stripped value is non-empty and valid JSON, the decoded object
+    is returned (numbers, booleans, lists, dicts). Otherwise the raw string
+    comes back unchanged, which lets callers pass plain-text keys without
+    quoting them.
+
+    Args:
+        value: The raw value to interpret.
+
+    Returns:
+        The decoded JSON object, or the original string when not JSON.
     """
     stripped = value.strip()
     if stripped == "":
@@ -301,11 +380,21 @@ def parse_key_value_params(
 ) -> dict[str, Any]:
     """Parse ``Key=Value`` items where each value may be JSON-typed.
 
-    Unlike ``parse_string_params``, the value portion goes through
-    ``parse_json_like_value`` so ``--param count=3 --param enabled=true``
-    yields ``{'count': 3, 'enabled': True}`` instead of strings.  This
-    is the preferred parser for request bodies that mix scalar and
-    structured fields.
+    Unlike ``parse_string_params``, the value side goes through
+    ``parse_json_like_value``, so ``--param count=3 --param enabled=true``
+    yields ``{'count': 3, 'enabled': True}`` instead of strings. This is
+    the preferred parser for request bodies mixing scalar and structured
+    fields.
+
+    Args:
+        items: Raw ``Key=Value`` CLI items, or ``None`` for an empty result.
+        option_name: The CLI option name used in error messages.
+
+    Returns:
+        Dict mapping each key to its parsed value.
+
+    Raises:
+        SystemExit: If an item lacks ``=`` or has an empty key.
     """
     params = {}
     for item in items or []:
@@ -319,17 +408,26 @@ def parse_key_value_params(
 
 
 def parse_app_list(value: str) -> list[dict]:
-    """Parse an app list from either a JSON array or ``AppId:VersionId`` CSV.
+    """Parse an app list given as either a JSON array or ``AppId:VersionId`` CSV.
 
     Two formats are accepted:
 
     * JSON array of objects: ``[{"AppId": "a1", "VersionId": "v1"}, ...]``
     * Comma-separated CSV: ``a1:v1,a2:v2``
 
-    The JSON path is checked first (by leading ``[``) and validated so
-    every element contains both ``AppId`` and ``VersionId``.  The CSV
-    path splits on ``:`` and rejects empty halves.  Both paths raise
+    The JSON path is selected first (by a leading ``[``) and validated so
+    that every element carries both ``AppId`` and ``VersionId``. The CSV
+    path splits on ``:`` and rejects empty halves. Both paths raise
     ``SystemExit`` with a descriptive message on malformed input.
+
+    Args:
+        value: The raw app-list value to parse.
+
+    Returns:
+        List of ``{'AppId': ..., 'VersionId': ...}`` dicts.
+
+    Raises:
+        SystemExit: If the input is malformed or resolves to an empty list.
     """
     stripped = value.strip()
     if stripped.startswith("["):

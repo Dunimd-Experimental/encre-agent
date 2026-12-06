@@ -1,25 +1,24 @@
-# ea-skill-douyin-interact-creation
+# Douyin Interactive Content Creation
 
-EA (Encre Agent) system-default skill package.
+Creates interactive H5 content for Douyin that meets submission standards and runs correctly in-app.
 
-| Field | Value |
-| --- | --- |
-| Skill | `douyin-interact-creation` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Create or complete deliverable offline H5 interactive works for the Douyin Interaction Space platform. The goal is to reliably produce complete works that can be uploaded, run, self-checked, adapted for mobile, and comply with platform restrictions — not just demo-level code snippets.
 
-```
-ea-skill-douyin-interact-creation/
-  pyproject.toml
-  ea_skill_douyin_interact_creation/
-    __init__.py
-    plugin.py
-    skills/
-      douyin-interact-creation/   # SKILL.md + references/assets
-```
+- **Decision priority** and **execution role** determine how the work is produced.
+- **Input parsing** turns the user's request into a concrete deliverable plan.
+- **Hard constraints** and **content safety red lines** keep the output compliant with platform rules.
+- **Execution flow** produces the uploadable, self-checked H5 work.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Invoke this skill when creating or completing a Douyin Interactive Space H5 work. Do **not** invoke it for non-interactive-space content or for tasks outside the platform's supported interaction types. Follow the decision priority first, then execute the flow and self-check the result before upload.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

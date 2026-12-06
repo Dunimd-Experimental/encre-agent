@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,26 +21,25 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
+from __future__ import annotations
+
 """Training-job management for the ARK trainer CLI.
 
-Two concerns live here because they are coupled by the ``HEARTBEAT.md``
-workflow:
+Two concerns share this module because the ``HEARTBEAT.md`` workflow binds
+them together:
 
-1. **Job queries** (:func:`get_job_status`, :func:`get_output_model_id`)
-   talk to the ARK SDK to fetch live status and, on completion, the
-   custom-model ID produced by the run.
-2. **Heartbeat registration** (:func:`register_heartbeat_command`) writes
-   a Markdown table row that a human or an AI agent can inspect to keep
-   track of all in-flight training jobs across experiments.
+1. **Job queries** (`get_job_status`, `get_output_model_id`) call the ARK
+   SDK to read live status and, once a run completes, the custom-model ID it
+   produced.
+2. **Heartbeat registration** (`register_heartbeat_command`) writes a
+   Markdown table row that a human or an AI agent can read to track every
+   in-flight training job across experiments.
 
-The heartbeat block is a load-bearing piece of text: AI agents that
-take over the job later scan it to decide whether they may resume,
-retry, or must ask the user for clarification. The reminder constants
-below therefore mirror the wording in the skill's ``SKILL.md`` template
-verbatim ? if you edit one, edit the other.
+The heartbeat block is load-bearing text: an AI agent taking over a job
+scans it to decide whether it may resume, retry, or must ask the user. The
+reminder constants below therefore mirror the wording of the skill's
+``SKILL.md`` template verbatim — change one and change the other.
 """
-
-from __future__ import annotations
 
 import datetime
 from pathlib import Path
@@ -50,10 +49,10 @@ from loguru import logger
 
 
 # =========================================================================
-# HEARTBEAT.md scaffolding
+# HEARTBEAT.md building blocks
 # =========================================================================
 
-# Six items are load-bearing for downstream AI agents; they are also the
+# The six reminders are what downstream AI agents rely on; they are also the
 # "must-read" list documented in the byted-ark-trainer SKILL.md.
 HEARTBEAT_SYSTEM_REMINDER = """# byted-ark-trainer Heartbeat Monitoring Task List
 
@@ -71,11 +70,11 @@ HEARTBEAT_TABLE_HEADER = (
     "|--------|----------|-------------|---------------|---------|-------------------------------|\n"
 )
 
-# Order-sensitive tokens used to verify the system reminder block is intact.
-# Detection is by ordered substring match, so if the wording of any of the
-# six items above changes, this list must be updated in lock-step or the
-# auto-repair logic in :func:`register_heartbeat_command` will treat an
-# already-correct file as corrupted and re-emit the reminder block.
+# Order-sensitive tokens used to verify the reminder block survived intact.
+# Detection is by ordered substring match, so if the wording of any item
+# above changes, this list must change in lock-step; otherwise the
+# auto-repair logic in `register_heartbeat_command` would treat an already
+# correct file as corrupted and re-emit the reminder block.
 _REMINDER_TOKENS = [
     "SYSTEM REMINDER ? MUST READ WHEN AN AI AGENT TAKES OVER A TRAINING JOB",
     "Load the byted-ark-trainer skill first",
@@ -90,10 +89,16 @@ _REMINDER_TOKENS = [
 def _reminder_block_intact(text: str) -> bool:
     """Return True iff all six reminder tokens appear in the expected order.
 
-    We check for strict ordering (each token's position must be greater
-    than the previous one's) rather than only presence ? this catches
-    hand-edited files where the items have been reordered but all tokens
-    are technically still present.
+    Positions are checked in strict order (each token must start after the
+    previous one) rather than only checking presence — this catches a
+    hand-edited file whose items were shuffled but whose tokens are all
+    still present.
+
+    Args:
+        text: Full text of the heartbeat file.
+
+    Returns:
+        True when every token is present and in the required order.
     """
     last_idx = -1
     for tok in _REMINDER_TOKENS:
@@ -118,11 +123,10 @@ def _append_task_row(heartbeat_text: str, row: str, job_id: str) -> tuple[str, b
     """
     if job_id in heartbeat_text:
         return heartbeat_text, False
-    # Make sure the appended row lands on its own line.
+    # Guarantee the appended row begins on its own line.
     if not heartbeat_text.endswith("\n"):
         heartbeat_text += "\n"
-    # If the table header is missing (e.g. the file was hand-created
-    # without it), re-inject the header before appending.
+    # A hand-created file may lack the header; re-inject it before appending.
     if "| Job ID |" not in heartbeat_text:
         heartbeat_text += "\n" + HEARTBEAT_TABLE_HEADER
     heartbeat_text += row + "\n"
@@ -157,8 +161,8 @@ def register_heartbeat_command(args) -> None:
     """
     heartbeat_path = Path(args.heartbeat_file).expanduser().resolve()
 
-    # Enforce that the file lives under ~/.openclaw so the OpenClaw
-    # heartbeat scanner can actually pick it up.
+    # Keep the file under ~/.openclaw so the OpenClaw heartbeat scanner
+    # can actually discover it.
     openclaw_root = Path("~/.openclaw").expanduser().resolve()
     try:
         heartbeat_path.relative_to(openclaw_root)
@@ -182,7 +186,7 @@ def register_heartbeat_command(args) -> None:
     print(f"Target HEARTBEAT.md: {heartbeat_path}")
 
     if not heartbeat_path.exists():
-        # New file: emit the complete template in one atomic write.
+        # New file: write the complete template in one go.
         heartbeat_path.parent.mkdir(parents=True, exist_ok=True)
         content = HEARTBEAT_SYSTEM_REMINDER + "\n" + HEARTBEAT_TABLE_HEADER + row + "\n"
         heartbeat_path.write_text(content, encoding="utf-8")
@@ -190,13 +194,13 @@ def register_heartbeat_command(args) -> None:
         print(f"? Appended task {args.job_id} to the heartbeat summary table")
         return
 
-    # Existing file: verify and, if needed, restore the reminder block.
+    # Existing file: check the reminder block and repair it if needed.
     text = heartbeat_path.read_text(encoding="utf-8")
     reminder_ok = _reminder_block_intact(text)
 
     if not reminder_ok:
-        # Prepend the full reminder block; the pre-existing content is
-        # preserved below so any hand-edited notes are not lost.
+        # Prepend the full reminder block; existing content is kept below
+        # so hand-edited notes are not discarded.
         text = HEARTBEAT_SYSTEM_REMINDER + "\n" + text
         print("? Reminder block at the top was missing or incomplete; full reminder block prepended")
     else:
@@ -231,8 +235,8 @@ def get_output_model_id(job_id: str) -> str:
     The SDK exposes the list of produced artefacts under a name-mangled
     private attribute (``_ModelCustomizationJob__outputs``) and each
     artefact may carry the identifier under any of several case-variations.
-    We iterate ``reversed(outputs)`` because later checkpoints are the
-    ones that matter ? an ARK job can emit intermediate saves.
+    The list is walked with ``reversed(outputs)`` because later checkpoints
+    are the ones that matter — an ARK job can emit intermediate saves.
 
     Args:
         job_id: ARK job identifier.
@@ -248,19 +252,19 @@ def get_output_model_id(job_id: str) -> str:
     finetune_status = job.phase
     logger.info(f"Task {job_id} finetune status is {finetune_status}")
     if finetune_status == "Completed":
-        # Refresh so the outputs list is populated; the initial
-        # ``.get()`` does not always fetch the artefact references.
+        # Refresh so the outputs list is populated; the initial ``.get()``
+        # does not always fetch the artefact references.
         job.refresh()
-        # Read the SDK's name-mangled private attribute.
+        # Reach into the SDK's name-mangled private attribute.
         if hasattr(job, "_ModelCustomizationJob__outputs"):
             outputs = getattr(job, "_ModelCustomizationJob__outputs")
             logger.info(f"Outputs found: {outputs}")
             if outputs and len(outputs) > 0:
-                # Iterate in reverse so the newest checkpoint wins.
+                # Walk newest-first so the latest checkpoint wins.
                 for output in reversed(outputs):
                     if hasattr(output, "CustomModelId") and output.CustomModelId:
                         return output.CustomModelId
-                    # Tolerate alternate attribute names ? different
+                    # Tolerate alternate attribute names — different
                     # SDK versions have shipped slightly different casing.
                     for attr in [
                         "custom_model_id",
@@ -279,9 +283,8 @@ def get_output_model_id(job_id: str) -> str:
 def job_status_command(args):
     """Handle the ``job status`` sub-command.
 
-    Pretty-prints every status field that the ARK SDK exposes so the
-    output is usable both by a human reading it and by an AI agent that
-    parses it back out of the terminal.
+    Prints every status field the ARK SDK exposes so the output is usable
+    both by a human reading the terminal and by an AI agent parsing it.
 
     Args:
         args: ``argparse.Namespace`` with ``job_id``.

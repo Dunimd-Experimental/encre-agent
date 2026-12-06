@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,20 +23,19 @@
 
 from __future__ import annotations
 
-"""Package surface of the ea-connector-teams connector plugin.
+"""Public package surface of the Microsoft Teams connector plugin.
 
-This module is the package surface of the Microsoft Teams connector plugin.
-It re-exports the public symbols of the adapter submodule so callers can
-write ``from ea_connector_teams import TeamsAdapter`` without naming a
-sub-module.
+This module re-exports the public symbols of ``ea_connector_teams.adapter`` so
+callers can write ``from ea_connector_teams import TeamsAdapter`` without
+naming a sub-module.
 
-The adapter binds Encre Agent to Microsoft Teams through the Microsoft Bot
-Framework connection handler webhook, where Teams pushes conversation
-activity events and Encre replies as activity messages and adaptive cards.
-It implements :class:`encre.gateway.platforms.base.BasePlatformAdapter` and
-is wired into the gateway runner through the ``GatewayAdapterSpec`` declared
-in :mod:`ea_connector_teams.plugin`, which the plugin system bridges into
-the platform registry at activation time.
+``TeamsAdapter`` binds Encre Agent to Microsoft Teams through the Microsoft Bot
+Framework connection handler webhook: Teams pushes conversation activity
+events and Encre replies as activity messages and adaptive cards. The adapter
+implements ``encre.gateway.platforms.base.BasePlatformAdapter`` and is wired
+into the gateway runner through the ``GatewayAdapterSpec`` declared in
+``ea_connector_teams.plugin``, which the plugin system bridges into the
+platform registry at activation time.
 
 Configuration: set ``TEAMS_CLIENT_ID``, ``TEAMS_CLIENT_SECRET`` and
 ``TEAMS_TENANT_ID`` in the environment, or place ``client_id``,
@@ -56,7 +55,7 @@ from .adapter import (
     validate_config,
 )
 
-# Explicit public surface for ``dir()`` and star-import consumers.
+# Public surface: controls what ``dir()`` and ``from ea_connector_teams import *`` expose.
 __all__ = [
     "TeamsAdapter",
     "check_requirements",

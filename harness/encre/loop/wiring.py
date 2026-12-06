@@ -23,7 +23,7 @@
 """Constructor wiring mixin for :class:`~encre.loop.runner.EncreLoop`.
 
 Every long-lived collaborator (backend, safety engine, compaction pipeline,
-plan-mode manager, skill manager, working-set manager, sub-agent runner,
+mode manager, skill manager, working-set manager, sub-agent runner,
 error orchestrator, evolution components, event backbone, ...) is built here
 exactly once.  The typed :class:`~encre.events.EventStream` is projected over
 the single append-only :class:`~encre.events.EventSourcedBus` backbone (Task
@@ -40,21 +40,22 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import threading
-from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from encre.backend import create_backend as _create_backend_impl
 from encre.compact.engine import CompactEngine
-from encre.compact.loop_state.manager import StateManager
-from encre.compact.loop_state.state import LoopTurnState
 from encre.compact.pipeline import CompactionPipeline
 from encre.config import EncreConfig
-from encre.events import EventSourcedBus, EventStream
+from encre.context_compiler import ContextCompiler
+from encre.contracts.ports import EventPort
+from encre.delegation import DelegationEngine
+from encre.events import BusEventPort, EventSourcedBus, EventStream
 from encre.features import adapters as _features
 from encre.hooks.system import EncreHookSystem
 from encre.logging_config import get_logger
+from encre.loop.commands import CommandManager
+from encre.loop.context import ContextBuilder
 from encre.loop.phase_registry import PhaseRegistry
 from encre.loop.phases import (
     EndOfTurnPhase,
@@ -68,27 +69,25 @@ from encre.loop.phases import (
     SessionStartPhase,
     SystemPromptPhase,
 )
+from encre.loop.skills import SkillManager
+from encre.loop.stability import BudgetState, SteerQueue
 from encre.loop.state import TURN_INTERRUPTED_EVENT_TYPE, LoopStateMachine
-from encre.loop_commands import CommandManager
-from encre.loop_context import ContextBuilder
-from encre.loop_error import ErrorOrchestrator
-from encre.loop_skills import SkillManager
-from encre.loop_stability import BudgetState, SteerQueue
-from encre.loop_sub_agent import SubAgentRunner
-from encre.loop_working_set import WorkingSetManager
-from encre.modes.loop_plan_mode import PlanModeManager
+from encre.loop.sub_agent import SubAgentRunner
+from encre.loop.turn_state.manager import StateManager
+from encre.loop.turn_state.state import LoopTurnState
+from encre.loop.working_set import WorkingSetManager
+from encre.modes.mode_manager import ModeManager
 from encre.modes.mode_profiles import AgentMode, get_mode_profile
-from encre.profile.system import EncreProfileSystem
 from encre.prompts.base import EncrePromptTemplate
-from encre.recovery import ErrorRecoveryEngine, IdempotencyLedger
+from encre.recovery import IdempotencyLedger, RecoveryEngine
 from encre.rollback import EncreRollbackGit
 from encre.rules.loader import RulesLoader
 from encre.safety import EncreSafetyEngine
-from encre.safety_policy import EncreSafetyPolicyReflow
+from encre.safety.policy import EncreSafetyPolicyReflow
+from encre.services import ServiceRegistry
 from encre.session import EncreSession
 from encre.skills.registry import EncreSkillRegistry
-from encre.soul.system import EncreSoulSystem
-from encre.telemetry import EncreTelemetry
+from encre.telemetry import EncreTelemetry, TelemetrySubscriber
 from encre.thinking.config import resolve_thinking_config
 from encre.tools.discovery import ToolDiscovery
 from encre.tools.registry import ToolRegistry
@@ -102,6 +101,7 @@ if TYPE_CHECKING:
     # resolves them through :mod:`encre.features.adapters`, the declared
     # feature seam.  Imports under ``TYPE_CHECKING`` are not dependency edges.
     from encre.improve.evolution.config import EvolutionConfig
+    from encre.improve.evolution.engine import SelfEvolutionEngine
     from encre.improve.feedback.learner import EncreFeedbackLearner
     from encre.loop.hot_reload import ReloadReport
     from encre.memdir.curator import MemoryCurator
@@ -123,15 +123,16 @@ class _LoopWiringMixin:
         hook_system: EncreHookSystem | None = None,
         safety: EncreSafetyEngine | None = None,
         memory_system: EncreMemorySystem | None = None,
-        profile_system: EncreProfileSystem | None = None,
-        soul_system: EncreSoulSystem | None = None,
+        profile_system: Any = None,
+        soul_system: Any = None,
         skill_registry: EncreSkillRegistry | None = None,
         telemetry: EncreTelemetry | None = None,
         evolution: EvolutionConfig | None = None,
-        recovery: ErrorRecoveryEngine | None = None,
+        recovery: RecoveryEngine | None = None,
         feedback: EncreFeedbackLearner | None = None,
         sub_agent_depth: int = 0,
         mode: AgentMode | str | None = None,
+        agent_factory: Any = None,
     ) -> None:
         """Construct the loop and wire up all collaborating subsystems.
 
@@ -182,14 +183,29 @@ class _LoopWiringMixin:
             endpoint=config.tracing_endpoint,
         )
         self._tracer = maybe_get_tracer()
+        # Capability seams.  Every swappable collaborator the loop owns is
+        # registered here under a stable dotted name; the loop then holds live
+        # ``ServiceRef`` handles instead of the concrete objects, so a plugin
+        # (or embedder) that replaces a provider takes effect immediately on
+        # every consumer without re-wiring the loop.
+        self.services = ServiceRegistry()
         self.sub_agent_depth = sub_agent_depth
+        # Port (architecture rule: the kernel never imports the surface
+        # agent facade encre.agent): the surface layer injects the
+        # EncreAgent constructor here so SubAgentRunner can spawn
+        # sub-agents without a kernel -> surface dependency edge.
+        self.agent_factory = agent_factory
         # Tool-stop signalling: set by request_tool_stop() (ws "tool_stop"
         # message), awaited by the tool-execution sites so a long-running
         # tool can be aborted without killing the whole turn.
         self._tool_stop_event = asyncio.Event()
         # Capability profile: one engine, distinct per-mode behaviour.
         # Defaults to GENERAL (historical behaviour) when mode is unset.
-        self.mode: AgentMode = AgentMode(mode) if isinstance(mode, str) and not isinstance(mode, AgentMode) else (mode or AgentMode.GENERAL)
+        self.mode: AgentMode = (
+            AgentMode(mode)
+            if isinstance(mode, str) and not isinstance(mode, AgentMode)
+            else (mode or AgentMode.GENERAL)
+        )
         if not isinstance(self.mode, AgentMode):
             self.mode = AgentMode.GENERAL
         self._profile = get_mode_profile(self.mode)
@@ -201,40 +217,21 @@ class _LoopWiringMixin:
         self._pdr = _features.PlanDoReviewEngine()
         self._pdr_active = False
         evo = evolution or _features.EvolutionConfig.create_default()
-        self.learner = evo.learner
-        self.optimizer = evo.optimizer
-        self.reflex = evo.reflex
-        self.meta = evo.meta
-        self.reviewer = evo.reviewer
-        self.event_store = evo.event_store
-        # Load persisted evolution/learning state so past experience survives
-        # restarts (previously never loaded, so every restart started empty).
-        for _comp in (self.learner,):
-            _load = getattr(_comp, "load", None)
-            if _load is not None:
-                with contextlib.suppress(Exception):
-                    _load()
-        self.recovery_engine = recovery or ErrorRecoveryEngine()
+        # Seed config only: the process-wide self-evolution engine
+        # (:meth:`_wire_memory_layers` below) owns the satellites
+        # (learner/optimizer/reflex/meta/reviewer/event store) -- one owner,
+        # one restore, never a per-loop copy.  The satellite attributes are
+        # aliased to the engine's instances at wiring time and nowhere else.
+        self._evolution_cfg = evo
+        self.recovery_engine = recovery or RecoveryEngine()
         # Tier-aware recovery: the engine refuses blind same-call retries
         # for light-tier models (probe resolves lazily so model switches
         # and hot-reloads are picked up through the profile memo).
-        self.recovery_engine.set_tier_probe(
-            lambda: self._model_profile().is_light
-        )
-        # Idempotency journal for guarded tool calls (write tools): shared by
-        # every turn of this session, persisted next to the session's other
-        # loop-state files.  Crash residue (an "unknown" record) makes the
-        # executor refuse a blind re-run instead of risking double-apply.
-        self._idempotency = IdempotencyLedger(
-            Path("data", "sessions", getattr(self.session, "id", "") or "unknown"),
-        )
-        # Wire event store to hook system for automatic lifecycle recording
-        if self.event_store is not None and evo.event_store_enabled:
-            self.event_store.wire_hooks(self.hook_system)
-        # Cached microcompact state (per-session).  Lazily initialised on the
-        # first turn when the backend is Anthropic so non-Anthropic backends
-        # pay zero cost.  Mirrors Claude Code's ``CachedMCState``.
-        self._cache_edits_state: Any = None
+        self.recovery_engine.set_tier_probe(lambda: self._model_profile().is_light)
+        # The ledger is bound when the session's durable store key is known.
+        # Constructing it here would guess a path before a saved session is
+        # resumed, splitting one journal across "unknown" and the real id.
+        self._idempotency: IdempotencyLedger | None = None
         self.feedback = feedback
         _fback_load = getattr(self.feedback, "load", None)
         if _fback_load is not None:
@@ -247,16 +244,18 @@ class _LoopWiringMixin:
         self._pending_stream_text: list[str] = []
         self._pending_stream_thinking: list[str] = []
 
-        # Context renderer for tracking what changed between turns.
-        from encre.context.renderer import ContextRenderer
-
-        self._ctx_renderer = ContextRenderer()
+        # Context compiler: the single entry point for budgeted context
+        # assembly, including cross-turn block change detection.
+        self.services.register("context.compiler", ContextCompiler(), builtin=True)
+        self._ctx_compiler = self.services.ref("context.compiler")
         # Auto-resolve thinking config based on model if not explicitly set.
         # Per-model config takes precedence over the global config.
         active_model = config.get_active_model()
         self._thinking_config = active_model.thinking_config or config.thinking_config
         if self._thinking_config is None:
-            self._thinking_config = resolve_thinking_config(None, config.model, backend_type=config.backend_type)
+            self._thinking_config = resolve_thinking_config(
+                None, config.model, backend_type=config.backend_type
+            )
         # apply_active_model() (called by EncreConfig.from_file) may have
         # injected context_window into backend_kwargs; drop it so the
         # explicit kwarg below cannot collide.  The sampling keys are
@@ -286,6 +285,11 @@ class _LoopWiringMixin:
             # default and compaction thresholds ignore model switches made
             # in a previous app run.
             context_window=getattr(active_model, "context_window", 0) or 0,
+            # Mirror EncreAgent.rebuild_backend(): the active model's wire
+            # protocol must be honoured on the INITIAL backend too. Without
+            # this, a chat-only relay silently falls back to openai-responses
+            # on turn 1 and only switches after a settings rebuild.
+            protocol=getattr(active_model, "protocol", "") or "",
             # Custom provider headers must be applied on the initial backend
             # as well, matching EncreAgent.rebuild_backend().
             extra_headers=getattr(active_model, "headers", None) or None,
@@ -296,35 +300,43 @@ class _LoopWiringMixin:
             **_sampling,
             **_backend_kwargs,
         )
-        self.safety = safety or EncreSafetyEngine(config, workspace=str(getattr(config, "workspace", "") or ""))
-        self.compact_engine = CompactEngine()
+        self.safety = safety or EncreSafetyEngine(
+            config, workspace=str(getattr(config, "workspace", "") or "")
+        )
+        self.services.register("compact.engine", CompactEngine(), builtin=True)
+        self.compact_engine = self.services.ref("compact.engine")
         # Share the loop's engine with the pipeline so circuit-breaker
         # counts, cooldowns and the pre-compact cache stay in one place.
-        self._compaction_pipeline = CompactionPipeline(self.compact_engine)
-        self.prompt_builder = EncrePromptTemplate()
-        self.rollback = EncreRollbackGit()
+        self.services.register(
+            "compact.pipeline",
+            CompactionPipeline(self.compact_engine),
+            builtin=True,
+        )
+        self._compaction_pipeline = self.services.ref("compact.pipeline")
+        self.services.register("prompt.builder", EncrePromptTemplate(), builtin=True)
+        self.prompt_builder = self.services.ref("prompt.builder")
+        self.services.register("rollback.git", EncreRollbackGit(), builtin=True)
+        self.rollback = self.services.ref("rollback.git")
         self._cancel_event = asyncio.Event()
+        self._run_lock = asyncio.Lock()
+        self._run_active = False
         # Active sub-agent loops spawned by THIS loop.  When the user hits
         # the Stop button on the parent, we cancel every child here so a
         # single click terminates the entire agent tree immediately,
         # not just the top-level loop.
         self._child_loops: set[Any] = set()
-        # Plan-mode state. ``plan_mode_active`` is a *derived* read-only
-        # property (True iff ``config.slash_command_mode == "plan"``) so the
-        # boolean flag can never drift out of sync with the string mode the
-        # rest of the system reads.  When plan mode is on, write-class tools
-        # (``file_write``/``file_edit``/``apply_patch``) are NOT executed
-        # directly.  Instead the loop builds a preview (diff/command
-        # summary), emits a ``PlanProposal`` event, and waits for the user
-        # to approve or reject via ``approve_plan``/``reject_plan`` before
-        # continuing.  This gives desktop UI a real "plan-first" workflow
-        # that matches Claude Code's plan mode.
-        # All mode transitions go through :meth:`set_mode`, which keeps the
-        # ``config.slash_command_mode`` string, ``session.metadata`` mirror,
-        # and the derived ``plan_mode_active`` flag consistent atomically.
+        # Mode state. ``goal_mode_active`` is a *derived* read-only property
+        # (True iff ``config.slash_command_mode == "goal"``) so the boolean
+        # flag can never drift out of sync with the string mode the rest of
+        # the system reads.  Write gating belongs to spec mode, which blocks
+        # implementation writes until ``submit_review`` is approved.  All
+        # mode transitions go through :meth:`set_mode`, which keeps the
+        # ``config.slash_command_mode`` string, the ``session.metadata``
+        # mirror, and the derived ``goal_mode_active`` flag consistent
+        # atomically.
         self._state_mgr = StateManager(self.session)
         self._cmd_mgr = CommandManager(self.config, self._state_mgr)
-        self._plan_mode = PlanModeManager(
+        self._mode_mgr = ModeManager(
             config=self.config,
             state_mgr=self._state_mgr,
             safety=self.safety,
@@ -378,7 +390,7 @@ class _LoopWiringMixin:
         except Exception:
             self._device_context_manager = None
         # Active tool set name.  Default is "default"; changes when the mode
-        # switches (e.g. plan mode → "plan") or when the user explicitly sets it.
+        # switches (e.g. goal mode → "goal") or when the user explicitly sets it.
         self._tool_set_name: str = self._resolve_tool_set_for_mode()
         self._ctx_bldr = ContextBuilder(
             self.config,
@@ -391,6 +403,8 @@ class _LoopWiringMixin:
             rules_loader=self._rules_loader,
             device_context_manager=self._device_context_manager,
         )
+        # The compiler owns the producer that supplies candidate blocks.
+        self._ctx_compiler.builder = self._ctx_bldr
         # Background compaction task -- runs in parallel to avoid blocking the main loop
         self._compact_task: asyncio.Task[None] | None = None
         # Compaction epoch: incremented every time a NEW compaction pass is
@@ -426,9 +440,6 @@ class _LoopWiringMixin:
         # Unified error orchestrator — owns all recovery decisions and
         # counters.  Replaces the old RecoveryStateMachine + inline scalars.
         self._max_output_tokens_override: int | None = None
-        self._error_orch: ErrorOrchestrator = ErrorOrchestrator(
-            budget=self.recovery_engine.budget,
-        )
         # Per-run loop state (initialized at start of each _run_impl).
         self._state: LoopTurnState | None = None
         # Fallback model tracking: set when a fallback switch occurs.
@@ -458,44 +469,10 @@ class _LoopWiringMixin:
         # Review record closed by ``_finalize_cancelled_turn``; the run loop
         # echoes it once so the card stops offering a dead decision.
         self._pending_review_notice: Any = None
-        # Loop runtime state machine ("what is the loop waiting on?") backed
-        # by an append-only event store.  It shares the session's
-        # ``events.jsonl`` with TrajectoryRecorder (disjoint event-type
-        # namespaces; every append re-syncs the sequence from the file tail,
-        # so the co-located writers never desynchronise).  The path mirrors
-        # the TrajectoryRecorder convention (``data/sessions/<id>``) so both
-        # writers land on the same file.  A stale ``waiting_*``/``compacting``
-        # state left behind by a previous crashed process is recovered back
-        # to ``running`` here, with the recovery recorded as a
-        # ``state_recovered`` event (approval gates are NOT skipped -- the
-        # live flow simply re-asks).
-        self._loop_sm = LoopStateMachine(
-            Path("data", "sessions", getattr(self.session, "id", "") or "unknown"),
-        )
-        self._loop_sm.recover_from_crash()
-        # Phase journal reconciliation: if the previous process completed
-        # phases of a turn without ever closing it (hard crash mid-turn),
-        # surface it loudly and persist the marker.  No magic resume -- the
-        # session history is consistent, the next turn simply continues.
-        _incomplete_turn = self._loop_sm.store.last_incomplete_turn()
-        if _incomplete_turn is not None:
-            logger.warning(
-                "[loop-wiring] previous process died mid-turn: turn=%s last_phase=%s phases_completed=%s",
-                _incomplete_turn.get("turn"),
-                _incomplete_turn.get("last_phase"),
-                _incomplete_turn.get("phases_completed"),
-            )
-            self._loop_sm.record(TURN_INTERRUPTED_EVENT_TYPE, _incomplete_turn)
-        # Expose the state machine to the session so session-level APIs (e.g.
-        # ``EncreSession.undo``) can append undo events to the same event
-        # stream without holding a back-reference to the loop.
-        self.session.loop_state_machine = self._loop_sm
-        # Thread-safe steering inbox: UI / protocol threads push mid-run user
-        # messages here via ``enqueue_user_message``; the loop drains them at
-        # turn boundaries (runner) and tool-execution boundaries (secondary
-        # tools phase) via ``drain_pending_messages``.
-        self._steering_inbox: deque[dict[str, Any]] = deque()
-        self._steering_inbox_lock = threading.Lock()
+        # Steer queue (the single pending-message path): UI / protocol
+        # threads push mid-run user messages via ``enqueue_user_message``
+        # (bridged onto this queue with interactive-ahead-of-background
+        # priority); the model phase drains it before every API call.
         # Budget state for grace call support.  Restored from session metadata
         # so a restarted session resumes its accrued token budget instead of
         # resetting to zero (mirrors Claude Code's task_budget accrual across
@@ -505,13 +482,15 @@ class _LoopWiringMixin:
             fallback_max=getattr(self.config, "token_budget", 0),
         )
         # Thinking prefill toggle
-        self._thinking_prefill_enabled: bool = getattr(self.config, "thinking_prefill_enabled", False)
+        self._thinking_prefill_enabled: bool = getattr(
+            self.config, "thinking_prefill_enabled", False
+        )
         self._working_set = WorkingSetManager(
             session=self.session,
             state_mgr=self._state_mgr,
             config=self.config,
         )
-        self._sub_agent_runner = SubAgentRunner(
+        self._agent_runner = SubAgentRunner(
             config=self.config,
             tool_registry=self.tool_registry,
             memory_system=self.memory_system,
@@ -524,6 +503,7 @@ class _LoopWiringMixin:
             child_loops=self._child_loops,
             session=self.session,
             mode=self.mode,
+            agent_factory=self.agent_factory,
         )
         # ── Typed event infrastructure (architecture refactor 4.1/4.3) ──
         # ``event_bus`` is the single append-only event backbone for this
@@ -540,14 +520,56 @@ class _LoopWiringMixin:
             ledger_path=ledger_path,
         )
         # Expose the backbone on the session so state collaborators (e.g.
-        # :class:`~encre.compact.loop_state.manager.StateManager`) can publish
+        # :class:`~encre.loop.turn_state.manager.StateManager`) can publish
         # their changes without a hard dependency on the loop.
         self.session.event_bus = self.event_bus
+        # ── Delegation engine (single spawn entry) ──
+        # Both in-process sub-agents and external agent CLIs are spawned
+        # through this one engine; the loop exposes it as ``delegate``.
+        self.delegation = DelegationEngine(
+            self._agent_runner,
+            session=self.session,
+            event_bus=self.event_bus,
+        )
+        # ── Session state tree: Session ⊃ TurnState ⊃ LoopStateMachine ──
+        # The runtime state machine is the phase-transition layer of the
+        # session state tree.  It rebuilds its state from the same ledger and
+        # writes every transition through StateManager -- the single state
+        # write entry -- so there is no second state file to keep in sync.
+        # A stale ``waiting_*``/``compacting`` state left behind by a previous
+        # crashed process is recovered back to ``running`` here, with the
+        # recovery recorded on the same ledger (approval gates are NOT
+        # skipped -- the live flow simply re-asks).
+        self.session.state_manager = self._state_mgr
+        _loop_sm = LoopStateMachine(self._state_mgr)
+        self._state_mgr.bind_loop_state(_loop_sm)
+        _loop_sm.recover_from_crash()
+        # Phase journal reconciliation: if the previous process completed
+        # phases of a turn without ever closing it (hard crash mid-turn),
+        # surface it loudly and persist the marker.  No magic resume -- the
+        # session history is consistent, the next turn simply continues.
+        _incomplete_turn = _loop_sm.last_incomplete_turn()
+        if _incomplete_turn is not None:
+            logger.warning(
+                "[loop-wiring] previous process died mid-turn: turn=%s last_phase=%s phases_completed=%s",
+                _incomplete_turn.get("turn"),
+                _incomplete_turn.get("last_phase"),
+                _incomplete_turn.get("phases_completed"),
+            )
+            self._state_mgr.record(TURN_INTERRUPTED_EVENT_TYPE, _incomplete_turn)
         self.event_stream: EventStream = EventStream(
             "agent",
             bus=self.event_bus,
             session_id=session_id,
         )
+        # Kernel-facing observation seam: phases publish through this port and
+        # never touch a concrete sink.  Telemetry used to be called directly
+        # from the phases; it is now a subscriber of the backbone, so the
+        # recorded JSONL is unchanged while the event itself also reaches the
+        # ledger and every other subscriber.
+        self.events: EventPort = BusEventPort(self.event_bus, session_id=session_id)
+        self.telemetry_subscriber = TelemetrySubscriber(self.telemetry)
+        self.telemetry_subscriber.attach(self.event_bus)
         self.event_bus.on("pre_model_request", self._emit_pre_model_request_hook)
         # ── Plugin activation-event bridge (lazy plugins) ──
         # Plugins declaring ``activation_events`` stay dormant at startup
@@ -567,9 +589,23 @@ class _LoopWiringMixin:
         # fault must never stop the loop from being built) but never silent:
         # failures are logged with their traceback.
         self._skill_memory_verifiers: set[int] = set()
+        self.evolution_engine: SelfEvolutionEngine | None = None
+        self.distiller: Any = None
         self.memory_layers: MemoryLayerStore | None = None
         self.recall_engine: RecallEngine | None = None
         self.memory_curator: MemoryCurator | None = None
+        # Learning satellites: aliased from the shared engine at wiring time
+        # (single assignment point); pre-declared so the attributes exist
+        # even if wiring degrades to its failure branch.
+        self.learner: Any = None
+        self.optimizer: Any = None
+        self.reflex: Any = None
+        self.meta: Any = None
+        self.reviewer: Any = None
+        # The kernel-facing evolution seam: every working-turn signal and every
+        # idle reflection goes through this port, never through a concrete
+        # learner.  Built by wiring in both the healthy and degraded branches.
+        self.evolution_port: Any = None
         self._wire_memory_layers()
 
         # ── Learned safety-policy reflow (Task 4.1) ──
@@ -593,6 +629,23 @@ class _LoopWiringMixin:
         # collaborator the phase adapters reach through the loop exists.
         self.phase_registry: PhaseRegistry | None = None
         self._wire_phase_registry()
+
+    def _session_store_key(self) -> str:
+        """Return the durable directory key owning this loop's sidecars."""
+        key = str(getattr(self.session, "store_key", "") or "")
+        if key:
+            return key
+        from encre.paths import get_data_dir
+
+        key = str(get_data_dir("sessions", self.session.id or "unknown"))
+        self.session.store_key = key
+        return key
+
+    def _bind_session_sidecars(self) -> None:
+        """Bind crash-recovery journals to the active session directory."""
+        key = self._session_store_key()
+        if self._idempotency is None or self._idempotency.key != key:
+            self._idempotency = IdempotencyLedger(key)
 
     def _wire_phase_registry(self) -> None:
         """Register the built-in phase pipeline on the loop's registry.
@@ -701,7 +754,9 @@ class _LoopWiringMixin:
         try:
             # Raw accessor: never trigger plugin discovery from here (in
             # deferred-load mode the lazy pool is simply empty -> no-op).
-            from encre.kernel.services import shared_plugin_registry_raw as _get_shared_plugin_registry_raw
+            from encre.kernel.services import (
+                shared_plugin_registry_raw as _get_shared_plugin_registry_raw,
+            )
 
             registry = _get_shared_plugin_registry_raw()
             if registry is None:
@@ -723,7 +778,9 @@ class _LoopWiringMixin:
         registry (and thus the model payload) immediately.
         """
         try:
-            from encre.kernel.services import shared_plugin_registry_raw as _get_shared_plugin_registry_raw
+            from encre.kernel.services import (
+                shared_plugin_registry_raw as _get_shared_plugin_registry_raw,
+            )
 
             registry = _get_shared_plugin_registry_raw()
             if registry is None:
@@ -754,57 +811,251 @@ class _LoopWiringMixin:
             logger.debug("exception suppressed", exc_info=True)
         return False
 
-    def _wire_memory_layers(self) -> None:
-        """Create the memory graph store + curator, bound to the event backbone.
+    def _build_degraded_evolution_port(self) -> Any:
+        """Build the one evolution port when the shared engine is unavailable.
 
-        :class:`~encre.memdir.layers.MemoryLayerStore` owns the *persistent
-        cognition* layer: everything the significance judge deems meaningful.
-        It is the single durable store for memories, and the **only** retrieval
-        path is :class:`~encre.memdir.recall.RecallEngine` over that store.
-        The pre-existing :class:`~encre.memdir.system.EncreMemorySystem` is now
-        pure file I/O: it is bound to this store as the ingestion front door
-        (its ``refresh()`` ingests the ``.md`` memory directory), and its data
-        (``<data>/memory/*.md``) is fed *into* the store rather than searched
-        in parallel.  The :class:`~encre.memdir.curator.MemoryCurator` is the
-        evolution half: it re-weights confidence and wires edges on turn end.
+        The port has no engine dependency, so the degraded path keeps the same
+        single seam alive: producers do not branch on wiring health and the
+        seed learner keeps learning.
 
-        ``attach`` is idempotent per bus, so rebuilding the wiring never
-        subscribes twice.  Any failure is logged (with traceback) and leaves
-        ``memory_layers`` / ``recall_engine`` as ``None`` -- the loop still
-        constructs, but the real error is never hidden.
+        Returns:
+            A :class:`~encre.improve.evolution.port.DefaultEvolutionPort`, or
+            ``None`` when even that construction fails.
         """
-        if self.memory_layers is not None:
-            # Already wired: a second pass would attach a second store to the
-            # same backbone and intake every candidate twice.
+        try:
+            from encre.improve.evolution.port import (
+                DefaultEvolutionPort,
+                EvolutionWriteGate,
+                ProbationLedger,
+                ToolExperienceStrategy,
+            )
+
+            port = DefaultEvolutionPort(
+                gate=EvolutionWriteGate(self.memory_layers),
+                ledger=ProbationLedger(),
+                memory=self.memory_layers,
+            )
+            if getattr(self, "learner", None) is not None:
+                port.register(ToolExperienceStrategy(self.learner))
+            return port
+        except Exception:
+            logger.warning("[wiring] degraded evolution port unavailable", exc_info=True)
+            return None
+
+    def _emit_evolution(self, signal: Any) -> None:
+        """Publish one working-turn signal on the day path.
+
+        Single entry point for the loop: the evolution port turns the signal
+        into learning, and the session trajectory appends it as
+        ``evolution.signal`` so the idle pass can replay typed evidence
+        instead of scraping chat messages.  Recording failures never break
+        the turn.
+        """
+        port = getattr(self, "evolution_port", None)
+        if port is None:
             return
         try:
-            self.memory_layers = _features.MemoryLayerStore()
-            self.memory_layers.attach(self.event_bus)
-            self.recall_engine = _features.RecallEngine(self.memory_layers)
-            self.memory_curator = _features.MemoryCurator(
-                self.memory_layers,
-                recall_engine=self.recall_engine,
+            port.observe(signal)
+        except Exception:
+            logger.warning("[wiring] evolution observe failed", exc_info=True)
+        sink = getattr(getattr(self, "session", None), "trajectory_sink", None)
+        if not callable(sink):
+            return
+        try:
+            sink(
+                "evolution.signal",
+                {
+                    "kind": getattr(getattr(signal, "kind", ""), "value", ""),
+                    "tool": getattr(signal, "tool_name", ""),
+                    "intent": str(getattr(signal, "intent", ""))[:200],
+                    "error_type": getattr(signal, "error_type", ""),
+                    "correction": bool(getattr(signal, "correction", "")),
+                    "latency_ms": float(getattr(signal, "latency_ms", 0.0) or 0.0),
+                    "turn": int(getattr(signal, "turn", 0) or 0),
+                },
             )
-            self.memory_curator.attach(self.event_bus)
+        except Exception:
+            logger.debug("[wiring] trajectory signal failed", exc_info=True)
+
+    def _note_turn_outcome(self, prompt: str) -> None:
+        """Bind the *previous* turn's outcome to the memories it used.
+
+        Called once at the start of a turn, before the model sees anything.
+        The incoming prompt is the outcome signal: a correction contradicts
+        the seed memories that were in front of the model (and is also emitted
+        as the long-missing ``CORRECTION`` signal, so the feedback learner
+        finally receives the user's actual correction), while a substantive
+        non-correction confirms them.  Short acknowledgements ("ok", "继续")
+        bind nothing -- silence of that kind is not evidence.
+
+        All failures are contained: outcome binding must never break a turn.
+        """
+        engine = getattr(self, "evolution_engine", None)
+        if engine is None:
+            return
+        try:
+            from encre.memdir.judgment import looks_like_correction
+
+            text = str(prompt or "")
+            corrected = looks_like_correction(text)
+            substantive = len("".join(ch for ch in text if ch.isalnum())) >= 4
+            if not corrected and not substantive:
+                return
+            session = getattr(self, "session", None)
+            session_id = str(getattr(session, "id", "") or "")
+            engine.note_turn_outcome(
+                accepted=not corrected,
+                correction=text[:400] if corrected else "",
+                session_id=session_id,
+            )
+            if corrected:
+                from encre.contracts.evolution import (
+                    EvolutionSignal,
+                    EvolutionSignalKind,
+                )
+
+                self._emit_evolution(
+                    EvolutionSignal(
+                        kind=EvolutionSignalKind.CORRECTION,
+                        intent=text[:300],
+                        correction=text[:400],
+                        session_id=session_id,
+                        turn=int(getattr(session, "turn_count", 0) or 0),
+                    )
+                )
+        except Exception:
+            logger.debug("[wiring] turn outcome binding failed", exc_info=True)
+
+    def _wire_memory_layers(self) -> None:
+        """Bind the loop to the process-wide self-evolution engine.
+
+        Memory and evolution are **one system** and exactly **one per
+        process**: the shared engine
+        (:func:`~encre.improve.evolution.engine.get_shared_evolution_engine`)
+        owns the memory graph, the single retrieval path, the per-turn
+        curator, the perception satellites, the one arbitration funnel, the
+        nightly dream and the proactive governor.  This loop binds itself as
+        a *runtime* (backend / tool registry resolve through the binding)
+        and attaches its event backbone (idempotent per bus); its historical
+        attribute names become **aliases** onto the engine's components, so
+        every existing consumer (tools, prompt phases, hot reload, the
+        session surface) keeps working without a second wiring path ever
+        appearing.
+
+        Failure contract unchanged: any failure is logged (with traceback),
+        the aliases degrade to ``None`` and the loop still constructs.
+        """
+        if self.evolution_engine is not None:
+            # Already wired: a second bind would alias the loop twice and
+            # attach a second aliasing pass to the session surface.
+            return
+        try:
+            engine = _features.get_shared_evolution_engine(
+                evolution=getattr(self, "_evolution_cfg", None),
+            )
+            engine.bind_runtime(self)
+            engine.attach(self.event_bus)
+            self.evolution_engine = engine
         except Exception:
             logger.warning(
-                "[wiring] layered memory subsystem unavailable",
+                "[wiring] self-evolution engine unavailable",
                 exc_info=True,
             )
+            self.evolution_engine = None
+        if self.evolution_engine is None:
             self.memory_layers = None
             self.recall_engine = None
             self.memory_curator = None
+            self.arbitration_queue = None
+            self.arbitration_executor = None
+            self.competence_tracker = None
+            self.style_tracker = None
+            self.env_observer = None
+            self.consolidator = None
+            self.distiller = None
+            # Degraded mode: the engine is unavailable, so the seed config's
+            # satellites step in as owner-of-last-resort -- the learning
+            # phases keep working instead of crashing every turn.
+            _seed = getattr(self, "_evolution_cfg", None)
+            if _seed is not None:
+                self.learner = _seed.learner
+                self.optimizer = _seed.optimizer
+                self.reflex = _seed.reflex
+                self.meta = _seed.meta
+                self.reviewer = _seed.reviewer
+                # Degraded mode still needs the one seam: the port has no
+                # engine dependency, so producers keep emitting signals and the
+                # seed learner keeps learning instead of going dark.
+                self.evolution_port = self._build_degraded_evolution_port()
             return
-        # Expose both on the session so tools and the context builder can
-        # reach associative recall without a hard dependency on the loop.
+        engine = self.evolution_engine
+        # Component aliases: the engine owns the instances, the loop and the
+        # session borrow them under their historical names.  This is the
+        # ONLY place the learning satellites are assigned on the loop.
+        self.memory_layers = engine.memory_layers
+        self.recall_engine = engine.recall_engine
+        self.memory_curator = engine.memory_curator
+        self.arbitration_queue = engine.arbitration_queue
+        self.arbitration_executor = engine.arbitration_executor
+        self.competence_tracker = engine.competence_tracker
+        self.style_tracker = engine.style_tracker
+        self.env_observer = engine.env_observer
+        self.consolidator = engine.consolidator
+        self.distiller = engine.distiller
+        self.tool_host = engine.tool_host
+        self._evolution_cfg = engine.evolution_config
+        self.learner = engine.learner
+        self.optimizer = engine.optimizer
+        self.reflex = engine.reflex
+        self.meta = engine.meta
+        self.reviewer = engine.reviewer
+        # The port is engine-owned (one lifecycle, one snapshot gate).  The
+        # agent surface registers the feedback and crystallisation strategies
+        # on it once their owners exist.
+        self.evolution_port = engine.evolution_port
+
+        # Answer-level lesson store: accumulates rejected/accepted pairs across
+        # sessions.  Persisted under <data_dir>/evolution/answer_lessons.json so
+        # the moat compounds over time.
+        try:
+            from encre.config import get_data_dir
+
+            _lesson_path = get_data_dir("evolution") / "answer_lessons.json"
+            from encre.features.adapters import AnswerLessonStore
+
+            self.answer_lessons = AnswerLessonStore(_lesson_path)
+            logger.info("[wiring] answer lesson store loaded from %s", _lesson_path)
+        except Exception:
+            logger.debug("[wiring] answer lesson store init failed", exc_info=True)
+            self.answer_lessons = None
+        # Expose the components on the session so tools and the context
+        # builder can reach them without a hard dependency on the loop.
         self.session.memory_layers = self.memory_layers
         self.session.recall_engine = self.recall_engine
         self.session.memory_curator = self.memory_curator
+        self.session.evolution_engine = engine
+        # The arbitration funnel joins the graph handles above: the judge's
+        # replay sink (edge-band producer door) and the executor for the
+        # turn-tail opportunistic drain.
+        self.session.arbitration_queue = self.arbitration_queue
+        self.session.arbitration_executor = self.arbitration_executor
+        self.arbitration_replay_sink = (
+            self.arbitration_queue.enqueue_replay if self.arbitration_queue is not None else None
+        )
+        # The competence/style/environment satellites and the nightly dream
+        # (consolidation + distillation) live on the engine now; the aliases
+        # above expose them to the prompt phase and the memory tools under
+        # their historical names.
+        self.session.competence_tracker = self.competence_tracker
+        self.session.style_tracker = self.style_tracker
+        self.session.env_observer = self.env_observer
+        self.session.consolidator = self.consolidator
         # The context builder is constructed *before* this subsystem exists, so
-        # the recall collaborator is attached here rather than at construction.
-        # When the subsystem is unavailable the builder keeps ``None`` and the
-        # memory block of the prompt degrades to an empty string.
+        # the recall collaborator and the stable-profile surface are attached
+        # here rather than at construction.  When the subsystem is unavailable
+        # the builder keeps ``None`` and the memory blocks degrade to "".
         self._ctx_bldr.recall_engine = self.recall_engine
+        self._ctx_bldr.evolution_engine = self.evolution_engine
         # The ``.md`` file facade is the ingestion front door: binding the store
         # to it turns the loop's ``memory_system.refresh()`` calls into real
         # ingestion of the memory directory.
@@ -816,6 +1067,36 @@ class _LoopWiringMixin:
                     "[wiring] failed to bind the memory facade to the layer store",
                     exc_info=True,
                 )
+        # ── Diurnal autonomy (IDLE mode) ──
+        # The governor is engine-owned and process-wide; this loop
+        # contributes only the heartbeat coroutine.  Self-runs go through the
+        # same delegation engine as user-initiated delegation, with a
+        # per-request ``AgentMode.IDLE`` override (isolated child loop).
+        self.session.proactive_governor = engine.proactive
+        # The Eok governor is the ONE heartbeat of the self-evolution system:
+        # it owns the dream window, the commitment scan and the autonomy
+        # self-runs from a single tick.  This loop only makes sure it rides a
+        # running event loop (idempotent; retries on every bind).
+        try:
+            from encre.improve.eok.governor import get_shared_eok_governor
+
+            get_shared_eok_governor(engine).ensure_started()
+        except Exception:
+            logger.warning("[wiring] eok governor start failed", exc_info=True)
+        # Eok A-class trigger bus: mirrors autonomy self-run completions into
+        # a gated, evidence-typed progress report on the ``eok-main`` surface.
+        # The bus is a process singleton that listens on the shared engine's
+        # surface mirror (``autonomy_run`` is a mirrored kind), so registering
+        # it here -- idempotent across loops, see
+        # :func:`~encre.improve.eok.bus.get_shared_eok_bus` -- is enough.  It
+        # rides the exact in-process listener path the evolution timeline uses;
+        # no new IPC, and the gateway's Eok listener does the broadcast.
+        try:
+            from encre.improve.eok.bus import get_shared_eok_bus
+
+            get_shared_eok_bus(engine)
+        except Exception:
+            logger.debug("[wiring] eok trigger bus registration failed", exc_info=True)
 
     def attach_skill_verifier(self, verifier: Any) -> None:
         """Bind a skill verification gate to procedural memory (Task 7.4).
@@ -909,7 +1190,10 @@ class _LoopWiringMixin:
         """Whether the graph already holds a lesson node for skill ``name``."""
         if self.memory_layers is None:
             return False
-        return any(str(entry.metadata.get("skill_name", "")) == name for entry in self.memory_layers.by_type(_features.MemoryType.LESSON))
+        return any(
+            str(entry.metadata.get("skill_name", "")) == name
+            for entry in self.memory_layers.by_type(_features.MemoryType.LESSON)
+        )
 
     @staticmethod
     def _event_ledger_path(session_id: str) -> Path:

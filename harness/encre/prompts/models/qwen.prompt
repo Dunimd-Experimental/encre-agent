@@ -1,7 +1,0 @@
-## Operational Guidance
-
-### Tool Persistence
-
-- **Diff-as-deliverable.** The drift is pasting a proposed change into chat instead of applying it with `file_edit` / `file_write` and reading the result back.
-- **Long preamble.** A multi-paragraph plan before the first call usually means the first call will not happen this turn.
-- **Recalled library availability.** Check the manifest before importing; this environment is not the one the weights remember.

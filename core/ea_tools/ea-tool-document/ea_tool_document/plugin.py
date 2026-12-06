@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -38,7 +38,7 @@ Note: This plugin's manifest declares ``danger_levels`` with a value of
 files on the filesystem.
 """
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_document.tool import document_tool
 
 
@@ -80,7 +80,7 @@ class _DocumentPlugin(EncrePlugin):
         name="ea-tool-document",
         display_name="Document",
         icon="file-text",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: document.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

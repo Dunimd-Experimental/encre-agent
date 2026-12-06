@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -43,9 +43,38 @@ import os
 from pathlib import Path
 
 # Data directory root -- all Encre user data (config, sessions, memory,
-# skills, logs) lives under this single tree.  Override via ENCRE_DATA_DIR.
+# skills, logs) lives under this single tree.  The default is the product's
+# conventional location; the product may override it programmatically with
+# :func:`set_data_root` (multi-instance, tests, embedded hosts) or through
+# ``ENCRE_DATA_DIR`` (containers / CI).  This module never writes by itself.
 _DATA_DIR = Path("~/.dunimd/encre").expanduser()
 _DATA_DIR_ENV_VAR = "ENCRE_DATA_DIR"
+#: Root injected by the host product; ``None`` means "not configured".
+_INJECTED_ROOT: Path | None = None
+
+
+def set_data_root(root: str | Path | None) -> None:
+    """Set (or clear) the process-wide data root.
+
+    The harness itself never persists anything unless the host asks for it;
+    the product calls this once at startup with its own data directory.  An
+    explicit value wins over ``ENCRE_DATA_DIR`` so embedded hosts can pin the
+    tree without mutating the environment.
+
+    Args:
+        root: Absolute or ``~``-relative path, or ``None`` to fall back to
+            the environment variable and then the built-in default.
+    """
+    global _INJECTED_ROOT
+    _INJECTED_ROOT = Path(root).expanduser() if root is not None else None
+
+
+def data_root() -> Path:
+    """Return the resolved data root without creating it."""
+    if _INJECTED_ROOT is not None:
+        return _INJECTED_ROOT
+    env = os.environ.get(_DATA_DIR_ENV_VAR)
+    return Path(env).expanduser() if env else _DATA_DIR
 
 
 def get_data_dir(*parts: str, ensure: bool = True) -> Path:
@@ -61,12 +90,10 @@ def get_data_dir(*parts: str, ensure: bool = True) -> Path:
             for pure path computation.
 
     Returns:
-        The resolved :class:`pathlib.Path`.  Set ``ENCRE_DATA_DIR`` to place
-        the tree elsewhere (containers / CI).
+        The resolved :class:`pathlib.Path`.  Precedence for the root is
+        :func:`set_data_root`, then ``ENCRE_DATA_DIR``, then the default.
     """
-    env = os.environ.get(_DATA_DIR_ENV_VAR)
-    base = Path(env).expanduser() if env else _DATA_DIR
-    path = base.joinpath(*parts) if parts else base
+    path = data_root().joinpath(*parts) if parts else data_root()
     if ensure:
         path.mkdir(parents=True, exist_ok=True)
     return path

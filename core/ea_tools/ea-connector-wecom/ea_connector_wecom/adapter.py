@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,41 +23,39 @@
 
 from __future__ import annotations
 
-"""
-WebSocket adapter for WeCom (Enterprise WeChat) AI Bots.
+"""WebSocket adapter for WeCom (Enterprise WeChat) AI Bots.
 
 This module is the WebSocket half of Encre's WeCom support. A WeCom AI Bot
-reaches the adapter over a persistent WebSocket rather than being called back,
-so the adapter owns both directions of the wire: it authenticates with
+reaches the adapter over a persistent WebSocket instead of calling it back, so
+the adapter owns both directions of the wire: it authenticates with
 ``aibot_subscribe``, receives inbound ``aibot_msg_callback`` events, sends
-agent output with ``aibot_send_msg`` or a reply frame bound to an inbound
+agent output with ``aibot_send_msg`` or with a reply frame bound to an inbound
 ``req_id``, and uploads outbound attachments through the
 ``aibot_upload_media_init`` / ``_chunk`` / ``_finish`` sequence. Inbound
 image, file, voice and video attachments are downloaded best-effort and cached
 as local paths so the agent can read them. The callback-mode sibling in
-:mod:`encre.gateway.platforms.wecom.callback_adapter` covers self-built apps;
-it shares no code with this module.
+``callback_adapter`` covers self-built apps; it shares no code with this
+module.
 
-Lifecycle: :class:`encre.gateway.run.GatewayRunner` constructs
-:class:`WeComAdapter` from a :class:`encre.gateway.config.PlatformConfig`, then
-calls :meth:`WeComAdapter.connect`. That opens the socket, subscribes, and
-starts :meth:`_listen_loop` plus :meth:`_heartbeat_loop`. Outbound
-:class:`~encre.gateway.platforms.base.SendResult` values are consumed by
-:class:`encre.gateway.stream_consumer.GatewayStreamConsumer`.
+Lifecycle: ``GatewayRunner`` builds a ``WeComAdapter`` from a
+``PlatformConfig`` and calls ``connect`` on it. That call opens the socket,
+subscribes, and launches ``_listen_loop`` together with
+``_heartbeat_loop``. The adapter's outbound ``SendResult`` values are picked
+up by ``GatewayStreamConsumer``.
 
-Notable behaviours:
+Behaviours worth knowing:
 
 * Request correlation. Every frame carries a ``headers.req_id``. Outbound
-  requests register an :class:`asyncio.Future` keyed by that id; inbound frames
+  requests register an ``asyncio.Future`` keyed by that id and inbound frames
   with a matching id resolve it. Reply frames reuse the inbound id instead of
   generating a new one.
 * Access policy at intake. DM and group policy are enforced when the callback
-  arrives, before any agent work, via
-  :meth:`_is_dm_intake_allowed` and :meth:`_is_group_allowed`.
-* Text aggregation. WeCom clients split long messages around 4000 characters.
-  Plain-text callbacks are therefore batched per session for a quiet period,
-  using a longer delay when the latest chunk is near the split point.
-* Proactive group sends are impossible for AI Bots, so a reply is only sent
+  arrives, before any agent work, via ``_is_dm_intake_allowed`` and
+  ``_is_group_allowed``.
+* Text aggregation. WeCom clients split long messages around 4000 characters,
+  so plain-text callbacks are batched per session for a quiet period, using a
+  longer delay when the latest chunk sits near the split point.
+* Proactive group sends are impossible for AI Bots, so a reply is only posted
   into a group when a prior inbound ``req_id`` is available.
 
 Configuration in config.yaml:
@@ -79,13 +77,13 @@ Configuration in config.yaml:
 
 Public API:
 
-* :class:`WeComAdapter` -- the adapter.
-* :func:`check_wecom_requirements` -- dependency probe.
-* :func:`qr_scan_for_bot_info` -- terminal QR-code credential wizard.
-* :func:`_standalone_send` -- out-of-process delivery helper for cron jobs.
-* :func:`_is_connected`, :func:`_callback_is_connected`, :func:`_build_adapter`,
-  :func:`_build_callback_adapter`, :func:`_check_requirements`,
-  :func:`interactive_setup` -- platform registry glue.
+* ``WeComAdapter`` -- the adapter.
+* ``check_wecom_requirements`` -- dependency probe.
+* ``qr_scan_for_bot_info`` -- terminal QR-code credential wizard.
+* ``_standalone_send`` -- out-of-process delivery helper for cron jobs.
+* ``_is_connected``, ``_callback_is_connected``, ``_build_adapter``,
+  ``_build_callback_adapter``, ``_check_requirements``,
+  ``interactive_setup`` -- platform registry glue.
 """
 
 import asyncio
@@ -109,23 +107,25 @@ import httpx
 AIOHTTP_AVAILABLE = True
 HTTPX_AVAILABLE = True
 
-from encre.gateway.config import Platform, PlatformConfig
-from encre.gateway.platforms.helpers import MessageDeduplicator
-from encre.gateway.platforms.base import (
+from encre.pluginapi import Platform, PlatformConfig
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
+    MessageDeduplicator,
     MessageEvent,
     MessageType,
     SendResult,
     cache_document_from_bytes,
     cache_image_from_bytes,
 )
+
+
 def _atomic_write(p, d):
     """Write a mapping to disk as pretty-printed JSON.
 
-    Creates every missing parent directory first so the helper can be pointed
-    at a path inside a directory tree that does not exist yet. The dump is
-    pretty-printed and UTF-8 without ASCII escaping so non-ASCII content stays
-    readable in the stored file.
+    Every missing parent directory is created first, so the helper can be
+    pointed at a path inside a directory tree that does not exist yet. The
+    dump is pretty-printed and UTF-8 without ASCII escaping so non-ASCII
+    content stays readable in the stored file.
 
     Args:
         p: Destination path, as a string or path-like object.
@@ -136,6 +136,8 @@ def _atomic_write(p, d):
     """
     Path(p).parent.mkdir(parents=True, exist_ok=True)
     Path(p).write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def env_float(n, d):
     """Read an environment variable as a float, falling back to a default.
 
@@ -148,17 +150,18 @@ def env_float(n, d):
     """
     return float(os.environ.get(n, d))
 
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_WS_URL = "wss://openws.work.weixin.qq.com"
 
-# Application-level command names exchanged over the WebSocket: the vocabulary
-# of the vendor's AI Bot protocol. APP_CMD_SUBSCRIBE authenticates the
-# connection, APP_CMD_CALLBACK and APP_CMD_LEGACY_CALLBACK deliver user
-# messages, APP_CMD_EVENT_CALLBACK delivers lifecycle events, APP_CMD_SEND
-# initiates a proactive message, APP_CMD_RESPONSE answers a specific inbound
-# request, and APP_CMD_PING keeps an idle connection alive. The
-# APP_CMD_UPLOAD_MEDIA_* triple runs a chunked attachment upload.
+# Application-level command names exchanged over the WebSocket, i.e. the
+# vocabulary of the vendor's AI Bot protocol. APP_CMD_SUBSCRIBE authenticates
+# the connection; APP_CMD_CALLBACK and APP_CMD_LEGACY_CALLBACK deliver user
+# messages; APP_CMD_EVENT_CALLBACK delivers lifecycle events; APP_CMD_SEND
+# initiates a proactive message; APP_CMD_RESPONSE answers a specific inbound
+# request; and APP_CMD_PING keeps an idle connection alive. The
+# APP_CMD_UPLOAD_MEDIA_* triple drives a chunked attachment upload.
 APP_CMD_SUBSCRIBE = "aibot_subscribe"
 APP_CMD_CALLBACK = "aibot_msg_callback"
 APP_CMD_LEGACY_CALLBACK = "aibot_callback"
@@ -172,10 +175,10 @@ APP_CMD_UPLOAD_MEDIA_FINISH = "aibot_upload_media_finish"
 
 CALLBACK_COMMANDS = {APP_CMD_CALLBACK, APP_CMD_LEGACY_CALLBACK}
 NON_RESPONSE_COMMANDS = CALLBACK_COMMANDS | {APP_CMD_EVENT_CALLBACK}
-# Callbacks and lifecycle events are one-way pushes. Frames whose command is in
-# this set never resolve an outstanding request future, so a stray callback
-# cannot be mistaken for the answer to an earlier request that happens to reuse
-# the same req_id.
+# Callbacks and lifecycle events are one-way pushes. A frame whose command is
+# in this set never resolves an outstanding request future, so a stray
+# callback cannot be mistaken for the answer to an earlier request that happens
+# to reuse the same req_id.
 MAX_MESSAGE_LENGTH = 4000
 CONNECT_TIMEOUT_SECONDS = 20.0
 REQUEST_TIMEOUT_SECONDS = 15.0
@@ -199,8 +202,8 @@ def check_wecom_requirements() -> bool:
 
     ``aiohttp`` carries the WebSocket control connection and ``httpx`` performs
     the media downloads. The probe is polled by the platform registry through
-    :func:`_check_requirements`, so a deployment missing either library
-    registers WeCom as unavailable instead of failing during startup.
+    ``_check_requirements``, so a deployment missing either library registers
+    WeCom as unavailable instead of failing during startup.
 
     Returns:
         bool: ``True`` when both aiohttp and httpx are importable.
@@ -220,7 +223,7 @@ def _coerce_list(value: Any) -> List[str]:
 
     Returns:
         List[str]: The trimmed entries. ``None`` and empty strings yield ``[]``;
-        a bare scalar yields a one-element list.
+            a bare scalar yields a one-element list.
     """
     if value is None:
         return []
@@ -253,9 +256,9 @@ def _normalize_entry(raw: str) -> str:
 def _entry_matches(entries: List[str], target: str) -> bool:
     """Check whether ``target`` is allowed by an allowlist.
 
-    Comparison is case-insensitive and each entry is normalised first, so
-    ``User_A``, ``wecom:user:user_a`` and ``USER_A`` are equivalent. A ``*``
-    entry permits everyone.
+    Comparison is case-insensitive and every entry is normalised first, so
+    ``User_A``, ``wecom:user:user_a`` and ``USER_A`` compare as the same id.
+    An entry of ``*`` permits everyone.
 
     Args:
         entries: The configured allowlist.
@@ -280,10 +283,9 @@ class WeComAdapter(BasePlatformAdapter):
     * Own the connection lifecycle: open the socket, authenticate with
       ``aibot_subscribe``, drive application-level heartbeats, and reconnect
       with exponential backoff when the link drops.
-    * Turn inbound ``aibot_msg_callback`` frames into Encre
-      :class:`encre.gateway.platforms.base.MessageEvent` objects, after
-      enforcing DM and group access policy and reassembling messages that the
-      WeCom client split near the 4000-character limit.
+    * Turn inbound ``aibot_msg_callback`` frames into Encre ``MessageEvent``
+      objects, after enforcing DM and group access policy and reassembling
+      messages that the WeCom client split near the 4000-character limit.
     * Deliver agent output as text and as native image, video, voice and file
       attachments, choosing between a proactive ``aibot_send_msg`` frame and a
       reply frame bound to a remembered inbound ``req_id``.
@@ -297,7 +299,7 @@ class WeComAdapter(BasePlatformAdapter):
     * ``_pending_responses`` maps an in-flight ``req_id`` to the future waiting
       on it, and is always cleaned up even on timeout.
     * ``_reply_req_ids`` and ``_last_chat_req_ids`` are bounded by
-      :data:`DEDUP_MAX_SIZE` and evict their oldest entry, so a long-running
+      ``DEDUP_MAX_SIZE`` and evict their oldest entry, so a long-running
       gateway cannot leak memory across many chats.
 
     Attributes:
@@ -318,8 +320,8 @@ class WeComAdapter(BasePlatformAdapter):
     MAX_MESSAGE_LENGTH = MAX_MESSAGE_LENGTH
     SUPPORTS_MESSAGE_EDITING = False
     # Chunk length above which a WeCom client is presumed to have split the
-    # message at the 4000-char protocol limit and another chunk is expected.
-    # Crossing this threshold selects the longer batch delay in
+    # message at the 4000-char protocol limit, so another chunk is still
+    # expected. Crossing this threshold selects the longer batch delay in
     # _flush_text_batch.
     _SPLIT_THRESHOLD = 3900
 
@@ -328,7 +330,7 @@ class WeComAdapter(BasePlatformAdapter):
 
         Reads every field from ``PlatformConfig.extra`` with environment
         variable fallbacks, so a deployment can be configured entirely through
-        env vars. No sockets are opened here; :meth:`connect` does that.
+        env vars. No sockets are opened here; ``connect`` does that.
 
         Args:
             config: The platform configuration carrying credentials, endpoint
@@ -342,23 +344,18 @@ class WeComAdapter(BasePlatformAdapter):
         extra = config.extra or {}
         self._bot_id = str(extra.get("bot_id") or os.getenv("WECOM_BOT_ID", "")).strip()
         self._secret = str(extra.get("secret") or os.getenv("WECOM_SECRET", "")).strip()
-        self._ws_url = str(
-            extra.get("websocket_url")
-            or extra.get("websocketUrl")
-            or os.getenv("WECOM_WEBSOCKET_URL", DEFAULT_WS_URL)
-        ).strip() or DEFAULT_WS_URL
+        self._ws_url = (
+            str(extra.get("websocket_url") or extra.get("websocketUrl") or os.getenv("WECOM_WEBSOCKET_URL", DEFAULT_WS_URL)).strip()
+            or DEFAULT_WS_URL
+        )
 
         self._dm_policy = str(extra.get("dm_policy") or os.getenv("WECOM_DM_POLICY", "pairing")).strip().lower()
         # dm_policy falls back to WECOM_DM_POLICY, so the allowlist must fall
-        # back to WECOM_ALLOWED_USERS for the same reason. Without it an
-        # env-only deployment (dm_policy=allowlist via env, no config extra)
-        # would run with an empty allowlist and drop every authorized DM at
-        # intake.
-        self._allow_from = _coerce_list(
-            extra.get("allow_from")
-            or extra.get("allowFrom")
-            or os.getenv("WECOM_ALLOWED_USERS", "")
-        )
+        # back to WECOM_ALLOWED_USERS for exactly the same reason. Without it
+        # an env-only deployment (dm_policy=allowlist set via env, no config
+        # extra) would run with an empty allowlist and drop every authorized
+        # DM at intake.
+        self._allow_from = _coerce_list(extra.get("allow_from") or extra.get("allowFrom") or os.getenv("WECOM_ALLOWED_USERS", ""))
 
         self._group_policy = str(extra.get("group_policy") or os.getenv("WECOM_GROUP_POLICY", "pairing")).strip().lower()
         self._group_allow_from = _coerce_list(extra.get("group_allow_from") or extra.get("groupAllowFrom"))
@@ -374,9 +371,9 @@ class WeComAdapter(BasePlatformAdapter):
         self._reply_req_ids: Dict[str, str] = {}
 
         # Text batching merges rapid successive callbacks into a single event.
-        # This exists because WeCom clients split long messages around 4000
-        # characters, so one user message typically arrives as several
-        # callbacks that must be reassembled before dispatch.
+        # It exists because WeCom clients split long messages around 4000
+        # characters, so one user message usually arrives as several callbacks
+        # that must be reassembled before dispatch.
         self._text_batch_delay_seconds = env_float("ENCRE_WECOM_TEXT_BATCH_DELAY_SECONDS", 0.6)
         self._text_batch_split_delay_seconds = env_float("ENCRE_WECOM_TEXT_BATCH_SPLIT_DELAY_SECONDS", 2.0)
         self._pending_text_batches: Dict[str, MessageEvent] = {}
@@ -394,12 +391,11 @@ class WeComAdapter(BasePlatformAdapter):
         configuration problem that will never heal on its own.
 
         Args:
-            is_reconnect: Part of the
-                :class:`encre.gateway.platforms.base.BasePlatformAdapter`
-                contract and set by :class:`encre.gateway.run.GatewayRunner`
-                on every retry. This adapter ignores it because authentication
-                is performed fresh on each call, but the keyword must stay in
-                the signature or callers fail with ``TypeError``.
+            is_reconnect: Part of the ``BasePlatformAdapter`` contract and set
+                by ``GatewayRunner`` on every retry. This adapter ignores it
+                because authentication is performed fresh on each call, but the
+                keyword must stay in the signature or callers fail with
+                ``TypeError``.
 
         Returns:
             bool: ``True`` when the socket is open, authenticated, and both
@@ -423,10 +419,14 @@ class WeComAdapter(BasePlatformAdapter):
 
         try:
             # Tighter keepalive lets idle CLOSE_WAIT connections drain promptly
-            # instead of pinning file descriptors for the default lifetime.
-            from encre.gateway.platforms._http_client_limits import platform_httpx_limits
+            # instead of pinning file descriptors for the whole default
+            # lifetime.
+            from encre.pluginapi.gateway import platform_httpx_limits
+
             self._http_client = httpx.AsyncClient(
-                timeout=30.0, follow_redirects=True, limits=platform_httpx_limits(),
+                timeout=30.0,
+                follow_redirects=True,
+                limits=platform_httpx_limits(),
             )
             await self._open_connection()
             self._mark_connected()
@@ -489,7 +489,7 @@ class WeComAdapter(BasePlatformAdapter):
 
         Both references are cleared whether or not they were open, so repeated
         calls are safe and a stale reference can never be reused by a later
-        :meth:`_open_connection`.
+        ``_open_connection``.
 
         Returns:
             None
@@ -590,11 +590,11 @@ class WeComAdapter(BasePlatformAdapter):
     async def _listen_loop(self) -> None:
         """Read WebSocket events forever, reconnecting on errors.
 
-        Owns the reconnect policy. Any exception from :meth:`_read_events` is
+        Owns the reconnect policy. Any exception from ``_read_events`` is
         treated as a link failure: outstanding request futures are failed, the
         adapter sleeps for the current backoff step, then retries
-        :meth:`_open_connection` until it succeeds. A clean cancellation
-        returns without retrying.
+        ``_open_connection`` until it succeeds. A clean cancellation returns
+        without retrying.
 
         Returns:
             None
@@ -613,7 +613,8 @@ class WeComAdapter(BasePlatformAdapter):
                 self._fail_pending_responses(RuntimeError("WeCom connection interrupted"))
 
                 # Clamp the index into the backoff table so a prolonged outage
-                # cannot run past its end; a successful reconnect resets it.
+                # cannot run past the end of the list; a successful reconnect
+                # resets it.
                 delay = RECONNECT_BACKOFF[min(backoff_idx, len(RECONNECT_BACKOFF) - 1)]
                 backoff_idx += 1
                 await asyncio.sleep(delay)
@@ -630,7 +631,7 @@ class WeComAdapter(BasePlatformAdapter):
         """Read WebSocket frames until the connection closes.
 
         Returns rather than raising when the socket closes, so the reconnect
-        decision stays with :meth:`_listen_loop`. Only TEXT frames are
+        decision stays with ``_listen_loop``. Only TEXT frames are
         interpreted; control frames such as pongs are ignored.
 
         Returns:
@@ -658,7 +659,7 @@ class WeComAdapter(BasePlatformAdapter):
         The vendor closes idle connections server side, so an application-level
         ping is required in addition to the TCP keepalive configured at connect
         time. A failed send never propagates: it only indicates the link is
-        already broken, which :meth:`_listen_loop` detects and acts on.
+        already broken, which ``_listen_loop`` detects and acts on.
 
         Returns:
             None
@@ -686,9 +687,9 @@ class WeComAdapter(BasePlatformAdapter):
 
         The resolution order is deliberate. A frame whose ``req_id`` matches an
         outstanding request resolves it, but only when its command is not in
-        :data:`NON_RESPONSE_COMMANDS`, so a callback can never be mistaken for
-        the answer to an earlier request. Callbacks are then handed to the
-        message pipeline, and pings and lifecycle events are dropped.
+        ``NON_RESPONSE_COMMANDS``, so a callback can never be mistaken for the
+        answer to an earlier request. Callbacks are then handed to the message
+        pipeline, and pings and lifecycle events are dropped.
 
         Args:
             payload: A parsed JSON frame.
@@ -718,7 +719,7 @@ class WeComAdapter(BasePlatformAdapter):
 
         Called when the link drops so that callers awaiting a request receive
         an exception instead of hanging for the full request timeout. The map
-        is iterated over a copy because it is emptied during the loop.
+        is iterated over a copy because it is emptied while looping.
 
         Args:
             exc: The exception to set on each pending future.
@@ -732,7 +733,7 @@ class WeComAdapter(BasePlatformAdapter):
             self._pending_responses.pop(req_id, None)
 
     async def _send_json(self, payload: Dict[str, Any]) -> None:
-        """Send one raw JSON frame over the active WebSocket.
+        """Transmit a single raw JSON frame on the live WebSocket.
 
         Args:
             payload: The frame to transmit.
@@ -750,8 +751,8 @@ class WeComAdapter(BasePlatformAdapter):
     async def _send_request(self, cmd: str, body: Dict[str, Any], timeout: float = REQUEST_TIMEOUT_SECONDS) -> Dict[str, Any]:
         """Send a request frame and await the correlated response.
 
-        A unique ``req_id`` is generated and registered in
-        ``_pending_responses`` before the frame goes out, and removed in a
+        A fresh ``req_id`` is generated and registered in
+        ``_pending_responses`` before the frame leaves, then removed in a
         ``finally`` clause, so a timeout can never leave a stale future behind
         for a later frame to resolve.
 
@@ -789,9 +790,9 @@ class WeComAdapter(BasePlatformAdapter):
     ) -> Dict[str, Any]:
         """Send a reply frame correlated to an inbound callback ``req_id``.
 
-        Replies reuse the ``req_id`` of the callback they answer instead of
-        generating a new one. This is the only way to post into a group chat,
-        because AI Bots cannot initiate ``APP_CMD_SEND`` in groups.
+        A reply reuses the ``req_id`` of the callback it answers rather than a
+        freshly generated one. This is the only way to post into a group chat,
+        because AI Bots cannot initiate ``APP_CMD_SEND`` in a group.
 
         Args:
             reply_req_id: The inbound request id the reply is bound to.
@@ -817,9 +818,7 @@ class WeComAdapter(BasePlatformAdapter):
         future = asyncio.get_running_loop().create_future()
         self._pending_responses[normalized_req_id] = future
         try:
-            await self._send_json(
-                {"cmd": cmd, "headers": {"req_id": normalized_req_id}, "body": body}
-            )
+            await self._send_json({"cmd": cmd, "headers": {"req_id": normalized_req_id}, "body": body})
             response = await asyncio.wait_for(future, timeout=timeout)
             return response
         finally:
@@ -827,10 +826,11 @@ class WeComAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _new_req_id(prefix: str) -> str:
-        """Build a unique request id.
+        """Build a unique request id for a new outbound frame.
 
-        The human-readable prefix makes an in-flight frame identifiable in
-        logs without dumping its whole payload.
+        Uuid4 keeps ids unique per process without any coordination, while the
+        human-readable prefix makes an in-flight frame identifiable in logs
+        without dumping its whole payload.
 
         Args:
             prefix: A short label naming the operation.
@@ -843,6 +843,9 @@ class WeComAdapter(BasePlatformAdapter):
     @staticmethod
     def _payload_req_id(payload: Dict[str, Any]) -> str:
         """Read the ``req_id`` out of a frame's headers.
+
+        Missing headers and non-dict headers are treated as "no id" rather than
+        an error, since frames such as pings omit them altogether.
 
         Args:
             payload: A parsed JSON frame.
@@ -868,7 +871,8 @@ class WeComAdapter(BasePlatformAdapter):
             raw: The raw frame text.
 
         Returns:
-            Optional[Dict[str, Any]]: The parsed object, or ``None``.
+            Optional[Dict[str, Any]]: The parsed object, or ``None`` when the
+            frame is malformed or not a top-level object.
         """
         try:
             payload = json.loads(raw)
@@ -877,14 +881,14 @@ class WeComAdapter(BasePlatformAdapter):
             return None
         return payload if isinstance(payload, dict) else None
 
-    # ---- Inbound message parsing ----
+    # ---- Turning inbound callbacks into events ----
 
     async def _on_message(self, payload: Dict[str, Any]) -> None:
         """Process one inbound WeCom message callback event.
 
         Deduplicates, applies the access policy, extracts text and media,
-        normalises the result into a :class:`MessageEvent`, and either batches
-        it for aggregation or dispatches it to ``handle_message`` immediately.
+        normalises the result into a ``MessageEvent``, and either batches it
+        for aggregation or dispatches it to ``handle_message`` right away.
 
         Args:
             payload: The parsed callback frame.
@@ -918,7 +922,7 @@ class WeComAdapter(BasePlatformAdapter):
             logger.debug("[%s] DM sender %s blocked by policy", self.name, sender_id)
             return
 
-        # Record the inbound req_id only after the policy checks so proactive
+        # Record the inbound req_id only after the policy checks, so proactive
         # sends to this chat can fall back to APP_CMD_RESPONSE. That fallback
         # is mandatory for groups: AI Bots cannot initiate APP_CMD_SEND in a
         # group chat, so every group reply must be bound to a prior inbound
@@ -928,7 +932,7 @@ class WeComAdapter(BasePlatformAdapter):
         text, reply_text = self._extract_text(body)
         # A group message normally begins with an @mention of the bot, which
         # would mask slash commands such as "@BotName /approve". Stripping it
-        # makes those commands parse correctly.
+        # lets those commands parse correctly.
         if is_group and text:
             text = re.sub(r"^@\S+\s*", "", text).strip()
         media_urls, media_types = await self._extract_media(body)
@@ -963,8 +967,8 @@ class WeComAdapter(BasePlatformAdapter):
         )
 
         # Only plain text is batched. Commands and media arrive as single
-        # callbacks and are never split by the WeCom client, so they dispatch
-        # immediately for lower latency.
+        # callbacks and the WeCom client never splits them, so they dispatch
+        # immediately to keep latency low.
         if message_type == MessageType.TEXT and self._text_batch_delay_seconds > 0:
             self._enqueue_text_event(event)
         else:
@@ -975,10 +979,9 @@ class WeComAdapter(BasePlatformAdapter):
     def _text_batch_key(self, event: MessageEvent) -> str:
         """Derive the session-scoped key used to bucket text batches.
 
-        Delegating to
-        :func:`encre.gateway.session.build_session_key` keeps the batching
-        boundary identical to the session boundary, so a batch is never split
-        across sessions and never merges two sessions together.
+        Delegating to ``build_session_key`` keeps the batching boundary
+        identical to the session boundary, so a batch is never split across
+        sessions and never merges two sessions together.
 
         Args:
             event: The incoming event, whose source drives the key.
@@ -986,7 +989,8 @@ class WeComAdapter(BasePlatformAdapter):
         Returns:
             str: The session key.
         """
-        from encre.gateway.session import build_session_key
+        from encre.pluginapi.gateway import build_session_key
+
         return build_session_key(
             event.source,
             group_sessions_per_user=self.config.extra.get("group_sessions_per_user", True),
@@ -998,7 +1002,7 @@ class WeComAdapter(BasePlatformAdapter):
         """Buffer a text event and restart the flush timer.
 
         WeCom clients split a long user message near 4000 characters, so the
-        chunks arrive within a few hundred milliseconds of each other. Merging
+        chunks land within a few hundred milliseconds of each other. Merging
         them into one event before dispatch keeps the agent from seeing a
         half-sentence.
 
@@ -1023,29 +1027,27 @@ class WeComAdapter(BasePlatformAdapter):
             if event.text:
                 existing.text = f"{existing.text}\n{event.text}" if existing.text else event.text
             existing._last_chunk_len = chunk_len  # type: ignore[attr-defined]
-            # Fold any media carried by a later chunk into the batch.
+            # Fold any media carried by a later chunk into the batch as well.
             if event.media_urls:
                 existing.media_urls.extend(event.media_urls)
                 existing.media_types.extend(event.media_types)
 
         # Replace the previous flush task so the quiet period is measured from
-        # the most recent chunk rather than from the first one.
+        # the newest chunk instead of the first one.
         prior_task = self._pending_text_batch_tasks.get(key)
         if prior_task and not prior_task.done():
             prior_task.cancel()
-        self._pending_text_batch_tasks[key] = asyncio.create_task(
-            self._flush_text_batch(key)
-        )
+        self._pending_text_batch_tasks[key] = asyncio.create_task(self._flush_text_batch(key))
 
     async def _flush_text_batch(self, key: str) -> None:
         """Wait out the quiet period and then dispatch the aggregated text.
 
         The delay depends on the length of the most recent chunk. A chunk that
-        is near the 4000-character split point almost certainly has a
+        sits near the 4000-character split point almost certainly has a
         continuation arriving, so the longer
-        ``_text_batch_split_delay_seconds`` window is used. Otherwise the short
-        ``_text_batch_delay_seconds`` window applies and normal messages stay
-        responsive.
+        ``_text_batch_split_delay_seconds`` window is used. Otherwise the
+        shorter ``_text_batch_delay_seconds`` window applies and normal
+        messages stay responsive.
 
         Args:
             key: The session key the batch is keyed by.
@@ -1069,7 +1071,7 @@ class WeComAdapter(BasePlatformAdapter):
             # already have popped the merged event, so the superseding task
             # would find an empty batch and the message would be lost. The
             # ownership check below is synchronous -- no await between the
-            # sleep and the pop -- so no other coroutine can alter the task
+            # sleep and the pop -- so no other coroutine can touch the task
             # registry in between.
             if self._pending_text_batch_tasks.get(key) is not current_task:
                 return
@@ -1078,7 +1080,8 @@ class WeComAdapter(BasePlatformAdapter):
                 return
             logger.info(
                 "[WeCom] Flushing text batch %s (%d chars)",
-                key, len(event.text or ""),
+                key,
+                len(event.text or ""),
             )
             await self.handle_message(event)
         finally:
@@ -1089,11 +1092,11 @@ class WeComAdapter(BasePlatformAdapter):
     def _extract_text(body: Dict[str, Any]) -> Tuple[str, Optional[str]]:
         """Extract plain text and quoted text from a callback payload.
 
-        Covers the shapes WeCom sends: a plain ``text`` block, a ``mixed``
-        container holding several ``msg_item`` entries, a ``voice`` block whose
-        transcription arrives in ``content``, and an ``appmsg`` attachment
-        whose ``title`` carries the file name. Quoted text is read from the
-        ``quote`` block for both text and voice quotes.
+        Covers every shape WeCom sends for text: a plain ``text`` block, a
+        ``mixed`` container holding several ``msg_item`` entries, a ``voice``
+        block whose transcription arrives in ``content``, and an ``appmsg``
+        attachment whose ``title`` carries the file name. Quoted text is read
+        from the ``quote`` block for both text and voice quotes.
 
         Args:
             body: The callback body.
@@ -1133,7 +1136,7 @@ class WeComAdapter(BasePlatformAdapter):
                     text_parts.append(voice_text)
 
             # An appmsg attachment carries the file name in title, so the
-            # agent gets some indication of what was sent.
+            # agent gets at least some indication of what was sent.
             if msgtype == "appmsg":
                 appmsg = body.get("appmsg") if isinstance(body.get("appmsg"), dict) else {}
                 title = str(appmsg.get("title") or "").strip()
@@ -1154,7 +1157,7 @@ class WeComAdapter(BasePlatformAdapter):
     async def _extract_media(self, body: Dict[str, Any]) -> Tuple[List[str], List[str]]:
         """Download inbound media and return cached local paths.
 
-        Collects every media reference a message can carry -- a top-level
+        Gathers every media reference a message can carry -- a top-level
         ``image`` or ``file`` block, an ``image`` entry inside a ``mixed``
         container, an ``appmsg`` attachment, and an image or file quote -- and
         caches each one locally. Failures are swallowed per item, so one bad
@@ -1188,7 +1191,7 @@ class WeComAdapter(BasePlatformAdapter):
                 refs.append(("image", body["image"]))
             if msgtype == "file" and isinstance(body.get("file"), dict):
                 refs.append(("file", body["file"]))
-            # appmsg wraps file attachments such as PDF, Word and Excel.
+            # An appmsg attachment wraps documents such as PDF, Word and Excel.
             if msgtype == "appmsg" and isinstance(body.get("appmsg"), dict):
                 appmsg = body["appmsg"]
                 if isinstance(appmsg.get("file"), dict):
@@ -1217,8 +1220,8 @@ class WeComAdapter(BasePlatformAdapter):
 
         Handles both transport shapes: an inline ``base64`` payload and a
         remote ``url``, the latter optionally protected by a per-file
-        ``aeskey`` that the downloaded bytes must be AES-256-CBC decrypted
-        with before they can be used.
+        ``aeskey`` under which the downloaded bytes must be AES-256-CBC
+        decrypted before they can be used.
 
         Args:
             kind: ``"image"`` or ``"file"``, deciding which cache helper to
@@ -1283,6 +1286,9 @@ class WeComAdapter(BasePlatformAdapter):
     def _decode_base64(data: str) -> bytes:
         """Decode an inline base64 payload, tolerating a data: URI prefix.
 
+        The comma split drops a ``data:...;base64,`` header when present, so
+        both a bare payload and a full data URI are accepted.
+
         Args:
             data: A raw base64 string, or a ``data:`` URI prefixing one.
 
@@ -1291,6 +1297,7 @@ class WeComAdapter(BasePlatformAdapter):
         """
         payload = data.split(",", 1)[-1].strip()
         return base64.b64decode(payload)
+
 
     @staticmethod
     def _detect_image_ext(data: bytes) -> str:
@@ -1304,7 +1311,7 @@ class WeComAdapter(BasePlatformAdapter):
             data: The decoded image bytes.
 
         Returns:
-            str: A dotted extension.
+            str: A dotted extension, including the leading dot.
         """
         if data.startswith(b"\x89PNG\r\n\x1a\n"):
             return ".png"
@@ -1320,6 +1327,9 @@ class WeComAdapter(BasePlatformAdapter):
     def _mime_for_ext(ext: str, fallback: str = "application/octet-stream") -> str:
         """Look up the MIME type registered for an extension.
 
+        Case-insensitive: the extension is lower-cased before the lookup, so
+        ``.PNG`` and ``.png`` resolve the same way.
+
         Args:
             ext: A dotted extension.
             fallback: Returned when the extension is not registered.
@@ -1334,7 +1344,8 @@ class WeComAdapter(BasePlatformAdapter):
         """Derive a file extension from the response and the source URL.
 
         Preference order: the response content type, then the URL path suffix,
-        then the caller-supplied fallback (usually from byte sniffing).
+        then the caller-supplied fallback, which usually came from byte
+        sniffing.
 
         Args:
             url: The source URL.
@@ -1358,7 +1369,7 @@ class WeComAdapter(BasePlatformAdapter):
 
         Prefers the server-provided ``Content-Disposition`` file name, then the
         last URL path segment, adding an extension guessed from the content
-        type when the name has none at all.
+        type when the resulting name has no extension at all.
 
         Args:
             url: The source URL.
@@ -1385,7 +1396,7 @@ class WeComAdapter(BasePlatformAdapter):
 
         Document MIME types win, then images, then voice. A captioned image is
         reported as TEXT rather than PHOTO because the caption is the
-        actionable content and the downstream pipeline already receives the
+        actionable content, and the downstream pipeline already receives the
         image path separately.
 
         Args:
@@ -1412,8 +1423,8 @@ class WeComAdapter(BasePlatformAdapter):
 
         The gateway consults this flag to decide whether to apply its generic
         allow/deny handling. WeCom gates messages itself at callback intake
-        through :meth:`_is_dm_intake_allowed` and :meth:`_is_group_allowed`,
-        so the generic layer must stand down.
+        through ``_is_dm_intake_allowed`` and ``_is_group_allowed``, so the
+        generic layer must stand down.
 
         Returns:
             bool: Always ``True``.
@@ -1423,9 +1434,9 @@ class WeComAdapter(BasePlatformAdapter):
     def _open_dm_opted_in(self) -> bool:
         """Report whether an "open" DM policy has been opted into.
 
-        An open policy is not trusted on its own. Either a gateway-wide override
-        or a WeCom-specific one must be set, so a bare ``dm_policy: open`` in
-        config cannot silently accept every stranger.
+        An open policy is never trusted on its own: either a gateway-wide
+        override or a WeCom-specific one must be set, so a bare
+        ``dm_policy: open`` in config cannot silently accept every stranger.
 
         Returns:
             bool: ``True`` when either override env var is set truthily.
@@ -1438,10 +1449,9 @@ class WeComAdapter(BasePlatformAdapter):
         """Check DM permission without the pairing shortcut.
 
         This answers "may this user be served", which is stricter than
-        :meth:`_is_dm_intake_allowed`, which answers "may this message enter
-        the pipeline". The ``pairing`` policy is deliberately not accepted
-        here, so a message admitted for pairing is still subject to the real
-        decision.
+        ``_is_dm_intake_allowed``, which answers "may this message enter the
+        pipeline". The ``pairing`` policy is deliberately not accepted here, so
+        a message admitted for pairing is still subject to the real decision.
 
         Args:
             sender_id: The sender's user id.
@@ -1458,12 +1468,12 @@ class WeComAdapter(BasePlatformAdapter):
         return False
 
     def _is_dm_intake_allowed(self, sender_id: str) -> bool:
-        """Check whether a DM may enter the pipeline.
+        """Check whether an inbound DM may enter the pipeline.
 
-        Empty senders are rejected outright. ``pairing`` admits the message so
-        a pairing flow can start; ``open`` requires an explicit opt-in;
-        ``allowlist`` requires a matching entry; ``disabled`` and any unknown
-        policy reject.
+        A sender id that is empty or whitespace is rejected outright.
+        ``pairing`` admits the message so a pairing flow can start; ``open``
+        requires an explicit opt-in; ``allowlist`` requires a matching entry;
+        ``disabled`` and any unknown policy reject.
 
         Args:
             sender_id: The sender's user id.
@@ -1487,10 +1497,10 @@ class WeComAdapter(BasePlatformAdapter):
     def _is_group_allowed(self, chat_id: str, sender_id: str) -> bool:
         """Check whether a group message may be processed.
 
-        ``pairing`` is rejected outright because there is no pairing flow for
-        groups. ``allowlist`` requires the group id to be listed, after which
-        a per-group sender allowlist is applied when one is configured. A
-        group with no sender list accepts any of its members.
+        ``pairing`` is rejected outright: groups have no pairing flow.
+        ``allowlist`` requires the group id to be listed, after which a
+        per-group sender allowlist is applied when one is configured. A group
+        with no sender list accepts any of its members.
 
         Args:
             chat_id: The group id.
@@ -1515,9 +1525,9 @@ class WeComAdapter(BasePlatformAdapter):
     def _resolve_group_cfg(self, chat_id: str) -> Dict[str, Any]:
         """Resolve the per-group configuration for a group id.
 
-        Tries the exact id, then a case-insensitive match, then a ``"*"``
-        wildcard entry. Callers treat the empty mapping returned on a miss as
-        "no extra rules configured".
+        Resolves the exact id first, then a case-insensitive match, then a
+        ``"*"`` wildcard entry. A miss returns an empty mapping, which callers
+        read as "no extra rules configured".
 
         Args:
             chat_id: The group id.
@@ -1539,10 +1549,10 @@ class WeComAdapter(BasePlatformAdapter):
     def _remember_reply_req_id(self, message_id: str, req_id: str) -> None:
         """Remember the inbound ``req_id`` for a message.
 
-        Stores the callback's ``req_id`` under the message id so a later
-        reply can be correlated to it. The map is bounded by
-        :data:`DEDUP_MAX_SIZE` and evicts its oldest entry to keep a
-        long-running gateway from leaking memory.
+        Stores the callback's ``req_id`` under the message id so a later reply
+        can be correlated to it. The map is bounded by ``DEDUP_MAX_SIZE`` and
+        evicts its oldest entry to keep a long-running gateway from leaking
+        memory.
 
         Args:
             message_id: The inbound message id.
@@ -1565,8 +1575,9 @@ class WeComAdapter(BasePlatformAdapter):
         Serves as a fallback reply target when a proactive send into a group
         has no explicit ``reply_to``: AI Bots cannot initiate ``APP_CMD_SEND``
         in a group, so the send must be issued as ``APP_CMD_RESPONSE`` bound
-        to some prior inbound ``req_id``. Bounded like ``_reply_req_ids`` so a
-        long-running gateway does not leak memory across many chats.
+        to some prior inbound ``req_id``. The map is bounded like
+        ``_reply_req_ids`` so a long-running gateway does not leak memory
+        across many chats.
 
         Args:
             chat_id: The chat the request id is associated with.
@@ -1587,7 +1598,7 @@ class WeComAdapter(BasePlatformAdapter):
         """Resolve the reply ``req_id`` for a message id.
 
         Ids prefixed with ``"quote:"`` are local markers used to flag quoted
-        context, not real inbound message ids, so they never resolve.
+        context rather than real inbound message ids, so they never resolve.
 
         Args:
             reply_to: The message id to reply to.
@@ -1600,7 +1611,7 @@ class WeComAdapter(BasePlatformAdapter):
             return None
         return self._reply_req_ids.get(normalized)
 
-    # ---- Outbound messaging ----
+    # ---- Sending outbound messages ----
 
     @staticmethod
     def _guess_mime_type(filename: str) -> str:
@@ -1614,7 +1625,8 @@ class WeComAdapter(BasePlatformAdapter):
             filename: The file name to inspect.
 
         Returns:
-            str: The inferred MIME type.
+            str: The inferred MIME type, or ``application/octet-stream`` when
+            neither the extension database nor the AMR rule applies.
         """
         mime_type = mimetypes.guess_type(filename)[0]
         if mime_type:
@@ -1629,8 +1641,8 @@ class WeComAdapter(BasePlatformAdapter):
 
         Strips parameters such as ``; charset=utf-8`` and canonicalises the
         ambiguous ``application/octet-stream`` and ``text/plain`` values back
-        to a type inferred from the file name, since those two are what many
-        download servers return regardless of the actual payload.
+        to a type inferred from the file name, since many download servers
+        return exactly those two regardless of the actual payload.
 
         Args:
             content_type: The response content type, possibly with params.
@@ -1652,9 +1664,9 @@ class WeComAdapter(BasePlatformAdapter):
         """Map a MIME type onto the platform's attachment kinds.
 
         The platform distinguishes image, video, voice and generic file, each
-        of which has its own size limit and its own message payload shape. Any
-        audio type maps to voice, with ``application/ogg`` accepted as well
-        because some clients label OGG audio that way.
+        of which carries its own size limit and its own message payload shape.
+        Any audio type maps to voice, with ``application/ogg`` accepted as
+        well because some clients label OGG audio that way.
 
         Args:
             content_type: The MIME type to classify.
@@ -1679,8 +1691,8 @@ class WeComAdapter(BasePlatformAdapter):
         it, a type that exceeds its own limit (image or video 10 MB, voice
         2 MB) is downgraded to a plain file rather than rejected, because the
         bytes still arrive safely that way. Voice is additionally downgraded
-        when its container is not one of :data:`VOICE_SUPPORTED_MIMES`, since
-        the platform only plays AMR audio natively.
+        when its container is not one of ``VOICE_SUPPORTED_MIMES``, since the
+        platform only plays AMR audio natively.
 
         Args:
             file_size: Payload size in bytes.
@@ -1755,14 +1767,14 @@ class WeComAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _response_error(response: Dict[str, Any]) -> Optional[str]:
-        """Format a non-zero platform ``errcode`` into a readable error string.
+        """Turn a non-zero platform ``errcode`` into a readable error string.
 
         Args:
             response: A platform response payload.
 
         Returns:
-            Optional[str]: A formatted message, or ``None`` when the response
-            reports success.
+            Optional[str]: A message naming both the ``errcode`` and the
+            vendor ``errmsg``, or ``None`` when the response reports success.
         """
         errcode = response.get("errcode", 0)
         if errcode in {0, None}:
@@ -1773,6 +1785,9 @@ class WeComAdapter(BasePlatformAdapter):
     @classmethod
     def _raise_for_wecom_error(cls, response: Dict[str, Any], operation: str) -> None:
         """Raise when a platform response reports an error.
+
+        The raised message names the calling operation followed by the
+        formatted vendor error, so failures are attributable in logs.
 
         Args:
             response: A platform response payload.
@@ -1793,9 +1808,9 @@ class WeComAdapter(BasePlatformAdapter):
         """Decrypt an attachment with its per-file AES-256-CBC key.
 
         The key arrives base64 encoded and unpadded. The IV is the first 16
-        bytes of the decoded key, the same convention used by the callback
-        codec in :mod:`encre.gateway.platforms.wecom.wecom_crypto`. PKCS#7
-        padding is validated after decryption rather than trusted blindly.
+        bytes of the decoded key, the same convention used by the
+        ``wecom_crypto`` callback codec. PKCS#7 padding is validated after
+        decryption rather than trusted blindly.
 
         Args:
             encrypted_data: The ciphertext.
@@ -1813,9 +1828,9 @@ class WeComAdapter(BasePlatformAdapter):
         if not aes_key:
             raise ValueError("aes_key is required")
 
-        # WeCom ships the key unpadded, so restore base64 alignment before
+        # WeCom delivers the key without base64 padding, so realign it before
         # decoding.
-        aes_key = aes_key + '=' * ((4 - len(aes_key) % 4) % 4)
+        aes_key = aes_key + "=" * ((4 - len(aes_key) % 4) % 4)
         key = base64.b64decode(aes_key)
         if len(key) != 32:
             raise ValueError(f"Invalid WeCom AES key length: expected 32 bytes, got {len(key)}")
@@ -1847,7 +1862,7 @@ class WeComAdapter(BasePlatformAdapter):
         untrusted, against the accumulated byte count while streaming.
 
         A temporary client is created and closed when the adapter has no
-        shared one, so this remains safe to call outside a connected adapter.
+        shared one, so this stays safe to call outside a connected adapter.
 
         Args:
             url: The URL to download.
@@ -1862,7 +1877,8 @@ class WeComAdapter(BasePlatformAdapter):
                 ``max_bytes``.
             RuntimeError: httpx is unavailable.
         """
-        from encre.ssrf import EncreSSRFGuard
+        from encre.pluginapi.web import EncreSSRFGuard
+
         if not EncreSSRFGuard().validate_url(url):
             raise ValueError(f"Blocked unsafe URL (SSRF protection): {url[:80]}")
 
@@ -1884,17 +1900,13 @@ class WeComAdapter(BasePlatformAdapter):
                 headers = {key.lower(): value for key, value in response.headers.items()}
                 content_length = headers.get("content-length")
                 if content_length and content_length.isdigit() and int(content_length) > max_bytes:
-                    raise ValueError(
-                        f"Remote media exceeds WeCom limit: {int(content_length)} bytes > {max_bytes} bytes"
-                    )
+                    raise ValueError(f"Remote media exceeds WeCom limit: {int(content_length)} bytes > {max_bytes} bytes")
 
                 data = bytearray()
                 async for chunk in response.aiter_bytes():
                     data.extend(chunk)
                     if len(data) > max_bytes:
-                        raise ValueError(
-                            f"Remote media exceeds WeCom limit while downloading: {len(data)} bytes > {max_bytes} bytes"
-                        )
+                        raise ValueError(f"Remote media exceeds WeCom limit while downloading: {len(data)} bytes > {max_bytes} bytes")
 
                 return bytes(data), headers
         finally:
@@ -1903,7 +1915,7 @@ class WeComAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _looks_like_url(media_source: str) -> bool:
-        """Report whether a media source is an http(s) URL.
+        """Report whether a media source value is an http(s) URL.
 
         Args:
             media_source: A URL or a local path.
@@ -1925,7 +1937,7 @@ class WeComAdapter(BasePlatformAdapter):
         paths are resolved against the current working directory. An
         unreplaced markdown-style placeholder, still wrapped in angle brackets,
         is rejected explicitly so a templating bug surfaces as a clear error
-        instead of a missing-file failure.
+        rather than as a missing-file failure.
 
         Args:
             media_source: The URL or path to load.
@@ -1978,7 +1990,7 @@ class WeComAdapter(BasePlatformAdapter):
 
         Loads the bytes, classifies them into a platform attachment kind, and
         applies the size limits. The returned mapping drives the upload path:
-        ``rejected`` means the file cannot be sent at all, ``downgraded``
+        ``rejected`` means the file cannot be sent at all, while ``downgraded``
         means it is sent as a plain file and a notice should be shown.
 
         Args:
@@ -1987,7 +1999,7 @@ class WeComAdapter(BasePlatformAdapter):
 
         Returns:
             Dict[str, Any]: ``data``, ``content_type``, ``file_name``,
-            ``detected_type``, plus the :meth:`_apply_file_size_limits` keys.
+            ``detected_type``, plus the ``_apply_file_size_limits`` keys.
         """
         data, content_type, resolved_name = await self._load_outbound_media(media_source, file_name=file_name)
         detected_type = self._detect_wecom_media_type(content_type)
@@ -2004,9 +2016,9 @@ class WeComAdapter(BasePlatformAdapter):
         """Upload bytes through the three-step chunked media upload flow.
 
         ``aibot_upload_media_init`` declares the payload and yields an
-        ``upload_id``; the data is then sent in :data:`UPLOAD_CHUNK_SIZE`
-        pieces as base64; ``aibot_upload_media_finish`` finalises the upload
-        and returns the ``media_id`` to attach to a message. Chunk indexes are
+        ``upload_id``; the data then goes out in ``UPLOAD_CHUNK_SIZE`` pieces,
+        base64 encoded; ``aibot_upload_media_finish`` finalises the upload and
+        returns the ``media_id`` to attach to a message. Chunk indexes are
         0-based to match the official SDK.
 
         Args:
@@ -2019,7 +2031,7 @@ class WeComAdapter(BasePlatformAdapter):
 
         Raises:
             ValueError: The payload is empty, or the chunk count exceeds
-                :data:`MAX_UPLOAD_CHUNKS`.
+                ``MAX_UPLOAD_CHUNKS``.
             RuntimeError: A step reported an error or omitted its id.
         """
         if not data:
@@ -2028,9 +2040,7 @@ class WeComAdapter(BasePlatformAdapter):
         total_size = len(data)
         total_chunks = (total_size + UPLOAD_CHUNK_SIZE - 1) // UPLOAD_CHUNK_SIZE
         if total_chunks > MAX_UPLOAD_CHUNKS:
-            raise ValueError(
-                f"File too large: {total_chunks} chunks exceeds maximum of {MAX_UPLOAD_CHUNKS} chunks"
-            )
+            raise ValueError(f"File too large: {total_chunks} chunks exceeds maximum of {MAX_UPLOAD_CHUNKS} chunks")
 
         init_response = await self._send_request(
             APP_CMD_UPLOAD_MEDIA_INIT,
@@ -2055,7 +2065,7 @@ class WeComAdapter(BasePlatformAdapter):
                 APP_CMD_UPLOAD_MEDIA_CHUNK,
                 {
                     "upload_id": upload_id,
-                    # Chunk indexes are 0-based, matching the official SDK.
+                    # Zero-based chunk indexes, as expected by the official SDK.
                     "chunk_index": chunk_index,
                     "base64_data": base64.b64encode(chunk).decode("ascii"),
                 },
@@ -2084,7 +2094,7 @@ class WeComAdapter(BasePlatformAdapter):
 
         The payload nests the attachment under a key equal to its kind, which
         is how the platform distinguishes image, video, voice and file bodies.
-        This proactive path is unavailable in group chats.
+        Note that this proactive path is unavailable in group chats.
 
         Args:
             chat_id: The destination chat.
@@ -2111,8 +2121,8 @@ class WeComAdapter(BasePlatformAdapter):
     async def _send_reply_markdown(self, reply_req_id: str, content: str) -> Dict[str, Any]:
         """Reply with text, bound to an inbound request id.
 
-        The body is truncated to :data:`MAX_MESSAGE_LENGTH` before sending;
-        markdown syntax in the text is preserved for the platform renderer.
+        The body is truncated to ``MAX_MESSAGE_LENGTH`` before sending; markdown
+        syntax in the text is preserved for the platform renderer.
 
         Args:
             reply_req_id: The inbound request id the reply is bound to.
@@ -2128,7 +2138,7 @@ class WeComAdapter(BasePlatformAdapter):
             reply_req_id,
             {
                 "msgtype": "text",
-                "text": {"content": content[:self.MAX_MESSAGE_LENGTH]},
+                "text": {"content": content[: self.MAX_MESSAGE_LENGTH]},
             },
         )
         self._raise_for_wecom_error(response, "send reply text")
@@ -2142,8 +2152,8 @@ class WeComAdapter(BasePlatformAdapter):
     ) -> Dict[str, Any]:
         """Reply with an uploaded attachment, bound to an inbound request id.
 
-        Mirrors :meth:`_send_media_message` on the reply path, which is the
-        only way to post an attachment into a group chat.
+        Mirrors ``_send_media_message`` on the reply path, which is the only
+        route that can post an attachment into a group chat.
 
         Args:
             reply_req_id: The inbound request id the reply is bound to.
@@ -2176,7 +2186,7 @@ class WeComAdapter(BasePlatformAdapter):
 
         Used for captions and for downgrade notices after an attachment has
         been sent. Failures are logged and returned rather than raised, so a
-        failed notice never masks the success of the primary attachment send.
+        failed notice never hides the success of the primary attachment send.
 
         Args:
             chat_id: The destination chat.
@@ -2207,8 +2217,8 @@ class WeComAdapter(BasePlatformAdapter):
         Loads and validates the source, uploads it, then sends the attachment
         through the reply path when an inbound ``req_id`` is available and
         through the proactive path otherwise. The caption and any downgrade
-        notice are separate follow-up messages, since the platform has no
-        caption field on an attachment body.
+        notice go out as separate follow-up messages, since the platform has
+        no caption field on an attachment body.
 
         Args:
             chat_id: The destination chat.
@@ -2286,7 +2296,7 @@ class WeComAdapter(BasePlatformAdapter):
         return SendResult(
             success=True,
             message_id=self._payload_req_id(media_response) or uuid.uuid4().hex[:12],
-            raw_response={
+            raw={
                 "upload": upload_result,
                 "media": media_response,
                 "caption": caption_result.raw_response if caption_result else None,
@@ -2317,7 +2327,7 @@ class WeComAdapter(BasePlatformAdapter):
         Args:
             chat_id: The destination chat.
             content: The text to send, truncated to
-                :data:`MAX_MESSAGE_LENGTH`.
+                ``MAX_MESSAGE_LENGTH``.
             reply_to: An optional message id to reply to.
             metadata: Accepted for signature compatibility and ignored.
 
@@ -2344,7 +2354,7 @@ class WeComAdapter(BasePlatformAdapter):
                     {
                         "chatid": chat_id,
                         "msgtype": "text",
-                        "text": {"content": content[:self.MAX_MESSAGE_LENGTH]},
+                        "text": {"content": content[: self.MAX_MESSAGE_LENGTH]},
                     },
                 )
         except asyncio.TimeoutError:
@@ -2360,7 +2370,7 @@ class WeComAdapter(BasePlatformAdapter):
         return SendResult(
             success=True,
             message_id=self._payload_req_id(response) or uuid.uuid4().hex[:12],
-            raw_response=response,
+            raw=response,
         )
 
     async def send_image(
@@ -2371,7 +2381,7 @@ class WeComAdapter(BasePlatformAdapter):
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> SendResult:
-        """Send an image, falling back to a plain text message when it fails.
+        """Send an image, falling back to a plain text message on failure.
 
         When the attachment upload fails and the source is a URL, the caption
         and the URL are sent as text instead, so the content still reaches the
@@ -2411,7 +2421,7 @@ class WeComAdapter(BasePlatformAdapter):
         reply_to: Optional[str] = None,
         **kwargs,
     ) -> SendResult:
-        """Send an image read from a local file path.
+        """Send an image, reading the bytes from a local file path.
 
         Args:
             chat_id: The destination chat.
@@ -2440,7 +2450,7 @@ class WeComAdapter(BasePlatformAdapter):
         reply_to: Optional[str] = None,
         **kwargs,
     ) -> SendResult:
-        """Send a document read from a local file path.
+        """Send a document, reading the bytes from a local file path.
 
         Args:
             chat_id: The destination chat.
@@ -2470,10 +2480,10 @@ class WeComAdapter(BasePlatformAdapter):
         reply_to: Optional[str] = None,
         **kwargs,
     ) -> SendResult:
-        """Send a voice message read from a local audio file.
+        """Send a voice message, reading the bytes from a local audio path.
 
         Only AMR audio is playable natively; other containers are downgraded to
-        a plain file with a notice, per :meth:`_apply_file_size_limits`.
+        a plain file with a notice, per ``_apply_file_size_limits``.
 
         Args:
             chat_id: The destination chat.
@@ -2501,10 +2511,10 @@ class WeComAdapter(BasePlatformAdapter):
         reply_to: Optional[str] = None,
         **kwargs,
     ) -> SendResult:
-        """Send a video read from a local file path.
+        """Send a video, reading the bytes from a local file path.
 
         Videos above the 10 MB limit are downgraded to a plain file with a
-        notice, per :meth:`_apply_file_size_limits`.
+        notice, per ``_apply_file_size_limits``.
 
         Args:
             chat_id: The destination chat.
@@ -2528,7 +2538,7 @@ class WeComAdapter(BasePlatformAdapter):
         """No-op: this adapter has no typing indicator.
 
         The WebSocket protocol exposes no typing status, so the call succeeds
-        without sending anything.
+        without sending anything over the socket.
 
         Args:
             chat_id: The chat the status would target.
@@ -2543,8 +2553,8 @@ class WeComAdapter(BasePlatformAdapter):
         """Return minimal chat metadata for a chat id.
 
         Chat ids cannot be resolved to display names over this protocol, so the
-        id itself is used as the name and the type is inferred from a ``group``
-        prefix convention in the id.
+        id itself is echoed back as the name and the type is inferred from the
+        ``group`` prefix convention carried in the id.
 
         Args:
             chat_id: The chat id to describe.
@@ -2560,14 +2570,15 @@ class WeComAdapter(BasePlatformAdapter):
     async def get_qrcode_url(self) -> tuple[str, str]:
         """Fetch a scan-to-bind QR code and render it as a data URI.
 
-        Talks to the same vendor endpoints as :func:`qr_scan_for_bot_info`
-        but returns an SVG data URI suitable for a plain ``<img>`` tag in
-        the desktop UI. Without the optional ``qrcode`` package the raw
-        authorisation URL is returned instead.
+        Talks to the same vendor endpoints as ``qr_scan_for_bot_info`` but
+        renders a styled PNG and returns it as a base64 data URI, which the
+        desktop UI can drop straight into a plain ``<img>`` tag. Without the
+        optional ``qrcode`` package the raw authorisation URL is returned
+        instead.
 
         Returns:
             A ``(display_url, scode)`` pair; ``scode`` is the opaque token
-            later passed to :meth:`poll_qrcode_status`.
+            later passed to ``poll_qrcode_status``.
 
         Raises:
             RuntimeError: When the QR code cannot be generated.
@@ -2587,7 +2598,11 @@ class WeComAdapter(BasePlatformAdapter):
         if not scode or not auth_url:
             raise RuntimeError(f"WeCom QR generate failed: {payload}")
         display_url = auth_url
-        import qrcode.image.svg
+        import io
+
+        import qrcode.image.styledpil
+        import qrcode.image.styles.colormasks
+        import qrcode.image.styles.moduledrawers.pil
 
         qr = qrcode.QRCode(
             error_correction=qrcode.constants.ERROR_CORRECT_M,
@@ -2595,11 +2610,60 @@ class WeComAdapter(BasePlatformAdapter):
             border=2,
         )
         qr.add_data(auth_url)
-        img = qr.make_image(image_factory=qrcode.image.svg.SvgPathImage)
-        svg_data = img.to_string()
-        if isinstance(svg_data, str):
-            svg_data = svg_data.encode("utf-8")
-        display_url = f"data:image/svg+xml;base64,{base64.b64encode(svg_data).decode('ascii')}"
+        # Styled PIL image (WeChat/QQ "个性"): rounded modules over a clean
+        # white field. Verified with pyzbar: at native size, after a 240×240
+        # downscale, and with centre-logo occlusion, it still decodes.
+        img = qr.make_image(
+            image_factory=qrcode.image.styledpil.StyledPilImage,
+            module_drawer=qrcode.image.styles.moduledrawers.pil.RoundedModuleDrawer(),
+            color_mask=qrcode.image.styles.colormasks.SolidFillColorMask(back_color=(255, 255, 255), front_color=(0, 0, 0)),
+        )
+        # ── WeChat-style circular finder eyes + centred brand mark ──
+        # Geometry verified with pyzbar: blank the stock 7x7 square corner
+        # blocks, then redraw them (3.5m outer ring / 2.5m hole / 1.5m dot)
+        # so the 1:1:3:1:1 ratio stays scannable. The Encre mark is punched
+        # into the centre -- white clearance pad plus alpha blend -- rather
+        # than overlaid in the DOM, so it travels with every exported copy of
+        # the QR.
+        from pathlib import Path
+
+        from PIL import Image, ImageDraw
+
+        eye = (0, 0, 0)
+        blank = (255, 255, 255)
+        pil = img.get_image()
+        module = 10  # box_size
+        border = 2
+        rank = qr.modules_count
+        draw = ImageDraw.Draw(pil)
+        for cx, cy in ((3.5, 3.5), (rank - 3.5, 3.5), (3.5, rank - 3.5)):
+            px, py = (cx + border) * module, (cy + border) * module
+            draw.rectangle(
+                [
+                    (cx - 3.5 + border) * module,
+                    (cy - 3.5 + border) * module,
+                    (cx + 3.5 + border) * module,
+                    (cy + 3.5 + border) * module,
+                ],
+                fill=blank,
+            )
+            draw.ellipse([px - 3.5 * module, py - 3.5 * module, px + 3.5 * module, py + 3.5 * module], fill=eye)
+            draw.ellipse([px - 2.5 * module, py - 2.5 * module, px + 2.5 * module, py + 2.5 * module], fill=blank)
+            draw.ellipse([px - 1.5 * module, py - 1.5 * module, px + 1.5 * module, py + 1.5 * module], fill=eye)
+
+        mark = Image.open(Path(__file__).parent / "assets" / "Encre.ico").convert("RGBA")
+        side = min(8 * module, rank * module // 3)
+        pad = max(4, module * 3 // 4)
+        qx, qy = pil.width // 2, pil.height // 2
+        draw.rounded_rectangle(
+            [qx - side // 2 - pad, qy - side // 2 - pad, qx + side // 2 + pad, qy + side // 2 + pad], radius=pad, fill=blank
+        )
+        fitted = mark.resize((side, side), Image.Resampling.LANCZOS)
+        pil.paste(fitted, (qx - side // 2, qy - side // 2), fitted)
+
+        buffer = io.BytesIO()
+        img.save(buffer, format="PNG")
+        display_url = f"data:image/png;base64,{base64.b64encode(buffer.getvalue()).decode('ascii')}"
         return display_url, scode
 
     async def poll_qrcode_status(self, qrcode_token: str) -> dict | None:
@@ -2607,12 +2671,12 @@ class WeComAdapter(BasePlatformAdapter):
 
         Mirrors the other scan adapters: a falsy result means "not finished
         yet" and the caller keeps polling until its deadline. The WeCom
-        endpoint exposes neither a scanned nor a server-side expiry
+        endpoint exposes neither a "scanned" nor a server-side expiry
         intermediate state, so only the terminal ``success`` status is
         distinguishable; the caller's deadline provides the timeout.
 
         Args:
-            qrcode_token: The ``scode`` returned by :meth:`get_qrcode_url`.
+            qrcode_token: The ``scode`` returned by ``get_qrcode_url``.
 
         Returns:
             ``{"bot_id", "secret"}`` when the scan succeeded, otherwise
@@ -2642,12 +2706,12 @@ class WeComAdapter(BasePlatformAdapter):
 
 
 # ------------------------------------------------------------------
-# QR code scan flow for obtaining bot credentials
+# QR-code scan flow used to obtain bot credentials
 # ------------------------------------------------------------------
 
-# Endpoints and pacing for the QR credential wizard. The work.weixin.qq.com
-# paths are internal to the vendor admin console rather than part of the
-# public developer API, so they may change without notice.
+# Base URLs and pacing used by the QR credential wizard. These
+# work.weixin.qq.com paths are internal to the vendor admin console rather
+# than part of the public developer API, so they may change without notice.
 _QR_GENERATE_URL = "https://work.weixin.qq.com/ai/qc/generate"
 _QR_QUERY_URL = "https://work.weixin.qq.com/ai/qc/query_result"
 _QR_CODE_PAGE = "https://work.weixin.qq.com/ai/qc/gen?source=encre&scode="
@@ -2661,10 +2725,10 @@ def qr_scan_for_bot_info(
 ) -> Optional[Dict[str, str]]:
     """Run the QR scan flow that provisions ``bot_id`` and ``secret``.
 
-    Fetches a one-time QR code, renders it as ASCII art in the terminal, then
-    polls the query endpoint until the scan completes or the deadline passes.
-    When the optional ``qrcode`` package is absent the user is given the same
-    authorisation URL to open on their phone instead.
+    Fetches a one-time-use QR code, renders it as ASCII art in the terminal,
+    then polls the query endpoint until the scan completes or the deadline
+    passes. When the optional ``qrcode`` package is absent the user is given
+    the same authorisation URL to open on their phone instead.
 
     Args:
         timeout_seconds: Total time to wait for the scan, in seconds.
@@ -2678,12 +2742,12 @@ def qr_scan_for_bot_info(
         serve the vendor admin console rather than the public developer API,
         so they may change without notice.
     """
-    import urllib.request
     import urllib.parse
+    import urllib.request
 
     generate_url = f"{_QR_GENERATE_URL}?source=encre"
 
-    # ---- Step 1: Fetch QR code ----
+    # ---- Step 1: fetch the QR code ----
     print("  Connecting to WeCom...", end="", flush=True)
     try:
         req = urllib.request.Request(generate_url, headers={"User-Agent": "EncreAgent/1.0"})
@@ -2705,10 +2769,11 @@ def qr_scan_for_bot_info(
 
     print(" done.")
 
-    # ---- Step 2: Render QR code in terminal ----
+    # ---- Step 2: render the QR code in the terminal ----
     print()
     qr_rendered = False
     import qrcode as _qrcode
+
     qr = _qrcode.QRCode()
     qr.add_data(auth_url)
     qr.make(fit=True)
@@ -2724,7 +2789,7 @@ def qr_scan_for_bot_info(
     print()
     print("  Fetching configuration results...", end="", flush=True)
 
-    # ---- Step 3: Poll for result ----
+    # ---- Step 3: poll for the result ----
     deadline = time.monotonic() + timeout_seconds
     query_url = f"{_QR_QUERY_URL}?scode={urllib.parse.quote(scode)}"
     poll_count = 0
@@ -2740,14 +2805,14 @@ def qr_scan_for_bot_info(
             continue
 
         poll_count += 1
-        # Emit one dot per poll so the user sees progress between intervals.
+        # One dot per poll keeps the user informed between polling rounds.
         print(".", end="", flush=True)
 
         result_data = result.get("data") or {}
         status = str(result_data.get("status") or "").lower()
 
         if status == "success":
-            print()  # end the progress line before printing the result.
+            print()  # close out the progress line before printing the result.
             bot_info = result_data.get("bot_info") or {}
             bot_id = str(bot_info.get("botid") or bot_info.get("bot_id") or "").strip()
             secret = str(bot_info.get("secret") or "").strip()
@@ -2766,7 +2831,7 @@ def qr_scan_for_bot_info(
 
         time.sleep(_QR_POLL_INTERVAL)
 
-    print()  # end the progress line before printing the timeout message.
+    print()  # close out the progress line before printing the timeout message.
     print(f"  QR scan timed out ({timeout_seconds // 60} minutes). Please try again.")
     return None
 
@@ -2774,7 +2839,7 @@ def qr_scan_for_bot_info(
 # ---- Platform registration glue ----
 #
 # The adapters are wired into the platform registry through this block.
-# _build_adapter and _build_callback_adapter are the lazily called factories,
+# _build_adapter and _build_callback_adapter are the lazily invoked factories,
 # _check_requirements reports whether the runtime dependencies are importable,
 # _is_connected and _callback_is_connected decide whether a platform counts as
 # configured, and _standalone_send supplies an out-of-process delivery path for
@@ -2797,8 +2862,8 @@ async def _standalone_send(
 
     Satisfies the standalone sender contract so that cron jobs delivered to
     WeCom work even when they run without the gateway. Opens an ephemeral
-    :class:`WeComAdapter`, connects, sends, disconnects, and reports the result
-    as a mapping rather than raising, since the caller is a tool result.
+    ``WeComAdapter``, connects, sends, disconnects, and reports the result as a
+    mapping rather than raising, since the caller is a tool result.
 
     Args:
         pconfig: A PlatformConfig carrying the bot credentials.
@@ -2838,18 +2903,20 @@ async def _standalone_send(
 def interactive_setup() -> None:
     """Interactive setup hook.
 
-    Credential entry is handled by :func:`qr_scan_for_bot_info`, so this hook
-    has no wizard to run and only records the call.
+    Credential entry is handled by ``qr_scan_for_bot_info``, so this hook has
+    no wizard to run and only records the call.
 
     Returns:
         None
     """
     logger.info("[wecom] interactive_setup stub (encre not available)")
+
+
 def _is_connected(config) -> bool:
     """Report whether the WebSocket adapter is configured.
 
     A bot id in the platform extra is enough to count the platform as
-    configured, which is the condition the gateway uses to offer WeCom at all.
+    configured; that is the condition the gateway uses to offer WeCom at all.
 
     Args:
         config: The platform configuration.
@@ -2864,8 +2931,8 @@ def _is_connected(config) -> bool:
 def _callback_is_connected(config) -> bool:
     """Report whether the callback adapter is configured.
 
-    Callback mode needs a corp id for a single-app setup, or an ``apps`` block
-    listing several self-built apps.
+    Callback mode needs either a corp id for a single-app setup or an
+    ``apps`` block listing several self-built apps.
 
     Args:
         config: The platform configuration.
@@ -2884,7 +2951,7 @@ def _build_adapter(config):
         config: The platform configuration.
 
     Returns:
-        WeComAdapter: A newly constructed adapter.
+        WeComAdapter: A freshly constructed adapter.
     """
     return WeComAdapter(config)
 
@@ -2902,22 +2969,22 @@ def _build_callback_adapter(config):
         WecomCallbackAdapter: A newly constructed callback adapter.
     """
     from .callback_adapter import WecomCallbackAdapter
+
     return WecomCallbackAdapter(config)
 
 
-# ---- Platform registration ----
+# ---- Availability probe ----
 #
-# The legacy bottom-of-module PlatformEntry registration moved to
-# ``plugin.py``; this module only keeps the availability probe the spec
-# reuses.
+# This module keeps the dependency probe the gateway-adapter spec reuses to
+# decide whether WeCom is offered at all.
 
 
 def _check_requirements() -> bool:
     """Report whether the WebSocket adapter's dependencies are importable.
 
-    This is the availability hook the gateway-adapter spec polls before
-    offering the platform, so a missing aiohttp or httpx hides WeCom rather
-    than failing at connect time.
+    This is the availability hook the gateway-adapter spec polls before offering
+    the platform, so a missing aiohttp or httpx hides WeCom rather than failing
+    later at connect time.
 
     Returns:
         bool: ``True`` when aiohttp and httpx are importable.

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -113,6 +113,7 @@ from typing import Any, Deque, Dict, List, Optional
 
 
 from aiohttp import web
+
 AIOHTTP_AVAILABLE = True
 
 
@@ -123,23 +124,17 @@ from pathlib import Path as _Path
 sys.path.insert(0, str(_Path(__file__).resolve().parents[3]))
 
 
-from encre.gateway.config import Platform, PlatformConfig
+from encre.pluginapi import Platform, PlatformConfig
 
-from encre.gateway.platforms.base import (
-
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
-
     MessageEvent,
-
     MessageType,
-
     SendResult,
-
     merge_pending_message_event,
-
 )
 
-from encre.gateway.session import build_session_key
+from encre.pluginapi.gateway import build_session_key
 
 
 logger = logging.getLogger(__name__)
@@ -167,21 +162,13 @@ BRIDGE_TOKEN_HEADER = "x-raft-bridge-token"
 
 
 _CONTENT_FIELD_NAMES = {
-
     "body",
-
     "content",
-
     "message",
-
     "messages",
-
     "preview",
-
     "snippet",
-
     "text",
-
 }
 
 
@@ -190,35 +177,20 @@ _SAFE_SCALAR_RE = re.compile(r"^[a-zA-Z0-9._:@/ -]+$")
 _MAX_SCALAR_LENGTH = 120
 
 _ACTIVITY_ALLOWED_FIELDS = {
-
     "schema",
-
     "eventId",
-
     "sessionId",
-
     "hookEventName",
-
     "status",
-
     "occurredAt",
-
     "toolName",
-
     "toolInput",
-
     "toolOutput",
-
     "toolInputTruncated",
-
     "toolOutputTruncated",
-
     "truncated",
-
     "errorClass",
-
     "durationMs",
-
 }
 
 _ACTIVE_ADAPTERS: "weakref.WeakSet[RaftAdapter]" = weakref.WeakSet()
@@ -235,7 +207,6 @@ _RAFT_PROMPT_TURN_IDS: set[str] = set()
 
 
 def check_raft_requirements() -> bool:
-
     """Probe whether the Raft platform can be instantiated at all.
 
     Registered as the platform's ``check_fn``, so it runs on every
@@ -256,18 +227,15 @@ def check_raft_requirements() -> bool:
     """
 
     if not AIOHTTP_AVAILABLE:
-
         return False
 
     if not shutil.which("raft"):
-
         return False
 
     return True
 
 
 def _path_value(value: Any) -> str:
-
     """Normalize a configured wake-path into an absolute URL path.
 
     A configured value may omit the leading slash; aiohttp routes must be
@@ -285,14 +253,12 @@ def _path_value(value: Any) -> str:
     path = str(value or DEFAULT_PATH).strip() or DEFAULT_PATH
 
     if not path.startswith("/"):
-
         path = f"/{path}"
 
     return path
 
 
 def _has_content_field(value: Any) -> bool:
-
     """Recursively detect chat-content fields inside a wake payload.
 
     Wake hints must be content-free: the bridge owns message bodies and must
@@ -309,26 +275,20 @@ def _has_content_field(value: Any) -> bool:
     """
 
     if isinstance(value, dict):
-
         for key, nested in value.items():
-
             if str(key).strip().lower() in _CONTENT_FIELD_NAMES:
-
                 return True
 
             if _has_content_field(nested):
-
                 return True
 
     elif isinstance(value, list):
-
         return any(_has_content_field(item) for item in value)
 
     return False
 
 
 def _platform_value(value: Any) -> str:
-
     """Stringify a value that may be an enum member.
 
     Gateway hooks receive the platform either as a plain string or as a
@@ -347,7 +307,6 @@ def _platform_value(value: Any) -> str:
 
 
 def _safe_scalar(value: Any, default: Optional[str] = None) -> Optional[str]:
-
     """Validate a value as a short, printable scalar suitable for telemetry.
 
     Activity events cross a process boundary and end up in logs, so the
@@ -366,22 +325,18 @@ def _safe_scalar(value: Any, default: Optional[str] = None) -> Optional[str]:
     """
 
     if not isinstance(value, str):
-
         return default
 
     if not value or len(value) > _MAX_SCALAR_LENGTH:
-
         return default
 
     if not _SAFE_SCALAR_RE.match(value):
-
         return default
 
     return value
 
 
 def _now_iso() -> str:
-
     """Return the current UTC time as an RFC 3339 string with a ``Z`` suffix.
 
     ``datetime.isoformat()`` emits ``+00:00``, which most JSON consumers --
@@ -395,7 +350,6 @@ def _now_iso() -> str:
 
 
 def _content_string(value: Any) -> Optional[tuple[str, bool]]:
-
     """Serialize tool input/output into a capped, single-line-safe string.
 
     Tool payloads are arbitrary Python objects, so non-strings are JSON
@@ -414,36 +368,28 @@ def _content_string(value: Any) -> Optional[tuple[str, bool]]:
     """
 
     if value is None:
-
         return None
 
     if isinstance(value, str):
-
         text = value
 
     else:
-
         try:
-
             text = json.dumps(value, ensure_ascii=False, sort_keys=True)
 
         except Exception:
-
             return None
 
     if not text:
-
         return None
 
     if len(text) > ACTIVITY_CONTENT_CAP:
-
         return text[:ACTIVITY_CONTENT_CAP], True
 
     return text, False
 
 
 def _duration_ms(value: Any) -> Optional[int]:
-
     """Coerce a duration into a non-negative integer number of milliseconds.
 
     ``bool`` is rejected explicitly even though it subclasses ``int``: a
@@ -458,40 +404,27 @@ def _duration_ms(value: Any) -> Optional[int]:
     """
 
     if not isinstance(value, (int, float)) or isinstance(value, bool):
-
         return None
 
     duration = int(value)
 
     if duration < 0:
-
         return None
 
     return duration
 
 
 def _make_activity_event(
-
     *,
-
     hook_event_name: str,
-
     session_id: Any,
-
     status: str = "ok",
-
     tool_name: Any = None,
-
     tool_input: Any = None,
-
     tool_output: Any = None,
-
     error_class: Any = None,
-
     duration_ms: Any = None,
-
 ) -> Dict[str, Any]:
-
     """Build a :data:`ACTIVITY_EVENT_SCHEMA` event from hook arguments.
 
     Every field is passed through the same validators the ingest side uses,
@@ -523,37 +456,27 @@ def _make_activity_event(
     """
 
     event: Dict[str, Any] = {
-
         "schema": ACTIVITY_EVENT_SCHEMA,
-
         "eventId": f"encre-{uuid.uuid4()}",
-
         "sessionId": _safe_scalar(session_id, "unknown") or "unknown",
-
         "hookEventName": hook_event_name,
-
         "status": "error" if status == "error" else "ok",
-
         "occurredAt": _now_iso(),
-
     }
 
     safe_tool_name = _safe_scalar(tool_name)
 
     if safe_tool_name:
-
         event["toolName"] = safe_tool_name
 
     safe_error_class = _safe_scalar(error_class)
 
     if safe_error_class:
-
         event["errorClass"] = safe_error_class
 
     safe_duration_ms = _duration_ms(duration_ms)
 
     if safe_duration_ms is not None:
-
         event["durationMs"] = safe_duration_ms
 
     truncated = False
@@ -561,11 +484,9 @@ def _make_activity_event(
     input_value = _content_string(tool_input)
 
     if input_value:
-
         event["toolInput"], input_truncated = input_value
 
         if input_truncated:
-
             event["toolInputTruncated"] = True
 
             truncated = True
@@ -573,24 +494,20 @@ def _make_activity_event(
     output_value = _content_string(tool_output)
 
     if output_value:
-
         event["toolOutput"], output_truncated = output_value
 
         if output_truncated:
-
             event["toolOutputTruncated"] = True
 
             truncated = True
 
     if truncated:
-
         event["truncated"] = True
 
     return event
 
 
 def _validate_activity_event(value: Any) -> Dict[str, Any]:
-
     """Validate and normalize an activity event arriving from the bridge.
 
     This is the ingest-side twin of :func:`_make_activity_event`: it is what
@@ -617,67 +534,51 @@ def _validate_activity_event(value: Any) -> Dict[str, Any]:
     """
 
     if not isinstance(value, dict):
-
         raise ValueError("activity event must be an object")
 
     if value.get("schema") != ACTIVITY_EVENT_SCHEMA:
-
         raise ValueError("unsupported activity event schema")
 
     unknown = set(value) - _ACTIVITY_ALLOWED_FIELDS
 
     if unknown:
-
         raise ValueError(f"activity event field {sorted(unknown)[0]} is not allowed")
 
     for key in ("eventId", "sessionId", "hookEventName", "occurredAt"):
-
         if not _safe_scalar(value.get(key)):
-
             raise ValueError(f"activity event {key} must be a safe non-empty string")
 
     if value.get("status") not in {"ok", "error"}:
-
         raise ValueError("activity event status must be ok|error")
 
     if value.get("toolName") is not None and not _safe_scalar(value.get("toolName")):
-
         raise ValueError("activity event toolName must be a safe string")
 
     if value.get("errorClass") is not None and not _safe_scalar(value.get("errorClass")):
-
         raise ValueError("activity event errorClass must be a safe string")
 
     if value.get("durationMs") is not None and _duration_ms(value.get("durationMs")) is None:
-
         raise ValueError("activity event durationMs must be a non-negative number")
 
     for key in ("truncated", "toolInputTruncated", "toolOutputTruncated"):
-
         if value.get(key) is not None and not isinstance(value.get(key), bool):
-
             raise ValueError(f"activity event {key} must be a boolean")
 
     event = dict(value)
 
     if event.get("durationMs") is not None:
-
         event["durationMs"] = _duration_ms(event["durationMs"])
 
     for key in ("toolInput", "toolOutput"):
-
         content = event.get(key)
 
         if content is None:
-
             continue
 
         if not isinstance(content, str):
-
             raise ValueError(f"activity event {key} must be a string")
 
         if len(content) > ACTIVITY_CONTENT_CAP:
-
             event[key] = content[:ACTIVITY_CONTENT_CAP]
 
             event["truncated"] = True
@@ -688,7 +589,6 @@ def _validate_activity_event(value: Any) -> Dict[str, Any]:
 
 
 class ActivityQueue:
-
     """Bounded at-most-once queue for Raft external activity telemetry.
 
     Encre produces activity events as agent lifecycle hooks fire and the
@@ -713,7 +613,6 @@ class ActivityQueue:
     """
 
     def __init__(self, cap: int = DEFAULT_ACTIVITY_QUEUE_CAP):
-
         """Create an empty queue with a lower-bounded capacity.
 
         Args:
@@ -731,7 +630,6 @@ class ActivityQueue:
         self._lock = threading.Lock()
 
     def push(self, event: Dict[str, Any]) -> None:
-
         """Validate and enqueue one event, evicting the oldest on overflow.
 
         Validation runs *outside* the lock so a malformed event cannot hold
@@ -750,17 +648,14 @@ class ActivityQueue:
         validated = _validate_activity_event(event)
 
         with self._lock:
-
             self._events.append(validated)
 
             while len(self._events) > self._cap:
-
                 self._events.popleft()
 
                 self._dropped_since_drain += 1
 
     def drain(self, max_events: int = 200) -> Dict[str, Any]:
-
         """Remove and return up to ``max_events`` events.
 
         The drop counter is read and reset inside the same critical section
@@ -780,11 +675,9 @@ class ActivityQueue:
         limit = max(1, int(max_events or 200))
 
         with self._lock:
-
             events: List[Dict[str, Any]] = []
 
             while self._events and len(events) < limit:
-
                 events.append(self._events.popleft())
 
             dropped = self._dropped_since_drain
@@ -794,9 +687,7 @@ class ActivityQueue:
         return {"schema": ACTIVITY_DRAIN_SCHEMA, "events": events, "dropped": dropped}
 
     @property
-
     def size(self) -> int:
-
         """Current number of queued events, read under the lock.
 
         Used by :meth:`RaftAdapter._handle_health` so the health endpoint
@@ -807,12 +698,10 @@ class ActivityQueue:
         """
 
         with self._lock:
-
             return len(self._events)
 
 
 def _remember_raft_context(session_id: Any, turn_id: Any = None) -> None:
-
     """Record that a session (and optionally a turn) belongs to Raft.
 
     Called from :func:`_is_raft_context` when a hook reports
@@ -834,18 +723,14 @@ def _remember_raft_context(session_id: Any, turn_id: Any = None) -> None:
     safe_turn_id = _safe_scalar(turn_id)
 
     with _RAFT_CONTEXT_LOCK:
-
         if safe_session_id:
-
             _RAFT_SESSION_IDS.add(safe_session_id)
 
         if safe_turn_id:
-
             _RAFT_TURN_IDS.add(safe_turn_id)
 
 
 def _forget_raft_context(session_id: Any, turn_id: Any = None, *, forget_session: bool = False) -> None:
-
     """Drop turn context, and optionally session context, for a finished turn.
 
     Turn ids are always discarded because turns are short lived and never
@@ -868,20 +753,16 @@ def _forget_raft_context(session_id: Any, turn_id: Any = None, *, forget_session
     safe_turn_id = _safe_scalar(turn_id)
 
     with _RAFT_CONTEXT_LOCK:
-
         if safe_turn_id:
-
             _RAFT_TURN_IDS.discard(safe_turn_id)
 
             _RAFT_PROMPT_TURN_IDS.discard(safe_turn_id)
 
         if forget_session and safe_session_id:
-
             _RAFT_SESSION_IDS.discard(safe_session_id)
 
 
 def _is_raft_context(**kwargs: Any) -> bool:
-
     """Decide whether a hook invocation belongs to a Raft session.
 
     Every lifecycle hook starts with this check so activity reporting is
@@ -902,7 +783,6 @@ def _is_raft_context(**kwargs: Any) -> bool:
     """
 
     if _platform_value(kwargs.get("platform")) == "raft":
-
         _remember_raft_context(kwargs.get("session_id"), kwargs.get("turn_id"))
 
         return True
@@ -912,18 +792,10 @@ def _is_raft_context(**kwargs: Any) -> bool:
     safe_turn_id = _safe_scalar(kwargs.get("turn_id"))
 
     with _RAFT_CONTEXT_LOCK:
-
-        return bool(
-
-            (safe_turn_id and safe_turn_id in _RAFT_TURN_IDS)
-
-            or (safe_session_id and safe_session_id in _RAFT_SESSION_IDS)
-
-        )
+        return bool((safe_turn_id and safe_turn_id in _RAFT_TURN_IDS) or (safe_session_id and safe_session_id in _RAFT_SESSION_IDS))
 
 
 def _report_activity(event: Dict[str, Any]) -> None:
-
     """Fan one activity event out to every live :class:`RaftAdapter`.
 
     The snapshot of :data:`_ACTIVE_ADAPTERS` is taken under
@@ -942,16 +814,13 @@ def _report_activity(event: Dict[str, Any]) -> None:
     """
 
     with _ACTIVE_ADAPTERS_LOCK:
-
         adapters = list(_ACTIVE_ADAPTERS)
 
     for adapter in adapters:
-
         adapter.report_activity(event)
 
 
 def _on_session_start(**kwargs: Any) -> None:
-
     """Report ``SessionStart`` and register Raft environment passthrough.
 
     The first thing a Raft session needs is ``RAFT_PROFILE`` to reach the
@@ -968,34 +837,25 @@ def _on_session_start(**kwargs: Any) -> None:
     """
 
     if not _is_raft_context(**kwargs):
-
         return
 
     try:
-
         from tools.env_passthrough import register_env_passthrough
 
         register_env_passthrough(["RAFT_PROFILE"])
 
     except Exception:
-
         logger.debug("[raft] failed to register RAFT_PROFILE env passthrough", exc_info=True)
 
     _report_activity(
-
         _make_activity_event(
-
             hook_event_name="SessionStart",
-
             session_id=kwargs.get("session_id"),
-
         )
-
     )
 
 
 def _on_pre_llm_call(**kwargs: Any) -> None:
-
     """Report ``UserPromptSubmit`` once per turn.
 
     The gateway can call this hook more than once for the same turn (for
@@ -1011,36 +871,26 @@ def _on_pre_llm_call(**kwargs: Any) -> None:
     """
 
     if not _is_raft_context(**kwargs):
-
         return
 
     safe_turn_id = _safe_scalar(kwargs.get("turn_id"))
 
     if safe_turn_id:
-
         with _RAFT_CONTEXT_LOCK:
-
             if safe_turn_id in _RAFT_PROMPT_TURN_IDS:
-
                 return
 
             _RAFT_PROMPT_TURN_IDS.add(safe_turn_id)
 
     _report_activity(
-
         _make_activity_event(
-
             hook_event_name="UserPromptSubmit",
-
             session_id=kwargs.get("session_id"),
-
         )
-
     )
 
 
 def _on_pre_tool_call(**kwargs: Any) -> None:
-
     """Report ``PreToolUse`` with the tool name and its arguments.
 
     Args:
@@ -1053,28 +903,19 @@ def _on_pre_tool_call(**kwargs: Any) -> None:
     """
 
     if not _is_raft_context(**kwargs):
-
         return
 
     _report_activity(
-
         _make_activity_event(
-
             hook_event_name="PreToolUse",
-
             session_id=kwargs.get("session_id"),
-
             tool_name=kwargs.get("tool_name"),
-
             tool_input=kwargs.get("args"),
-
         )
-
     )
 
 
 def _on_post_tool_call(**kwargs: Any) -> None:
-
     """Report ``PostToolUse`` or ``PostToolUseFailure`` for a finished tool call.
 
     Failure is inferred from any of: a ``status`` of ``error`` or
@@ -1093,7 +934,6 @@ def _on_post_tool_call(**kwargs: Any) -> None:
     """
 
     if not _is_raft_context(**kwargs):
-
         return
 
     status = "error" if kwargs.get("status") in {"error", "blocked"} or kwargs.get("error_type") else "ok"
@@ -1101,32 +941,20 @@ def _on_post_tool_call(**kwargs: Any) -> None:
     hook_name = "PostToolUseFailure" if status == "error" else "PostToolUse"
 
     _report_activity(
-
         _make_activity_event(
-
             hook_event_name=hook_name,
-
             session_id=kwargs.get("session_id"),
-
             status=status,
-
             tool_name=kwargs.get("tool_name"),
-
             tool_input=kwargs.get("args"),
-
             tool_output=kwargs.get("error_message") or kwargs.get("result"),
-
             error_class=kwargs.get("error_type") or ("tool_failure" if status == "error" else None),
-
             duration_ms=kwargs.get("duration_ms"),
-
         )
-
     )
 
 
 def _on_post_llm_call(**kwargs: Any) -> None:
-
     """Report ``Stop`` when the model finishes generating a reply.
 
     Args:
@@ -1137,24 +965,17 @@ def _on_post_llm_call(**kwargs: Any) -> None:
     """
 
     if not _is_raft_context(**kwargs):
-
         return
 
     _report_activity(
-
         _make_activity_event(
-
             hook_event_name="Stop",
-
             session_id=kwargs.get("session_id"),
-
         )
-
     )
 
 
 def _on_session_end(**kwargs: Any) -> None:
-
     """Report a failed or interrupted session end, then forget the turn.
 
     Only abnormal endings produce an event: a clean completion already
@@ -1172,32 +993,22 @@ def _on_session_end(**kwargs: Any) -> None:
     """
 
     if not _is_raft_context(**kwargs):
-
         return
 
     if kwargs.get("interrupted") or kwargs.get("completed") is False:
-
         _report_activity(
-
             _make_activity_event(
-
                 hook_event_name="Stop",
-
                 session_id=kwargs.get("session_id"),
-
                 status="error",
-
                 error_class="interrupted" if kwargs.get("interrupted") else "incomplete",
-
             )
-
         )
 
     _forget_raft_context(kwargs.get("session_id"), kwargs.get("turn_id"))
 
 
 def _on_session_finalize(**kwargs: Any) -> None:
-
     """Report ``SessionEnd`` and forget the session entirely.
 
     This is the last hook of a session, so it is the one place
@@ -1213,26 +1024,19 @@ def _on_session_finalize(**kwargs: Any) -> None:
     """
 
     if not _is_raft_context(**kwargs):
-
         return
 
     _report_activity(
-
         _make_activity_event(
-
             hook_event_name="SessionEnd",
-
             session_id=kwargs.get("session_id"),
-
         )
-
     )
 
     _forget_raft_context(kwargs.get("session_id"), kwargs.get("turn_id"), forget_session=True)
 
 
 class RaftAdapter(BasePlatformAdapter):
-
     """Local HTTP endpoint for Raft channel bridge delivery.
 
     The adapter is a server, not a client: it hosts
@@ -1274,7 +1078,6 @@ class RaftAdapter(BasePlatformAdapter):
     """
 
     def __init__(self, config: PlatformConfig):
-
         """Bind the adapter to its config without opening any socket.
 
         Args:
@@ -1299,19 +1102,9 @@ class RaftAdapter(BasePlatformAdapter):
 
         self._bridge_token: str = str(extra.get("bridge_token", ""))
 
-        self._runtime_session: str = str(
+        self._runtime_session: str = str(extra.get("runtime_session", DEFAULT_RUNTIME_SESSION) or DEFAULT_RUNTIME_SESSION)
 
-            extra.get("runtime_session", DEFAULT_RUNTIME_SESSION)
-
-            or DEFAULT_RUNTIME_SESSION
-
-        )
-
-        self._max_body_bytes: int = int(
-
-            extra.get("max_body_bytes", DEFAULT_MAX_BODY_BYTES)
-
-        )
+        self._max_body_bytes: int = int(extra.get("max_body_bytes", DEFAULT_MAX_BODY_BYTES))
 
         self._runner = None
 
@@ -1320,9 +1113,7 @@ class RaftAdapter(BasePlatformAdapter):
         self._activity_queue = ActivityQueue()
 
     @property
-
     def runtime_session(self) -> str:
-
         """Chat id that wake-injected messages are attributed to.
 
         Returns:
@@ -1332,7 +1123,6 @@ class RaftAdapter(BasePlatformAdapter):
         return self._runtime_session
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
-
         """Bind the local server and spawn the Raft bridge child process.
 
         Steps, in order: mint a bridge token if none was configured, build
@@ -1357,7 +1147,6 @@ class RaftAdapter(BasePlatformAdapter):
         """
 
         if not self._bridge_token:
-
             self._bridge_token = secrets.token_hex(32)
 
             logger.info("[raft] Auto-generated bridge token")
@@ -1378,32 +1167,25 @@ class RaftAdapter(BasePlatformAdapter):
         app.router.add_get("/activity/drain", self._handle_activity_drain)
 
         if self._port != 0:
-
             import socket as _socket
 
             # Probe before binding: a listener on the same port would make
             # TCPSite.start() raise, which is harder to diagnose than this.
 
             try:
-
                 with _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM) as sock:
-
                     sock.settimeout(1)
 
                     sock.connect(("127.0.0.1", self._port))
 
                 logger.error(
-
                     "[raft] Port %d already in use. Set platforms.raft.extra.port in config",
-
                     self._port,
-
                 )
 
                 return False
 
             except (ConnectionRefusedError, OSError):
-
                 pass
 
         self._runner = web.AppRunner(app)
@@ -1420,13 +1202,11 @@ class RaftAdapter(BasePlatformAdapter):
         bound_port = self._port
 
         if bound_port == 0 and site._server and site._server.sockets:
-
             bound_port = site._server.sockets[0].getsockname()[1]
 
         self._mark_connected()
 
         with _ACTIVE_ADAPTERS_LOCK:
-
             _ACTIVE_ADAPTERS.add(self)
 
         logger.info("[raft] Raft channel listening on %s:%d%s", self._host, bound_port, self._path)
@@ -1436,7 +1216,6 @@ class RaftAdapter(BasePlatformAdapter):
         return True
 
     async def disconnect(self) -> None:
-
         """Stop the bridge, tear down the server, and unregister the adapter.
 
         The bridge is stopped first so it cannot POST to a server that is
@@ -1452,13 +1231,11 @@ class RaftAdapter(BasePlatformAdapter):
         self._stop_bridge()
 
         if self._runner:
-
             await self._runner.cleanup()
 
             self._runner = None
 
         with _ACTIVE_ADAPTERS_LOCK:
-
             _ACTIVE_ADAPTERS.discard(self)
 
         self._mark_disconnected()
@@ -1466,7 +1243,6 @@ class RaftAdapter(BasePlatformAdapter):
         logger.info("[raft] Disconnected")
 
     def _spawn_bridge(self, port: int) -> None:
-
         """Spawn ``raft agent bridge`` pointed at the local wake endpoint.
 
         The bridge is told the exact bound port (which may differ from the
@@ -1487,15 +1263,13 @@ class RaftAdapter(BasePlatformAdapter):
         raft_bin = shutil.which("raft")
 
         if not raft_bin:
-
-            logger.warning("[raft] raft CLI not found in PATH; bridge not spawned 鈥?wake-only polling mode")
+            logger.warning("[raft] raft CLI not found in PATH; bridge not spawned —wake-only polling mode")
 
             return
 
         profile = os.environ.get("RAFT_PROFILE", "")
 
         if not profile:
-
             logger.warning("[raft] RAFT_PROFILE not set; bridge not spawned")
 
             return
@@ -1503,35 +1277,28 @@ class RaftAdapter(BasePlatformAdapter):
         endpoint = f"http://{self._host}:{port}{self._path}"
 
         cmd: List[str] = [
-
-            raft_bin, "--profile", profile,
-
-            "agent", "bridge",
-
-            "--wake-adapter", "wake-channel",
-
-            "--wake-channel-endpoint", endpoint,
-
+            raft_bin,
+            "--profile",
+            profile,
+            "agent",
+            "bridge",
+            "--wake-adapter",
+            "wake-channel",
+            "--wake-channel-endpoint",
+            endpoint,
         ]
 
         env = {**os.environ, "RAFT_CHANNEL_TOKEN": self._bridge_token}
 
         try:
-
-            self._bridge_process = subprocess.Popen(
-
-                cmd, env=env, stdin=subprocess.DEVNULL
-
-            )
+            self._bridge_process = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL)
 
             logger.info("[raft] Spawned bridge pid=%d profile=%s endpoint=%s", self._bridge_process.pid, profile, endpoint)
 
         except Exception:
-
             logger.exception("[raft] Failed to spawn bridge")
 
     def _stop_bridge(self) -> None:
-
         """Terminate the bridge child process, escalating to kill on timeout.
 
         The reference is cleared before signalling so a concurrent call
@@ -1545,13 +1312,11 @@ class RaftAdapter(BasePlatformAdapter):
         proc = self._bridge_process
 
         if proc is None:
-
             return
 
         self._bridge_process = None
 
         try:
-
             proc.terminate()
 
             proc.wait(timeout=5)
@@ -1559,29 +1324,20 @@ class RaftAdapter(BasePlatformAdapter):
             logger.info("[raft] Bridge process terminated (pid=%d)", proc.pid)
 
         except subprocess.TimeoutExpired:
-
             proc.kill()
 
             logger.warning("[raft] Bridge process killed after timeout (pid=%d)", proc.pid)
 
         except Exception:
-
             logger.exception("[raft] Error stopping bridge")
 
     async def send(
-
         self,
-
         chat_id: str,
-
         content: str,
-
         reply_to: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
-
         """No-op outbound hook: the agent delivers Raft messages via the CLI.
 
         Raft delivery needs the agent's own auth context and message cursor,
@@ -1606,7 +1362,6 @@ class RaftAdapter(BasePlatformAdapter):
         return SendResult(success=True)
 
     async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
-
         """Describe a Raft chat without contacting any server.
 
         Raft chat metadata is owned by the bridge and the Raft server, which
@@ -1623,7 +1378,6 @@ class RaftAdapter(BasePlatformAdapter):
         return {"name": f"raft/{chat_id}", "type": "raft"}
 
     async def _handle_health(self, request: "web.Request") -> "web.Response":
-
         """``GET /health`` -- liveness probe with activity-queue metrics.
 
         Deliberately unauthenticated: operators and orchestrators need a
@@ -1641,31 +1395,19 @@ class RaftAdapter(BasePlatformAdapter):
         """
 
         return web.json_response(
-
             {
-
                 "status": "ok",
-
                 "platform": "raft",
-
                 "runtimeSession": self._runtime_session,
-
                 "activity": {
-
                     "queueSize": self._activity_queue.size,
-
                     "endpoint": "/activity",
-
                     "drainEndpoint": "/activity/drain",
-
                 },
-
             }
-
         )
 
     async def _handle_wake(self, request: "web.Request") -> "web.Response":
-
         """``POST <path>`` -- accept a content-free wake hint from the bridge.
 
         Processing order, each step short-circuiting with a specific status
@@ -1698,32 +1440,26 @@ class RaftAdapter(BasePlatformAdapter):
         """
 
         if not self._validate_bridge_token(request.headers.get(BRIDGE_TOKEN_HEADER, "")):
-
             return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
 
         content_length = request.content_length or 0
 
         if content_length > self._max_body_bytes:
-
             return web.json_response({"ok": False, "error": "payload_too_large"}, status=413)
 
         try:
-
             raw_body = await request.read()
 
         except web.HTTPRequestEntityTooLarge:
-
             # aiohttp's client_max_size tripped - chunked or lying
             # Content-Length. Same 413 as the header check above.
 
             return web.json_response({"ok": False, "error": "payload_too_large"}, status=413)
 
         except Exception:
-
             return web.json_response({"ok": False, "error": "bad_request"}, status=400)
 
         if len(raw_body) > self._max_body_bytes:
-
             # Defense in depth: enforce the cap on the actual bytes read even
             # if the server-level limit was bypassed or misconfigured.
 
@@ -1732,17 +1468,13 @@ class RaftAdapter(BasePlatformAdapter):
         payload: Dict[str, Any] = {}
 
         if raw_body.strip():
-
             try:
-
                 parsed = json.loads(raw_body)
 
             except json.JSONDecodeError:
-
                 return web.json_response({"ok": False, "error": "invalid_json"}, status=400)
 
             if not isinstance(parsed, dict):
-
                 return web.json_response({"ok": False, "error": "invalid_payload"}, status=400)
 
             payload = parsed
@@ -1751,45 +1483,29 @@ class RaftAdapter(BasePlatformAdapter):
         # Encre only verifies that wake hints are content-free.
 
         if _has_content_field(payload):
-
             return web.json_response({"ok": False, "error": "content_not_allowed"}, status=400)
 
         accepted = await self._accept_wake(payload)
 
         if not accepted:
-
             return web.json_response(
-
                 {
-
                     "ok": False,
-
                     "error": "not_ready",
-
                     "runtimeSession": self._runtime_session,
-
                 },
-
                 status=503,
-
             )
 
         return web.json_response(
-
             {
-
                 "ok": True,
-
                 "runtimeSession": self._runtime_session,
-
             },
-
             status=202,
-
         )
 
     async def _handle_activity(self, request: "web.Request") -> "web.Response":
-
         """``POST /activity`` -- accept one activity event from the bridge.
 
         Mirrors the guard chain of :meth:`_handle_wake` (auth, then body cap
@@ -1809,55 +1525,45 @@ class RaftAdapter(BasePlatformAdapter):
         """
 
         if not self._validate_bridge_token(request.headers.get(BRIDGE_TOKEN_HEADER, "")):
-
             return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
 
         content_length = request.content_length or 0
 
         if content_length > self._max_body_bytes:
-
             return web.json_response({"ok": False, "error": "payload_too_large"}, status=413)
 
         try:
-
             raw_text = await request.text()
 
         except web.HTTPRequestEntityTooLarge:
-
             # aiohttp's client_max_size tripped - chunked or lying
             # Content-Length. Same 413 as the header check above.
 
             return web.json_response({"ok": False, "error": "payload_too_large"}, status=413)
 
         except Exception as exc:
-
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
         if len(raw_text.encode("utf-8")) > self._max_body_bytes:
-
             # Defense in depth: enforce the cap on the actual bytes read even
             # if the server-level limit was bypassed or misconfigured.
 
             return web.json_response({"ok": False, "error": "payload_too_large"}, status=413)
 
         try:
-
             payload = json.loads(raw_text)
 
             self._activity_queue.push(payload)
 
         except json.JSONDecodeError:
-
             return web.json_response({"ok": False, "error": "invalid_json"}, status=400)
 
         except Exception as exc:
-
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
         return web.json_response({"ok": True}, status=202)
 
     async def _handle_activity_drain(self, request: "web.Request") -> "web.Response":
-
         """``GET /activity/drain`` -- pull queued activity events.
 
         This is the pull side of the activity channel: the bridge calls it on
@@ -1876,21 +1582,17 @@ class RaftAdapter(BasePlatformAdapter):
         """
 
         if not self._validate_bridge_token(request.headers.get(BRIDGE_TOKEN_HEADER, "")):
-
             return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
 
         try:
-
             max_events = int(request.query.get("max", "200"))
 
         except ValueError:
-
             max_events = 200
 
         return web.json_response(self._activity_queue.drain(max_events))
 
     def _validate_bridge_token(self, token: str) -> bool:
-
         """Constant-time check of the bridge's shared secret.
 
         :func:`hmac.compare_digest` is used because the token guards the only
@@ -1909,7 +1611,6 @@ class RaftAdapter(BasePlatformAdapter):
         """
 
         if not self._bridge_token or not token:
-
             return False
 
         # Compare as bytes: compare_digest raises TypeError on a str with
@@ -1918,15 +1619,15 @@ class RaftAdapter(BasePlatformAdapter):
         return hmac.compare_digest(token.encode(), self._bridge_token.encode())
 
     async def _accept_wake(self, payload: Dict[str, Any]) -> bool:
-
         """Inject a wake hint into the gateway session pipeline.
 
         The delivery id is resolved from a chain of payload keys because the
         bridge has renamed the field over versions; when none is present a
         time-based id keeps :meth:`handle_message` deduplication working. The
-        injected event is marked ``internal=True`` so downstream filters
-        know it is synthetic rather than user-typed, and the text is the
-        content-free prompt from :meth:`_wake_prompt`.
+        injected event carries the raw wake payload in ``raw_message`` and a
+        synthetic ``message_id`` so downstream filters can tell it is
+        synthetic rather than user-typed, and the text is the content-free
+        prompt from :meth:`_wake_prompt`.
 
         Args:
             payload: Content-free wake payload, possibly empty.
@@ -1939,65 +1640,40 @@ class RaftAdapter(BasePlatformAdapter):
         """
 
         if not self._message_handler:
-
             logger.warning("[raft] Wake received before gateway message handler was attached")
 
             return False
 
         delivery_id = str(
-
             payload.get("eventId")
-
             or payload.get("attemptId")
-
             or payload.get("messageId")
-
             or payload.get("delivery_id")
-
             or payload.get("wake_id")
-
             or payload.get("id")
-
             or f"raft-wake-{int(time.time() * 1000)}"
-
         )
 
         source = self.build_source(
-
             chat_id=self._runtime_session,
-
             chat_name="Raft channel",
-
             chat_type="dm",
-
             user_id="raft-bridge",
-
             user_name="Raft Bridge",
-
         )
 
         event = MessageEvent(
-
             text=self._wake_prompt(),
-
             message_type=MessageType.TEXT,
-
             source=source,
-
             raw_message=payload,
-
             message_id=delivery_id,
-
-            internal=True,
-
         )
 
         try:
-
             await self.handle_message(event)
 
         except Exception:
-
             logger.exception("[raft] Failed to inject wake event")
 
             return False
@@ -2005,7 +1681,6 @@ class RaftAdapter(BasePlatformAdapter):
         return True
 
     async def handle_message(self, event: MessageEvent) -> None:
-
         """Accept Raft wake hints without interrupting an active Encre turn.
 
         When the session this wake belongs to is already running a turn, the
@@ -2023,21 +1698,15 @@ class RaftAdapter(BasePlatformAdapter):
         """
 
         if not self._message_handler:
-
             return
 
         session_key = build_session_key(
-
             event.source,
-
             group_sessions_per_user=self.config.extra.get("group_sessions_per_user", True),
-
             thread_sessions_per_user=self.config.extra.get("thread_sessions_per_user", False),
-
         )
 
         if session_key in self._active_sessions:
-
             logger.debug("[raft] Wake queued for busy session %s", session_key)
 
             merge_pending_message_event(self._pending_messages, session_key, event)
@@ -2047,9 +1716,7 @@ class RaftAdapter(BasePlatformAdapter):
         await super().handle_message(event)
 
     @staticmethod
-
     def _wake_prompt() -> str:
-
         """Build the text injected into the agent for a wake hint.
 
         The prompt intentionally carries no message content: it only tells
@@ -2062,17 +1729,12 @@ class RaftAdapter(BasePlatformAdapter):
         """
 
         return (
-
             "Raft wake hint received. New Raft messages may be pending. "
-
             "If you have not read the Raft manual in this session, run "
-
             "`raft manual get raft-cli-overview` before using Raft commands."
-
         )
 
     def report_activity(self, event: Dict[str, Any]) -> None:
-
         """Enqueue one activity event, never raising into the calling hook.
 
         Called by :func:`_report_activity` from agent lifecycle hooks, which
@@ -2088,16 +1750,13 @@ class RaftAdapter(BasePlatformAdapter):
         """
 
         try:
-
             self._activity_queue.push(event)
 
         except Exception:
-
             logger.debug("[raft] activity event dropped during validation", exc_info=True)
 
 
 def _is_connected(config: PlatformConfig) -> bool:
-
     """Report whether the Raft platform is enabled for its config.
 
     Used by the connected-platforms view, which runs before any adapter is
@@ -2119,7 +1778,6 @@ def _is_connected(config: PlatformConfig) -> bool:
 
 
 def _env_enablement() -> Optional[dict]:
-
     """Seed ``PlatformConfig.extra`` from the environment during config load.
 
     Called by the platform registry's env-enablement hook before adapter
@@ -2135,14 +1793,12 @@ def _env_enablement() -> Optional[dict]:
     """
 
     if not os.getenv("RAFT_PROFILE"):
-
         return None
 
     return {"enabled": True}
 
 
 def interactive_setup() -> None:
-
     """Interactive ``encre gateway setup`` flow for the Raft platform.
 
     CLI helpers are imported inside the function so the plugin stays
@@ -2163,34 +1819,25 @@ def interactive_setup() -> None:
         supplied.
     """
 
-    from encre.setup import (
-
+    from encre.pluginapi.system import (
         print_header,
-
         print_info,
-
         print_success,
-
         print_warning,
-
         prompt,
-
         prompt_yes_no,
-
     )
 
-    from encre.config import get_env_value, save_env_value
+    from encre.pluginapi.system import get_env_value, save_env_value
 
     print_header("Raft")
 
     existing_profile = get_env_value("RAFT_PROFILE")
 
     if existing_profile:
-
         print_info(f"Raft: already configured (profile: {existing_profile})")
 
         if not prompt_yes_no("Reconfigure Raft?", False):
-
             print_info(f"Keeping RAFT_PROFILE={existing_profile}.")
 
             return
@@ -2206,7 +1853,6 @@ def interactive_setup() -> None:
     profile = prompt("Raft profile slug", default=existing_profile or "")
 
     if not profile:
-
         print_warning("Raft profile slug is required; skipping Raft setup")
 
         return
@@ -2219,7 +1865,6 @@ def interactive_setup() -> None:
 
 
 def _build_adapter(config):
-
     """Registry factory for :class:`RaftAdapter`.
 
     Args:
@@ -2232,4 +1877,3 @@ def _build_adapter(config):
     """
 
     return RaftAdapter(config)
-

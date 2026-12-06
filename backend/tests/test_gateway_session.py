@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,14 +25,31 @@ from __future__ import annotations
 
 """Tests for the gateway session routing layer.
 
-These tests verify that session keys are derived consistently, that
-:class:`SessionSource` survives serialization without leaking gateway-local
-flags, and that :class:`SessionStore` persists bindings across reopens.
+This module covers the session-key derivation (:func:`build_session_key`), the
+wire serialization of :class:`SessionSource`, the :class:`SessionStore`
+persistence contract, the :class:`SendResult` retry metadata and
+:func:`classify_send_error`, the :class:`MessageEvent.source` enrichment with
+the :meth:`BaseAdapter.get_chat_info` default, and the ``source`` propagation
+on :class:`GatewayMessage` submit frames.
 
-They also cover :class:`SendResult`'s retry metadata plus
-:func:`classify_send_error`, the :class:`MessageEvent.source` field with the
-:meth:`BaseAdapter.get_chat_info` default, and that :class:`GatewayMessage`
-submit and submit_stream frames propagate ``source``.
+Key invariants under test:
+
+- ``build_session_key`` produces a stable, collision-free canonical key that
+  isolates sessions per platform/chat/user/thread and supports an optional
+  per-user thread isolation mode and a profile namespace.
+- ``SessionSource`` round-trips losslessly through ``to_dict``/``from_dict``,
+  tolerates unknown keys, omits unset optional fields, and never leaks the
+  gateway-local ``is_bot`` flag onto the wire.
+- ``SessionStore`` persists source-to-session-id bindings across reopen and
+  behaves as an upsert, with ``get`` returning ``None`` on a miss and ``reset``
+  expiring a binding.
+- ``SendResult`` defaults its optional retry metadata to ``None`` and stores
+  rate-limit details when provided; ``classify_send_error`` maps error text and
+  exceptions onto the documented :data:`SEND_ERROR_KINDS` taxonomy, defaulting
+  unknown or empty input to ``"unknown"``.
+- ``MessageEvent`` keeps ``source`` optional, and the ``submit``/``submit_stream``
+  frame builders attach the source dict so the server can resolve the target
+  session before running the agent.
 """
 
 import asyncio
@@ -57,48 +74,48 @@ from encre.gateway.session import (
 )
 
 
-# ---- build_session_key conformance ----
+# ---- build_session_key conformance: canonical key derivation ----
 
 
 @pytest.mark.parametrize(
     "source, expected",
     [
-        # DM with chat_id -- the canonical Telegram private chat case.
+        # Direct message with a chat_id: the canonical Telegram private chat key.
         (
             SessionSource(platform="telegram", chat_id="123456789", chat_type="dm", user_id="42"),
             "agent:main:telegram:dm:123456789",
         ),
-        # DM with chat_id + thread_id -- threaded DMs are isolated per thread.
+        # Threaded direct message: the thread_id is appended to isolate per thread.
         (
             SessionSource(platform="telegram", chat_id="123", chat_type="dm", thread_id="55"),
             "agent:main:telegram:dm:123:55",
         ),
-        # DM without chat_id falls back to the sender id (per-user isolation).
+        # Direct message without a chat_id falls back to the sender id for per-user isolation.
         (
             SessionSource(platform="telegram", chat_id="", chat_type="dm", user_id="42"),
             "agent:main:telegram:dm:42",
         ),
-        # user_id_alt takes precedence over user_id in the DM fallback.
+        # The alternate user id wins over user_id when no chat_id is present.
         (
             SessionSource(platform="signal", chat_id="", chat_type="dm", user_id="9", user_id_alt="uuid-1"),
             "agent:main:signal:dm:uuid-1",
         ),
-        # DM with no identifiers -> bare per-platform DM sink.
+        # Direct message with no identifiers: bare per-platform DM sink.
         (
             SessionSource(platform="telegram", chat_id="", chat_type="dm"),
             "agent:main:telegram:dm",
         ),
-        # Group: chat_id + user_id, isolated per user by default.
+        # Group chat: chat_id plus user_id, isolated per user by default.
         (
             SessionSource(platform="discord", chat_id="100", chat_type="group", user_id="7"),
             "agent:main:discord:group:100:7",
         ),
-        # Forum/thread: shared across participants, no user_id appended.
+        # Forum thread: shared across participants, so no user_id is appended.
         (
             SessionSource(platform="telegram", chat_id="9", chat_type="forum", thread_id="55", user_id="7"),
             "agent:main:telegram:forum:9:55",
         ),
-        # Thread with per-user isolation enabled -> user_id appended.
+        # Thread with per-user isolation enabled: the user_id is appended.
         (
             build_session_key(
                 SessionSource(platform="slack", chat_id="C1", chat_type="thread", thread_id="T1", user_id="U1"),
@@ -106,7 +123,7 @@ from encre.gateway.session import (
             ),
             "agent:main:slack:thread:C1:T1:U1",
         ),
-        # Group without user_id -> one shared session per chat.
+        # Group chat without a user_id: one shared session per chat.
         (
             SessionSource(platform="discord", chat_id="100", chat_type="group"),
             "agent:main:discord:group:100",
@@ -116,11 +133,16 @@ from encre.gateway.session import (
 def test_verify_build_session_key_conformance(source, expected):
     """Validate that build_session_key produces the expected canonical key.
 
+    Args:
+        source: A SessionSource, or a prebuilt key string for the cases that
+            pass the expected key directly.
+        expected: The exact canonical session key the source must map to.
+
     Asserts exact equality against a precomputed key for many
-    platform/chat_type/thread combinations, because the session key indexes
+    platform/chat_type/thread combinations, since the session key indexes
     SessionStore and any drift causes cross-session leakage or lost messages.
     """
-    # The thread case above passes a pre-built key as `source`; handle both.
+    # Some parameterized cases pass a pre-built key string as ``source``; handle both.
     if isinstance(source, str):
         assert source == expected
     else:
@@ -149,7 +171,7 @@ def test_verify_build_session_key_deterministic():
     assert build_session_key(s) == build_session_key(s)
 
 
-# ---- SessionSource wire round-trip ----
+# ---- SessionSource wire round-trip: to_dict/from_dict ----
 
 
 def test_verify_session_source_round_trip():
@@ -174,13 +196,13 @@ def test_verify_session_source_round_trip():
         chat_id_alt="alt-100",
     )
     d = s.to_dict()
-    # Always-sent discriminators must be present.
+    # Discriminators are always serialized; they must all be present.
     for k in ("platform", "chat_id", "chat_type", "chat_name", "user_id", "user_name", "thread_id", "chat_topic"):
         assert k in d
-    # Optional fields are included only when set.
+    # Optional fields appear in the dict only when explicitly set.
     assert d["scope_id"] == "guild-1"
     assert d["user_id_alt"] == "alt-7"
-    # is_bot must never appear on the wire.
+    # The gateway-local is_bot flag must never leak onto the wire.
     assert "is_bot" not in d
 
     s2 = SessionSource.from_dict(d)
@@ -190,7 +212,7 @@ def test_verify_session_source_round_trip():
     assert s2.user_id == "7"
     assert s2.thread_id == "55"
     assert s2.scope_id == "guild-1"
-    assert s2.is_bot is False  # gateway-side only, default
+    assert s2.is_bot is False  # gateway-side only; defaults to False
 
 
 def test_verify_session_source_from_dict_ignores_unknown_keys():
@@ -219,12 +241,21 @@ def test_verify_session_source_optional_fields_omitted_when_unset():
     assert "chat_id_alt" not in d
 
 
-# ---- SessionStore persistence ----
+# ---- SessionStore persistence: put/get/reset across reopen ----
 
 
 @pytest.fixture
 def store(tmp_path):
-    """Provide a SessionStore backed by a per-test SQLite database."""
+    """Provide a SessionStore backed by a per-test SQLite database.
+
+    Args:
+        tmp_path: pytest fixture supplying an isolated per-test directory.
+
+    Yields:
+        The configured SessionStore ready for use.
+
+    The store is closed after each test so the SQLite handle is not leaked.
+    """
     db = tmp_path / "routing.db"
     s = SessionStore(db_path=db)
     yield s
@@ -233,6 +264,9 @@ def store(tmp_path):
 
 def test_verify_session_store_get_miss(store):
     """Validate that get returns None for an unregistered source.
+
+    Args:
+        store: The SessionStore fixture bound to a fresh database.
 
     Asserts None rather than a bogus key or an exception, because callers
     branch on None to decide whether to create a new session.
@@ -244,6 +278,9 @@ def test_verify_session_store_get_miss(store):
 def test_verify_session_store_put_and_get(store):
     """Validate that put followed by get returns the stored session ID.
 
+    Args:
+        store: The SessionStore fixture bound to a fresh database.
+
     Writes a mapping and reads it back, asserting equality, since lossless
     K-V persistence is the store's core contract.
     """
@@ -254,6 +291,9 @@ def test_verify_session_store_put_and_get(store):
 
 def test_verify_session_store_get_or_create_creates_on_miss(store):
     """Validate that get_or_create invokes the factory exactly once on a miss.
+
+    Args:
+        store: The SessionStore fixture bound to a fresh database.
 
     Asserts the returned ID comes from make and that make ran only once, then
     repeats the lookup and asserts no further call, so cached hits bypass the
@@ -270,7 +310,7 @@ def test_verify_session_store_get_or_create_creates_on_miss(store):
     sid = store.get_or_create(s, make)
     assert sid == "new-sess"
     assert len(calls) == 1
-    # The second call reuses the cached value; the factory is not called again.
+    # The second call reuses the cached value, so the factory is not called again.
     sid2 = store.get_or_create(s, make)
     assert sid2 == "new-sess"
     assert len(calls) == 1
@@ -278,6 +318,9 @@ def test_verify_session_store_get_or_create_creates_on_miss(store):
 
 def test_verify_session_store_reset_clears_entry(store):
     """Validate that reset removes a previously stored mapping.
+
+    Args:
+        store: The SessionStore fixture bound to a fresh database.
 
     Writes a session, confirms it is retrievable, resets, and asserts a
     subsequent get returns None, since reset is the only way to expire a
@@ -292,6 +335,9 @@ def test_verify_session_store_reset_clears_entry(store):
 
 def test_verify_session_store_persists_across_reopen(tmp_path):
     """Validate that mappings survive store close and reopen.
+
+    Args:
+        tmp_path: pytest fixture supplying an isolated per-test directory.
 
     Writes a mapping, closes the store, opens a second instance on the same
     database, and asserts the value is still there, because persistence across
@@ -310,6 +356,9 @@ def test_verify_session_store_persists_across_reopen(tmp_path):
 def test_verify_session_store_replaces_on_put(store):
     """Validate that a second put for the same source overwrites the value.
 
+    Args:
+        store: The SessionStore fixture bound to a fresh database.
+
     Asserts the final get returns "new" after two sequential puts, because the
     store is an upsert, not an append-only log.
     """
@@ -319,7 +368,7 @@ def test_verify_session_store_replaces_on_put(store):
     assert store.get(s) == "new"
 
 
-# ---- SendResult + error classification ----
+# ---- SendResult metadata and classify_send_error ----
 
 
 def test_verify_send_result_new_fields_default_none():
@@ -376,6 +425,10 @@ def test_verify_send_error_kinds_complete():
 def test_verify_classify_send_error_maps_text_to_kind(text, expected):
     """Validate that classify_send_error maps error text to the right kind.
 
+    Args:
+        text: The raw adapter error message to classify.
+        expected: The SEND_ERROR_KINDS member the text must resolve to.
+
     Checks exact kind equality across a spectrum of real-world error messages,
     because this function is the single source of truth for retry-versus-fail
     decisions on the send path.
@@ -402,7 +455,7 @@ def test_verify_classify_send_error_empty_defaults_to_unknown():
     assert classify_send_error() == "unknown"
 
 
-# ---- MessageEvent.source + get_chat_info ----
+# ---- MessageEvent.source enrichment and get_chat_info default ----
 
 
 def test_verify_message_event_source_defaults_none():
@@ -433,7 +486,15 @@ class _StubAdapter(BasePlatformAdapter):
     name = "stub"
 
     async def connect(self, *, is_reconnect=False) -> bool:
-        """Report a successful connection."""
+        """Report a successful connection.
+
+        Args:
+            is_reconnect: Whether this connect is a reconnect attempt (ignored
+                by the stub, which always succeeds).
+
+        Returns:
+            True to indicate the stub is connected.
+        """
         return True
 
     async def disconnect(self) -> None:
@@ -441,7 +502,17 @@ class _StubAdapter(BasePlatformAdapter):
         pass
 
     async def send(self, chat_id, content, *, reply_to=None, metadata=None):
-        """Report a successful send without contacting any platform."""
+        """Report a successful send without contacting any platform.
+
+        Args:
+            chat_id: The target chat id (ignored by the stub).
+            content: The message payload (ignored by the stub).
+            reply_to: Optional message id to reply to (ignored by the stub).
+            metadata: Optional extra send metadata (ignored by the stub).
+
+        Returns:
+            A successful SendResult with no error metadata.
+        """
         return SendResult(success=True)
 
 
@@ -458,7 +529,7 @@ def test_verify_get_chat_info_default_impl():
     assert info == {"name": "123", "type": "dm"}
 
 
-# ---- GatewayMessage submit/submit_stream carry source ----
+# ---- GatewayMessage submit/submit_stream source propagation ----
 
 
 def test_verify_submit_stream_frame_carries_source():
@@ -478,9 +549,8 @@ def test_verify_submit_stream_frame_carries_source():
 def test_verify_submit_stream_frame_omits_source_when_none():
     """Validate that submit_stream omits source when none is supplied.
 
-    Asserts "source" is absent from data, so legacy clients without a
-    SessionSource can still submit streams without a missing-key validation
-    error server-side.
+    Asserts "source" is absent from data, so clients without a SessionSource
+    can still submit streams without a missing-key validation error server-side.
     """
     msg = GatewayMessage.submit_stream("hello")
     assert "source" not in msg.data

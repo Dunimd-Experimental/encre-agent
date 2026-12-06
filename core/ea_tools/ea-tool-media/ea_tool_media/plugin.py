@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -43,7 +43,7 @@ tool entry -- this is a naming convention rather than a functional
 difference.
 """
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_media.tool import media_tool
 
 
@@ -71,7 +71,7 @@ class _MediaPlugin(EncrePlugin):
         name="ea-tool-media",
         display_name="Media",
         icon="film",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: media.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

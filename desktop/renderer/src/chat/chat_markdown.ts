@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
@@ -28,7 +28,12 @@ import MarkdownIt from "markdown-it";
 // show up (js/ts/python/rust/go/java/c/cpp/bash/sql/json/yaml/xml/markdown/…)
 // and is API-compatible with the full instance (getLanguage/highlight).
 import hljs from "highlight.js/lib/common";
+import { escapeHtml } from "../core/text.js";
+// Re-exported so every chat-surface importer keeps one escapeHtml entry point.
+export { escapeHtml };
 import { t } from "../features/i18n.js";
+import { getState, openRoutedLink, showToast } from "../core/state.js";
+import { flashCopyButton } from "./chat_tool_display.js";
 
 const md = new MarkdownIt({
   html: true,
@@ -131,6 +136,170 @@ md.renderer.rules.code_inline = (tokens: any[], idx: number) => {
   return `<code class="inline-code">${escapeHtml(content)}</code>`;
 };
 
+// ── Reference chips ────────────────────────────────────────────────
+// The model wraps anything the user may want to open (file, directory,
+// image, URL, doc, commit, ...) in a single `<ref type target label />`
+// tag.  It is a *user-facing hyperlink*, not a tool call.  Rendering it
+// here -- in the shared MarkdownIt instance -- makes every Markdown
+// surface (chat, previews, library, market, sub-agent, automation)
+// treat it identically instead of showing raw markup.
+
+/** Canonical type aliases; anything else is kept as-is and styled generic. */
+const REF_TYPE_ALIASES: Record<string, string> = {
+  folder: "dir",
+  directory: "dir",
+  img: "image",
+  picture: "image",
+  photo: "image",
+  web: "url",
+  link: "url",
+  http: "url",
+  https: "url",
+};
+
+const REF_ICON_PATHS: Record<string, string> = {
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>',
+  dir: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>',
+  url: '<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+  other: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+};
+
+function decodeRefEntities(value: string): string {
+  return value.replace(/&(amp|lt|gt|quot|apos|#39);/gi, (_m, name: string) => {
+    switch (name.toLowerCase()) {
+      case "amp": return "&";
+      case "lt": return "<";
+      case "gt": return ">";
+      case "quot": return '"';
+      default: return "'";
+    }
+  });
+}
+
+function parseRefAttrs(raw: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const re = /([A-Za-z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(raw))) {
+    attrs[match[1].toLowerCase()] = decodeRefEntities(match[2] ?? match[3] ?? "");
+  }
+  return attrs;
+}
+
+function parseRefFragment(raw: string): { attrs: Record<string, string>; label: string } | null {
+  const selfClose = /^<ref\b([^<>]*?)\/>$/.exec(raw);
+  if (selfClose) return { attrs: parseRefAttrs(selfClose[1]), label: "" };
+  const paired = /^<ref\b([^<>]*)>([^<]*)<\/ref>$/.exec(raw);
+  if (paired) return { attrs: parseRefAttrs(paired[1]), label: paired[2].trim() };
+  return null;
+}
+
+/**
+ * A ref tag alone on its line is a block: markdown-it's `html_block` would
+ * otherwise capture it as raw HTML (visible as literal markup) before the
+ * inline rule ever runs — most visibly at the start of a list item.
+ */
+function refBlockRule(state: any, startLine: number, endLine: number, silent: boolean): boolean {
+  const start = state.bMarks[startLine] + state.tShift[startLine];
+  const max = state.eMarks[startLine];
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false;
+  const line = state.src.slice(start, max).trim();
+  const parsed = parseRefFragment(line);
+  if (!parsed) return false;
+  if (silent) return true;
+  const token = state.push("ref_chip", "", 0);
+  token.meta = { attrs: parsed.attrs, label: parsed.label, raw: line };
+  token.block = true;
+  token.map = [startLine, startLine + 1];
+  state.line = startLine + 1;
+  return true;
+}
+
+function refInlineRule(state: any, silent: boolean): boolean {
+  const start: number = state.pos;
+  if (state.src.charCodeAt(start) !== 0x3c /* < */) return false;
+
+  const rest: string = state.src.slice(start);
+  const selfClose = /^<ref\b([^<>]*?)\/>/.exec(rest);
+  let attrsRaw = "";
+  let innerLabel = "";
+  let consumed = 0;
+
+  if (selfClose) {
+    attrsRaw = selfClose[1];
+    consumed = selfClose[0].length;
+  } else {
+    const open = /^<ref\b([^<>]*)>/.exec(rest);
+    if (!open) return false;
+    const closeAt = rest.indexOf("</ref>", open[0].length);
+    if (closeAt < 0) return false;
+    innerLabel = rest.slice(open[0].length, closeAt);
+    // Inline content only: never swallow a second tag or a line break.
+    if (innerLabel.includes("<") || innerLabel.includes("\n")) return false;
+    attrsRaw = open[1];
+    consumed = closeAt + "</ref>".length;
+  }
+
+  if (!silent) {
+    const token = state.push("ref_chip", "", 0);
+    token.meta = { attrs: parseRefAttrs(attrsRaw), label: innerLabel.trim(), raw: rest.slice(0, consumed) };
+  }
+  state.pos = start + consumed;
+  return true;
+}
+
+function inferRefType(target: string): string {
+  if (/^(?:https?:\/\/|mailto:)/i.test(target)) return "url";
+  if (/\.(?:png|jpe?g|gif|webp|bmp|svg|avif|ico)(?:[?#].*)?$/i.test(target)) return "image";
+  return "file";
+}
+
+function defaultRefLabel(type: string, target: string): string {
+  if (type === "url") return target.replace(/^[a-z]+:\/\//i, "").replace(/\/$/, "");
+  const clean = target.replace(/[\\/]+$/, "");
+  return clean.split(/[/\\]/).pop() || target;
+}
+
+function renderRefChip(meta: any): string {
+  const attrs: Record<string, string> = meta?.attrs ?? {};
+  const target = (attrs.target || attrs.path || attrs.url || attrs.href || attrs.src || "").trim();
+  const rawType = (attrs.type || "").trim().toLowerCase();
+  const type = REF_TYPE_ALIASES[rawType] || rawType || inferRefType(target);
+  const fallbackLabel = (meta?.label || attrs.label || attrs.name || attrs.text || "").trim();
+
+  // A target is mandatory: without one there is nothing to open, so keep
+  // the author's text instead of emitting a dead chip.
+  if (!target) return escapeHtml(fallbackLabel || meta?.raw || "");
+
+  // Only real, safe destinations become links.  `javascript:`, `data:`
+  // and other schemes stay inert plain text.
+  if (type === "url") {
+    // Tolerate a scheme-less host (`www.example.com`); anything else that is
+    // not a real http(s)/mailto destination stays inert plain text.
+    if (!/^(?:https?:\/\/|mailto:)/i.test(target) && !/^www\./i.test(target)) {
+      return escapeHtml(fallbackLabel || target);
+    }
+  } else if (/^(?:javascript|data|vbscript|blob):/i.test(target)) {
+    return escapeHtml(fallbackLabel || target);
+  }
+
+  const lineNum = parseInt(attrs.line ?? attrs.lines ?? "", 10);
+  const line = Number.isFinite(lineNum) && lineNum > 0 ? lineNum : 0;
+  const label = fallbackLabel || defaultRefLabel(type, target);
+  const typeClass = type in REF_ICON_PATHS ? type : "other";
+  const href = type === "url" && /^www\./i.test(target) ? `https://${target}` : target;
+  const title = line ? `${target}:${line}` : target;
+  const icon = REF_ICON_PATHS[typeClass];
+
+  const lineSuffix = line ? `<span class="ref-chip-line">:${line}</span>` : "";
+  return `<a class="ref-chip ref-chip--${typeClass}" href="${escapeHtml(href)}" data-ref-type="${escapeHtml(type)}" data-ref-target="${escapeHtml(target)}"${line ? ` data-ref-line="${line}"` : ""} title="${escapeHtml(title)}"><svg class="ref-chip-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg><span class="ref-chip-label">${escapeHtml(label)}</span>${lineSuffix}</a>`;
+}
+
+md.inline.ruler.before("html_inline", "encre_ref", refInlineRule);
+md.block.ruler.before("html_block", "encre_ref_block", refBlockRule);
+md.renderer.rules.ref_chip = (tokens: any[], idx: number) => renderRefChip(tokens[idx].meta);
+
 /** Per-render counter for deduplicating heading anchor ids. */
 let _slugCounts: Map<string, number> = new Map();
 
@@ -193,30 +362,65 @@ export function scrollToMarkdownAnchor(container: HTMLElement, anchor: string): 
 }
 
 export interface MarkdownLinkHandlers {
-  /** Relative/local file links (no scheme), e.g. "other.md" or "img/a.png". */
-  onOpenFile?: (href: string) => void;
-  /** External links: http(s), www, mailto. */
-  onOpenExternal?: (href: string) => void;
+  /**
+   * Relative/local file links (no scheme), e.g. "other.md" or "a.png".
+   * Surfaces that own a richer navigator (the skill reader, the markdown
+   * preview) pass one; everything else falls back to the app's in-app file
+   * viewer, so a file link never navigates the renderer itself.
+   */
+  onOpenFile?: (href: string, line?: number) => void;
 }
 
 /**
- * Delegated click handling shared by every markdown-rendered view (E sidebar
- * preview, memory detail dialog, Encre Agent Desktop Subwindow (ESD) legal/docs).  Intra-document anchors
- * scroll in place -- the default navigation would just move the window hash
- * and visibly do nothing.  Returns true when the click was fully handled.
+ * Delegated click handling shared by every markdown-rendered view (sidebar
+ * preview, memory detail dialog, skill/market readers, ESD legal/docs, and the
+ * panel-editor container family).  Code-block copy buttons flash the shared
+ * checkmark; intra-document anchors scroll in place -- the default navigation
+ * would just move the window hash and visibly do nothing.  Returns true when
+ * the click was fully handled.
  */
+/**
+ * Fenced code-block copy: ONE affordance, ONE behaviour across EVERY surface
+ * that renders markdown — sidebar/ESD preview, memory detail, skill/market
+ * readers, the panel-editor container family, and the chat transcript alike
+ * (they all render the same `.code-block-wrapper` markup via renderMarkdown).
+ * The button carries the raw code text in `data-code`; feedback is the shared
+ * copy-flash checkmark, with a toast on clipboard failure.  Returns true when
+ * the click hit a copy button and was fully handled.
+ */
+export function handleCodeCopyClick(e: MouseEvent): boolean {
+  const codeCopyBtn = (e.target as HTMLElement).closest(".code-copy") as HTMLElement | null;
+  if (!codeCopyBtn) return false;
+  e.preventDefault();
+  e.stopPropagation();
+  navigator.clipboard
+    .writeText(codeCopyBtn.getAttribute("data-code") || "")
+    .then(() => flashCopyButton(codeCopyBtn))
+    .catch(() => showToast(t("chat.copyFailed"), "", "error", "Chat"));
+  return true;
+}
+
 export function handleMarkdownContentClick(
   container: HTMLElement,
   e: MouseEvent,
   handlers: MarkdownLinkHandlers
 ): boolean {
+  if (handleCodeCopyClick(e)) return true;
   const a = (e.target as HTMLElement).closest("a");
   if (!a) return false;
   const raw = a.getAttribute("href") || "";
   if (!raw) return false;
+  // Reference chips carry the kind and the 1-based line they point at.
+  const refType = (a.getAttribute("data-ref-type") || "").toLowerCase();
+  const lineAttr = a.getAttribute("data-ref-line");
+  const parsedLine = lineAttr ? parseInt(lineAttr, 10) : NaN;
+  const refLine = Number.isFinite(parsedLine) && parsedLine > 0 ? parsedLine : undefined;
   if (/^(https?:\/\/|www\.|mailto:)/i.test(raw)) {
     e.preventDefault();
-    handlers.onOpenExternal?.(raw);
+    // Every web link goes through the ONE link funnel, so the user's
+    // `default_link_behavior` (system browser vs. in-app view) is honored
+    // exactly as it is everywhere else in the app.
+    openRoutedLink(raw);
     return true;
   }
   // Anchor part of the link: "#section" (self) or "file.md#section".
@@ -235,13 +439,23 @@ export function handleMarkdownContentClick(
     if (selfAnchor) {
       scrollToMarkdownAnchor(container, anchor);
     } else {
-      handlers.onOpenFile?.(path);
+      (handlers.onOpenFile ?? openInAppFileViewer)(path, refLine);
     }
     return true;
   }
-  if (path && handlers.onOpenFile) {
+  // Directory chips have nothing to render in a file viewer: reveal them in
+  // the OS file manager instead (consistent across every Markdown surface).
+  if (path && refType === "dir") {
     e.preventDefault();
-    handlers.onOpenFile(path);
+    const api = (window as any).electronAPI;
+    if (api && typeof api.openFolder === "function") {
+      void api.openFolder(resolveWorkspacePath(path));
+    }
+    return true;
+  }
+  if (path) {
+    e.preventDefault();
+    (handlers.onOpenFile ?? openInAppFileViewer)(path, refLine);
     return true;
   }
   return false;
@@ -253,6 +467,40 @@ function safeDecode(s: string): string {
     return decodeURIComponent(s);
   } catch {
     return s;
+  }
+}
+
+/**
+ * Resolves a possibly workspace-relative destination into a filesystem path.
+ * Absolute Windows (`D:/...`), UNC (`\\\\host\\share`) and POSIX (`/...`) paths
+ * are already complete and pass through untouched.
+ */
+function resolveWorkspacePath(path: string): string {
+  if (/^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\") || /^\/(?!\/)/.test(path)) {
+    return path;
+  }
+  const ws = (getState().activeWorkspace || "").replace(/[\\/]+$/, "");
+  if (!ws) return path;
+  return `${ws}/${path.replace(/^\.\//, "").replace(/^\/+/, "")}`;
+}
+
+/**
+ * Default destination for file links: the app's in-app file viewer (the
+ * content sidebar's code/markdown tab), never a window navigation.  Surfaces
+ * that own a richer navigator override it through `onOpenFile`.
+ */
+function openInAppFileViewer(path: string, line?: number): void {
+  let target = path;
+  // Links may already be scheme-qualified (`file:///D:/x.md`,
+  // `local:///D:/x.md`); the viewer wants a filesystem path.
+  if (/^(?:file|local):\/\//i.test(target)) {
+    target = target.replace(/^(?:file|local):\/\/\/?/i, "");
+    try { target = decodeURIComponent(target); } catch { /* keep encoded */ }
+    target = target.replace(/^\/([A-Za-z]:)/, "$1");
+  }
+  const inner = (window as any).__app?.sessionInner;
+  if (inner && typeof inner.openFileInEditor === "function") {
+    void inner.openFileInEditor(resolveWorkspacePath(target), line);
   }
 }
 
@@ -274,10 +522,4 @@ export function normalizeMarkdownWinPaths(text: string): string {
   );
 }
 
-export function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
+

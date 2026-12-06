@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -50,8 +50,8 @@ from encre.backends.connection import (
     ConnectionHealthMonitor,
     format_connection_error,
 )
-from encre.backends.retry import ErrorClass, classify_error
-from encre.utils.types import BackendError, BackendEvent, BackendFinish
+from encre.errors import classify_exception, is_network
+from encre.utils.types import BackendEvent, BackendFinish
 
 logger = logging.getLogger("encre.backends.router")
 
@@ -160,19 +160,17 @@ class CostTracker:
 class RouterBackend(BaseBackend):
     """Routes requests to different backends based on task type.
 
-    Classification/evaluation -> cheap model (haiku/gpt-4o-mini)
-    Coding/reasoning -> strong model (sonnet/gpt-5/deepseek-v4)
-    Summarization/execution -> balanced model
-    Research/writing -> mid-tier model
+    The caller decides which configured backend serves each category; this
+    class carries no model catalog or built-in model.
 
     Usage:
         router = RouterBackend(
             routes={
-                TaskCategory.CLASSIFICATION: OpenAIBackend(model="gpt-5.6-luna"),
-                TaskCategory.CODING: AnthropicBackend(model="claude-sonnet-5"),
-                TaskCategory.REASONING: DeepSeekBackend(model="deepseek-v4-pro"),
+                TaskCategory.CLASSIFICATION: cheap_backend,
+                TaskCategory.CODING: strong_backend,
+                TaskCategory.REASONING: reasoning_backend,
             },
-            default=OpenAIBackend(model="gpt-5.6"),
+            default=default_backend,
         )
     """
 
@@ -211,7 +209,7 @@ class RouterBackend(BaseBackend):
         stream: bool = True,
         enable_caching: bool = False,
         cache_edits_state: Any = None,
-    ) -> AsyncGenerator[BackendEvent, None]:
+    ) -> AsyncGenerator[BackendEvent]:
         # Extract last user message for routing
         prompt = ""
         for msg in reversed(messages):
@@ -261,12 +259,8 @@ class RouterBackend(BaseBackend):
                     self._record_usage(backend, event)
                 yield event
         except Exception as exc:
-            error_class = classify_error(exc)
-            if error_class in (
-                ErrorClass.TIMEOUT,
-                ErrorClass.CONNECTION_ERROR,
-                ErrorClass.STALE_CONNECTION,
-            ):
+            error_class = classify_exception(exc)
+            if is_network(error_class):
                 self._connection_monitor.record_failure(
                     route_name, format_connection_error(exc),
                 )

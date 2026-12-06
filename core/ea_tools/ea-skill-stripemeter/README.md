@@ -1,25 +1,26 @@
-# ea-skill-stripemeter
+# Stripemeter
 
-EA (Encre Agent) system-default skill package.
+Integrates Stripe usage-based billing with idempotent event ingestion, late-event handling, and pre-invoice reconciliation.
 
-| Field | Value |
-| --- | --- |
-| Skill | `stripemeter` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+StripeMeter is a Stripe-native usage metering system that ensures correct usage totals for usage-based billing. It:
 
-```
-ea-skill-stripemeter/
-  pyproject.toml
-  ea_skill_stripemeter/
-    __init__.py
-    plugin.py
-    skills/
-      stripemeter/   # SKILL.md + references/assets
-```
+- **Dedupes retries** — events form an immutable ledger; ingesting the same event twice is idempotent.
+- **Handles late events with watermarks** — events that arrive after their accounting window are reconciled against a watermark instead of silently distorting totals.
+- **Keeps running counters** — counters are materialized aggregations over the ledger for fast reads.
+- **Pushes only deltas to Stripe** — delta push keeps Stripe synchronized without re-sending full usage.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+The client SDK exposes `client.track({ metric, customerRef, quantity, meta })` to record usage, plus API endpoints for ingesting events and getting cost projections.
+
+## How to use
+
+Trigger when integrating usage-based billing with Stripe. Quick start: `createClient({ apiUrl, tenantId, customerId })`, then call `client.track(...)` to record usage events.
+
+## Configuration
+
+Requires a StripeMeter server (`apiUrl`) and Stripe credentials/keys for the connected account.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

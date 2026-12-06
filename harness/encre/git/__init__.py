@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -43,6 +43,7 @@ Re-exports keep the common names importable directly from ``encre.git``::
 
 # Re-export the diff engine and its result container.
 from encre.git.diff import EncreGitDiff, GitDiffResult
+
 # Re-export the repository wrapper and its snapshot state model.
 from encre.git.repo import EncreGitRepo, GitState
 

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -41,16 +41,21 @@ from __future__ import annotations
 #     python build.py plugins  # deploy bundled plugin packages to the install dir
 #     python build.py cli      # build only the standalone encre-plugin executable
 #     python build.py vendor   # batch-build official packages -> dist/vendor/ for the registry
+#     python build.py sign     # sign bundled plugin packages + refresh the runtime trust root
 #     python build.py clean    # remove build artifacts
+#     python build.py version-check  # verify every internal version matches version.json
+#     python build.py mirror   # refresh the split-repository mirrors and push them
 # ---------------------------------------------------------------------------
-
 import argparse
+import concurrent.futures
+import json
 import os
 import platform
 import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -65,6 +70,10 @@ CORE_PKG = ROOT / "core" / "encre"
 SERVER_DIST = ROOT / "build" / "server"  # PyInstaller output directory
 CLI_SRC = ROOT / "cli"  # encre-plugin source package
 CLI_DIST = ROOT / "build" / "cli"  # PyInstaller output directory
+# Single source of truth for the internal version of every shipped component.
+# The file is standard JSON so tooling in any language can read it without a
+# custom parser: {"version": "x.y.z"}.
+VERSION_FILE = ROOT / "version.json"
 
 IS_WIN = platform.system() == "Windows"
 EXT = ".pyd" if IS_WIN else ".so"
@@ -76,6 +85,30 @@ CLI_EXE = "encre-plugin.exe" if IS_WIN else "encre-plugin"
 # and the packaged app need them materialized there.
 PLUGINS_SRC = ROOT / "core" / "ea_tools"
 PLUGIN_INSTALL_DIR = Path.home() / ".dunimd" / "encre" / "plugins"
+
+# Split-repository mirrors.  ``harness/`` + ``native/`` and ``core/ea_tools/``
+# also ship as standalone repositories, but this repository stays the single
+# source of truth: ``python build.py mirror`` regenerates those checkouts from
+# the source trees above and pushes them, so no file is ever copied by hand.
+MIRROR_ROOT = Path(os.environ.get("ENCRE_MIRROR_ROOT", str(ROOT / "repos")))
+
+# Mirror name -> ((source tree, destination sub-path), ...).  An empty
+# destination sub-path places the tree contents at the mirror root.
+MIRROR_LAYOUT: dict[str, tuple[tuple[Path, str], ...]] = {
+    "encre-agent-harness": ((ROOT / "harness", ""), (NATIVE, "native")),
+    "encre-agent-plugins": ((PLUGINS_SRC, ""),),
+}
+
+# Mirror-only files (this repository keeps its own root-level copies) stored
+# under ``.github/mirror/<name>/`` and copied into the matching checkout.
+MIRROR_SEED = ROOT / ".github" / "mirror"
+
+# Mirrors carry source only: caches, compiled artifacts, generated signature
+# stamps and runtime state never cross the boundary.
+MIRROR_EXCLUDE = shutil.ignore_patterns(
+    "__pycache__", "*.py[cod]", "*.pyd", "*.so", "*.sig", "target",
+    ".pytest_cache", ".ruff_cache", ".mypy_cache", "*.egg-info", "data", "tmp",
+)
 
 # Locale alias map: user-friendly short names →canonical registry keys.
 # "en" is always injected as a mandatory fallback regardless of input.
@@ -118,6 +151,205 @@ def run(cmd, **kw):
     print(f"$ {cmd}")
     cwd = kw.pop("cwd", ROOT)
     subprocess.run(cmd, shell=True, check=True, cwd=cwd, **kw)
+
+
+# Internal version locations stamped from the root ``version.json`` file.  Keys are
+# paths relative to the repository root; values describe how to rewrite the
+# version literal:
+#   ("toml", "<table>")    -> ``version = "..."`` inside that TOML table
+#   ("json", "")           -> the top-level ``"version"`` field
+#   ("regex", "<pattern>") -> every match whose group 1 precedes the literal
+#   ("regex-open", "<pattern>") -> like "regex" but group 1 already ends with
+#                                 the opening quote, so no quote is re-added
+_VERSION_TARGETS: dict[str, tuple[tuple[str, str], ...]] = {
+    # Python packaging metadata.
+    "core/pyproject.toml": (
+        ("toml", "project"),
+        ("regex-open", r'("encre-harness==)[0-9][^"]*'),
+    ),
+    "harness/pyproject.toml": (("toml", "project"),),
+    "cli/pyproject.toml": (("toml", "project"),),
+    # Rust crate metadata.
+    "native/crates/encre-core/Cargo.toml": (("toml", "package"),),
+    "native/crates/encre-py/Cargo.toml": (("toml", "package"),),
+    # Node package manifests.
+    "desktop/package.json": (("json", ""),),
+    "sdk/package.json": (("json", ""),),
+    "docs/help/package.json": (("json", ""),),
+    # Harness contract / policy / verification constants.
+    "harness/encre/contracts/version.py": (
+        ("regex", r'(?m)^(HARNESS_VERSION\s*=\s*)"[^"]*"'),
+    ),
+    "harness/encre/policy_version.py": (
+        ("regex",
+         r'(?m)^(\s*"(?:permission_rules|system_prompt|classifier_prompt|compaction_params)"\s*:\s*)"[^"]*"'),
+    ),
+    "harness/encre/improve/verification.py": (
+        ("regex", r'(?m)^(\s*VERIFIER_VERSION\s*=\s*)"[^"]*"'),
+    ),
+    "harness/encre/contracts/tools.py": (
+        ("regex", r'(?m)^(    version: str = )"[^"]*"'),
+        ("regex", r'(data\.get\("version", )"[^"]*"'),
+    ),
+    "harness/encre/plugins/types.py": (
+        ("regex", r'(?m)^(    min_ea_version: str = )"[^"]*"'),
+        ("regex", r'(min_ea_version=)"[^"]*"'),
+    ),
+    # CLI and plugin SDK versions.
+    "cli/ea_plugin_cli/__init__.py": (
+        ("regex", r'(?m)^(__version__\s*=\s*)"[^"]*"'),
+    ),
+    "sdk/src/contract.ts": (
+        ("regex", r'(?m)^(export const PLUGIN_SDK_VERSION\s*=\s*)"[^"]*"'),
+    ),
+    "desktop/renderer/src/plugin_sdk/contract.ts": (
+        ("regex", r'(?m)^(export const PLUGIN_SDK_VERSION\s*=\s*)"[^"]*"'),
+    ),
+    "cli/ea_plugin_cli/sdk_dist/index.js": (
+        ("regex", r'(?m)^(var PLUGIN_SDK_VERSION\s*=\s*)"[^"]*"'),
+    ),
+    "cli/ea_plugin_cli/sdk_dist/contract.d.ts": (
+        ("regex", r'(?m)^(export declare const PLUGIN_SDK_VERSION\s*=\s*)"[^"]*"'),
+    ),
+    "desktop/renderer/src/settings/settings.ts": (
+        ("regex", r'(?m)^(export const APP_VERSION\s*=\s*)"[^"]*"'),
+    ),
+}
+
+
+def _read_version() -> str:
+    """Return the version declared by the root ``version.json`` file.
+
+    The file is standard JSON with a single required string key ``version``.
+    Keeping the contract to one key lets any language or CI step read it with
+    a stock JSON parser instead of a bespoke line reader.
+    """
+    try:
+        raw = VERSION_FILE.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SystemExit(f"  [!!] cannot read {VERSION_FILE}: {exc}") from exc
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"  [!!] {VERSION_FILE} is not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise SystemExit(f"  [!!] {VERSION_FILE} must contain a JSON object")
+    version = payload.get("version")
+    if not isinstance(version, str) or not version.strip():
+        raise SystemExit(f'  [!!] {VERSION_FILE} must contain a non-empty "version" string')
+    version = version.strip()
+    if "\n" in version or "\r" in version:
+        raise SystemExit(f'  [!!] {VERSION_FILE} "version" must be a single line')
+    return version
+
+
+def _replace_toml_version(text: str, table: str, version: str) -> str:
+    """Rewrite ``version = "..."`` inside the given TOML ``[table]`` only."""
+    header = f"[{table}]"
+    start = text.find(header)
+    if start < 0:
+        raise ValueError(f"missing [{table}] table")
+    body_start = start + len(header)
+    nxt = re.search(r"(?m)^\[", text[body_start:])
+    body_end = body_start + nxt.start() if nxt else len(text)
+    pattern = re.compile(r'(?m)^(version\s*=\s*)"[^"]*"')
+    updated, count = pattern.subn(rf'\g<1>"{version}"', text[body_start:body_end], count=1)
+    if count != 1:
+        raise ValueError(f"missing version key in [{table}]")
+    return text[:body_start] + updated + text[body_end:]
+
+
+def _stamp_text(kind: str, spec: str, text: str, version: str) -> str:
+    """Return ``text`` with the literal selected by ``spec`` set to ``version``."""
+    if kind == "toml":
+        return _replace_toml_version(text, spec, version)
+    if kind == "json":
+        pattern = re.compile(r'(?m)^(\s*"version"\s*:\s*)"[^"]*"')
+        limit, template = 1, rf'\g<1>"{version}"'
+    elif kind == "regex":
+        pattern = re.compile(spec)
+        limit, template = 0, rf'\g<1>"{version}"'
+    elif kind == "regex-open":
+        pattern = re.compile(spec)
+        limit, template = 0, rf'\g<1>{version}'
+    else:
+        raise ValueError(f"unknown target kind {kind!r}")
+    updated, count = pattern.subn(template, text, count=limit)
+    if count == 0:
+        raise ValueError(f"no {kind} target matched")
+    return updated
+
+
+def _stamp_file(path: Path, edits: tuple[tuple[str, str], ...], version: str) -> tuple[str, str]:
+    """Return ``(original, updated)`` text for one version target file."""
+    original = path.read_bytes().decode("utf-8")
+    updated = original
+    for kind, spec in edits:
+        updated = _stamp_text(kind, spec, updated, version)
+    return original, updated
+
+
+def write_versions() -> str:
+    """Stamp every internal version location from the root ``version.json`` file.
+
+    Rewrites packaging metadata (pyproject/Cargo/package.json) and the shipped
+    version constants in place, preserving each file's layout and encoding.
+    Returns the version that was applied; called at the start of :func:`build`
+    so every artifact produced below carries one version.
+    """
+    version = _read_version()
+    print(f"\n=== Stamping version {version} from version.json ===")
+    for rel, edits in _VERSION_TARGETS.items():
+        path = ROOT / rel
+        if not path.is_file():
+            print(f"  [skip] {rel} (not present)")
+            continue
+        try:
+            original, updated = _stamp_file(path, edits, version)
+        except ValueError as exc:
+            raise SystemExit(f"  [!!] {rel}: {exc}") from exc
+        if updated != original:
+            path.write_bytes(updated.encode("utf-8"))
+            print(f"  [OK] {rel} -> {version}")
+    return version
+
+
+def check_versions() -> bool:
+    """Verify every internal version location matches the root ``version.json``.
+
+    Returns True when all targets agree.  Drift is reported with the offending
+    file and line; the caller decides the exit code (``version-check`` exits
+    non-zero on any mismatch).
+    """
+    version = _read_version()
+    print(f"\n=== Checking internal versions against version.json ({version}) ===")
+    ok = True
+    for rel, edits in _VERSION_TARGETS.items():
+        path = ROOT / rel
+        if not path.is_file():
+            print(f"  [skip] {rel} (not present)")
+            continue
+        try:
+            original, expected = _stamp_file(path, edits, version)
+        except ValueError as exc:
+            print(f"  [!!] {rel}: {exc}")
+            ok = False
+            continue
+        if expected == original:
+            print(f"  [OK] {rel}")
+            continue
+        ok = False
+        actual_lines, expected_lines = original.splitlines(), expected.splitlines()
+        if len(actual_lines) != len(expected_lines):
+            print(f"  [!!] {rel}: line count changed")
+        for lineno, (actual, want) in enumerate(
+                zip(actual_lines, expected_lines, strict=False), 1):
+            if actual != want:
+                print(f"  [!!] {rel}:{lineno}: found {actual.strip()!r}, "
+                      f"expected {want.strip()!r}")
+    print("  [OK] internal versions match version.json" if ok
+          else "  [!!] internal version drift detected")
+    return ok
 
 
 def _probe_index(index_url: str, timeout: int = 10) -> bool:
@@ -216,7 +448,11 @@ def install_deps():
     # fall back to the released ea-plugin-cli package the same way ea-cwh
     # does -- build_cli() compiles the frozen exe from the installed source.
     cli_req = "" if (ROOT / "cli").is_dir() else " ea-plugin-cli"
-    run(f'{base} {idx} --no-build-isolation -e ./harness -e ./core{ea_req}{cli_req}')
+    # The product build ships the optional capabilities (PDF, OCR, desktop
+    # automation, cloud backends, platform-native extras); a bare
+    # `pip install encre-harness` stays core-only by design.
+    harness_req = '-e "./harness[pdf,ocr,desktop,aws,windows]"'
+    run(f'{base} {idx} --no-build-isolation {harness_req} -e ./core{ea_req}{cli_req}')
     # Build tooling ships binary wheels; keep the isolated build env for them.
     run(f'{base} {idx} build pyinstaller')
 
@@ -287,7 +523,7 @@ def ensure_build_python() -> None:
           "install them,")
     print("      and the same interpreter would later be bundled by PyInstaller.")
     print("      Install Python 3.14+ and point build.py at it:")
-    print(f"          ENCRE_PYTHON=/path/to/python3.14 python3 build.py")
+    print("          ENCRE_PYTHON=/path/to/python3.14 python3 build.py")
     print("      (or just run it directly, e.g. `python3.14 build.py`)")
     print("      To obtain one: `uv python install 3.14` (see `uv python find 3.14`)")
     print("      or `pyenv install 3.14`.  build.py also probes uv/pyenv/")
@@ -338,23 +574,36 @@ def check_prerequisites(command: str) -> None:
 
 
 def build_wheels():
-    """Build importable library wheels for the Python packages.
+    """Build the two published Python wheels in dependency order.
 
-    Produces ``dist/wheels/encre_harness-*.whl`` and ``dist/wheels/encre_core-*.whl``
-    so the harness/core libraries can be pip-installed independently of the
-    PyInstaller server executable.
+    The pipeline is deliberately three-stage:
+
+    1. Rust: ``_native`` is compiled and copied into ``harness/encre`` before
+       this function runs, because the harness imports it at runtime.
+    2. ``encre-harness``: the embeddable base wheel.
+    3. ``encre-agent``: the product wheel, which declares
+       ``encre-harness==<version>`` as a dependency.
+
+    Produces ``dist/wheels/encre_harness-*.whl`` and
+    ``dist/wheels/encre_agent-*.whl`` so the base and the product can be
+    pip-installed independently.
     """
-    print("\n=== Building Python library wheels ===")
+    print("\n=== Building Python library wheels (encre-harness -> encre-agent) ===")
     wheels = ROOT / "dist" / "wheels"
     wheels.mkdir(parents=True, exist_ok=True)
     # Run from a neutral working directory: `python -m build` must resolve to
     # the PyPA `build` package, not this repo's own build.py.
     neutral = ROOT / "build"
     neutral.mkdir(parents=True, exist_ok=True)
-    for proj in ("harness", "core"):
+    for proj, dist in (("harness", "encre-harness"), ("core", "encre-agent")):
+        print(f"  [build] {dist}")
         run(f'"{sys.executable}" -m build --wheel --outdir "{wheels}" "{ROOT / proj}"', cwd=neutral)
-    for whl in sorted(wheels.glob("*.whl")):
-        print(f"  >>> {whl.name}")
+    for prefix, dist in (("encre_harness-", "encre-harness"), ("encre_agent-", "encre-agent")):
+        matches = sorted(wheels.glob(prefix + "*.whl"))
+        if not matches:
+            print(f"  !!! {dist} wheel was not produced in {wheels}")
+            sys.exit(1)
+        print(f"  >>> {matches[-1].name}")
 
 
 def _resolve_locales(cli_input: str) -> list[str]:
@@ -392,11 +641,68 @@ def build_frontend(locale_list: list[str]) -> None:
     --define:BUILD_LOCALES_LIST conditional compiles only the requested locales
     into the bundle (unused locale modules are tree-shaken away).
     """
-    print("\n=== Building frontend (locales: {}) ===".format(locale_list))
+    print(f"\n=== Building frontend (locales: {locale_list}) ===")
     run("cd desktop && npm ci")
     env = os.environ.copy()
     env["LOCALES"] = ",".join(locale_list)
     run("cd desktop && node build.js", env=env)
+
+
+def sign_plugins() -> None:
+    """Sign every bundled EA plugin package and refresh the runtime trust root.
+
+    The private key comes from ``ENCRE_SIGNING_KEY_FILE`` (default
+    ``~/.encre/signing/ea-plugin-ed25519.pem``) and is generated on first use.
+    Each immediate ``core/ea_tools`` directory that ships ``encre-plugin.json``
+    or ``pyproject.toml`` gets an ``encre-plugin.sig`` sidecar written by
+    :func:`encre.plugins.signing.sign_package`; the matching public key is
+    merged into ``harness/encre/plugins/trust/plugin_keys.json``.  The digest
+    and signature algorithms live in the harness module -- never reimplemented
+    here.
+    """
+    print("\n=== Signing bundled plugin packages ===")
+    # The harness tree is the source of truth for the signing contract; make
+    # it importable when build.py runs from a source checkout.
+    harness_root = str(ROOT / "harness")
+    if harness_root not in sys.path:
+        sys.path.insert(0, harness_root)
+    from encre.plugins import signing
+
+    if not PLUGINS_SRC.is_dir():
+        print(f"  [!!] No bundled plugin packages at {PLUGINS_SRC} -- skipped.")
+        return
+
+    key_path = Path(os.environ.get(
+        "ENCRE_SIGNING_KEY_FILE",
+        str(Path.home() / ".encre" / "signing" / "ea-plugin-ed25519.pem"),
+    ))
+    key_id, private_pem, public_pem = signing.load_or_create_private_key(key_path)
+    print(f"  [i] signing key {key_id} from {key_path}")
+
+    count = 0
+    for pkg in sorted(PLUGINS_SRC.iterdir()):
+        if not pkg.is_dir():
+            continue
+        if not ((pkg / "encre-plugin.json").is_file() or (pkg / "pyproject.toml").is_file()):
+            continue
+        signing.sign_package(pkg, private_pem, key_id)
+        count += 1
+    print(f"  [OK] signed {count} plugin package(s)")
+
+    trust_file = HARNESS_PKG / "plugins" / "trust" / "plugin_keys.json"
+    trust_file.parent.mkdir(parents=True, exist_ok=True)
+    keys: dict[str, str] = {}
+    if trust_file.is_file():
+        try:
+            data = json.loads(trust_file.read_text("utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("keys"), dict):
+                keys = {str(k): str(v) for k, v in data["keys"].items()}
+        except ValueError:
+            pass
+    keys[key_id] = public_pem.decode("utf-8")
+    trust_file.write_text(
+        json.dumps({"keys": keys}, indent=2) + "\n", encoding="utf-8")
+    print(f"  [OK] trusted key {key_id} recorded in {trust_file}")
 
 
 def deploy_plugins():
@@ -425,41 +731,16 @@ def deploy_plugins():
     print(f"  [OK] {count} plugin package(s) available at {PLUGIN_INSTALL_DIR}")
 
 
-def build(locale_list: list[str] | None = None, publish_vendor: bool = False) -> None:
-    """Run the full Encre build pipeline.
+def build_native(env: dict[str, str]) -> None:
+    """Compile the Rust extension and deploy it into the harness package.
 
-    Steps performed (in order):
-      1. Install Python/Node build dependencies.
-      2. Deploy bundled EA plugin packages to the unique install directory.
-      3. Compile the Rust native extension and copy it into the Python package.
-      4. Build importable wheels for the harness and core libraries.
-      5. Bundle the Python backend into a standalone executable via PyInstaller.
-      6. Compile the standalone encre-plugin CLI executable via PyInstaller.
-      7. Compile the official tools/skills into wheels + catalog.d entries
-         (dist/vendor/) — the same packages already bundled into the installer,
-         re-built so they can be published to the central repository.
-      8. Install desktop Node dependencies and build the TypeScript front-end
-         (with the requested locale subset; default: all).
-      9. Stamp a prebuilt ``node-pty`` marker so Electron source rebuild is skipped.
-      10. Package the desktop installer via ``electron-builder``.
-      11. Copy the resulting installer(s) to the repository root.
-      12. If ``publish_vendor`` (``--publish-vendor``): upload the official wheels
-         to PyPI and open the registry PR (the ONLY step that touches the network).
+    Must run before any step that imports ``encre`` in this process: the
+    signing and vendor steps load ``_native`` into the build interpreter, and
+    Windows keeps a loaded image locked, so a later overwrite fails with
+    ``WinError 32``.
     """
-    env = os.environ.copy()
-    if sys.version_info >= (3, 14):
-        env["PYO3_USE_ABI3_FORWARD_COMPATIBILITY"] = "1"
-
-    target_arch = os.environ.get("TARGET_ARCH", "x64")
-
-    # 1. Install Python build dependencies (harness/core deps + pyinstaller/build).
-    install_deps()
-
-    # 2. Deploy bundled plugin packages (dev + packaged apps share one dir).
-    deploy_plugins()
-
-    # 3. Compile the Rust native extension in release mode for the encre-py crate.
-    run(f"cd native && cargo build --release -p encre-py", env=env)
+    print("\n=== Building native extension ===")
+    run("cd native && cargo build --release -p encre-py", env=env)
     # Pick the real compiled binary: skip .d/.exp/.lib/.pdb auxiliary files.
     # Cargo prefixes Unix cdylib output with "lib" (lib_native.so/
     # lib_native.dylib) but leaves Windows bare (_native.dll), so accept both.
@@ -473,7 +754,18 @@ def build(locale_list: list[str] | None = None, publish_vendor: bool = False) ->
         print("  !!! native extension not found in native/target/release -- "
               "aborting: the package must never ship without the Encre Agent Core.")
         sys.exit(1)
-    shutil.copy2(src, HARNESS_PKG / f"_native{EXT}")
+    # A running dev server maps the previous _native.pyd, and on Windows the
+    # mapping is released slightly after the process exits (and virus scanners
+    # may hold the fresh DLL briefly).  Retry instead of failing the whole build.
+    for attempt in range(10):
+        try:
+            shutil.copy2(src, HARNESS_PKG / f"_native{EXT}")
+            break
+        except PermissionError:
+            if attempt == 9:
+                raise
+            import time
+            time.sleep(1)
     print(f"  [OK] native extension deployed: {src.name} -> harness/encre/_native{EXT}")
 
     # The `encre` package is a namespace split across harness/encre and
@@ -489,7 +781,60 @@ def build(locale_list: list[str] | None = None, publish_vendor: bool = False) ->
             stale.unlink()
             print(f"  [OK] removed stale native copy from core tree: {stale}")
 
-    # 3. Build importable wheels for the harness and core Python libraries.
+
+def build(locale_list: list[str] | None = None, publish_vendor: bool = False) -> None:
+    """Run the full Encre build pipeline.
+
+    Steps performed (in order):
+      0. Stamp every internal version location from the root ``version.json`` file.
+      0b. Compile the Rust native extension and deploy it before any step that
+          imports ``encre`` in-process (signing loads and locks ``_native``).
+      0c. Sign the bundled EA plugin packages and refresh the runtime trust root.
+      1. Install Python/Node build dependencies.
+      2. Deploy bundled EA plugin packages to the unique install directory.
+      3. Build importable wheels in dependency order: ``encre-harness`` then
+         ``encre-agent`` (the product depends on the harness package).
+      5. Bundle the Python backend into a standalone executable via PyInstaller.
+      6. Compile the standalone encre-plugin CLI executable via PyInstaller.
+      7. Compile the official tools/skills into wheels + catalog.d entries
+         (dist/vendor/) — the same packages already bundled into the installer,
+         re-built so they can be published to the central repository.
+      8. Install desktop Node dependencies and build the TypeScript front-end
+         (with the requested locale subset; default: all).
+      9. Stamp a prebuilt ``node-pty`` marker so Electron source rebuild is skipped.
+      10. Package the desktop installer via ``electron-builder``.
+      11. Copy the resulting installer(s) to the repository root.
+      12. If ``publish_vendor`` (``--publish-vendor``): upload the official wheels
+         to PyPI and open the registry PR (the ONLY step that touches the network).
+    """
+    env = os.environ.copy()
+    # The project floor is Python 3.14 (see pyproject requires-python), so the
+    # abi3 forward-compatibility escape hatch is always on for the Rust build.
+    env["PYO3_USE_ABI3_FORWARD_COMPATIBILITY"] = "1"
+
+    target_arch = os.environ.get("TARGET_ARCH", "x64")
+
+    # 0. Stamp every internal version location from the root version.json file so
+    # every wheel, crate, and manifest built below carries the same version.
+    write_versions()
+
+    # 0b. Compile and deploy the native extension first: the signing step
+    # imports encre in-process, which loads _native and locks the file on
+    # Windows for the rest of the build.
+    build_native(env)
+
+    # 0c. Sign bundled plugin packages before deployment so the sidecars are
+    # copied along with each package into the install directory.
+    sign_plugins()
+
+    # 1. Install Python build dependencies (harness/core deps + pyinstaller/build).
+    install_deps()
+
+    # 2. Deploy bundled plugin packages (dev + packaged apps share one dir).
+    deploy_plugins()
+
+    # 3. Build importable wheels in dependency order: the harness base first,
+    # then the product wheel that depends on it.
     build_wheels()
 
     # 4. Bundle encre.server.app into a standalone executable with all dependencies.
@@ -502,8 +847,10 @@ def build(locale_list: list[str] | None = None, publish_vendor: bool = False) ->
 
     # 4c. Compile the official tools/skills into wheels + catalog.d entries.
     # These are the SAME packages step 2/4 already bundled into the installer;
-    # compiling them here produces the registry-ready artifacts so a build can
-    # also (re-)publish them to the central repository as official plugins.
+    # compiling them here produces the registry-ready artifacts for publishing
+    # to the central repository.  The per-package builds run in PARALLEL (see
+    # build_vendor) -- serially this is 250+ pip builds and the single
+    # biggest wall-clock sink of the whole pipeline.
     build_vendor()
 
     # 8. Install desktop Node dependencies (locked) and build the TS front-end.
@@ -620,15 +967,15 @@ def build_server():
     datas = [(str(encre_stage), "encre")]
 
     # Ship the entire EA packages tree as raw data.  At runtime (frozen) the
-    # plugin scanner first DEPLOYS these packages from <bundle>/ea_tools into
-    # the unique install dir (~/.dunimd/encre/plugins) and then scans only
-    # that directory (encre.plugins.ea_scan): reads each package's
-    # pyproject.toml, imports its plugin module from the deployed source, and
-    # loads its bundled skills/.  No package is hardcoded here — dropping a
-    # new package into core/ea_tools/ ships it automatically.
+    # product registers this bundle location (encre.bundled_plugins), and the
+    # harness deploys the packages into the unique install dir under the data
+    # root before scanning only that dir (encre.plugins.ea_scan): it reads each
+    # package's pyproject.toml, imports its plugin module from the deployed
+    # source, and loads its bundled skills/.  No package is hardcoded here --
+    # dropping a new package into core/ea_tools/ ships it automatically.
     # __pycache__ / egg-info are stripped from the copy.
-    # (EA extension packages belong to the encre-core distribution; the seven
-    # mandatory system tools live in harness as encre.tools.builtin.)
+    # (EA extension packages belong to the product distribution; the seven
+    # mandatory system tools live in harness as encre.builtin_plugins.)
     ea_src = ROOT / "core" / "ea_tools"
     if ea_src.is_dir():
         ea_stage = ROOT / "build" / "ea_tools_stage"
@@ -737,8 +1084,25 @@ def build_plugin_sdk():
     dst = CLI_SRC / "ea_plugin_cli" / "sdk_dist"
     dst.mkdir(parents=True, exist_ok=True)
     for item in src.iterdir():
-        if item.is_file():
-            shutil.copy2(item, dst / item.name)
+        target = dst / item.name
+        if item.is_dir():
+            if target.exists():
+                shutil.rmtree(target)
+            shutil.copytree(item, target)
+        else:
+            shutil.copy2(item, target)
+    # Drift guard: the CLI's embedded snapshot must be byte-identical to the
+    # freshly built dist, otherwise plugin builds validate against a stale
+    # contract (unknown-but-valid slots/RPCs get rejected at publish time).
+    def _walk(root_dir):
+        for p in sorted(root_dir.rglob("*")):
+            if p.is_file():
+                yield p.relative_to(root_dir)
+    for rel in list(_walk(src)) + list(_walk(dst)):
+        a, b = src / rel, dst / rel
+        if not (a.exists() and b.exists() and a.read_bytes() == b.read_bytes()):
+            print(f"  [!!] ERROR: sdk_dist/{rel.as_posix()} does not match sdk/dist after copy")
+            sys.exit(1)
     print(f"  [OK] SDK embedded in {dst}")
 
 
@@ -848,30 +1212,114 @@ def build_cli():
 def build_vendor() -> None:
     """Batch-build the official EA packages into a registry-ready staging dir.
 
-    Delegates entirely to ``encre-plugin vendor`` (the CLI owns the publish
-    policy, tier gate, wheel build and sha256 digests — no duplication here).
-    Produces ``dist/vendor/catalog.d/<name>.json`` + ``dist/vendor/wheels/``
-    ready to publish to PyPI and PR into the ea-cwh registry.  This is a
-    GENERATOR: it uploads nothing and opens no PR — reviewing/publishing is a
-    separate, deliberate ``encre-plugin publish`` step.
+    Compiles every ``ea-skill-*`` / ``ea-tool-*`` / ``ea-connector-*`` package
+    under ``core/ea_tools`` into ``dist/vendor/catalog.d/<name>.json`` +
+    ``dist/vendor/wheels/`` — the registry-ready artifacts for publishing to
+    PyPI / the ea-cwh registry (a GENERATOR: it uploads nothing and opens no
+    PR — reviewing/publishing is a separate, deliberate ``encre-plugin
+    publish`` step).
 
-    Optional flags pass through: ``--filter <substr>`` (repeatable) to build a
-    subset, and ``--keep-going`` to continue past per-package failures.
+    The per-package build itself stays owned by the ea-plugin-cli package
+    (``_build_one``: tier gate, plugin frontend compile, ``python -m build``,
+    sha256 digests) — no logic is duplicated here.  What this function adds
+    is PARALLELISM: 250+ sequential pip builds are the single biggest
+    wall-clock sink of the pipeline, so packages compile on a thread pool
+    sized to the machine.  Every worker shells out to its own subprocesses
+    and touches only that package's own dist/ plus per-name staging files,
+    so concurrent builds cannot clash.  The only shared resource — pip
+    installing the build backend into the host interpreter — is warmed up
+    once on the main thread before the pool starts.
+
+    Unlike the CLI's serial ``vendor`` command, failures never stop the
+    batch: all packages are attempted and every failure is reported at the
+    end (the build exits non-zero if any package failed).
+
+    Optional flags pass through: ``--filter <substr>`` (repeatable) to build
+    a subset.
     """
-    print("\n=== Building official plugin catalogue (encre-plugin vendor) ===")
-    cmd = [sys.executable, "-m", "ea_plugin_cli", "vendor",
-           "--src", str(PLUGINS_SRC), "--out", str(ROOT / "dist" / "vendor")]
-    for extra in _pass_through("filter"):
-        cmd.append(extra)
-    env = os.environ.copy()
-    # The CLI lives in ./cli and is not necessarily pip-installed; put it on
-    # the subprocess path so `-m ea_plugin_cli` resolves.
-    env["PYTHONPATH"] = os.pathsep.join(
-        filter(None, [str(CLI_SRC), env.get("PYTHONPATH")]))
-    r = subprocess.run(cmd, cwd=str(ROOT), env=env)
-    if r.returncode != 0:
-        print("  [!!] vendor build failed")
+    print("\n=== Building official plugin catalogue (parallel vendor) ===")
+
+    # Resolve the CLI package: pip-installed (CI installs the released
+    # ea-plugin-cli), or the local ./cli sub-repo checkout on dev machines
+    # (not necessarily pip-installed -- put it on the import path).
+    try:
+        import ea_plugin_cli  # noqa: F401
+    except ImportError:
+        if not CLI_SRC.is_dir():
+            print("  [!!] ea_plugin_cli is not importable -- install_deps() "
+                  "should have pip-installed ea-plugin-cli")
+            sys.exit(1)
+        sys.path.insert(0, str(CLI_SRC))
+    import ea_plugin_cli.__main__ as _cli_mod
+
+    try:
+        from ea_plugin_cli.rules import RESERVED_PREFIXES, VENDOR_TIERS
+    except ImportError:
+        print("  [!!] ea_plugin_cli.rules is missing -- the installed "
+              "ea-plugin-cli release is too old")
         sys.exit(1)
+
+    if not PLUGINS_SRC.is_dir():
+        print(f"  [!!] no bundled plugin packages at {PLUGINS_SRC}")
+        sys.exit(1)
+    filters = _pass_through("filter")
+    dirs = [
+        d
+        for d in sorted(PLUGINS_SRC.iterdir())
+        if d.is_dir()
+        and (d / "pyproject.toml").is_file()
+        and d.name.startswith(RESERVED_PREFIXES)
+        and (not filters or any(f in d.name for f in filters))
+    ]
+    if not dirs:
+        print(f"  [!!] no {RESERVED_PREFIXES} packages under {PLUGINS_SRC}")
+        sys.exit(1)
+
+    staging = ROOT / "dist" / "vendor"
+    catalog_dir = staging / "catalog.d"
+    wheels_dir = staging / "wheels"
+    catalog_dir.mkdir(parents=True, exist_ok=True)
+    wheels_dir.mkdir(parents=True, exist_ok=True)
+
+    # Warm the shared build backend ONCE: every worker would otherwise race
+    # `pip install build wheel setuptools` into the same site-packages.
+    _cli_mod._ensure_pytools(_cli_mod._host_python(), "build", "wheel", "setuptools")
+
+    def _compile(pkg: Path) -> tuple[str, str | None]:
+        """Build one package and stage its catalog entry; returns (name, error)."""
+        try:
+            entry = _cli_mod._build_one(pkg, allowed_tiers=VENDOR_TIERS, no_isolation=True)
+        except SystemExit as exc:
+            return pkg.name, f"build failed (exit {exc.code})"
+        (catalog_dir / f"{entry['name']}.json").write_text(
+            json.dumps(entry, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        for fname in entry["artifacts"]:
+            src_file = pkg / "dist" / fname
+            if src_file.is_file():
+                shutil.copy2(src_file, wheels_dir / fname)
+        return pkg.name, None
+
+    jobs = min(len(dirs), max(2, os.cpu_count() or 4), 8)
+    total = len(dirs)
+    print(f"  [i] compiling {total} package(s) on {jobs} workers")
+    failed: list[str] = []
+    done = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        for name, err in pool.map(_compile, dirs):
+            done += 1
+            if err:
+                failed.append(name)
+                print(f"  [{done}/{total}] [!!] {name}: {err}")
+            else:
+                print(f"  [{done}/{total}] [OK] {name}")
+
+    if failed:
+        print(f"  [!!] vendor build failed for {len(failed)}/{total} package(s): "
+              + ", ".join(failed))
+        sys.exit(1)
+    print(f"  [OK] {total} package(s) staged -> {staging}")
 
 
 def _pass_through(name: str) -> list[str]:
@@ -897,34 +1345,165 @@ def clean():
     at the repository root.
     """
     for d in [NATIVE/"target", ROOT/"build", ROOT/"dist"]:
-        if d.exists(): shutil.rmtree(d)
-    for f in HARNESS_PKG.glob("_native.*"): f.unlink()
+        if d.exists():
+            shutil.rmtree(d)
+    for f in HARNESS_PKG.glob("_native.*"):
+        f.unlink()
     for p in [DESKTOP/"dist", DESKTOP/"renderer"/"vs",
               DESKTOP/"renderer"/"bundle.js", DESKTOP/"renderer"/"xterm.css",
               DESKTOP/"release"]:
-        if p.exists(): shutil.rmtree(p) if p.is_dir() else p.unlink()
+        if p.exists():
+            if p.is_dir():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
     for pattern in ("Encre*Setup*", "EA Setup*"):
-        for f in ROOT.glob(pattern): f.unlink()
+        for f in ROOT.glob(pattern):
+            f.unlink()
+
+
+def _force_remove(path: Path) -> None:
+    """Remove a file or directory tree, retrying Windows sharing violations.
+
+    Antivirus scanners, the IDE indexer and the running desktop app briefly hold
+    handles on freshly written files, so a delete can fail with ``WinError 32``;
+    a short bounded retry clears that transient lock without hiding a real one.
+    """
+    for attempt in range(6):
+        try:
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+            return
+        except PermissionError:
+            if attempt == 5:
+                raise
+            time.sleep(0.4)
+
+
+def _mirror_reset(dest: Path) -> None:
+    """Empty a mirror checkout in place, keeping only its ``.git`` directory.
+
+    Every run starts from a clean tree, so files deleted upstream disappear from
+    the mirror instead of lingering as stale copies.
+    """
+    dest.mkdir(parents=True, exist_ok=True)
+    for child in dest.iterdir():
+        if child.name == ".git":
+            continue
+        _force_remove(child)
+
+
+def _mirror_commit(dest: Path, name: str, push: bool) -> None:
+    """Commit the regenerated mirror checkout, pushing when it has a remote.
+
+    A checkout without ``.git`` is initialized on ``main`` so a bare directory
+    works; CI clones the target repository first, which keeps the history linear
+    so the push fast-forwards instead of being rejected.
+    """
+    if not (dest / ".git").is_dir():
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(dest), check=True,
+                       stdout=subprocess.DEVNULL)
+    head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
+                          capture_output=True, text=True)
+    sha = head.stdout.strip() or "worktree"
+    subprocess.run(["git", "add", "-A"], cwd=str(dest), check=True)
+    staged = subprocess.run(["git", "status", "--porcelain"], cwd=str(dest),
+                            capture_output=True, text=True)
+    if not staged.stdout.strip():
+        print("     [i] mirror already up to date")
+    else:
+        subprocess.run(
+            ["git", "-c", "user.name=Dunimd Team",
+             "-c", "user.email=dunimd@outlook.com",
+             "commit", "-m", f"sync: {name} from {sha}"],
+            cwd=str(dest), check=True,
+        )
+    remotes = subprocess.run(["git", "remote"], cwd=str(dest),
+                             capture_output=True, text=True).stdout.split()
+    # Origin first, then any additional publication target (GitHub + Gitee).
+    remotes.sort(key=lambda name_: (name_ != "origin", name_))
+    if not push or not remotes:
+        print("     [i] no remote configured -- checkout refreshed, nothing pushed")
+        return
+    for remote in remotes:
+        print(f"     [push] {remote}")
+        subprocess.run(["git", "push", remote, "main"], cwd=str(dest), check=True)
+
+
+def mirror_repos(push: bool = True) -> None:
+    """Regenerate the split-repository mirrors from the main source trees.
+
+    ``harness/`` + ``native/`` and ``core/ea_tools/`` are published as two
+    standalone repositories while their sources stay tracked here.  Each run
+    wipes the checkout under :data:`MIRROR_ROOT` (keeping ``.git``), re-copies
+    the source trees, drops in the mirror-only files from :data:`MIRROR_SEED`,
+    then commits and pushes.
+
+    Args:
+        push: Push the resulting commit to every configured remote (GitHub and
+            Gitee, both set up by CI).  A local checkout usually has none, so
+            the refresh stays local; CI adds the remotes so this same code
+            publishes.
+    """
+    print("\n=== Regenerating split-repository mirrors ===")
+    for name, layout in MIRROR_LAYOUT.items():
+        dest = MIRROR_ROOT / name
+        if dest.resolve() == ROOT.resolve():
+            print(f"  [!!] refusing to mirror into the repository root: {dest}")
+            sys.exit(1)
+        print(f"  -> {name} ({dest})")
+        _mirror_reset(dest)
+        for src, sub in layout:
+            if not src.is_dir():
+                print(f"  [!!] missing source tree: {src}")
+                sys.exit(1)
+            shutil.copytree(src, dest / sub if sub else dest,
+                            ignore=MIRROR_EXCLUDE, dirs_exist_ok=True)
+        seed = MIRROR_SEED / name
+        if seed.is_dir():
+            shutil.copytree(seed, dest, dirs_exist_ok=True)
+        shutil.copy2(ROOT / "LICENSE", dest / "LICENSE")
+        _mirror_commit(dest, name, push)
+    print("  [OK] mirrors refreshed")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Encre build orchestrator")
     parser.add_argument("command", nargs="?", default="build",
-                        choices=["build", "plugins", "cli", "vendor", "clean"],
+                        choices=["build", "plugins", "sign", "cli", "vendor", "clean",
+                                 "version-check", "mirror"],
                         help="Command to run (default: build). 'plugins' only deploys "
                              "bundled plugin packages to ~/.dunimd/encre/plugins; "
+                             "'sign' only signs the bundled packages and refreshes the "
+                             "runtime trust root; "
                              "'cli' only builds the standalone encre-plugin executable; "
                              "'vendor' only batch-builds the official packages into "
-                             "dist/vendor/ for registry publishing.")
+                             "dist/vendor/ for registry publishing; "
+                             "'mirror' only regenerates the split-repository mirrors "
+                             "from the source trees and pushes them; "
+                             "'version-check' verifies every internal version matches "
+                             "version.json without building.")
     parser.add_argument("--locales", "-L",
                         default="all",
-                        help='Locale filter for frontend build. Comma-separated alias list (e.g. "cn", "cn,ja", "all"). "en" is always included. Default: all.')
+                        help='Locale filter for frontend build. Comma-separated alias list '
+                             '(e.g. "cn", "cn,ja", "all"). "en" is always included. Default: all.')
     parser.add_argument("--filter", action="append", default=[],
                         help="vendor only: package-name substring (repeatable)")
     parser.add_argument("--publish-vendor", action="store_true",
                         help="with the full build: after compiling, upload the official "
                              "wheels to PyPI and stage catalog.d into the registry checkout "
                              "(network + irreversible; off by default)")
+    parser.add_argument("--no-push", action="store_true",
+                        help="mirror only: refresh the mirror checkouts without pushing")
     args = parser.parse_args()
+
+    # Mirroring is pure file + git work: it must run on any interpreter and must
+    # not pull in the toolchain checks below (CI runs it with the stock runner
+    # Python, long before 3.14 or Rust exists).
+    if args.command == "mirror":
+        mirror_repos(push=not args.no_push)
+        sys.exit(0)
 
     # Fail fast (or switch interpreter) before any step spends minutes on
     # dependencies: an interpreter below the repo's requires-python floor breaks
@@ -936,10 +1515,15 @@ if __name__ == "__main__":
         clean()
     elif args.command == "plugins":
         deploy_plugins()
+    elif args.command == "sign":
+        sign_plugins()
     elif args.command == "cli":
         build_cli()
     elif args.command == "vendor":
         build_vendor()
+    elif args.command == "version-check":
+        if not check_versions():
+            sys.exit(1)
     else:
         locale_list = _resolve_locales(args.locales)
         print(f"Locale build target: {locale_list}")

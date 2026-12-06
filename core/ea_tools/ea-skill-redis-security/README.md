@@ -1,25 +1,23 @@
-# ea-skill-redis-security
+# Redis Security
 
-EA (Encre Agent) system-default skill package.
+Production hardening for Redis: authentication, ACL-based least-privilege access control, and network exposure.
 
-| Field | Value |
-| --- | --- |
-| Skill | `redis-security` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Covers three areas that must be addressed together — any one of them on its own leaves an exploitable gap:
 
-```
-ea-skill-redis-security/
-  pyproject.toml
-  ea_skill_redis_security/
-    __init__.py
-    plugin.py
-    skills/
-      redis-security/   # SKILL.md + references/assets
-```
+- **Always authenticate (and use TLS)** — never run a production Redis without a password; pair authentication with TLS so credentials and data aren't sent in clear text. Prefer ACL users over the legacy single `requirepass` (which is effectively the "default user" shortcut).
+- **ACLs for least-privilege access** — define a cache-only reader (no writes), a writer that can't run dangerous ops, and an admin (used sparingly, never for application traffic).
+- **Restrict network access** — `bind` to specific interfaces, keep `protected-mode` on, and add firewall rules. Disable dangerous commands that aren't needed.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger when deploying Redis to production, defining ACL users for an application, configuring TLS connections, locking down an instance behind a firewall, or auditing a deployment for security hardening. Apply all three categories together.
+
+## Configuration
+
+Configured via `redis.conf`: `requirepass` / ACL `user` directives, TLS settings, `bind`, `protected-mode yes`, `rename-command` for disabling dangerous commands.
+
+## Requirements
+
+Bundled with Encre Agent; applies to any Redis deployment.

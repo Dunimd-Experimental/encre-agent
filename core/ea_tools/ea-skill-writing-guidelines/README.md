@@ -1,25 +1,22 @@
-# ea-skill-writing-guidelines
+# Writing Guidelines
 
-EA (Encre Agent) system-default skill package.
+Audits docs and prose line by line against a versioned style handbook.
 
-| Field | Value |
-| --- | --- |
-| Skill | `writing-guidelines` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A line-level writing audit skill that checks voice, tone, sentence structure, terminology, capitalization, punctuation, and formatting against the current upstream style rules.
 
-```
-ea-skill-writing-guidelines/
-  pyproject.toml
-  ea_skill_writing_guidelines/
-    __init__.py
-    plugin.py
-    skills/
-      writing-guidelines/   # SKILL.md + references/assets
-```
+- **Concrete findings** — specific lines with the exact violation, not vague advice.
+- **Rules fetched live** from upstream (`web_fetch`, retried once with `curl -sL`); if both fail it reports the handbook as unavailable and never fabricates rules.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it on "audit this document", "check this writing against the style guide", or "review this prose". It fetches the current rules first, then produces the findings list.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; needs network access to fetch the current style handbook.

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,44 +25,44 @@ from __future__ import annotations
 
 """Skills domain handlers: enable, install, uninstall, update.
 
-Owned client-message domain for the user-skill lifecycle: turning skills
+Owns the client-message domain for the user-skill lifecycle: turning skills
 on and off, installing a skill from markdown or a zip, uninstalling one, and
 re-saving its contents. :class:`SkillsHandlers` is mixed into
-:class:`encre.transport.ws.EncreWSHandler` and backs the
-``ClientUpdateSkills`` / ``ClientInstallSkill`` / ``ClientUninstallSkill`` /
-``ClientUpdateSkill`` entries of that handler's ``_DISPATCH`` table.
+:class:`encre.transport.ws.EncreWSHandler` and backs the ``ClientUpdateSkills``
+/ ``ClientInstallSkill`` / ``ClientUninstallSkill`` / ``ClientUpdateSkill``
+entries of that handler's ``_DISPATCH`` table.
 
-Skills are files, not code objects: a skill is a directory under
-``<data_dir>/skills/<name>/`` containing a ``SKILL.md`` with frontmatter. The
-registry (:class:`encre.skills` registry attached to
-``info.agent.skill_registry``) is a lazy view over that directory, so every
-install, uninstall and update ends by calling ``load_from_dir`` again to make
-the registry match the disk. The registry is shared across sessions, which is
-why a skill installed from one window is available in every session.
+Every skill is stored as a declarative plugin package under the user plugin
+root: installing a skill writes ``skill-<name>/SKILL.md`` plus an
+``encre-plugin.json`` manifest whose ``contributes.skills`` points at that
+``SKILL.md``. The shared plugin registry is re-scanned after every write and
+``info.agent.reload_plugins()`` re-registers the skill, so the skill registry
+always matches the packages on disk. Because the registry is shared across
+sessions, a skill installed from one window is available everywhere.
 
-Because the registry is shared and is normally filled by the startup plugin
-warmup, :meth:`SkillsHandlers._build_skills_list` primes it on demand. Without
-that a client that pulls config before warmup completes would see an empty
-``available_skills`` list.
+The catalogue (:meth:`SkillsHandlers._build_skills_list`) filters the registry
+to the skills the user installed themselves. Bundled skills, hidden skills and
+auto-generated artifacts are excluded; ``user``/``project`` and ``managed``
+skills are listed. The list is primed on demand because the registry is
+normally filled by the startup plugin warmup -- without that a client pulling
+config before warmup completes would see an empty ``available_skills`` list.
 
 The install path accepts three input shapes in a fixed order: a zip file on
 disk, a base64-encoded zip inline in the message body, or plain ``SKILL.md``
-text. Installed zip packages are also recorded in an encrypted
-``index.json`` next to the skill directories, because a zip's directory name
-need not match the skill name declared in its frontmatter and the index is
-what makes an uninstall findable by either.
+text. Uninstall and update resolve the providing plugin package by name, so the
+pipeline stays uniform across all three operations.
 
 Public API:
 
 - :class:`SkillsHandlers`
 - :func:`_find_skill_root`
-- :func:`_copy_skill_tree`
 - :func:`_is_auto_generated_skill`
 """
 
 import asyncio
 import base64
 import contextlib
+import io
 import json
 import logging
 import os
@@ -74,10 +74,10 @@ from pathlib import Path
 from typing import Any
 
 from encre.server.protocol import (
-    ClientInstallSkill,
-    ClientGetSkillFile,
-    ClientUninstallSkill,
     ClientGetSkillDetail,
+    ClientGetSkillFile,
+    ClientInstallSkill,
+    ClientUninstallSkill,
     ClientUpdateSkill,
     ClientUpdateSkills,
 )
@@ -89,12 +89,10 @@ def _resolve_skill(registry: Any, name: str) -> Any:
     """Find a registered skill by the name a manifest declares.
 
     The registry normalises skill names per spec (lowercase, hyphens, no
-    underscores), while a plugin manifest may still declare the original
-    file stem (``tool-generate_image``).  Looking that up verbatim used to
-    miss every underscored skill — exactly the multi-skill tool packages —
-    and the market then showed no "查看技能说明" entry for them.  So the
-    lookup is by normalised name: exact first, then the hyphen/underscore
-    agnostic comparison.
+    underscores), while a plugin manifest may still declare the original file
+    stem (``tool-generate_image``). The lookup tries the exact name first and
+    then a hyphen/underscore-agnostic comparison, so a manifest's underscored
+    stem always resolves to its registered skill.
     """
     skills = dict(getattr(registry, "_skills", {}) or {})
     key = (name or "").strip()
@@ -109,19 +107,19 @@ def _resolve_skill(registry: Any, name: str) -> Any:
             return skill
     return None
 
-#: Largest skill document the reader is allowed to pull in one frame.  A
-#: package can ship anything; the desktop reader is not a file browser for
-#: megabytes of data, so a bigger file is reported rather than half-read.
+#: Upper bound on a single skill file the reader will load into one frame.
+#: The desktop reader is not a general file browser; a document beyond this
+#: size is reported instead of being read partially.
 _MAX_SKILL_FILE_BYTES = 256 * 1024
 
 
 def _list_skill_files(skill: Any) -> list[str]:
     """Return every file of one skill's own directory, skill-relative.
 
-    ``SKILL.md`` is excluded: it is the page the reader already has, and this
-    list exists to show what else the package carries (``references/…``,
-    templates, scripts).  Hidden entries and ``__pycache__`` are build noise,
-    not part of the skill.
+    ``SKILL.md`` is excluded because the reader already displays it as the
+    entry page; this list shows what else the package carries (``references/``
+    subpages, templates, scripts). Dot-files and ``__pycache__`` are build
+    noise and are filtered out.
 
     Args:
         skill: The registry's ``BundledSkillDefinition``; its ``file_path`` is
@@ -135,9 +133,9 @@ def _list_skill_files(skill: Any) -> list[str]:
     if not file_path:
         return []
     path = Path(file_path)
-    # A flat skill document (``skills/<name>.md``) IS the whole skill: its
-    # directory is shared with every sibling skill, so walking it would list
-    # other skills' documents as if they belonged to this one.
+    # A flat document (``skills/<name>.md``) has no dedicated directory: its
+    # parent is shared with sibling skills, so walking it would list other
+    # skills' documents as if they belonged to this one.
     if path.name.upper() != "SKILL.MD":
         return []
     root = path.parent
@@ -163,13 +161,13 @@ def _read_skill_file(root: Path, rel: str) -> dict[str, Any]:
     """Read one text file inside a skill directory, confined to that directory.
 
     Args:
-        root: The skill's own directory.
+        root: The skill's own directory that the read must stay within.
         rel: The client-supplied path, relative to ``root``.
 
     Returns:
         ``{"content": ..., "path": <normalized relative>}`` on success, or
-        ``{"content": "", "error": ...}`` when the path leaves ``root``, is
-        missing, oversized, or is not text.
+        ``{"content": "", "error": ...}`` when the path escapes ``root``, the
+        file is missing or oversized, or the payload is not text.
     """
     try:
         resolved_root = root.resolve()
@@ -182,6 +180,8 @@ def _read_skill_file(root: Path, rel: str) -> dict[str, Any]:
             return {"content": "", "error": "file is too large to display"}
         raw = target.read_text("utf-8")
         content = raw
+        # A document whose leading bytes are the frontmatter fence is plaintext;
+        # any other content is ciphertext at rest and is decrypted best-effort.
         if not raw.startswith("---"):
             from encre.crypto import decrypt
 
@@ -193,26 +193,26 @@ def _read_skill_file(root: Path, rel: str) -> dict[str, Any]:
 
 
 def _find_skill_root(extracted_dir: str) -> str | None:
-    """Find the directory that directly contains a ``SKILL.md``.
+    """Locate the directory that directly holds a ``SKILL.md``.
 
-    Zip packages are not trusted to have the skill files at their root: most
-    archives are wrapped in a single top-level folder, and some are not, so
-    the install path has to locate the marker file instead of assuming a
-    layout.
+    Zip packages are not trusted to place the skill files at the archive
+    root: most archives wrap them in a single top-level folder, and some do
+    not. The install path therefore locates the marker file by walking the
+    tree instead of assuming a fixed layout.
 
     Args:
         extracted_dir: The temporary directory the archive was unpacked into.
 
     Returns:
-        The absolute path of the directory holding ``SKILL.md``, or ``None``
-        when no marker file is present anywhere in the tree.
+        The absolute path of the directory containing ``SKILL.md``, or
+        ``None`` when no marker file is present anywhere in the tree.
 
     Note:
-        Directories starting with a dot are pruned in place, so VCS metadata
-        shipped inside a package can neither be matched nor copied out. The
-        comparison is case-insensitive because the marker is normally
-        ``SKILL.md`` but zips coming from case-insensitive filesystems may
-        spell it differently.
+        Directories whose name starts with a dot are pruned in place, so VCS
+        metadata shipped inside a package can neither be matched nor copied
+        out. The marker comparison is case-insensitive because the file is
+        normally ``SKILL.md`` but zips produced on case-insensitive
+        filesystems may spell it differently.
     """
     for root, dirs, files in os.walk(extracted_dir):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
@@ -222,38 +222,8 @@ def _find_skill_root(extracted_dir: str) -> str | None:
     return None
 
 
-def _copy_skill_tree(src_dir: str, dest_dir: str) -> None:
-    """Replace *dest_dir* with a copy of *src_dir*.
-
-    Args:
-        src_dir: The source tree, usually the skill root located inside an
-            extracted archive.
-        dest_dir: The destination skill directory.
-
-    Returns:
-        None.
-
-    Note:
-        The destination is removed outright rather than merged. A re-install
-        of a skill must leave exactly the files the new package shipped,
-        otherwise a file deleted upstream would survive an update and the
-        registry would keep offering a stale skill. Metadata is preserved
-        for individual files by using ``copy2`` rather than ``copy``.
-    """
-    if os.path.exists(dest_dir):
-        shutil.rmtree(dest_dir, ignore_errors=True)
-    os.makedirs(dest_dir, exist_ok=True)
-    for item in os.listdir(src_dir):
-        s = os.path.join(src_dir, item)
-        d = os.path.join(dest_dir, item)
-        if os.path.isdir(s):
-            shutil.copytree(s, d)
-        else:
-            shutil.copy2(s, d)
-
-
-# Subdirectory of the skills dir that the skill-evolution subsystem writes
-# its own artifacts into: ``<data dir>/skills/auto_generated``.
+# Directory under ``<data dir>/skills`` that the skill-evolution subsystem
+# uses for its own generated artifacts.
 _AUTO_GENERATED_DIR = "auto_generated"
 
 
@@ -264,7 +234,7 @@ def _is_auto_generated_skill(skill: Any) -> bool:
     declare ``source: auto_generated`` in their frontmatter, yet the registry
     registers them as :class:`SkillSource.USER` because provenance follows the
     directory that was walked rather than the frontmatter. Both markers are
-    therefore checked, so the catalogue stays correct if either one changes.
+    checked, so the catalogue stays correct if either one changes.
 
     Args:
         skill: A registered skill exposing ``metadata`` and ``file_path``.
@@ -273,10 +243,10 @@ def _is_auto_generated_skill(skill: Any) -> bool:
         ``True`` when the skill is auto-generated.
 
     Note:
-        Hiding these from the settings panel is about presentation only. The
-        skills stay registered and fully invocable -- the panel is a catalogue
-        of skills the user installed, and mixed-in generated artifacts would
-        make it impossible to tell what is removable.
+        Hiding these from the settings panel is presentation only: the skill
+        stays registered and invocable. The panel is a catalogue of skills the
+        user installed, and mixed-in generated artifacts would make it
+        impossible to tell which entries are user-removable.
     """
     metadata = getattr(skill, "metadata", None)
     if isinstance(metadata, dict):
@@ -292,7 +262,7 @@ def _is_auto_generated_skill(skill: Any) -> bool:
 
 
 class SkillsHandlers:
-    """Skill lifecycle handlers plus the encrypted skills index.
+    """Skill lifecycle handlers backed by the user plugin pipeline.
 
     Mixed into :class:`encre.transport.ws.EncreWSHandler`; carries no state of
     its own and reads ``_manager``, ``_persist_config``, ``_tasks`` and
@@ -302,16 +272,19 @@ class SkillsHandlers:
 
     Invariants:
 
-    - The skill registry is a lazy view over ``<data dir>/skills``, so every
-      write to that directory is followed by a ``load_from_dir`` re-scan.
-      Skipping the re-scan leaves the registry advertising a skill that no
-      longer exists on disk.
+    - Every user skill is a declarative plugin package under the user plugin
+      root, so install / uninstall / update all go through the shared plugin
+      registry and end with ``info.agent.reload_plugins()`` to re-register the
+      skill; skipping the reload leaves the registry advertising a skill that
+      no longer matches disk.
     - The registry is shared across sessions, so the catalogue is global and
       an install from one window is visible to every session.
-    - Only user skills are listed: ``bundled`` and ``managed`` sources and
-      auto-generated artifacts are filtered out, and hidden skills are too.
-    - The index file is encrypted at rest, consistent with the other
-      user-authored content under the data directory.
+    - Bundled (ship-with-the-build) skills, hidden skills and auto-generated
+      artifacts are filtered out; hand-installed (``user``/``project``) and
+      market-installed (``managed``) skills are listed.
+    - Install writes are replace-in-place: the destination package directory
+      is removed before the new one is written, so an update never leaves
+      stale files behind.
 
     Args:
         None. Inherits ``__init__`` from
@@ -321,10 +294,10 @@ class SkillsHandlers:
 
     @staticmethod
     async def _build_skills_list(info: Any) -> list[dict[str, Any]]:
-        """Serialise the user-skill catalogue for one session.
+        """Produce the user-skill catalogue payload for one session.
 
         Builds the ``available_skills`` payload the settings panel renders,
-        filtering the registry down to skills the user installed themselves.
+        filtering the registry down to the skills the user installed.
 
         Args:
             info: The :class:`~encre.server.session_manager.SessionInfo` whose
@@ -336,35 +309,34 @@ class SkillsHandlers:
             license, compatibility, metadata and full ``body``. Never raises.
 
         Note:
-            The body is taken from the skill if it is cached, otherwise it is
-            rendered on demand via ``get_prompt_for_command``. Failing to
-            render degrades to an empty string rather than dropping the skill,
-            since the rest of the entry is still useful.
+            The body is taken from the skill when it is cached, otherwise it
+            is rendered on demand via ``get_prompt_for_command``. A rendering
+            failure degrades to an empty string rather than dropping the
+            skill, since the rest of the entry is still useful.
         """
         results: list[dict[str, Any]] = []
         try:
             registry = info.agent.skill_registry
-            # The agent attaches the *shared* skill registry, which starts
-            # empty when the session is built with ``defer_plugins=True`` and
-            # is normally filled by the startup plugin warmup -- or, on
-            # demand, by the first ``ensure_plugins_loaded`` / skill install.
-            # Priming here (off the event loop, idempotent and cheap once
-            # loaded) keeps the catalogue complete no matter when the client
-            # asks for it.
+            # Sessions built with ``defer_plugins=True`` attach the *shared*
+            # skill registry empty; the server-side plugin warmup (or the first
+            # ``ensure_plugins_loaded`` / skill install) normally fills it.
+            # Priming here runs off the event loop, is idempotent, and is cheap
+            # once loaded, so the catalogue is complete whenever the client asks.
             if not registry.list_all():
-                from encre.agent import _get_shared_skill_registry
-                await asyncio.to_thread(_get_shared_skill_registry)
-            # Snapshot the mapping before iterating: the shared registry can
-            # be concurrently primed by the server's plugin warmup in another
-            # thread, and iterating a dict while it grows raises.
+                from encre import shared_skill_registry
+                await asyncio.to_thread(shared_skill_registry)
+            # Iterate a stable copy: the server's plugin warmup may prime the
+            # shared registry from another thread while this list is built, and
+            # growing a dict during iteration raises RuntimeError.
             for name, skill in list(registry._skills.items()):
-                # The registry holds every source, but the panel lists only
-                # what the user installed: bundled and managed skills come
-                # with the build, hidden ones are deliberately invisible, and
-                # auto-generated artifacts belong to the evolution subsystem.
+                # The registry carries every source, but the panel shows only
+                # what the user may see and invoke: ``managed`` (market) and
+                # ``user``/``project`` (hand-installed) skills are listed;
+                # build-bundled skills, hidden entries, and evolution-generated
+                # artifacts stay invisible.
                 if getattr(skill, "hidden", False):
                     continue
-                if skill.source in ("bundled", "managed"):
+                if skill.source == "bundled":
                     continue
                 if _is_auto_generated_skill(skill):
                     continue
@@ -396,11 +368,11 @@ class SkillsHandlers:
             logger.error(f"_build_skills_list failed: {e}")
         return results
 
-    # ---- Zip helpers -----------------------------------------------------
+    # ==== Zip install helpers (archive unpacking) ==========================
 
     @staticmethod
     def _looks_like_base64_zip(content: str) -> bool:
-        """Decide whether *content* is a base64-encoded zip rather than markdown.
+        """Determine whether *content* is a base64-encoded zip or markdown.
 
         Args:
             content: The skill body supplied by the client.
@@ -414,9 +386,9 @@ class SkillsHandlers:
             is ambiguous on the wire -- the same field carries either the
             ``SKILL.md`` source or a base64 archive -- so the checks are
             stacked: multi-line text, frontmatter and anything outside the
-            base64 alphabet are all treated as markdown. The final check on
-            the ``PK\\x03\\x04`` signature is what makes a base64-looking
-            string of something else fall through to the text path.
+            base64 alphabet are all treated as markdown. Only the final
+            ``PK\\x03\\x04`` signature check makes a base64-looking string of
+            something else fall through to the text path.
         """
         stripped = content.strip()
         if not stripped:
@@ -425,86 +397,22 @@ class SkillsHandlers:
             return False
         if stripped.startswith("---"):
             return False
-        # Only the base64 alphabet may appear; anything else means this is
-        # prose or markdown, not an encoded archive.
+        # Outside the base64 alphabet the payload is prose or markdown, not an
+        # encoded archive.
         if not re.match(r"^[A-Za-z0-9+/=]+$", stripped):
             return False
         try:
             decoded = base64.b64decode(stripped)
-            # The local-file-header signature is what actually confirms this
-            # is a zip and not arbitrary base64 text.
+            # Only the PK\x03\x04 local-file-header signature distinguishes a
+            # real zip from arbitrary base64 text.
             return decoded[:4] == b"PK\x03\x04"
         except Exception:
             return False
 
-    @staticmethod
-    def _install_skill_from_zip_data(content: str, skill_dir: Any) -> None:
-        """Install a skill from a base64-encoded zip carried in the message.
-
-        Args:
-            content: The base64 archive body.
-            skill_dir: The destination skill directory.
-
-        Returns:
-            None.
-
-        Raises:
-            ValueError: When the archive contains no ``SKILL.md``.
-
-        Note:
-            The archive is unpacked into a temporary directory that is always
-            removed on exit, even when the copy fails. Extracting to a temp
-            dir first rather than straight into the destination keeps a bad
-            package from partially overwriting an existing skill.
-        """
-        decoded = base64.b64decode(content.strip())
-        tmpdir = tempfile.mkdtemp(prefix="yim_skill_")
-        try:
-            with zipfile.ZipFile(zipfile.BytesIO(decoded), "r") as zf:
-                zf.extractall(tmpdir)
-
-            src = _find_skill_root(tmpdir)
-            if src is None:
-                raise ValueError("No SKILL.md found in zip package")
-            _copy_skill_tree(src, str(skill_dir))
-        finally:
-            shutil.rmtree(tmpdir, ignore_errors=True)
-
-    @staticmethod
-    def _install_skill_from_zip_file(zip_path: str, skill_dir: Any) -> None:
-        """Install a skill from a zip archive on disk.
-
-        Args:
-            zip_path: The archive to unpack.
-            skill_dir: The destination skill directory.
-
-        Returns:
-            None.
-
-        Raises:
-            ValueError: When the archive contains no ``SKILL.md``.
-
-        Note:
-            Same temp-directory dance as the base64 path: unpack first, then
-            copy, and always remove the temp dir so a failed install leaves no
-            litter and never half-writes the destination.
-        """
-        tmpdir = tempfile.mkdtemp(prefix="yim_skill_")
-        try:
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                zf.extractall(tmpdir)
-
-            src = _find_skill_root(tmpdir)
-            if src is None:
-                raise ValueError("No SKILL.md found in zip package")
-            _copy_skill_tree(src, str(skill_dir))
-        finally:
-            shutil.rmtree(tmpdir, ignore_errors=True)
-
-    # ---- Client message handlers -----------------------------------------
+    # ==== Client message responders ========================================
 
     async def _h_update_skills(self, ws: Any, msg: ClientUpdateSkills) -> None:
-        """Replace the set of enabled skills.
+        """Set the enabled-skill list for the session.
 
         Args:
             ws: The connection to answer.
@@ -516,8 +424,8 @@ class SkillsHandlers:
 
         Note:
             The enabled set is a whole-replace, not a delta, so the client is
-            responsible for sending every skill it wants to keep on. It is
-            persisted through the shared config writer so the selection
+            responsible for sending every skill it wants to keep enabled. It
+            is persisted through the shared config writer so the selection
             survives a restart.
         """
         info = self._get_or_create_session()
@@ -529,13 +437,13 @@ class SkillsHandlers:
                 enabled_skills=msg.enabled_skills, available_skills=available)
 
     async def _h_get_skill_detail(self, ws: Any, msg: ClientGetSkillDetail) -> None:
-        """Reply with one skill's own description and ``SKILL.md`` body.
+        """Answer with one skill's own description and ``SKILL.md`` body.
 
-        The boot catalogue (``available_skills``) intentionally lists only what
-        the user installed, so the plugin market — which shows the skills a
-        *bundled* package provides — asks for them by name instead.  The text
-        returned is the skill's own, unedited: the market renders it and never
-        writes a summary of its own.
+        The boot catalogue (``available_skills``) lists hand-installed and
+        market-installed skills but never *bundled* ones, so the plugin market
+        -- which shows the skills a *bundled* package provides -- asks for them
+        by name instead. The text returned is the skill's own, unedited: the
+        market renders it and never writes a summary of its own.
 
         Handles :class:`encre.server.protocol.ClientGetSkillDetail`; replies
         ``skill_detail`` carrying ``name`` and either the fields or an
@@ -545,19 +453,19 @@ class SkillsHandlers:
         try:
             if not name:
                 raise ValueError("missing skill name")
-            from encre.agent import _get_shared_skill_registry
+            from encre import shared_skill_registry
 
-            registry = await asyncio.to_thread(_get_shared_skill_registry)
-            # Snapshot first: the shared registry can be re-scanned by the
-            # plugin warmup in another thread while this reply is built.
+            registry = await asyncio.to_thread(shared_skill_registry)
+            # Copy before resolving: the shared registry may be re-scanned by
+            # the plugin warmup in another thread while this reply is built.
             skill = _resolve_skill(registry, name)
             if skill is None:
                 raise ValueError(f"skill '{name}' is not registered")
             body = getattr(skill, "body", "") or ""
             if not body.strip() and getattr(skill, "file_path", ""):
-                from encre.skills.registry import _read_skill_source
+                from encre import read_skill_source
 
-                body = await asyncio.to_thread(_read_skill_source, skill.file_path)
+                body = await asyncio.to_thread(read_skill_source, skill.file_path)
             await self._send(
                 ws,
                 "skill_detail",
@@ -576,12 +484,12 @@ class SkillsHandlers:
             await self._send(ws, "skill_detail", name=name, error=str(e))
 
     async def _h_get_skill_file(self, ws: Any, msg: ClientGetSkillFile) -> None:
-        """Read one file out of a skill's own directory.
+        """Load one file from a skill's own directory.
 
         ``SKILL.md`` is only the entry point: the documents it points at
-        (``references/…``, templates, scripts) are the rest of the skill, and
+        (``references/...``, templates, scripts) are the rest of the skill, and
         without them the reader shows one page of a package that is really a
-        tree.  ``path`` is skill-relative.
+        tree. ``path`` is skill-relative.
 
         Args:
             ws: The connection to answer.
@@ -596,10 +504,10 @@ class SkillsHandlers:
 
         Note:
             Same confinement the memory reader uses: join, ``resolve``, then
-            require the result to sit under the resolved skill directory — that
-            is what stops ``..`` traversal in a client-supplied path.  Anything
+            require the result to sit under the resolved skill directory -- that
+            is what stops ``..`` traversal in a client-supplied path. Anything
             that is not obviously plaintext is decrypted best-effort, matching
-            ``_read_skill_source`` so evolution-generated skills read back
+            ``encre.read_skill_source`` so evolution-generated skills read back
             whole rather than as ciphertext.
         """
         name = (msg.name or "").strip()
@@ -607,9 +515,9 @@ class SkillsHandlers:
         try:
             if not name or not rel:
                 raise ValueError("missing skill name or path")
-            from encre.agent import _get_shared_skill_registry
+            from encre import shared_skill_registry
 
-            registry = await asyncio.to_thread(_get_shared_skill_registry)
+            registry = await asyncio.to_thread(shared_skill_registry)
             skill = _resolve_skill(registry, name)
             if skill is None:
                 raise ValueError(f"skill '{name}' is not registered")
@@ -617,8 +525,8 @@ class SkillsHandlers:
             if not root_s:
                 raise ValueError(f"skill '{name}' has no directory on disk")
             result = await asyncio.to_thread(_read_skill_file, Path(root_s).parent, rel)
-            # ``result`` carries the normalized path on success, so the reply
-            # tells the reader which file it actually got.
+            # On success ``result`` carries the normalized path, so the reply
+            # reports the exact file the reader received.
             await self._send(ws, "skill_file", **{"name": name, "path": rel, **result})
         except Exception as e:
             logger.error(f"[get_skill_file] failed: {e}")
@@ -626,7 +534,7 @@ class SkillsHandlers:
                              content="", error=str(e))
 
     async def _h_install_skill(self, ws: Any, msg: ClientInstallSkill) -> None:
-        """Install or replace a skill *as a plugin* (unified pipeline).
+        """Install or replace a skill *as a plugin* through the unified pipeline.
 
         Every skill install becomes a declarative plugin package (manifest
         only, no code) under the user plugin root, so skills, MCP servers,
@@ -647,57 +555,57 @@ class SkillsHandlers:
             Never.
 
         Note:
-            The destination plugin package is deleted before writing, so
-            installing a skill is always a replace. The three input shapes
-            are tried in a fixed order (zip on disk, base64 zip inline,
-            plain text) so a client that sends both a path and content gets
-            the archive, which is the higher-fidelity form. The shared
-            plugin registry is re-scanned after writing; the agent's plugin
-            loader then registers the skill into the shared skill registry.
+            The three input shapes are tried in a fixed order (zip on disk,
+            base64 zip inline, plain text) so a client that sends both a path
+            and content gets the archive, which is the higher-fidelity input.
+            A zip is unpacked into a temporary directory, the ``SKILL.md``
+            root is located, and that tree is handed to the pipeline as
+            ``PackageSpec.source_dir``; the temporary directory is always
+            removed.  ``install_package`` performs the single write →
+            discover → ledger → activation sequence, then the agent reloads
+            its plugins so the skill registry matches the packages on disk.
         """
         info = self._get_or_create_session()
         self._manager.touch(info.session_id)
-        from encre.agent import _get_shared_plugin_registry_raw
-        from encre.config import get_data_dir
-        from encre.protocol.handlers.base import safe_pkg_name
+        from encre import shared_plugin_registry_raw
+        from encre import PackageSpec, install_package, skill_spec
 
-        registry = _get_shared_plugin_registry_raw()
+        registry = shared_plugin_registry_raw()
         try:
             content = msg.content
             file_path = msg.file_path
-            # Sanitise the package suffix so a hostile name cannot escape
-            # the plugin root via path traversal.
-            plugin_name = f"skill-{safe_pkg_name(msg.name)}"
-            # Always install into a plugin package named after the skill.
-            plugin_dir = get_data_dir("plugins", plugin_name)
-            if plugin_dir.exists():
-                shutil.rmtree(str(plugin_dir), ignore_errors=True)
-            plugin_dir.mkdir(parents=True, exist_ok=True)
-
+            archive: str | bytes | None = None
             if file_path and file_path.lower().endswith(".zip") and os.path.isfile(file_path):
-                self._install_skill_from_zip_file(file_path, plugin_dir)
+                archive = file_path
             elif self._looks_like_base64_zip(content):
-                self._install_skill_from_zip_data(content, plugin_dir)
+                archive = base64.b64decode(content.strip())
+            if archive is None:
+                spec = skill_spec(
+                    msg.name, f"Skill plugin: {msg.name}", content, source="user")
+                result = install_package(registry, spec)
             else:
-                (plugin_dir / "SKILL.md").write_text(content, encoding="utf-8")
-            if not (plugin_dir / "SKILL.md").is_file():
-                raise ValueError("skill package produced no SKILL.md")
-
-            # Declarative manifest: static skill contribution, no plugin code.
-            (plugin_dir / "encre-plugin.json").write_text(
-                json.dumps({
-                    "name": plugin_name,
-                    "version": "1.0.0",
-                    "description": f"Skill plugin: {msg.name}",
-                    "tier": "user",
-                    "contributes": {"skills": [{"name": msg.name, "path": "SKILL.md"}]},
-                }, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
-
-            registry.discover_all()
-            registry.record_installed(plugin_name, "1.0.0", source="user",
-                                      pkg_dir=str(plugin_dir))
+                tmpdir = tempfile.mkdtemp(prefix="encre_skill_")
+                try:
+                    with zipfile.ZipFile(
+                        archive if isinstance(archive, str) else io.BytesIO(archive)
+                    ) as zf:
+                        zf.extractall(tmpdir)
+                    root = _find_skill_root(tmpdir)
+                    if root is None:
+                        raise ValueError("No SKILL.md found in zip package")
+                    spec = PackageSpec(
+                        kind="skill",
+                        name=msg.name,
+                        description=f"Skill plugin: {msg.name}",
+                        entries=[{"name": msg.name, "path": "SKILL.md"}],
+                        source_dir=Path(root),
+                        source="user",
+                    )
+                    result = install_package(registry, spec)
+                finally:
+                    shutil.rmtree(tmpdir, ignore_errors=True)
+            if not result.ok:
+                raise ValueError(result.reason or "skill install failed")
             info.agent.reload_plugins()
             await self.broadcast_plugin_changed(registry.snapshot_states())
             await self.broadcast_plugin_ui_sync()
@@ -709,11 +617,11 @@ class SkillsHandlers:
 
     @staticmethod
     def _find_skill_plugin_dir(plugins_root: Any, skill_name: str) -> Any | None:
-        """Locate a plugin package in *plugins_root* that provides *skill_name*.
+        """Find the plugin package in *plugins_root* that provides *skill_name*.
 
         Matches either a package named ``skill-<skill_name>`` or any
         declarative manifest whose ``contributes.skills`` carries an entry
-        with that name.  Returns the package directory, or ``None``.
+        with that name. Returns the package directory, or ``None``.
         """
         if not os.path.isdir(str(plugins_root)):
             return None
@@ -736,7 +644,7 @@ class SkillsHandlers:
         return None
 
     async def _h_uninstall_skill(self, ws: Any, msg: ClientUninstallSkill) -> None:
-        """Remove a skill through the unified plugin pipeline.
+        """Uninstall a skill through the unified plugin pipeline.
 
         Args:
             ws: The connection to answer.
@@ -752,19 +660,20 @@ class SkillsHandlers:
         Note:
             Every skill lives as a plugin package under the user plugin root
             and is removed through the shared plugin uninstall path
-            (registry unregister + ledger drop + directory delete).  There
-            is no legacy fallback: a skill that cannot be resolved to a
-            plugin package is reported as an error.
+            (registry unregister + ledger drop + directory delete). A skill
+            that cannot be resolved to a plugin package is reported as an
+            error.
         """
         info = self._get_or_create_session()
         self._manager.touch(info.session_id)
-        from encre.agent import _get_shared_plugin_registry_raw
-        from encre.config import get_data_dir
+        from encre import shared_plugin_registry_raw
+        from encre import get_data_dir
 
         skill_name = msg.name
-        registry = _get_shared_plugin_registry_raw()
+        registry = shared_plugin_registry_raw()
         try:
-            # Unified plugin pipeline: resolve the providing plugin package.
+            # The package that provides this skill is resolved through the
+            # unified plugin pipeline.
             plugins_root = get_data_dir("plugins")
             plugin_dir = self._find_skill_plugin_dir(plugins_root, skill_name)
             if plugin_dir is None or not plugin_dir.is_dir():
@@ -794,7 +703,7 @@ class SkillsHandlers:
             await self._send(ws, "error", message=f"Failed to uninstall skill: {e}")
 
     async def _h_update_skill(self, ws: Any, msg: ClientUpdateSkill) -> None:
-        """Rewrite an existing skill's ``SKILL.md``.
+        """Overwrite an existing skill's ``SKILL.md``.
 
         Args:
             ws: The connection to answer.
@@ -814,17 +723,17 @@ class SkillsHandlers:
             destroy bundled assets. Re-installing is the path to replace the
             whole directory. The response type is shared with install because
             the outcome is the same for the client: the catalogue has changed.
-            There is no legacy fallback: a skill that cannot be resolved to a
-            plugin package is reported as an error.
+            A skill that cannot be resolved to a plugin package is reported as
+            an error.
         """
         info = self._get_or_create_session()
         self._manager.touch(info.session_id)
-        from encre.agent import _get_shared_plugin_registry_raw
-        from encre.config import get_data_dir
-        registry = _get_shared_plugin_registry_raw()
+        from encre import shared_plugin_registry_raw
+        from encre import get_data_dir
+        registry = shared_plugin_registry_raw()
         try:
-            # Skills installed as plugin packages live under the user plugin
-            # root; rewrite the SKILL.md in place there.
+            # The user plugin root holds skill packages; the SKILL.md is
+            # rewritten in place within that package directory.
             plugin_dir = self._find_skill_plugin_dir(
                 get_data_dir("plugins"), msg.name)
             if plugin_dir is None or not (plugin_dir / "SKILL.md").is_file():
@@ -839,8 +748,8 @@ class SkillsHandlers:
                         encoding="utf-8-sig")).get("name") or plugin_name)
             except Exception:
                 pass
-            # Re-discover so the declarative plugin re-reads its SKILL.md,
-            # then re-sync the live agent's injected skills.
+            # Re-run discovery so the declarative plugin re-reads its SKILL.md,
+            # then re-sync the skills injected into the live agent.
             registry.reload_plugin(plugin_name)
             registry.discover_all()
             info.agent.reload_plugins()

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,7 +25,7 @@ from __future__ import annotations
 
 """Gateway runner: adapter lifecycle manager and inbound message router.
 
-This module is the Python gateway layer of Encre. It owns the lifecycle of
+This module is the Python gateway layer of Encre. It manages the lifecycle of
 every IM platform adapter registered in
 :data:`encre.gateway.platform_registry.platform_registry` and is the single
 entry point that turns an inbound platform message into a run of the agent
@@ -69,25 +69,38 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from encre.bundled_plugins import install_bundled_plugin_source
 from encre.gateway.authz import AuthorizationChecker
-from encre.gateway.channel_directory import ChannelDirectory
+from encre.gateway.channel_directory import get_channel_directory
 from encre.gateway.commands import apply_session_mode, build_command_registry, register_command_hook
-from encre.gateway.config import GatewayConfig, Platform, PlatformConfig, load_gateway_config
+from encre.gateway.config import GatewayConfig, PlatformConfig, load_gateway_config
 from encre.gateway.delivery import DeliveryRouter
 from encre.gateway.hooks import GATEWAY_STARTUP, get_hook_registry
 from encre.gateway.pairing import PairingStore
-from encre.gateway.platform_registry import PlatformEntry, platform_registry
-from encre.gateway.platforms.base import BasePlatformAdapter, MessageEvent, SendResult
+from encre.gateway.platform_registry import platform_registry
+from encre.gateway.platforms.base import BasePlatformAdapter, MessageEvent
 from encre.gateway.response_filters import is_intentional_silence_response
 from encre.gateway.session import SessionSource, SessionStore, build_session_key
 from encre.gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
-from encre.utils.types import Finish, TextDelta, ToolResult
+from encre.file_store import install_storage
+from encre.persona import install_persona_provider
 
 logger = logging.getLogger("encre.gateway.run")
 
+# The harness deploys and scans plugin packages but knows no product path;
+# this module is on every product entry path (server, gateway, daemon), so the
+# shipped ``ea_tools/`` locator is installed here.  Idempotent.
+install_bundled_plugin_source()
+# Persona (identity files + user profile) persistence is product-owned; the
+# harness runs without it until this factory is registered.  Idempotent.
+install_persona_provider()
+# Storage is product-owned too: the harness default is in-memory, so register
+# the encrypted file store before any session is loaded or written.
+install_storage()
+
 
 def _field_key(adapter_id: str, field: str) -> str:
-    """Compose the flat config key that represents one adapter field.
+    """Build the flat config key that names one adapter field.
 
     The frontend and the gateway config store address adapter settings as a
     single flat namespace rather than a nested tree, so every field must map
@@ -141,11 +154,11 @@ def _export_adapter_env(name: str, config: dict[str, Any]) -> None:
     ``app_id``, ``secret``, ``server_url`` and ``webhook_url`` are each shared
     by several platforms -- so a bare export lets whichever adapter starts
     *last* overwrite every earlier adapter's values.  On Windows
-    ``os.environ`` is case-insensitive, which makes it worse: a bare
-    ``token`` shadows ``TOKEN`` for every other SDK in the process.  Generic
-    (lower-case) field names are therefore namespaced per adapter, while
-    upper-snake keys are already vendor-namespaced (``WEIXIN_TOKEN``,
-    ``QQ_APP_ID``, ``WECOM_BOT_ID``, ...) and pass through untouched.
+    ``os.environ`` is case-insensitive, which makes it worse: a bare ``token``
+    shadows ``TOKEN`` for every other SDK in the process.  Generic (lower-case)
+    field names are therefore namespaced per adapter, while upper-snake keys
+    are already vendor-namespaced (``WEIXIN_TOKEN``, ``QQ_APP_ID``,
+    ``WECOM_BOT_ID``, ...) and pass through untouched.
 
     Args:
         name: Registry name of the adapter that owns *config*.
@@ -171,8 +184,8 @@ class GatewayRunner:
     :meth:`start_ws_bridge` and are wrapped as remote adapter instances. The
     same runner instance is reachable from the desktop frontend (via
     ``GatewayRunner.get_status`` and :meth:`_notify_status`) and from the WS
-    bridge (via :meth:`resolve_session`), so it doubles as the status source
-    for the adapter panel in the desktop UI.
+    bridge (via :meth:`resolve_session`), so it doubles as the status source for
+    the adapter panel in the desktop UI.
 
     Invariants:
 
@@ -221,10 +234,10 @@ class GatewayRunner:
     ) -> None:
         """Wire the runner's collaborators and pre-load persisted routing state.
 
-        Everything an adapter will need during its whole lifecycle is bound
-        here, ahead of :meth:`start`, because adapters are constructed one at a
-        time by :meth:`start_adapter` and must be handed ready-made objects
-        rather than making them construct their own: the routing
+        Every dependency an adapter needs for its whole lifecycle is bound here,
+        ahead of :meth:`start`, because adapters are constructed one at a time
+        by :meth:`start_adapter` and must be handed ready-made objects rather
+        than making them construct their own: the routing
         :class:`encre.gateway.session.SessionStore`, the shared
         :class:`encre.gateway.pairing.PairingStore` behind the
         :class:`encre.gateway.authz.AuthorizationChecker`, the channel
@@ -281,8 +294,10 @@ class GatewayRunner:
         self._delivery: DeliveryRouter | None = None
 
         # Cached channel metadata; reloaded from disk on start() so cached
-        # channel ids survive a gateway restart.
-        self._channel_dir = ChannelDirectory()
+        # channel ids survive a gateway restart.  The shared instance is used so
+        # adapter-side readers (e.g. ``lookup_channel_type``) observe the same
+        # map this runner refreshes instead of a duplicate, always-stale copy.
+        self._channel_dir = get_channel_directory()
 
         # name -> connected adapter instance. Membership here is what the UI
         # reads as "connected".
@@ -339,8 +354,7 @@ class GatewayRunner:
         visible gateway error instead of a silent drop.
 
         Returns:
-            The :class:`encre.protocol.session_router.EventRouter`, or
-            ``None``.
+            The :class:`encre.protocol.session_router.EventRouter`, or ``None``.
         """
         return self._router
 
@@ -533,7 +547,7 @@ class GatewayRunner:
     # -- Lifecycle --
 
     async def start(self) -> None:
-        """Bring the gateway up: load config, discover adapters, load hooks.
+        """Start the gateway: load config, discover adapters, and load hooks.
 
         Idempotent: a second call while already running returns immediately,
         which lets the desktop launcher and the gateway command both call this
@@ -589,7 +603,7 @@ class GatewayRunner:
         # between gateways; registering it here makes it appear in the normal
         # adapter panel.
         try:
-            from encre.gateway.relay import relay_is_configured, register_relay_adapter
+            from encre.gateway.relay import register_relay_adapter, relay_is_configured
             if relay_is_configured():
                 await register_relay_adapter(self)
         except Exception as e:
@@ -607,7 +621,7 @@ class GatewayRunner:
         logger.info("[gateway] Gateway started")
 
     async def stop(self) -> None:
-        """Tear down every adapter, the WS bridge, and the session store.
+        """Shut down every adapter, the WS bridge, and the session store.
 
         The order matters: adapters are disconnected first so they stop
         emitting, then the bridge so no new remote adapter can connect, and
@@ -651,7 +665,7 @@ class GatewayRunner:
     # -- Adapter management --
 
     async def start_adapter(self, name: str, config: dict[str, Any]) -> bool:
-        """Instantiate, validate, and connect one adapter by registry name.
+        """Build, validate, and connect one adapter by registry name.
 
         The adapter is looked up in
         :data:`encre.gateway.platform_registry.platform_registry`, built by
@@ -814,11 +828,11 @@ class GatewayRunner:
         """Reconcile a flat config push from the frontend with live adapters.
 
         Each adapter key is merged into :attr:`_stored_configs` before the
-        start/stop decision, so a later restart reuses previously supplied
-        secrets even when the frontend only sent the ``enabled`` flag. The
-        ``enabled`` value is read from the merged dict, not the incoming
-        dict, which is what makes toggling an adapter off and on again
-        re-authenticate it without re-entering tokens.
+        start/stop decision, so a later restart reuses earlier-supplied secrets
+        even when the frontend only sent the ``enabled`` flag. The ``enabled``
+        value is read from the merged dict, not the incoming dict, which is what
+        makes toggling an adapter off and on again re-authenticate it without
+        re-entering tokens.
 
         An adapter that is both enabled and already running is restarted: the
         running instance holds live vendor connections that only a full
@@ -967,7 +981,7 @@ class GatewayRunner:
     # -- Core message handling --
 
     async def _handle_message(self, adapter: BasePlatformAdapter, event: MessageEvent) -> None:
-        """Entry point for inbound platform messages, wired as the adapter callback.
+        """Inbound platform message entry point, wired as the adapter callback.
 
         Called by :class:`encre.gateway.platforms.base.BasePlatformAdapter`
         when a user message arrives. It resolves the source, authorizes the
@@ -1083,7 +1097,7 @@ class GatewayRunner:
                 logger.warning("[gateway] Failed to send router error notice: %s", send_err)
             return
 
-        # 2b. Apply a mode requested via /plan // /spec while the session did
+        # 2b. Apply a mode requested via /goal // /spec while the session did
         # not exist yet.  Once applied it is mirrored into the session
         # metadata (the same store the desktop set_mode path uses), so the
         # pending preference is cleared and persistence is automatic.

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -44,8 +44,8 @@ import os
 import shutil
 from typing import Any
 
-from encre.tools.base import build_tool
-from encre.tools._encoding import decode_bytes
+from encre.pluginapi.encoding import decode_bytes
+from encre.pluginapi.tools import build_tool
 
 
 def _fetch_static_ffbin(name: str) -> str:
@@ -244,9 +244,10 @@ async def _run_ffmpeg(args: list[str], timeout: int = 300) -> str:
         successfully without printing anything.
     """
     try:
-        from encre.capabilities.process import (
+        from encre.pluginapi.process import (
             hidden_subprocess_kwargs as _hidden,
         )
+
         if args and args[0] in ("ffmpeg", "ffprobe"):
             args = [await _resolve_ffmpeg_bin(args[0]), *args[1:]]
         proc = await asyncio.create_subprocess_exec(
@@ -314,12 +315,20 @@ async def _media_info(file_path: str) -> str:
     if not os.path.isfile(file_path):
         return f"Error: File not found: {file_path}"
     try:
-        from encre.capabilities.process import (
+        from encre.pluginapi.process import (
             hidden_subprocess_kwargs as _hidden,
         )
+
         probe_bin = await _resolve_ffmpeg_bin("ffprobe")
         proc = await asyncio.create_subprocess_exec(
-            probe_bin, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", file_path,
+            probe_bin,
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            file_path,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             **_hidden(),
@@ -342,11 +351,13 @@ async def _media_info(file_path: str) -> str:
 
     fmt = data.get("format", {})
     if fmt:
-        result.update({
-            "duration_sec": round(float(fmt.get("duration", 0)), 2),
-            "bitrate_kbps": fmt.get("bit_rate", ""),
-            "format_name": fmt.get("format_name", ""),
-        })
+        result.update(
+            {
+                "duration_sec": round(float(fmt.get("duration", 0)), 2),
+                "bitrate_kbps": fmt.get("bit_rate", ""),
+                "format_name": fmt.get("format_name", ""),
+            }
+        )
 
     streams = data.get("streams", [])
     video_streams = [s for s in streams if s.get("codec_type") == "video"]
@@ -576,14 +587,22 @@ async def _media_audio_info(file_path: str) -> str:
     if not os.path.isfile(file_path):
         return f"Error: File not found: {file_path}"
     try:
-        from encre.capabilities.process import (
+        from encre.pluginapi.process import (
             hidden_subprocess_kwargs as _hidden,
         )
+
         probe_bin = await _resolve_ffmpeg_bin("ffprobe")
         proc = await asyncio.create_subprocess_exec(
-            probe_bin, "-v", "quiet", "-print_format", "json",
-            "-show_format", "-show_streams",
-            "-select_streams", "a", file_path,
+            probe_bin,
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            "-select_streams",
+            "a",
+            file_path,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             **_hidden(),
@@ -600,11 +619,13 @@ async def _media_audio_info(file_path: str) -> str:
     result: dict[str, Any] = {"file": os.path.basename(file_path)}
     fmt = data.get("format", {})
     if fmt:
-        result.update({
-            "duration_sec": round(float(fmt.get("duration", 0)), 2),
-            "bitrate_kbps": fmt.get("bit_rate", ""),
-            "format_name": fmt.get("format_name", ""),
-        })
+        result.update(
+            {
+                "duration_sec": round(float(fmt.get("duration", 0)), 2),
+                "bitrate_kbps": fmt.get("bit_rate", ""),
+                "format_name": fmt.get("format_name", ""),
+            }
+        )
     streams = data.get("streams", [])
     if streams:
         a = streams[0]
@@ -643,11 +664,15 @@ async def _media_transcribe(file_path: str) -> str:
 
         model = whisper.load_model("base")
         result = model.transcribe(file_path)
-        return json.dumps({
-            "text": result.get("text", "").strip(),
-            "language": result.get("language", ""),
-            "duration_sec": round(result.get("duration", 0), 2),
-        }, indent=2, ensure_ascii=False)
+        return json.dumps(
+            {
+                "text": result.get("text", "").strip(),
+                "language": result.get("language", ""),
+                "duration_sec": round(result.get("duration", 0), 2),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
     except Exception as e:
         return f"Error transcribing audio: {e}"
 
@@ -675,8 +700,17 @@ media_tool = build_tool(
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["info", "convert", "extract_audio", "extract_frames",
-                         "compress", "trim", "screenshot", "audio_info", "transcribe"],
+                "enum": [
+                    "info",
+                    "convert",
+                    "extract_audio",
+                    "extract_frames",
+                    "compress",
+                    "trim",
+                    "screenshot",
+                    "audio_info",
+                    "transcribe",
+                ],
                 "description": "Media operation: info/audio_info (metadata), convert (re-encode), extract_audio (rip audio), extract_frames (frames to PNG), compress (CRF), trim (clip), screenshot (single frame), or transcribe (speech to text).",
             },
             "file_path": {

@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -23,10 +23,13 @@
 console.log("[perf] app.js eval start epoch=" + Date.now());
 
 import { connect, send, sendRetry, sendSwitchBranch, sendRollback, abortConnect } from "./core/ws.js";
-import { appendChipWithCaret, moveChipToFront, removeChipWithSeparator, wireChipClose, isChipSeparator } from "./ui/chip.js";
+import { appendChipWithCaret, moveChipToFront, removeChipWithSeparator, wireChipClose, isChipSeparator, buildChip, ensureChipSeparator, chipLeadingSentinel, ensureChipSentinels } from "./ui/chip.js";
+import { mcpMarkHtml } from "./ui/icons.js";
+import { lucideIcon, modelFormRow } from "./ui/primitives.js";
 import { handleEvent, init as streamInit, onAutomationShowResult, setRequestedSessionId, onAutomationStreamEvent, refreshAllData, pullBootData, holdNonCriticalPlanes, releaseNonCriticalPlanes, sessionsArrived } from "./core/stream.js";
 import { installUiErrorBoundaries, reportUiFault } from "./core/ui_boundary.js";
-import { scheduleRender, runScheduledRenderNow } from "./core/render_scheduler.js";
+import { initMotionPolicy, noteMotionLoad, playEnterAnim } from "./core/motion.js";
+import { scheduleRender, runScheduledRenderNow, RENDER_PRIORITY } from "./core/render_scheduler.js";
 import {
   addUserMessage,
   addMessage,
@@ -60,24 +63,25 @@ import {
   removeBranchMessages,
   realUserMessages,
   clearAllNotifications,
-  setModelConfigs,
-  setProviders,
-  locateModelInProviders,
-  setAgentConfig,
   getUnreadCount,
   openRoutedLink,
   removeAttachment,
+  addSystemMessage,
 } from "./core/state.js";
 import { Chat, formatAgentLabel, getAgentName } from "./chat/chat.js";
 import { registerQueueSource } from "./chat/queue-panel.js";
+import { isEokSession, isEokMode, setEokMode, EOK_SESSION_ID, EOK_DISPLAY_NAME } from "./chat/eok_profile.js";
 import { initTooltip } from "./ui/tooltip.js";
+import { initDynamicGlass } from "./ui/glass.js";
 import { initScrollbarReveal } from "./ui/scrollbar-reveal.js";
-import { installSelectionActionBar } from "./ui/selection-action-bar.js";
+import { installSelectionActionBar, getComposerQuote, setComposerQuote } from "./ui/selection-action-bar.js";
 import { renderCrumbs, type CrumbLevel } from "./ui/crumbs.js";
 import { SplashScreen } from "./ui/splash.js";
 import { Tools } from "./features/tools.js";
+import { dispatchBrowserShortcut } from "./features/browser.js";
 import { Settings, type PanelId } from "./settings/settings.js";
-import { Files, getFileIcon, getFolderIcon, getTerminalIcon, attachPlaceholder, buildAttachChip } from "./features/files.js";
+import { Files, getFileIcon, getFolderIcon, attachPlaceholder, buildAttachChip } from "./features/files.js";
+import { terminalIconDataUri } from "./ui/icons.js";
 import { Session, showRenameDialogForSession } from "./session/session.js";
 import { ViewManager } from "./ui/viewmanager.js";
 import { Search, commandActions } from "./features/search.js";
@@ -91,27 +95,34 @@ import { Automation } from "./session/automation.js";
 import { ModeTransitionManager, type AppMode } from "./chat/mode-transition.js";
 import { SessionInner, TabDef } from "./session/session_inner.js";
 import { t, getLocale, onLocaleChange, applyI18n, setLocale, initLocale, LOCALES, getIntlLocale, ensureLocale } from "./features/i18n.js";
+import { ensureComputerControlOverlay } from "./features/computer-control.js";
 import { Dialog } from "./ui/dialog.js";
-import { PERMISSION_MODES, permissionModeGroup, permissionModeLabel, permissionModeIcon, guardPermissionMode, dialogPermissionConfirm } from "./core/permission_mode.js";
 import { closeEphemeralSurfaces, registerSurface, unregisterSurface } from "./core/scope.js";
 import { applyTabTooltip } from "./ui/tab-tooltip.js";
 import { lookupShortcut, augmentTitle, formatShortcut, platformLabel } from "./ui/shortcut-display.js";
 import { scopeAllows } from "./ui/keybind-scope.js";
-import type { Message, PluginStateEntry } from "./core/types.js";
+import type { Message } from "./core/types.js";
 import { SLASH_COMMANDS, matchingSlashCommands, parseSlashInput, type SlashCommand } from "./ui/slash-commands.js";
-import { pluginStates } from "./core/plugin_info.js";
-import { pluginIconHtml } from "./ui/plugin_assets.js";
-import { clampIntoViewport, FLOAT_MARGIN, showAnchoredDropdown, showContextMenu, renderContextMenuItems, clearContextTargets } from "./ui/context-menu.js";
+import { FLOAT_MARGIN, showAnchoredDropdown, showContextMenu, renderContextMenuItems, clearContextTargets } from "./ui/context-menu.js";
 import { pluginMenuSpecs } from "./features/plugin_contributions.js";
-import { resetPendingPanel } from "./features/pending-panel.js";
-import { hideAnimated, showAnimated, hideViewAnimated, showViewAnimated } from "./ui/animate.js";
+import { initDocks, registerDock, registerDockSource, resetDocks, refreshDocks, getActiveDockMode, startModeTicker, setConfirmedMode, type ModeRunState } from "./features/pending-dock.js";
+import type { SlashDriveConfig } from "./core/types.js";
+import { escapeHtml } from "./core/text.js";
+import { hideAnimated, showAnimated, hideViewAnimated, showViewAnimated, removeAnimated } from "./ui/animate.js";
+import { mountPanelEditor, type PanelEditorHandle } from "./ui/panel_editor.js";
+import { resetDemoLabels, isDemoMode, demoTaskName } from "./features/demo_mode.js";
+import { parseJsonArray } from "./core/json.js";
+import { runFold, newFoldState, settleFold, type FoldSurface } from "./ui/input-fold.js";
+import { bindSummaryPanelImpl, isSummaryPanelOpenImpl, showSummaryPanelImpl, openSummaryPanelImpl, closeSummaryPanelImpl, renderSummaryPanelImpl, spFmtTokensImpl, spCtxSegmentsImpl, spCtxBarHtmlImpl, renderContextRingImpl, renderSummaryContextImpl, renderSummaryContextDetailImpl, renderSummaryProgressImpl, renderSummaryArtifactsImpl, renderSummaryReferencesImpl } from "./app-summary-panel.js";
+import { initKeybindActionsImpl, applyShortcutHintsImpl, toggleShortcutsCardImpl, bindKeyboardShortcutsImpl } from "./app-keybinds.js";
+import { modelProviderDisplayNameImpl, modelProviderTooltipTextImpl, bindInputModelSelectorImpl } from "./app-model-selector.js";
 
 (window as any).__state_setActiveToolId = setActiveToolId;
 (window as any).sendRetry = sendRetry;
 (window as any).sendSwitchBranch = sendSwitchBranch;
 (window as any).sendRollback = sendRollback;
 
-/** Payload of the 「继续」 button on an interrupted turn. It has to read like a
+/** Payload of the 「继续」button on an interrupted turn. It has to read like a
  *  user message: a bare word, capital C, no trailing punctuation. */
 const CONTINUE_PROMPT = "Continue";
 
@@ -171,7 +182,7 @@ class App {
   /** ?child= view this ESD window was created with, mounted once tabs exist. */
   private _initialChildView = "";
   private _initialChildLabel = "";
-  /** Origin → permissions the page asked for, refreshed on a short TTL. */
+  /** Origin →permissions the page asked for, refreshed on a short TTL. */
   private _permCache = new Map<string, { list: Array<{ name: string; granted: boolean }>; at: number }>();
   private _activeAutomationJobId = "";
   private _keybindActions: Record<string, () => void> = {};
@@ -187,31 +198,22 @@ class App {
   private _shortcutSub: (() => void) | undefined;
   /** Pending auto-resize animation frame for the composer */
   private _inputResizeRaf = 0;
-  /** True while the composer is in its expanded (taller) mode. */
+  /** True while the composer is in its expanded (taller) mode. Mirrors the
+   *  `.expanded` class; kept for callers that need the state synchronously. */
   private _inputExpanded = false;
-  /** Timer clearing the temporary height-animation class after a toggle. */
-  private _inputAnimTimer = 0;
+  /** Cached flow height of `#input-area`, used as the overlay placeholder. */
+  private _inputNaturalHeight = 0;
+  /** ResizeObserver that keeps `_inputNaturalHeight` fresh. */
+  private _inputAreaResizeObs: ResizeObserver | null = null;
   /**
    * Pending rAF that lands the expanded editor's viewport on the last line.
-   * Deferred on purpose — see `scheduleInputScrollToEnd()`.
+   * Deferred on purpose —see `scheduleInputScrollToEnd()`.
    */
   private _inputScrollEndRaf = 0;
-  /** Timer that hands the composer slot back after an animated collapse. */
-  private _inputCollapseTimer = 0;
-  /**
-   * Cached height of `#input-area` measured while it sits in the normal
-   * flex flow (i.e. NOT `position: absolute`).  When the composer switches
-   * to its expanded "floating overlay" mode, `#input-area` exits the
-   * document flow and the chat container would suddenly grow to fill the
-   * empty slot, pushing the timeline down to the bottom of the visible
-   * area.  We avoid that jump by mirroring this cached height into
-   * `#main-content-clip`'s `padding-bottom` for the duration of the
-   * overlay so the chat container's geometry stays put.  Updated whenever
-   * `#input-area` resizes (textarea auto-grow, viewport changes, etc.).
-   */
-  private _inputNaturalHeight = 0;
-  /** ResizeObserver used to keep `_inputNaturalHeight` in sync. */
-  private _inputAreaResizeObs: ResizeObserver | null = null;
+  /** The home composer's fold, driven by the SAME `runFold` as dialog editors.
+   *  It is the floating variant: `onBeforeExpand` writes the placeholder,
+   *  `onSettled` hands the overlay back to the flow. */
+  private _inputFold!: FoldSurface;
   private inputExpandBtn: HTMLButtonElement;
   private inputArea: HTMLElement;
 
@@ -219,6 +221,40 @@ class App {
     this.input = document.getElementById("prompt-input") as HTMLTextAreaElement;
     this.inputExpandBtn = document.getElementById("btn-input-expand") as HTMLButtonElement;
     this.inputArea = document.getElementById("input-area")!;
+    // Mirror `#input-area`'s natural height so we can preserve the chat
+    // container's geometry when the composer floats (setInputExpanded).
+    // Updating `padding-bottom` is gated by the expanded state and lives
+    // in syncInputAreaHeight() —this observer only refreshes the cache.
+    this._inputAreaResizeObs = new ResizeObserver(() => this.refreshInputNaturalHeight());
+    this._inputAreaResizeObs.observe(this.inputArea);
+    // The floating variant of the one shared fold driver. All motion/timing
+    // is in runFold + design-system.css; this only supplies the composer's
+    // differences: which class marks expansion, and the overlay/placeholder
+    // hooks that keep the transcript geometrically still.
+    this._inputFold = {
+      el: this.input,
+      expandedClass: "expanded",
+      restHeight: 0,
+      state: newFoldState(),
+      measureRest: () => this.collapsedInputHeight(),
+      onBeforeExpand: () => {
+        const h = this.inputArea.offsetHeight;
+        if (h > 0) this._inputNaturalHeight = h;
+        this._inputExpanded = true;
+        this.syncInputAreaHeight(); // placeholder BEFORE leaving the flow
+        this.inputArea.classList.add("input-expanded");
+      },
+      onSettled: (expanded) => {
+        if (expanded) return;
+        // Folder just finished: give the slot back in one synchronous block.
+        this.finishCollapseHandoff();
+        this.updateInputExpandButton();
+      },
+    };
+    this.refreshInputNaturalHeight();
+    // Re-apply the overlay padding after viewport changes (the composer
+    // itself is observed, so this is mostly belt-and-braces).
+    window.addEventListener("resize", () => this.refreshInputNaturalHeight());
     this.btnSend = document.getElementById("btn-send") as HTMLButtonElement;
     this.btnStop = document.getElementById("btn-stop") as HTMLButtonElement;
     this.tokenCountEl = document.getElementById("token-count")!;
@@ -231,8 +267,17 @@ class App {
     // always invoke the bound method even after hot-reloads.
     (window as any).__appCleanupContentArea = (opts?: { keepAutomationFlag?: boolean }) =>
       this.cleanupContentArea(opts);
+    // The backend deletes a conversation on its own when its last remaining
+    // turn is removed (`session_deleted`). stream.ts only owns state, so it
+    // routes the chrome teardown through this hook —leaving the dead session
+    // has to look exactly like a user-driven session switch.
+    (window as any).__appLeaveRemovedSession = (sid: string) => this.leaveRemovedSession(sid);
     // Expose the app instance on window so stream.ts can update the mode chip
     (window as any).__app = this;
+    // Composer width animations switch on after the first frame: the initial
+    // welcome layout must not play a shrink on launch.  See `composer-ready`
+    // in styles.css.
+    requestAnimationFrame(() => document.body.classList.add("composer-ready"));
     // Restore drafts and sent-input history persisted by a previous run so
     // an app restart does not wipe what the user was composing.
     this.loadPersistedInputState();
@@ -256,7 +301,7 @@ class App {
     // and on viewport width so a genuinely narrow window stays collapsed
     // (the sidebar would only overlay content there anyway).
     (window as any).__appRestoreSidebar = () => this.restoreAppSidebar();
-    // The market's 已安装 button hands over to settings' 插件 panel: installed
+    // The market's 已安装button hands over to settings' 插件 panel: installed
     // management lives there (one list, one set of rules), so the market does
     // not grow a second copy of it.  Exposed as a window hook because the
     // market view has no reference to the Settings instance.
@@ -297,7 +342,7 @@ this.settings = new Settings();
           window.electronAPI.trayModeUpdate(mode);
         }
         // Tray sessions (normal+iwork) come from the unified sessions_all
-        // push — nothing new to fetch on a tray view switch.
+        // push —nothing new to fetch on a tray view switch.
       }
     }, ["workspaceMode"]);
 
@@ -320,28 +365,18 @@ this.settings = new Settings();
     });
 
     subscribe(() => {
-      const running = getState().running;
-      const hasText = this.getPlainText().length > 0;
-      if (hasText) {
-        this.btnSend.style.display = "flex";
-        this.btnStop.style.display = "none";
-      } else if (running) {
-        this.btnSend.style.display = "none";
-        this.btnStop.style.display = "flex";
-      } else {
-        this.btnSend.style.display = "flex";
-        this.btnStop.style.display = "none";
-      }
+      // One authority for the send↔stop swap (it also keeps Eok free of the
+      // run-state control); this subscription only resets its transient state.
+      this.updateSendButton();
       this.btnStop.classList.remove("cancelling");
       this.btnStop.style.pointerEvents = "";
-    this.btnSend.disabled = !hasText && !this.effectiveMode() && !this.hasCommandChip() && getState().attachments.length === 0;
     }, ["running", "attachments", "inputMode"]);
 
     // Sync inputMode state changes to the input border / chip via the
-    // single updateChipState() path.  Previously this wrote data-input-mode
-    // directly from state.inputMode while updateChipState() wrote it from
-    // _persistentMode -- two sources fighting over one attribute.  Now both
-    // funnel through effectiveMode() (chip OR persistent), so the border
+    // single updateChipState() path.  Writing data-input-mode directly from
+    // state.inputMode while updateChipState() writes it from
+    // _persistentMode would give two sources fighting over one attribute.
+    // Both funnel through effectiveMode() (chip OR persistent), so the border
     // always reflects the mode that will actually be sent.
     let prevInputMode = "";
 
@@ -371,10 +406,12 @@ this.settings = new Settings();
       this.updateSessionBarName();
     }, ["messages", "subAgentView", "subAgentBreadcrumb", "tempChat", "sessionsList", "sessionId"]);
     subscribe(() => this.updatePlaceholder(), ["workspaceMode", "inputMode"]);
-    // The pending panel (floating card above the composer) registers the
-    // submit queue as its first source and subscribes to the state it reads,
-    // so it repaints itself — later sources (background shells, scheduled
-    // runs) just call registerPendingSource() and get a tab.
+    // The dock row (squares above the composer) registers the execution dock
+    // (submit queue today; terminal tabs and scheduled jobs are wired by
+    // their own modules) and the mode dock (persistent display + run-state
+    // machine for goal / spec / model-pool). Sources register through
+    // registerDockSource() and never touch the dock internals.
+    this.setupDocks();
     registerQueueSource({
       loadForEdit: (text, mode) => this.loadQueuedPromptForEdit(text, mode),
     });
@@ -391,7 +428,7 @@ this.settings = new Settings();
       }
     }, ["tempChat"]);
 
-    // Child window mode — detect ?child=VIEW_NAME from URL
+    // Child window mode —detect ?child=VIEW_NAME from URL
     const params = new URLSearchParams(window.location.search);
     const childView = params.get("child");
     if (childView) {
@@ -405,7 +442,7 @@ this.settings = new Settings();
     // Defer non-critical module initialization (Files, Session, Workspace,
     // Automation, etc.) so the constructor returns quickly and the splash
     // can hide earlier.  Use a double-rAF (NOT a microtask) so the heavy
-    // init runs AFTER the first paint — the splash is visible immediately
+    // init runs AFTER the first paint —the splash is visible immediately
     // and the deferred work happens in the gap while the renderer waits for
     // the backend WS handshake.
     App.onFrames(() => this.initDeferred(), 2, 1000);
@@ -416,7 +453,7 @@ this.settings = new Settings();
    *
    * Chromium does not schedule requestAnimationFrame while it considers the
    * page hidden, and the window is revealed by the main process on
-   * `ready-to-show` — a point at which its occlusion/visibility state has not
+   * `ready-to-show` —a point at which its occlusion/visibility state has not
    * necessarily caught up. Anything gated on a bare rAF therefore waits for
    * the next activation change rather than the next frame, which is how boot
    * ends up half-initialised with an unresponsive-looking window.
@@ -438,19 +475,38 @@ this.settings = new Settings();
     requestAnimationFrame(step);
   }
 
+  /** Open Settings at a given destination. Most callers pass a plain
+   *  `PanelId`; the `"<panel>-<surface>"` form (currently `assist-browser`)
+   *  drills into one auxiliary-surface card inside the Assist panel, where the
+   *  standalone Browser settings page now lives. */
+  private openSettingsPanel(panel?: string): void {
+    // The ESD must never render the full settings UI itself: its child-mode
+    // shell hides #main-content, so the panels open in a broken surface.  Any
+    // request arriving here from a child window is routed to the MAIN window
+    // via IPC instead (the handler above opens settings there and raises it).
+    if (document.body.classList.contains("child-mode")) {
+      void window.electronAPI?.openSettings?.(panel || "");
+      return;
+    }
+    this.automationPanel?.hide();
+    this.settings.open();
+    if (!panel) return;
+    const assistPrefix = "assist-";
+    if (panel.startsWith(assistPrefix)) {
+      this.settings.openAssistSurface(panel.slice(assistPrefix.length) as "terminal" | "editor" | "review" | "browser");
+      return;
+    }
+    this.settings.switchPanel(panel as PanelId);
+  }
+
   private initDeferred(): void {
     // Module initialization (deferred to reduce constructor time)
     window.addEventListener("open-settings-panel", ((e: CustomEvent) => {
-      const panel = e.detail?.panel;
-      this.automationPanel?.hide();
-      this.settings.open();
-      if (panel) this.settings.switchPanel(panel as PanelId);
+      this.openSettingsPanel(e.detail?.panel);
     }) as EventListener);
     if (window.electronAPI) {
       window.electronAPI.onChildEvent("open-settings-panel", (panel: string) => {
-        this.automationPanel?.hide();
-        this.settings.open();
-        if (panel) this.settings.switchPanel(panel as PanelId);
+        this.openSettingsPanel(panel);
       });
     }
     this.files = new Files(this.input);
@@ -468,12 +524,18 @@ this.settings = new Settings();
     this.initEncreMenu();
     this.workspace = new Workspace();
     this.workspaceManager = new WorkspaceManager(this.workspace);
-    document.getElementById("btn-workspace-nav")?.addEventListener("click", () => this.workspaceManager.open());
     this.automationPanel = new AutomationPanel();
     this.automation = new Automation();
     this.automation.setChatRenderer(this.chat);
 
-    this.automationPanel.onShow = () => this.automation.render();
+    this.automationPanel.onShow = () => {
+      // The view is already on screen when this fires, so the configured list
+      // and the run history are painted on the next frame instead of inside
+      // the click's frame — the page appears immediately and the tables fill
+      // in right after. Same scheduler key as the panel's own data updates,
+      // so a burst of automation frames still coalesces into one paint.
+      scheduleRender("automation", () => this.automation.render(), RENDER_PRIORITY.automation);
+    };
     onAutomationShowResult((result: any) => {
       this.automation.updateExecutionResult(result);
     });
@@ -500,13 +562,13 @@ this.settings = new Settings();
       // Was this switch already carried by the automation panel's own
       // slide? If so the area-level move is the transition, and stacking a
       // second entrance on the content underneath it would just fight the
-      // slide. Only the chat-side switch (normal ⇄ iwork) needs one.
+      // slide. Only the chat-side switch (normal ⇒iwork) needs one.
       const viaAutomation = this.automationPanel.isActive;
       this.automationPanel.hide();
       this.exitTempChat();
       this.closeSessionInnerSidebar();
       this.cleanupContentArea({ keepAutomationFlag: false });
-      // Mode switches (normal ↔ iwork ↔ automation) never trigger session_ready,
+      // Mode switches (normal →iwork →automation) never trigger session_ready,
       // so restore the active session's draft here after cleanup saved it.
       this.restoreDraft();
       this.chat.render();
@@ -548,11 +610,11 @@ this.settings = new Settings();
       this.sessionInner.showReviewTab(path, artifact || undefined);
     };
     // Files/images the model mentioned open in the in-app file viewer
-    // (content-area tabs) — never the Encre Agent Desktop Subwindow (ESD) sub-app or the system browser.
-    this.chat.onOpenFile = (path: string) => {
-      void this.sessionInner.openFileInEditor(path);
+    // (content-area tabs) —never the Encre Agent Desktop Subwindow (ESD) sub-app or the system browser.
+    this.chat.onOpenFile = (path: string, line?: number) => {
+      void this.sessionInner.openFileInEditor(path, line);
     };
-    // 「继续」 on an interrupted turn: send the resume prompt as the user would.
+    // 「继续」on an interrupted turn: send the resume prompt as the user would.
     this.chat.onResume = () => this.resumeInterrupted();
     (window as any).__sessionInner = this.sessionInner;
     (window as any).__workspaceMgr = this.workspaceManager;
@@ -581,6 +643,9 @@ this.settings = new Settings();
       const locale = getState().settings.language as string;
       if (locale && locale !== lastTrayLocale) {
         lastTrayLocale = locale;
+        // Demo mode runs a transient English look-alike; never let it reach
+        // the main-process locale cache (it persists across restarts).
+        if (isEnabled(getState().settings.demo_mode)) return;
         if (window.electronAPI) {
           window.electronAPI.trayLocaleUpdate(locale);
           window.electronAPI.browserLanguageUpdate(locale);
@@ -588,9 +653,91 @@ this.settings = new Settings();
       }
     }, ["settings"]);
 
+    // Demo mode: while enabled, force the English locale and the light theme
+    // and lock them in-memory only. The user's real preferences are snapshotted
+    // before the override and restored when demo mode is turned off —backend
+    // config and persisted settings are never rewritten.
+    //
+    // Demo mode is SESSION-SCOPED: the flag lives in memory + sessionStorage
+    // (never persisted to the backend), so a fresh app start always begins
+    // with demo mode off and the persisted language/theme untouched.
+    let lastDemoMode: boolean | null = null;
+    subscribe(() => {
+      const st = getState().settings;
+      let on = isEnabled(st.demo_mode);
+      if (lastDemoMode === null) {
+        // First settings arrival in this window session.
+        if (!on && sessionStorage.getItem("encre-demo-mode") === "1") {
+          // Same window, page reloaded: re-activate demo mode from the
+          // session marker (memory settings were reset by the reload).
+          setSettings({ ...st, demo_mode: "true" });
+          return; // re-enter this handler on the settings change
+        }
+        if (on) {
+          // Stale persisted flag from an older build (demo mode was once
+          // saved to the backend): clear it so a restart never boots in demo.
+          send({ type: "configure", config: { demo_mode: "false" } });
+        } else {
+          // Fresh start, demo was never on: this is NOT an on->off
+          // transition, so the restore branch below must not run. At this
+          // point settings.language is typically unpopulated (config_data
+          // has not arrived yet and the _generalKeys snapshot never carries
+          // it), so restoring would setLocale("en") — pinning the locale to
+          // explicit and permanently blocking backend language adoption
+          // (adoptBackendLocale) — and would overwrite the user's real pick.
+          // Record the baseline and refresh the tray only.
+          lastDemoMode = false;
+          resetDemoLabels();
+          if (!on) window.electronAPI?.trayLocaleUpdate?.(getLocale());
+          window.electronAPI?.trayThemeUpdate?.(getState().themePreference);
+          return;
+        }
+      }
+      if (on === lastDemoMode) return;
+      lastDemoMode = on;
+      if (on) {
+        setLocale("en");
+        // setLocale persists the locale to localStorage —put the real value
+        // straight back so an app kill mid-demo never loses the user's choice.
+        const realLang = getState().settings.language;
+        if (typeof realLang === "string" && (LOCALES as readonly string[]).includes(realLang)) {
+          localStorage.setItem("encre-locale", realLang);
+        }
+        setThemePreference("light");
+        setTheme("light");
+        // NOTE: no setSettings here. `settings.language`/`theme` stay mirroring
+        // the backend (demo never sends configure), so "what the user picked"
+        // remains readable below on disable —an in-memory snapshot would
+        // go stale when the user changed language mid-demo and then clobber
+        // the newer choice (and the locale cache) on restore.
+      } else {
+        // Restore from the live state, which still mirrors the backend's
+        // persisted values (demo never rewrote them).
+        const st = getState().settings;
+        const lang = typeof st.language === "string" && (LOCALES as readonly string[]).includes(st.language) ? st.language : "en";
+        const theme = st.theme === "dark" || st.theme === "light" || st.theme === "system" ? st.theme : "system";
+        if ((LOCALES as readonly string[]).includes(lang)) setLocale(lang as any);
+        setThemePreference(theme as "system" | "dark" | "light");
+        setTheme(theme === "dark" ? "dark" : "light");
+        // Write both persisted markers back: covers a stale "light"/"en"
+        // left in localStorage by older builds that persisted demo mode.
+        localStorage.setItem("encre-locale", lang);
+        localStorage.setItem("encre-theme", theme);
+      }
+      resetDemoLabels();
+      // Refresh the tray + main-process locale cache. Only when demo turned
+      // OFF: while it is on, getLocale() is the transient "en" appearance and
+      // must never reach the persistent cache (a hard kill mid-demo would
+      // otherwise boot the next session in English).
+      if (!on) {
+        window.electronAPI?.trayLocaleUpdate?.(getLocale());
+      }
+      window.electronAPI?.trayThemeUpdate?.(getState().themePreference);
+    }, ["settings"]);
+
     // Forward the browser credential auto-save flag to the main process so
     // the encrypted store accepts (or ignores) captured entries. Only a
-    // literal "false" disables it — unset defaults to enabled.
+    // literal "false" disables it —unset defaults to enabled.
     let lastAutosave: boolean | null = null;
     subscribe(() => {
       const v = getState().settings.browser_autosave_credentials;
@@ -615,7 +762,6 @@ this.settings = new Settings();
         doNotTrack: isEnabled(s.browser_do_not_track),
         denyPermissions: isEnabled(s.browser_deny_site_permissions),
         blockThirdPartyCookies: isEnabled(s.browser_block_third_party_cookies),
-        askBeforeDownload: s.browser_ask_before_download === undefined ? true : isEnabled(s.browser_ask_before_download),
         downloadDir: typeof s.browser_download_dir === "string" && s.browser_download_dir !== "default"
           ? s.browser_download_dir : "",
         forceLightPage: s.browser_force_light_page === undefined ? true : isEnabled(s.browser_force_light_page),
@@ -624,7 +770,7 @@ this.settings = new Settings();
         // Omit zoomFactor while the setting has not arrived yet: a freshly
         // spawned window (the ESD sub-app) starts with an empty local
         // snapshot, and pushing the fallback here would clobber the global
-        // factor main already applied — resetting every open guest.
+        // factor main already applied —resetting every open guest.
         ...(s.browser_zoom_percent === undefined
           ? {}
           : { zoomFactor: browserInt(s.browser_zoom_percent, 75) / 100 }),
@@ -690,7 +836,7 @@ this.settings = new Settings();
       });
       // Quit confirmation: main only sends `quit-request` after the BACKEND
       // confirmed running tasks, so the renderer must always raise the
-      // app-scope dialog here (never re-check locally — the renderer's view
+      // app-scope dialog here (never re-check locally —the renderer's view
       // may be stale when the websocket is disconnected).
       const electronAPI = window.electronAPI;
       window.electronAPI.onQuitRequest(() => {
@@ -746,7 +892,6 @@ this.settings = new Settings();
         } else {
           setSessionId(sessionId);
           send({ type: "resume", session_id: sessionId, request_id: requestId });
-          send({ type: "queue_list", session_id: sessionId });
           delete (window as any).__pendingTrayResume;
           this.chat.render();
         }
@@ -780,7 +925,7 @@ this.settings = new Settings();
       _startupModeApplied = true;
       const mode = st.settings.startup_session_mode as string;
       // No data pull here: the backend's connect push (`_push_all_data`) has
-      // already delivered every plane for this mode — `sessions_list` is
+      // already delivered every plane for this mode —`sessions_list` is
       // channel-filtered and `sessions_all` carries both channels, and the push
       // repeats on every mode change. The old refreshAllData() call here was a
       // second full 12-plane sweep during boot (measured: config_data ×3,
@@ -934,16 +1079,22 @@ this.settings = new Settings();
 
     const hasMessages = s.messages.length > 0;
     const isSubAgentActive = !!(s.subAgentView || s.subAgentBreadcrumb.length > 0);
-    bar.style.display = (hasMessages || isSubAgentActive) ? "" : "none";
+    // The Eok conversation keeps its bar visible from the first turn so the
+    // fixed label is always where the session name lives.
+    const isEok = isEokSession(s.sessionId);
+    bar.style.display = (hasMessages || isSubAgentActive || isEok) ? "" : "none";
 
     if (!nameEl) return;
     const isAutomationView = !!(window as any).__isAutomationView;
-    const rootLabel = isAutomationView
+    const rootLabel = isEok
+      ? EOK_DISPLAY_NAME
+      : isAutomationView
       ? t("automation.title")
       : s.tempChat
       ? t("session.tempChatActive")
       : (() => {
           const entry = s.sessionsList.find((x) => x.session_id === s.sessionId);
+          if (s.sessionId && isDemoMode()) return demoTaskName(s.sessionId);
           return s.sessionId
             ? (entry?.name || entry?.preview || s.sessionId.slice(0, 8))
             : t("session.newSession");
@@ -985,7 +1136,7 @@ this.settings = new Settings();
       // The root crumb represents the session that spawned the first sub-agent.
       // For a session-backed sub-agent the active session IS the sub-agent's
       // own session, so `rootLabel` (derived from the current session) would
-      // mislabel the root — resolve the real parent label from the first
+      // mislabel the root —resolve the real parent label from the first
       // breadcrumb entry's stored sessionId instead.
       let rootCrumbLabel = rootLabel;
       const rootCrumbSessionId = breadcrumb.length > 0 ? breadcrumb[0].sessionId : s.sessionId;
@@ -1004,7 +1155,7 @@ this.settings = new Settings();
         const label = formatAgentLabel(entry.name);
         if (isLast && (!s.subAgentView || entry.toolCallId === s.subAgentView.id)) {
           // Last crumb either has no active sub-agent view (currently at this level),
-          // or it IS the active sub-agent view — render as current, not a button.
+          // or it IS the active sub-agent view —render as current, not a button.
           levels.push({ label });
           if (entry.toolCallId === s.subAgentView?.id) {
             lastBreadcrumbIsCurrent = true;
@@ -1041,12 +1192,12 @@ this.settings = new Settings();
 
   /**
    * Write the session-bar label, replaying the shared content enter when —
-   * and only when — the text actually changes.
+   * and only when —the text actually changes.
    *
    * Opening or switching a session swaps this label in the same breath as
-   * the transcript, but it used to snap: the new name simply replaced the old
-   * one with no motion anywhere in the header. Going through here means a
-   * session switch reads as one move — tape and title arrive together — while
+   * the transcript, but a direct swap snaps: the new name simply replaces the
+   * old one with no motion anywhere in the header. Going through here means a
+   * session switch reads as one move —tape and title arrive together —while
    * the many calls that re-assert an unchanged name (every render during a
    * stream) stay free.
    *
@@ -1057,9 +1208,7 @@ this.settings = new Settings();
   private setSessionBarName(el: HTMLElement | null, text: string): void {
     if (!el || el.textContent === text) return;
     el.textContent = text;
-    el.classList.remove("session-enter");
-    void el.offsetWidth;
-    el.classList.add("session-enter");
+    playEnterAnim(el);
   }
 
   async start(): Promise<void> {
@@ -1067,11 +1216,16 @@ this.settings = new Settings();
     // One process-wide safety net: uncaught component/async errors are
     // recorded by the shared boundary instead of aborting the app.
     installUiErrorBoundaries();
+    // One animation policy for the whole renderer (device tier + runtime
+    // saturation); must land before the first paint so no surface ever
+    // animates under a level the user's machine cannot afford.
+    initMotionPolicy();
 
     // Surface main-thread stalls during startup. A "longtask" entry is any
     // synchronous block over 50 ms; logging the heavy ones makes the exact
     // boot regression visible next time instead of being reported as
-    // "everything feels stuck".
+    // "everything feels stuck". The same samples drive the motion policy's
+    // saturation downgrade.
     if (typeof PerformanceObserver !== "undefined") {
       try {
         const obs = new PerformanceObserver((list) => {
@@ -1079,6 +1233,7 @@ this.settings = new Settings();
             if (entry.duration >= 80) {
               console.warn(`[perf] long task ${Math.round(entry.duration)}ms at ${Math.round(entry.startTime)}ms`);
             }
+            noteMotionLoad(entry.duration);
           }
         });
         obs.observe({ entryTypes: ["longtask"] });
@@ -1105,6 +1260,12 @@ this.settings = new Settings();
     await new Promise<void>((r) => App.onFrames(r, 1, 250));
     await localeReady;
 
+    // Bind the window-wide overlay the `computer` tool drives. Idempotent, and
+    // it only activates for agent-control states with no webview owner, so the
+    // browser feature keeps exclusive ownership of its own views. Bound after
+    // the locale resolves so the banner/pill render translated immediately.
+    ensureComputerControlOverlay();
+
     const _connStart = performance.now();
     // Hold back side-panel planes from the moment we connect: the backend
     // pushes the whole snapshot on connect, and applying the non-critical
@@ -1116,7 +1277,7 @@ this.settings = new Settings();
     this.chat.deferMarkdown = true;
     // While the WS connect retries, watch the service status: once the main
     // process reports the backend process actually died (a start attempt
-    // failed), stop the retry loop immediately — hammering a dead port just
+    // failed), stop the retry loop immediately —hammering a dead port just
     // delays the error screen by many loader cycles.
     const _statusPoll = setInterval(async () => {
       if (getState().connected) return;
@@ -1131,7 +1292,7 @@ this.settings = new Settings();
       console.log("[perf] ws open after %dms", Math.round(performance.now() - _connStart));
       // The backend pushes the full snapshot on connect (`_push_all_data`), so
       // boot pulls only the plane that push does not cover (archived sessions)
-      // instead of re-requesting — and re-rendering — the same 12 planes.
+      // instead of re-requesting —and re-rendering —the same 12 planes.
       pullBootData();
     }
 
@@ -1148,7 +1309,7 @@ this.settings = new Settings();
 
     if (getState().connected) {
       // Reveal the (now data-filled) main UI, then let the held-back
-      // side-panel planes land in one batch — they no longer compete with the
+      // side-panel planes land in one batch —they no longer compete with the
       // boot-critical planes for the main thread while the splash is covering.
       this.splash.hide();
       releaseNonCriticalPlanes();
@@ -1165,7 +1326,7 @@ this.settings = new Settings();
   /**
    * True once the data the *selected startup mode* needs is present, so the
    * window opens in that mode already populated. Other modes' data (workspace
-   * lists, automation jobs, …) keeps filling in the background afterwards.
+   * lists, automation jobs, — keeps filling in the background afterwards.
    */
   private _priorityDataReady(): boolean {
     const st = getState();
@@ -1187,7 +1348,7 @@ this.settings = new Settings();
   }
 
   private async handleSplashError(titleKey: string): Promise<void> {
-    // Ensure the splash (with the error/retry UI) is actually visible — it is
+    // Ensure the splash (with the error/retry UI) is actually visible —it is
     // not shown at boot anymore since the main window reveals the real UI.
     this.splash.show();
     let detail = "";
@@ -1254,8 +1415,8 @@ this.settings = new Settings();
         e.preventDefault();
         const text = this.getPlainText();
 
-        // Check slash command match (e.g. /plan → activate mode).  Runs
-        // regardless of active chips — mode and command are independent
+        // Check slash command match (e.g. /goal →activate mode).  Runs
+        // regardless of active chips —mode and command are independent
         // channels and may combine in one submit.
         const parsed = parseSlashInput(text);
         if (parsed) {
@@ -1309,21 +1470,135 @@ this.settings = new Settings();
       }
     });
 
+    const FAKE_SELECTOR = '[contenteditable="false"]';
     this.input.addEventListener("focus", () => {
-      const chip = this.input.querySelector('.mode-chip[data-mode]');
-      if (!chip) return;
       const sel = window.getSelection();
       if (!sel || !sel.rangeCount) return;
       const range = sel.getRangeAt(0);
-      const fakeEls = this.input.querySelectorAll('[contenteditable="false"]');
+      // Only rescue a caret Chromium parked INSIDE a non-editable chip (an
+      // atomic selection has no meaningful caret).  Legitimate placements
+      // in the cells directly before/after a chip must stay untouched --
+      // forcing every focus-caret past the last chip is what made the gaps
+      // around a chip impossible to click into.
+      const sc = range.startContainer;
+      const insideFake = sc.nodeType === Node.ELEMENT_NODE
+        ? !!(sc as Element).matches?.(FAKE_SELECTOR)
+        : !!sc.parentElement?.closest?.(FAKE_SELECTOR);
+      if (!insideFake) return;
+      const fakeEls = this.input.querySelectorAll(FAKE_SELECTOR);
       const lastFake = fakeEls[fakeEls.length - 1];
       if (!lastFake) return;
       const afterLast = new Range();
       afterLast.setStartAfter(lastFake);
       afterLast.collapse(true);
-      if (range.compareBoundaryPoints(Range.END_TO_END, afterLast) < 0) {
+      sel.removeAllRanges();
+      sel.addRange(afterLast);
+    });
+
+    // Clicking the visual cell immediately before/after a non-editable chip
+    // must place the caret exactly there.  Chromium resolves those clicks to
+    // an element offset of the composer (no text node under the point), so
+    // the caret lands somewhere else and the gap feels dead under the mouse.
+    // Normalise the resolved position into the adjacent text offset.
+    this.input.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      const doc = document as Document & {
+        caretRangeFromPoint?: (x: number, y: number) => Range | null;
+      };
+      const pos = doc.caretRangeFromPoint?.(e.clientX, e.clientY);
+      if (!pos || pos.startContainer !== this.input) return;
+      const kids = Array.from(this.input.childNodes);
+      const isFake = (n: Node | null | undefined) =>
+        !!n && n.nodeType === Node.ELEMENT_NODE &&
+        !!(n as Element).matches?.(FAKE_SELECTOR);
+      const prev = kids[pos.startOffset - 1] ?? null;
+      const next = kids[pos.startOffset] ?? null;
+      let range: Range | null = null;
+      if (isFake(prev)) {
+        // Gap after a chip: guarantee the trailing separator space, then
+        // park the caret AFTER the space — offset 0 would paint flush on
+        // the chip's right border, the same overlap as the left side.
+        const prevChip = prev as Element;
+        ensureChipSeparator(prevChip);
+        const sep = prevChip.nextSibling as Text;
+        range = document.createRange();
+        range.setStart(sep, Math.min(1, (sep.textContent || "").length));
+      } else if (isFake(next)) {
+        // Gap before a chip: park the caret in the chip's zero-width
+        // leading sentinel — a real text cell in front of the chip, so the
+        // caret never paints flush on the border and no visible space is
+        // ever injected into the content.
+        const leading = chipLeadingSentinel(next as Element);
+        range = document.createRange();
+        range.setStart(leading, 0);
+      } else {
+        return;
+      }
+      range.collapse(true);
+      const sel = window.getSelection();
+      if (sel) {
         sel.removeAllRanges();
-        sel.addRange(afterLast);
+        sel.addRange(range);
+      }
+      // Keep Chromium from re-resolving the click elsewhere, but only while
+      // the composer already has focus -- a first click must still focus it.
+      if (document.activeElement === this.input) e.preventDefault();
+    });
+
+    // Caret guard: only the two DEGENERATE caret positions are forbidden —
+    // an element offset directly on a chip boundary (no text cell there) and
+    // a caret parked inside a chip.  Text-node cells around chips are freely
+    // navigable (arrows/clicks must cross them); the VISUAL separation there
+    // is guaranteed by the chips' symmetric CSS margin, not by moving the
+    // caret.  Relocating text-offset carets (the previous approach) bounced
+    // arrow navigation and made the cell in front of a chip unreachable.
+    let composing = false;
+    this.input.addEventListener("compositionstart", () => { composing = true; });
+    this.input.addEventListener("compositionend", () => { composing = false; });
+    document.addEventListener("selectionchange", () => {
+      if (composing) return;
+      if (document.activeElement !== this.input) return;
+      const sel = window.getSelection();
+      if (!sel || !sel.rangeCount || !sel.isCollapsed) return;
+      const range = sel.getRangeAt(0);
+      const sc = range.startContainer;
+      const inInput = sc === this.input || this.input.contains(sc);
+      if (!inInput) return;
+      const off = range.startOffset;
+      let fixed: Range | null = null;
+      if (sc === this.input) {
+        // Element offset: no text cell under the caret, Chromium would paint
+        // it flush on the chip border.  Park it in the nearest text cell.
+        const kids = this.input.childNodes;
+        const next = kids[off] ?? null;
+        const prev = kids[off - 1] ?? null;
+        const isChip = (n: Node | null | undefined) =>
+          !!n && n.nodeType === Node.ELEMENT_NODE &&
+          !!(n as Element).matches?.(FAKE_SELECTOR);
+        if (isChip(next)) {
+          const sep = chipLeadingSentinel(next as Element);
+          fixed = document.createRange();
+          fixed.setStart(sep, 0);
+        } else if (isChip(prev)) {
+          ensureChipSeparator(prev as Element);
+          const sep = (prev as Element).nextSibling as Text;
+          fixed = document.createRange();
+          fixed.setStart(sep, Math.min(1, (sep.textContent || "").length));
+        }
+      } else if (sc.nodeType === Node.TEXT_NODE) {
+        const parent = sc.parentElement;
+        if (parent && parent.matches?.(FAKE_SELECTOR)) {
+          // Caret parked INSIDE a chip (atomic selection): move past it.
+          ensureChipSeparator(parent);
+          const sep = parent.nextSibling as Text;
+          fixed = document.createRange();
+          fixed.setStart(sep, Math.min(1, (sep.textContent || "").length));
+        }
+      }
+      if (fixed) {
+        fixed.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(fixed);
       }
     });
 
@@ -1343,36 +1618,94 @@ this.settings = new Settings();
       this.saveCurrentDraft();
     });
 
-    // Backspacing at a chip boundary lets Chromium natively delete into the
-    // contenteditable=false element, which mangles it (splits it / strips its
-    // icon or label children).  Take over: when the collapsed caret sits
-    // directly before a chip, remove it atomically through its own close path
-    // instead of letting the browser touch its internals.  Deleting the
-    // separator space one caret position earlier stays a normal character
-    // deletion — the guard only fires at the element boundary.
+    // Any deletion that would touch a chip is taken over: native deletion
+    // mangles the contenteditable=false element (splits it / strips its
+    // icon or label children) and orphans the chip state behind it.  The
+    // covered cases, all resolved through the chip's own close path:
+    //   1. caret directly before/after a chip (Backspace / Delete);
+    //   2. caret right after the chip's separator space →the chip AND the
+    //      separator go together in one keystroke (no flush-caret middle
+    //      state);
+    //   3. word/line delete variants (Ctrl+Backspace, Ctrl+Delete, — whose
+    //      boundary hits a chip;
+    //   4. range deletions (mouse selection + Backspace, Ctrl+X, drag-out)
+    //      whose range covers a chip —chips go through their close paths,
+    //      the remaining plain text is deleted natively in one step.
+    // Everything else (normal characters, prose spaces, word deletions that
+    // stop inside text) stays a native deletion.
+    const CHIP_SELECTOR = ".mode-chip, .command-chip";
     this.input.addEventListener("beforeinput", (e) => {
-      if ((e as InputEvent).inputType !== "deleteContentBackward") return;
+      const inputType = (e as InputEvent).inputType;
+      if ((e as InputEvent).isComposing) return;
+      const BACKWARD = ["deleteContentBackward", "deleteWordBackward", "deleteSoftLineBackward", "deleteHardLineBackward"];
+      const FORWARD = ["deleteContentForward", "deleteWordForward", "deleteSoftLineForward", "deleteHardLineForward"];
+      const RANGE_DELETIONS = ["deleteByDrag", "deleteByCut"];
+      const isBackward = BACKWARD.includes(inputType);
+      const isForward = FORWARD.includes(inputType);
+      const isRange = RANGE_DELETIONS.includes(inputType);
+      if (!isBackward && !isForward && !isRange) return;
       const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return;
-      const { startContainer, startOffset } = sel.getRangeAt(0);
-      let prev: Node | null = null;
-      if (startContainer.nodeType === Node.TEXT_NODE) {
-        if (startOffset > 0) return; // deleting a normal character
-        prev = startContainer.previousSibling;
-      } else {
-        if (startOffset === 0) return; // start of the composer
-        prev = startContainer.childNodes[startOffset - 1];
+      if (!sel || sel.rangeCount === 0) return;
+      const chipFor = (node: Node | null): Element | null => {
+        const chip = (node as Element | null)?.closest?.(CHIP_SELECTOR);
+        return chip && this.input.contains(chip) ? chip : null;
+      };
+
+      // Range deletion covering at least one chip: delete the plain text
+      // natively (one step), remove every covered chip through its close
+      // path, then resync the composer.  Mode/command chips are globally
+      // unique in the composer, so the close paths delete exactly the
+      // covered chips.
+      if (!sel.isCollapsed || isRange) {
+        const range = sel.getRangeAt(0);
+        if (!this.input.contains(range.commonAncestorContainer)) return;
+        const covered = Array.from((range.cloneContents() as DocumentFragment).querySelectorAll(CHIP_SELECTOR));
+        if (covered.length === 0) return;
+        e.preventDefault();
+        range.deleteContents();
+        sel.removeAllRanges();
+        for (const chip of covered) this.removeChipThroughClosePath(chip);
+        this.repairChips();
+        // deleteContents can leave empty block shells behind; drop them while
+        // the composer is now text-empty so height probes stay honest.
+        this.normalizeEmptyComposer();
+        this.updateChipState();
+        this.resizeInput();
+        this.updateSendButton();
+        this.saveCurrentDraft();
+        return;
       }
-      const chip = (prev as Element | null)?.closest?.(".mode-chip, .command-chip");
-      if (!chip || !this.input.contains(chip)) return;
-      e.preventDefault();
-      if (chip.classList.contains("command-chip")) {
-        this.deactivateCommandChip();
-      } else if (chip.getAttribute("data-attach") === "true") {
-        const path = chip.getAttribute("data-path");
-        if (path) removeAttachment(path);
+
+      const { startContainer, startOffset } = sel.getRangeAt(0);
+      if (isBackward) {
+        // Which node does Backspace consume?  Inside a text node with
+        // offset > 0 it consumes the character before the offset —only the
+        // separator (single-space node consumed at offset 1) counts as a
+        // chip boundary; any other character is a normal deletion.
+        let prev: Node | null;
+        if (startContainer.nodeType === Node.TEXT_NODE) {
+          if (startOffset === 0) prev = startContainer.previousSibling;
+          else if (startOffset === 1 && isChipSeparator(startContainer)) prev = startContainer.previousSibling;
+          else return;
+        } else {
+          if (startOffset === 0) return; // start of the composer
+          prev = startContainer.childNodes[startOffset - 1];
+        }
+        const chip = chipFor(prev)
+          ?? (prev && isChipSeparator(prev) ? chipFor(prev.previousSibling) : null);
+        if (!chip) return;
+        e.preventDefault();
+        this.removeChipThroughClosePath(chip);
       } else {
-        this.removeInlineModeChip();
+        // Delete with the caret directly before a chip: the chip and its
+        // trailing separator are removed atomically.
+        const next = startContainer.nodeType === Node.TEXT_NODE
+          ? startContainer.nextSibling
+          : (startContainer as Element).childNodes[startOffset] ?? null;
+        const chip = chipFor(next);
+        if (!chip) return;
+        e.preventDefault();
+        this.removeChipThroughClosePath(chip);
       }
     });
 
@@ -1414,16 +1747,6 @@ this.settings = new Settings();
     });
     inputContentObserver.observe(this.input, { childList: true, characterData: true, subtree: true });
 
-    // Mirror `#input-area`'s natural height so we can preserve the chat
-    // container's geometry when the composer floats (setInputExpanded).
-    // Updating `padding-bottom` is gated by the expanded state and lives
-    // in syncInputAreaHeight() — this observer only refreshes the cache.
-    this._inputAreaResizeObs = new ResizeObserver(() => this.refreshInputNaturalHeight());
-    this._inputAreaResizeObs.observe(this.inputArea);
-    this.refreshInputNaturalHeight();
-    // Re-apply the overlay padding after viewport changes (the composer
-    // itself is observed, so this is mostly belt-and-braces).
-    window.addEventListener("resize", () => this.refreshInputNaturalHeight());
     // Full re-raster hammer on viewport settle: after a drag/resize/DPI
     // switch the compositor can keep showing tiles rastersed for the old
     // viewport (stale fragments at the window edges). Toggling a
@@ -1447,14 +1770,8 @@ this.settings = new Settings();
       { passive: true },
     );
 
-    // Toolbar chip close: click the icon to deactivate (icon turns × on hover).
-    // wireChipClose delegates on the chip container — lucide replaces the inner
-    // <i class="chip-icon"> with an <svg>, which would destroy a listener bound
-    // to the icon element.
-    const tbModeChip = document.getElementById("toolbar-mode-chip");
-    if (tbModeChip) wireChipClose(tbModeChip, () => this.deactivateModeChip());
-    const tbCmdChip = document.getElementById("toolbar-command-chip");
-    if (tbCmdChip) wireChipClose(tbCmdChip, () => this.deactivateCommandChip());
+    // (The persistent MODE display lives in the pending dock's mode row —
+    // there is no toolbar chip.)
   }
 
   private detectSlashCommand(): void {
@@ -1469,7 +1786,7 @@ this.settings = new Settings();
     // Clear all match highlights
     mentionDropdown.querySelectorAll(".mention-match").forEach(el => el.classList.remove("mention-match"));
 
-    // Open the slash menu on "/" regardless of active chips — a mode chip
+    // Open the slash menu on "/" regardless of active chips —a mode chip
     // must not block picking a slash command (they are independent channels).
     if (text.startsWith("/")) {
       // Re-render slash dropdown to pick up any custom commands that
@@ -1483,7 +1800,7 @@ this.settings = new Settings();
       this._slashActive = true;
       mentionDropdown.closest(".input-wrapper")?.classList.add("slash-menu-open");
 
-      // Slash mode → always show only slash sub-page, never Files/Folder
+      // Slash mode →always show only slash sub-page, never Files/Folder
       // (and never a resource sub-page left over from a previous visit).
       mentionDropdown.querySelectorAll('[data-page^="res-"]').forEach((p) => p.classList.add("hidden"));
       mainPage?.classList.add("hidden");
@@ -1511,7 +1828,7 @@ this.settings = new Settings();
     const text = this.getPlainText();
 
     // No chip guard here: a typed "/cmd" must activate even while a mode or
-    // command chip is up — mode and command are independent channels.
+    // command chip is up —mode and command are independent channels.
     const parsed = parseSlashInput(text);
     if (!parsed) return;
     this.activateSlashCommand(parsed.command, parsed.rest);
@@ -1561,7 +1878,7 @@ this.settings = new Settings();
       const link = target.closest("a") as HTMLAnchorElement | null;
       if (!link || !link.href) return;
       const url = link.href;
-      // file:// links are handled by their own dedicated flows — never routed.
+      // file:// links are handled by their own dedicated flows —never routed.
       if (!url || /^file:/i.test(url)) return;
       // Only intercept web/mailto URLs; everything else keeps native behavior.
       if (!/^(https?:\/\/|www\.|mailto:)/i.test(url)) return;
@@ -1602,7 +1919,7 @@ this.settings = new Settings();
       items.forEach((item) => {
         item.addEventListener("click", () => {
           const mode = item.getAttribute("data-mode");
-          // Every seg tab switches straight to its own mode — clicking the
+          // Every seg tab switches straight to its own mode —clicking the
           // already-active automation tab is a no-op, never a hop back to a
           // previously-visited mode. (Keyboard/tray keep the toggle.)
           this.modeTransition.switchMode(mode as AppMode);
@@ -1624,7 +1941,7 @@ this.settings = new Settings();
     }
 
     // ── Sidebar entries (automation / plugin market) ──
-    // Automation keeps its original behaviour (mode toggle) — only the entry
+    // Automation keeps its original behaviour (mode toggle) —only the entry
     // point moved here from the header seg switch. The plugin market entry
     // opens the dedicated content-area market view (features/market.ts).
     const sidebarAutomationBtn = document.getElementById("btn-sidebar-automation");
@@ -1644,15 +1961,99 @@ this.settings = new Settings();
       this.market.toggle();
     });
 
+    // ── Sidebar ESD quick launcher ──────────────────────────────────────
+    // Visible only when Settings —General —"esd_sidebar_launcher" is ON.
+    // Clicking raises/creates the ESD subwindow with a browser tab. The
+    // button sits between the plugin market and All tasks and is fully
+    // removed from the layout when disabled (hidden class, not disabled).
+    const esdSection = document.getElementById("sidebar-esd-section");
+    const esdBtn = document.getElementById("btn-sidebar-esd");
+    esdBtn?.addEventListener("click", () => {
+      // Reuse the standard child-window bridge: opens the ESD subwindow (or
+      // focuses it if already open) and opens a browser tab in it.
+      void window.electronAPI?.openChildWindow("browser", t("sidebar.esdLauncher") || "ESD");
+    });
+    const syncEsdLauncher = () => {
+      // Default ON: the setting has never been touched (`undefined`) —show
+      // the launcher. Only an explicit `"false"` hides it. Using the raw
+      // value (not `isEnabled`) lets `undefined` fall through to "show".
+      const raw = getState().settings.esd_sidebar_launcher;
+      const enabled = raw === undefined || raw === null || raw === "" || isEnabled(raw);
+      esdSection?.classList.toggle("hidden", !enabled);
+    };
+    syncEsdLauncher();
+    subscribe(syncEsdLauncher, ["settings"]);
+
+    // ── Sidebar Eok overlay entry ───────────────────────────────────────
+    // Eok is a local direct-send surface. Opening it resets the content area
+    // without creating or resuming a backend task session.
+    // Visible only when Settings —General —"eok_sidebar_launcher" is ON
+    // (default ON when untouched), fully removed from the flow when OFF.
+    const eokSection = document.getElementById("sidebar-eok-section");
+    document.getElementById("btn-sidebar-eok")?.addEventListener("click", () => {
+      // Eok stays open: clicking its entry while already inside only refocuses
+      // the composer. Leaving is "new task" / Escape, so a stray second click
+      // can never drop the conversation.
+      if (isEokSession(getState().sessionId)) {
+        this.input.focus();
+        return;
+      }
+      if (this.market?.active) this.market.close();
+      if (this.automationPanel.isActive) {
+        void this.automationPanel.hide();
+      }
+      this.openEokOverlay();
+    });
+    const syncEokLauncher = () => {
+      // Mirror syncEsdLauncher: raw `undefined` (never touched) → show.
+      const raw = getState().settings.eok_sidebar_launcher;
+      const enabled = raw === undefined || raw === null || raw === "" || isEnabled(raw);
+      eokSection?.classList.toggle("hidden", !enabled);
+      // The active row keeps its highlight (and its shadow) for as long as the
+      // Eok conversation is the open session.
+      document
+        .getElementById("btn-sidebar-eok")
+        ?.classList.toggle("active", isEokSession(getState().sessionId));
+    };
+    syncEokLauncher();
+    subscribe(syncEokLauncher, ["settings", "sessionId"]);
+
+    // ── Prevent computer sleep ──────────────────────────────────────────
+    // Forwards Settings · Flow · "prevent_sleep" to the main process, which
+    // holds the OS wake lock (powerSaveBlocker). Subscribing to `settings`
+    // covers both paths with one mechanism: flipping the toggle in the panel
+    // and the cold-start `config_data` restore (both land as a settings
+    // update). `prev` guards the IPC so an unrelated settings write doesn't
+    // re-issue an identical start/stop — the main-process handler is also
+    // idempotent, but skipping the round-trip keeps this cheap.
+    let prevPreventSleep: boolean | null = null;
+    const syncPreventSleep = () => {
+      const enabled = isEnabled(getState().settings.prevent_sleep);
+      if (enabled === prevPreventSleep) return;
+      prevPreventSleep = enabled;
+      void window.electronAPI?.setPreventSleep?.(enabled);
+    };
+    syncPreventSleep();
+    subscribe(syncPreventSleep, ["settings"]);
+
+
     const newTaskBtn = document.querySelector('.nav-item[data-view="chat"]');
     newTaskBtn?.addEventListener("click", async () => {
       // Hide automation view if active (no mode switch - just clean up)
       if (this.automationPanel.isActive) {
         await this.automationPanel.hide();
       }
+      // Closing Eok already resets to a fresh backend-backed task view.
+      if (isEokSession(getState().sessionId)) {
+        this.closeEokOverlay();
+        return;
+      }
       this.exitTempChat();
       this.cleanupContentArea({ keepAutomationFlag: false });
       resetChat();
+      // A deliberate new chat is the only path allowed to raise the welcome
+      // screen and shrink the composer.
+      this.chat.expectNewChat = true;
       const requestId = crypto.randomUUID();
       setRequestedSessionId("", requestId);
       send({ type: "new_session", request_id: requestId });
@@ -1667,6 +2068,7 @@ this.settings = new Settings();
       this.exitTempChat();
       this.cleanupContentArea({ keepAutomationFlag: false });
       resetChat();
+      this.chat.expectNewChat = true;
       setTempChat(true);
       tempChatBtn?.classList.add("active");
       const requestId = crypto.randomUUID();
@@ -1689,11 +2091,18 @@ this.settings = new Settings();
       if (mentionDropdown) {
         // Enter/exit both go through the motion helpers: an exit still in
         // flight (the dropdown was closed <120ms ago) has to be cancelled,
-        // not raced — otherwise the dropdown finishes fading out first.
+        // not raced —otherwise the dropdown finishes fading out first.
         if (wasHidden) {
           // Re-render so mode entries reflect the current workspace mode
           // and any commands that arrived after the last render.
           this.renderSlashDropdown();
+          // Fresh pulls so every sub-page matches reality on open: the
+          // snapshot (skills, sub-agents), the rules list and the library
+          // tree are re-requested; late replies repaint the open page
+          // through the subscriber bound right below.
+          send({ type: "get_config", session_id: getState().sessionId });
+          send({ type: "list_global_rules" });
+          send({ type: "library_list" } as any);
           showAnimated(mentionDropdown);
           this.ownEphemeral(mentionDropdown);
         }
@@ -1725,6 +2134,19 @@ this.settings = new Settings();
         mentionDropdown?.closest(".input-wrapper")?.classList.remove("slash-menu-open");
       }
     });
+
+    // Live repaint: while the menu is open, freshly landed data (config
+    // snapshot, skills push, plugin lifecycle) re-renders the visible
+    // sub-page in place, so a list the user is looking at can never sit on
+    // an empty or stale frame.
+    const repaintOpenResPage = (): void => {
+      if (!mentionDropdown || mentionDropdown.classList.contains("hidden")) return;
+      const visible = mentionDropdown.querySelector(".mention-page:not(.hidden)") as HTMLElement | null;
+      if (!visible) return;
+      const dp = visible.getAttribute("data-page") || "";
+      if (dp.startsWith("res-")) this.renderResPage(visible, dp.slice(4));
+    };
+    subscribe(repaintOpenResPage, ["skillsList", "subAgents", "globalRules", "projectRules", "libraryTree", "gatewayStatus"]);
 
     // Dropdown item actions
     mentionDropdown?.addEventListener("click", async (e) => {
@@ -1809,502 +2231,46 @@ this.settings = new Settings();
           this._slashActive = false;
           await this.files.promptForFolder();
           break;
+        case "open-connector":
+          // Connectors are managed, not picked: the row jumps straight to
+          // the gateway panel that owns the adapter list.
+          this.openSettingsPanel("gateway");
+          break;
       }
     });
 
     this.bindInputModelSelector();
   }
 
-  private bindSummaryPanel(): void {
-    const panel = document.getElementById("summary-panel");
-    if (!panel) return;
+  private bindSummaryPanel(): void { bindSummaryPanelImpl.call(this); }
 
-    // Document-level DELEGATED handling instead of per-element listeners: the
-    // toggle button and the panel are looked up on every click, so neither can
-    // go stale between bind time and user input. A captured node that gets
-    // re-created in that window silently swallows clicks -- the toggle looks
-    // painted but the first click does nothing and a second one is required.
-    document.addEventListener("click", (e) => {
-      const btn = document.getElementById("btn-summary-panel");
-      const target = e.target as Node | null;
-      if (!btn || !target) return;
+  private isSummaryPanelOpen(): boolean { return isSummaryPanelOpenImpl.call(this); }
 
-      // "View all" link → open review tab in sidebar
-      if ((target as HTMLElement).closest?.("#summary-view-all")) {
-        e.preventDefault();
-        this.closeSummaryPanel();
-        const st = getState();
-        const first = st.artifacts?.[0];
-        if (st.workspaceMode === "iwork") {
-          this.sessionInner.showReviewTab("", undefined);
-        } else {
-          this.sessionInner.showReviewTab(first?.path || "", first || undefined);
-        }
-        return;
-      }
+  private showSummaryPanel(): void { showSummaryPanelImpl.call(this); }
 
-      // Context header (usage + chevron) → open the detail subpage. The
-      // back arrow inside the detail view restores the stacked sections.
-      if ((target as HTMLElement).closest?.("#summary-context-header")) {
-        if (!this._summaryCtxDetail) {
-          this._summaryCtxDetail = true;
-          this.renderSummaryPanel();
-        }
-        return;
-      }
+  public openSummaryPanel(): void { openSummaryPanelImpl.call(this); }
 
-      if (btn.contains(target)) {
-        e.stopPropagation();
-        if (this.isSummaryPanelOpen()) this.closeSummaryPanel();
-        else this.showSummaryPanel();
-        return;
-      }
+  closeSummaryPanel(): void { closeSummaryPanelImpl.call(this); }
 
-      // Close panel on outside click
-      if (this.isSummaryPanelOpen() && !panel.contains(target)) {
-        this.closeSummaryPanel();
-      }
-    });
+  private renderSummaryPanel(): void { renderSummaryPanelImpl.call(this); }
 
-    document.addEventListener("keydown", (e) => {
-      if ((e as KeyboardEvent).key !== "Escape") return;
-      if (this.isSummaryPanelOpen()) this.closeSummaryPanel();
-    });
+  private spFmtTokens(n: number): string { return spFmtTokensImpl.call(this, n); }
 
-    // Re-render when state changes
-    onLocaleChange(() => {
-      if (this.isSummaryPanelOpen()) this.renderSummaryPanel();
-    });
+  private spCtxSegments(st: ReturnType<typeof getState>): Array<{ tokens: number; cls: string }> { return spCtxSegmentsImpl.call(this, st); }
 
-    subscribe(() => {
-      const st = getState();
-      // Session switched: the open panel belongs to the previous session's
-      // context — close it instead of showing stale content. Reopening it
-      // re-renders from the active session's snapshot.
-      if (st.sessionId !== this._summarySessionId) {
-        this._summarySessionId = st.sessionId;
-        this._summaryCtxDetail = false;
-        this.closeSummaryPanel();
-        return;
-      }
-      if (this.isSummaryPanelOpen()) this.renderSummaryPanel();
-    }, ["sessionId", "messages", "contextTokens"]);
+  private spCtxBarHtml(st: ReturnType<typeof getState>): string { return spCtxBarHtmlImpl.call(this, st); }
 
-    // Single delegated listener for the done-section collapse toggle.
-    // Set up once during binding so re-renders (which overwrite innerHTML)
-    // never accumulate duplicate handlers.
-    const progressEl = document.getElementById("summary-progress-items");
-    if (progressEl) {
-      progressEl.addEventListener("click", (e) => {
-        const header = (e.target as HTMLElement).closest(".sp-todo-done-header");
-        if (!header) return;
-        e.stopPropagation();
-        const section = header.parentElement as HTMLElement | null;
-        if (!section) return;
-        const nowCollapsed = section.classList.toggle("collapsed");
-        this._summaryDoneCollapsed = nowCollapsed;
-      });
-    }
-  }
+  private renderContextRing(st: ReturnType<typeof getState>): void { renderContextRingImpl.call(this, st); }
 
-  /** Single source of truth for "is the panel showing" — the `.hidden` class
-   *  on the live node. Every call site reads it through here so no path can
-   *  disagree with another about the panel's visibility. */
-  private isSummaryPanelOpen(): boolean {
-    const panel = this.summaryPanel;
-    return !!panel && !panel.classList.contains("hidden");
-  }
+  private renderSummaryContext(st: ReturnType<typeof getState>): void { renderSummaryContextImpl.call(this, st); }
 
-  /** Reveal the panel and (re)render its content. */
-  private showSummaryPanel(): void {
-    const panel = this.summaryPanel;
-    if (!panel) return;
-    panel.classList.remove("hidden");
-    const btn = document.getElementById("btn-summary-panel");
-    if (btn) btn.classList.add("active");
-    this.renderSummaryPanel();
-  }
+  private renderSummaryContextDetail(st: ReturnType<typeof getState>, used: number, win: number): string { return renderSummaryContextDetailImpl.call(this, st, used, win); }
 
-  /** Force-open the summary panel (used when the model first creates todos). */
-  openSummaryPanel(): void {
-    if (this.isSummaryPanelOpen()) return;
-    this.showSummaryPanel();
-  }
+  private renderSummaryProgress(st: ReturnType<typeof getState>): void { renderSummaryProgressImpl.call(this, st); }
 
-  /** Hide the summary panel. Called when the active session changes or the
-   *  settings overlay opens — the panel must never outlive its session's
-   *  context and keep showing stale content. */
-  closeSummaryPanel(): void {
-    this.summaryPanel.classList.add("hidden");
-    const btn = document.getElementById("btn-summary-panel");
-    if (btn) btn.classList.remove("active");
-  }
+  private renderSummaryArtifacts(st: ReturnType<typeof getState>): void { renderSummaryArtifactsImpl.call(this, st); }
 
-  private renderSummaryPanel(): void {
-    const st = getState();
-    // Context detail mode: the context section takes over the whole card and
-    // the stacked sections hide; the back arrow inside it restores them.
-    this.summaryPanel.classList.toggle("ctx-detail-mode", this._summaryCtxDetail);
-    this.renderSummaryContext(st);
-    this.renderSummaryProgress(st);
-    this.renderSummaryArtifacts(st);
-    this.renderSummaryReferences(st);
-    if (typeof (window as any).lucide !== "undefined") {
-      // Scoped to the panel on purpose. An unscoped createIcons() re-creates
-      // every [data-lucide] node in the document, including the toggle
-      // button's own icon -- and lucide does that by replacing the node. This
-      // render runs on every state change while the panel is open, so a
-      // re-render landing between a mousedown and its mouseup swapped the icon
-      // node out from under the pointer: the browser then dispatched `click`
-      // on the icons' common ancestor instead of the button, so the button's
-      // listener never ran and the first click did nothing. A second click
-      // was needed because by then no re-render intervened. Never re-create
-      // nodes outside the panel that owns them.
-      (window as any).lucide.createIcons({ root: this.summaryPanel });
-    }
-  }
-
-  /* ── Summary panel: context usage (section header + detail subpage) ── */
-
-  private spFmtTokens(n: number): string {
-    if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
-    if (n >= 1000) return (n / 1000).toFixed(1) + "K";
-    return String(n);
-  }
-
-  /** The four display segments of the context composition, in order.
-   *  Numbers come exclusively from the backend's per-request breakdown —
-   *  the char-based gauge estimate is never shown as category data. */
-  private spCtxSegments(st: ReturnType<typeof getState>): Array<{ tokens: number; cls: string }> {
-    const bd = st.contextUsageBreakdown;
-    const tools = bd?.tools_tokens;
-    return [
-      { tokens: Math.max(0, bd?.system_prompt_tokens ?? 0), cls: "si-ctx-seg-system" },
-      { tokens: Math.max(0, bd?.messages_tokens ?? 0), cls: "si-ctx-seg-messages" },
-      { tokens: Math.max(0, tools?.total ?? 0), cls: "si-ctx-seg-tools" },
-      { tokens: Math.max(0, bd?.skills_tokens ?? 0), cls: "si-ctx-seg-skills" },
-    ];
-  }
-
-  private spCtxBarHtml(st: ReturnType<typeof getState>): string {
-    const segs = this.spCtxSegments(st);
-    const base = st.contextWindow > 0
-      ? st.contextWindow
-      : (segs.reduce((s, x) => s + x.tokens, 0) || 1);
-    return segs.map((seg) => {
-      const w = Math.max(0, Math.min(100, Math.round((seg.tokens / base) * 100)));
-      return w > 0 ? `<span class="si-ctx-seg ${seg.cls}" style="width:${w}%"></span>` : "";
-    }).join("");
-  }
-
-  /** Context section of the summary panel. The section header follows the
-   *  exact progress/artifacts/references pattern (static in index.html,
-   *  i18n-driven); the usage figure sits at its right end. The items area
-   *  holds either the composition bar or the full detail subpage. */
-  private renderSummaryContext(st: ReturnType<typeof getState>): void {
-    const el = document.getElementById("summary-context-items");
-    const usageEl = document.getElementById("summary-context-usage");
-    if (!el) return;
-    const bd = st.contextUsageBreakdown;
-    const used = bd ? Math.max(0, bd.total_tokens) : Math.max(0, st.contextTokens || 0);
-    const win = bd?.context_window && bd.context_window > 0 ? bd.context_window : (st.contextWindow || 0);
-
-    if (usageEl) {
-      if (used > 0) {
-        usageEl.classList.remove("is-empty");
-        usageEl.innerHTML = `${this.esc(this.spFmtTokens(used))}${win > 0 ? " / " + this.esc(this.spFmtTokens(win)) : ""}<i data-lucide="chevron-right" class="lucide lucide-xs"></i>`;
-      } else {
-        usageEl.classList.add("is-empty");
-        usageEl.innerHTML = `<i data-lucide="chevron-right" class="lucide lucide-xs"></i>`;
-      }
-    }
-
-    if (this._summaryCtxDetail) {
-      el.innerHTML = this.renderSummaryContextDetail(st, used, win);
-      const back = el.querySelector("#sp-ctx-back") as HTMLElement | null;
-      if (back) {
-        back.addEventListener("click", (e) => {
-          e.stopPropagation();
-          this._summaryCtxDetail = false;
-          this.renderSummaryPanel();
-        });
-      }
-      return;
-    }
-
-    // Collapsed section view: the header line alone (title left, usage +
-    // chevron right). The composition bar belongs to the detail page only.
-    el.innerHTML = "";
-  }
-
-  /** Full context-usage composition page shown inside the summary card. */
-  private renderSummaryContextDetail(st: ReturnType<typeof getState>, used: number, win: number): string {
-    const header = `<div class="si-ctx-detail-header">
-        <button class="btn-icon" id="sp-ctx-back" title="${t("sidebar.back")}"><i data-lucide="arrow-left" class="lucide"></i></button>
-        <span class="si-ctx-detail-title">${t("summary.context")}</span>
-      </div>`;
-
-    const bd = st.contextUsageBreakdown;
-    if (!bd) {
-      // Without a composition there is nothing honest to draw: no bar, no
-      // placeholder rows, no "starts after the first turn" copy — the
-      // header alone.
-      return header;
-    }
-    // Stats line between the header and the composition bar: total
-    // percentage on the left, exact usage on the right — never on the
-    // title row itself.
-    const pctTotal = win > 0 ? Math.round((Math.max(0, used) / win) * 100) : null;
-    const stats = (pctTotal !== null && used > 0)
-      ? `<div class="si-ctx-stats">
-          <span class="si-ctx-stats-pct">${pctTotal}%</span>
-          <span class="si-ctx-stats-usage">${this.esc(`${this.spFmtTokens(used)}${win > 0 ? " / " + this.spFmtTokens(win) : ""}`)}</span>
-        </div>`
-      : "";
-    const barWrap = `<div class="si-ctx-bar-wrap si-ctx-bar-lg"><div class="si-ctx-bar">${this.spCtxBarHtml(st)}</div></div>`;
-
-    const denom = win > 0 ? win : Math.max(1, bd.total_tokens);
-    const pct = (n: number) => `${Math.round((Math.max(0, n) / denom) * 100)}%`;
-    // Detail lines reuse the summary-panel row recipe verbatim (the
-    // sp-artifact-item flex row): colour chip, plain label left, small
-    // right-aligned percentage. No token counts, no per-row bars.
-    const row = (label: string, tokens: number, cls: string, sub = false): string => `
-      <div class="sp-artifact-item${sub ? " si-ctx-line-sub" : ""}">
-        <span class="si-ctx-dot ${cls}"></span>
-        <span class="sp-artifact-name">${label}</span>
-        <span class="sp-artifact-stats">
-          <span class="si-ctx-pct">${pct(tokens)}</span>
-        </span>
-      </div>`;
-
-    const tools = bd.tools_tokens || { total: 0, builtin: 0, mcp: 0, plugin: 0, subagents: 0 };
-    const body = [
-      row(t("sessionInner.ctxSystemPrompt"), bd.system_prompt_tokens, "si-ctx-seg-system"),
-      row(t("sessionInner.ctxMessages"), bd.messages_tokens, "si-ctx-seg-messages"),
-      row(t("sessionInner.ctxTools"), tools.total, "si-ctx-seg-tools"),
-      row(t("sessionInner.ctxToolsBuiltin"), tools.builtin, "si-ctx-seg-tools", true),
-      row(t("sessionInner.ctxToolsSubagents"), tools.subagents, "si-ctx-seg-tools", true),
-      row(t("sessionInner.ctxMcp"), tools.mcp, "si-ctx-seg-tools", true),
-      row(t("sessionInner.ctxPlugins"), tools.plugin, "si-ctx-seg-tools", true),
-      row(t("sessionInner.ctxSkills"), bd.skills_tokens, "si-ctx-seg-skills"),
-    ].join("");
-    return `${header}${stats}${barWrap}<div class="si-ctx-rows">${body}</div>`;
-  }
-
-  private renderSummaryProgress(st: ReturnType<typeof getState>): void {
-    const el = document.getElementById("summary-progress-items");
-    if (!el) return;
-    const items = st.planItems;
-    if (!items || items.length === 0) {
-      el.innerHTML = `<div style="padding:6px 0;font-size:12px;color:var(--text-muted)">${t("sessionInner.noProgress")}</div>`;
-      return;
-    }
-    const active = items.filter((i: any) => i.status !== "done");
-    const done = items.filter((i: any) => i.status === "done");
-    const parts: string[] = [];
-    const renderItem = (item: any) => {
-      let cls = "sp-todo-item";
-      let icon = "circle";
-      if (item.status === "done") { cls += " sp-todo-done"; icon = "check-circle-2"; }
-      else if (item.status === "active") { cls += " sp-todo-active"; icon = "loader"; }
-      else { cls += " sp-todo-pending"; }
-      return `<div class="${cls}">
-        <i data-lucide="${icon}" class="lucide lucide-sm sp-todo-icon"></i>
-        <span class="sp-todo-text">${this.esc(item.text)}</span>
-      </div>`;
-    };
-    active.slice(0, 8).forEach((i: any) => parts.push(renderItem(i)));
-    if (done.length > 0) {
-      // Auto-collapse once there are a few items, but remember the user's
-      // own toggle so a later completion re-render does not re-collapse a
-      // section the user just expanded.
-      const collapsed = this._summaryDoneCollapsed ?? done.length > 2;
-      parts.push(`<div class="sp-todo-done-section${collapsed ? " collapsed" : ""}">
-        <div class="sp-todo-done-header">
-          <i data-lucide="check-circle-2" class="lucide lucide-sm sp-todo-done-icon"></i>
-          <span class="sp-todo-done-label">${t("sessionInner.doneItems", { count: done.length })}</span>
-          <i data-lucide="chevron-down" class="lucide lucide-sm sp-todo-chevron"></i>
-        </div>
-        <div class="sp-todo-done-body">${done.slice(0, 8).map(renderItem).join("")}</div>
-      </div>`);
-    }
-    el.innerHTML = parts.join("");
-    if (typeof (window as any).lucide !== "undefined") {
-      (window as any).lucide.createIcons({ root: el });
-    }
-  }
-
-  private renderSummaryArtifacts(st: ReturnType<typeof getState>): void {
-    const el = document.getElementById("summary-artifacts-items");
-    if (!el) return;
-    const viewAll = document.getElementById("summary-view-all");
-    const artifacts = st.artifacts;
-    if (!artifacts || artifacts.length === 0) {
-      if (viewAll) viewAll.classList.add("hidden");
-      el.innerHTML = `<div style="padding:6px 0;font-size:12px;color:var(--text-muted)">${t("sessionInner.noArtifacts")}</div>`;
-      return;
-    }
-    if (viewAll) viewAll.classList.remove("hidden");
-    el.innerHTML = artifacts.slice(0, 6).map((a: any) => {
-      const iconSrc = getFileIcon(a.name);
-      const adds = a.diff_text ? (a.diff_text.match(/^\+/gm) || []).length : 0;
-      const dels = a.diff_text ? (a.diff_text.match(/^-/gm) || []).length : 0;
-      return `<div class="sp-artifact-item">
-        <img src="${iconSrc}" class="sp-artifact-icon icon" style="width:14px;height:14px">
-        <span class="sp-artifact-name">${this.esc(a.name)}</span>
-        <span class="sp-artifact-stats">
-          <span class="si-diff-add">+${adds}</span>
-          <span class="si-diff-remove">-${dels}</span>
-        </span>
-        <a class="sp-artifact-review" href="#" data-path="${this.esc(a.path)}">
-          <i data-lucide="eye" class="lucide lucide-xs"></i>
-        </a>
-      </div>`;
-    }).join("");
-    el.querySelectorAll(".sp-artifact-review").forEach((link) => {
-      link.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const path = (link as HTMLElement).dataset.path!;
-        this.closeSummaryPanel();
-        if (this.chat.onViewChanges) this.chat.onViewChanges(path);
-      });
-    });
-  }
-
-  private renderSummaryReferences(st: ReturnType<typeof getState>): void {
-    const el = document.getElementById("summary-references-items");
-    if (!el) return;
-    const refs = st.references || [];
-    if (refs.length === 0) {
-      el.innerHTML = `<div style="padding:6px 0;font-size:12px;color:var(--text-muted)">${t("sessionInner.noRefs")}</div>`;
-      return;
-    }
-
-    // Low-value reference tools that should not clutter the panel:
-    //  - memory_search: the summary is just a search query string; the
-    //    actual results live in the chat transcript, not behind this row.
-    //  - memory_delete: the target file no longer exists, so the row
-    //    cannot be opened and only misleads the user.
-    const LOW_VALUE_REF_TOOLS = new Set(["memory_search", "memory_delete"]);
-
-    // De-duplicate across the ENTIRE session history (not just the last
-    // 12) so that removing noise above doesn't let stale duplicates
-    // slip back into the visible window.  Memory-file references
-    // collapse onto their normalized file name so create/read/update on
-    // the same memory all render as a single row; web-fetch URLs
-    // normalize away protocol/www/trailing-slash differences; web-search
-    // and memory-search queries collapse on whitespace-normalized text;
-    // MCP calls collapse onto the tool name.
-    const seen = new Set<string>();
-    const unique: any[] = [];
-    for (const r of refs) {
-      const toolLc = (r.tool || "").toLowerCase();
-      if (LOW_VALUE_REF_TOOLS.has(toolLc)) continue;
-      const key = refDedupeKey(r);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      unique.push(r);
-    }
-    const shown = unique.slice(-12).reverse();
-
-    const groups: { label: string; icon: string; refs: any[] }[] = [
-      { label: t("sessionInner.referencesWeb") || "Web", icon: "globe", refs: [] },
-      { label: t("sessionInner.referencesMemory") || "Memory", icon: "brain", refs: [] },
-      { label: t("sessionInner.referencesMcp") || "MCP", icon: "cable", refs: [] },
-    ];
-    for (const r of shown) {
-      const tl = (r.tool || "").toLowerCase();
-      if (tl.startsWith("mcp__")) {
-        groups[2].refs.push(r);
-      } else if (tl.includes("memory") || tl.includes("profile")) {
-        groups[1].refs.push(r);
-      } else {
-        groups[0].refs.push(r);
-      }
-    }
-
-    const renderItem = (r: any) => {
-      const text = stripRefTypePrefix(r.tool, r.summary);
-      const display = truncateRefText(text);
-      // No per-row icon: the leading space is reserved via CSS padding so the
-      // row text aligns with the group header's label above it.
-      if (refDedupeKey(r).startsWith("memory:")) {
-        const rawName = text.trim();
-        const fileName = rawName.toLowerCase().endsWith(".md") ? rawName : `${rawName}.md`;
-        return `<div class="sp-ref-item sp-ref-item-action" data-memory="${this.esc(fileName)}" title="${this.esc(r.summary)}">
-          <span class="sp-ref-item-text sp-ref-link">${this.esc(display)}</span>
-        </div>`;
-      }
-      // Try URL extraction for ALL non-memory references, not just
-      // web_* tools — an MCP result or unknown tool may legitimately
-      // carry a URL in its summary, and it should be clickable.
-      const url = extractRefUrl(r.summary);
-      if (url) {
-        return `<div class="sp-ref-item">
-          <span class="sp-ref-item-text"><a class="sp-ref-link" href="${this.esc(url)}" title="${this.esc(r.summary)}">${this.esc(display)}</a></span>
-        </div>`;
-      }
-      return `<div class="sp-ref-item">
-        <span class="sp-ref-item-text" title="${this.esc(r.summary)}">${this.esc(display)}</span>
-      </div>`;
-    };
-
-    const parts: string[] = [];
-    for (const g of groups) {
-      if (g.refs.length === 0) continue;
-      const allHtml = g.refs.map(renderItem).join("");
-      const groupKey = `${g.label}`;
-      const isCollapsed = this._refCollapsedState.get(groupKey) !== false;
-
-      parts.push(`<div class="${isCollapsed ? "collapsed" : ""}" data-ref-group="${groupKey}">
-        <div class="sp-ref-header" data-ref-group="${groupKey}">
-          <i data-lucide="${g.icon}" class="lucide lucide-sm sp-ref-header-icon"></i>
-          <span class="sp-ref-header-label">${g.label}</span>
-          <i data-lucide="chevron-down" class="lucide lucide-sm sp-ref-chevron"></i>
-        </div>
-        <div class="sp-ref-body">${allHtml}</div>
-      </div>`);
-    }
-
-    el.innerHTML = parts.join("");
-
-    // Interactive reference rows: URL links open in the external browser,
-    // memory rows jump to the settings memory panel with the file's detail
-    // dialog open.
-    el.querySelectorAll<HTMLAnchorElement>("a.sp-ref-link[href]").forEach((a) => {
-      a.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const href = a.getAttribute("href") || "";
-        if (href) openRoutedLink(href);
-      });
-    });
-    el.querySelectorAll<HTMLElement>(".sp-ref-item-action[data-memory]").forEach((row) => {
-      row.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.closeSummaryPanel();
-        const mem = row.dataset.memory || "";
-        if (mem) this.settings.openMemoryDetail(mem);
-      });
-    });
-
-    // Attach event listeners for toggle
-    el.querySelectorAll<HTMLElement>(".sp-ref-header").forEach((header) => {
-      const groupKey = header.dataset.refGroup || "";
-      header.addEventListener("click", () => {
-        const groupEl = header.parentElement as HTMLElement;
-        if (!groupEl) return;
-        const wasCollapsed = groupEl.classList.contains("collapsed");
-        groupEl.classList.toggle("collapsed");
-        this._refCollapsedState.set(groupKey, !wasCollapsed);
-      });
-    });
-
-    if (typeof (window as any).lucide !== "undefined") {
-      (window as any).lucide.createIcons({ root: el });
-    }
-  }
+  private renderSummaryReferences(st: ReturnType<typeof getState>): void { renderSummaryReferencesImpl.call(this, st); }
 
   private esc(s: string): string {
     const el = document.createElement("span");
@@ -2312,662 +2278,11 @@ this.settings = new Settings();
     return el.innerHTML;
   }
 
-  /**
-   * Hover text for a model entry (switcher dropdown / collapsed label):
-   * names the OWNING provider so two providers that legally expose the same
-   * model id / name stay distinguishable.  Returns "" when the flat index
-   * cannot be mapped (provider snapshot out of sync) — callers then simply
-   * omit the tooltip.
-   */
-  /** Display name of the provider owning the flat-indexed model.  Single
-   *  source of truth for the picker's group headers and the collapsed
-   *  selector's tooltip (openai_compatible providers carry a user-defined
-   *  name; known backend types use the catalog label). */
-  private modelProviderDisplayName(flatIdx: number): string {
-    const loc = locateModelInProviders(flatIdx);
-    if (!loc) return "";
-    const provider = (getState().providers || [])[loc.providerIdx];
-    if (!provider) return "";
-    const catalog = getState().modelCatalog;
-    const catalogLabel = (id: string): string =>
-      catalog?.providers?.find((c) => c.id === id)?.label || id;
-    return provider.backend_type === "openai_compatible"
-      ? (provider.name?.trim() || catalogLabel(provider.backend_type))
-      : catalogLabel(provider.backend_type);
-  }
+  private modelProviderDisplayName(flatIdx: number): string { return modelProviderDisplayNameImpl.call(this, flatIdx); }
 
-  private modelProviderTooltipText(flatIdx: number): string {
-    const name = this.modelProviderDisplayName(flatIdx);
-    if (!name) return "";
-    return `${t("common.modelProviderTooltip")}: ${name}`;
-  }
+  private modelProviderTooltipText(flatIdx: number): string { return modelProviderTooltipTextImpl.call(this, flatIdx); }
 
-  private bindInputModelSelector(): void {
-    const selector = document.getElementById("input-model-selector");
-    const dropdown = document.getElementById("input-model-dropdown");
-    if (!selector || !dropdown) return;
-
-    const formatLevel = (lvl: string): string => {
-      if (!lvl || lvl === "default") return t("settings.thinkingDefault") || "Default";
-      return lvl.charAt(0).toUpperCase() + lvl.slice(1);
-    };
-
-    // Reasoning levels are a live probe result stored per model (verified
-    // against the endpoint at validation time) -- never a hardcoded set.
-    // "default" (thinking on, provider-default effort) is always offered
-    // first; verified levels follow.  An empty list means no level was
-    // accepted (thinking is on/off only for that model).
-    const getThinkingLevels = (): string[] => {
-      const st = getState();
-      const active = st.modelConfigs[st.activeModelIndex];
-      return ["default", ...(active?.reasoning_levels || [])];
-    };
-
-    const isThinkingSelectable = (m: import("./core/types.js").ModelConfigMeta | undefined): boolean => {
-      if (!m) return false;
-      // The endpoint itself reported reasoning as unsupported.
-      if (m.capabilities?.reasoning === "unsupported") return false;
-      const tc = m.thinking_config;
-      return tc ? tc.selectable === true : false;
-    };
-
-    const getCurrentLevel = (m: import("./core/types.js").ModelConfigMeta | undefined): string => {
-      if (!m) return "default";
-      const tc = m.thinking_config;
-      const lvl = tc?.level || "";
-      return lvl || "default";
-    };
-
-    // Permission-mode catalogue + guarded switch live in the shared
-    // core/permission_mode module — every surface (model switcher, automation
-    // dialog, ...) renders its own UI but applies switches through one gate.
-    const workspaceLabelSuffix = (): string => {
-      const s = getState();
-      if (s.workspaceMode !== "iwork") return "";
-      const ws = (s.workspaces || []).find((w) => w.path === s.activeWorkspace);
-      return " · " + (ws ? ws.name : t("workspace.selectWorkspace"));
-    };
-
-    const renderMainPage = (mainPage: HTMLElement) => {
-      const st = getState();
-      const allModels = st.modelConfigs || [];
-      let activeIdx = st.activeModelIndex;
-      const active = allModels[activeIdx];
-      const enabledModels = allModels.filter((m) => m.enabled !== false);
-      // Apply workspace model pool restriction when in iwork mode:
-      // only show models that the active workspace has explicitly allowed.
-      // The pool is "on" when explicitly enabled OR when a legacy config
-      // omitted models_enabled but still carries allowed models.  Critically,
-      // an ENABLED pool with an empty selection yields NO usable models
-      // (models=[]), not a fallback to the full list.
-      let models = enabledModels;
-      let poolActive = false;
-      if (st.workspaceMode === "iwork" && st.activeWorkspace) {
-        const wsConfig = st.workspaceConfigs[st.activeWorkspace];
-        const wsModels = Array.isArray(wsConfig?.models) ? wsConfig.models : [];
-        poolActive = wsConfig?.models_enabled === true
-          || (wsConfig?.models_enabled !== false && wsModels.length > 0);
-        if (poolActive) {
-          const allowedSet = new Set(wsModels);
-          models = enabledModels.filter((m) => allowedSet.has(m.model_id));
-        }
-      }
-      let isActiveUsable = active && active.enabled !== false;
-      // When a workspace model pool is active, the active model must itself
-      // be inside the pool to count as usable.  An empty pool (enabled with
-      // no selection) thus makes nothing usable and the label falls back to
-      // "Auto" instead of showing a model that isn't actually selectable.
-      if (poolActive) {
-        isActiveUsable = isActiveUsable && models.some((m) => m.model_id === active?.model_id);
-      }
-
-      // Auto-fallback: if the active model is disabled or not in the model pool,
-      // pick the first available model and update the backend.
-      //
-      // Never do this while `activeModelIndex` still belongs to the previous
-      // session (`modelIndexSessionId` lags): a conversation that is being
-      // opened has not told us its model yet, and guessing here pushed the
-      // fallback model onto it -- the "switching conversations changes the
-      // model by itself" bug.
-      const modelIndexSynced = !!st.sessionId && st.modelIndexSessionId === st.sessionId;
-      if (modelIndexSynced && (!isActiveUsable || (models.length > 0 && !models.some(m => m.model_id === active?.model_id)))) {
-        const fallback = models[0];
-        if (fallback) {
-          const fallbackIdx = allModels.indexOf(fallback);
-          if (fallbackIdx >= 0 && fallbackIdx !== activeIdx) {
-            activeIdx = fallbackIdx;
-            isActiveUsable = true;
-            setModelConfigs(allModels, activeIdx);
-            send({ type: "set_active_model", model_index: activeIdx });
-          }
-        }
-      }
-      const label = (isActiveUsable ? (allModels[activeIdx]?.name || allModels[activeIdx]?.model_id || "Auto") : "Auto") + workspaceLabelSuffix();
-      const labelEl = selector.querySelector(".input-selector-label") as HTMLElement | null;
-      if (labelEl) {
-        labelEl.textContent = label;
-        // Hover tooltip on the collapsed selector as well: tells the user at a
-        // glance WHICH provider the active model belongs to (two different
-        // providers may legally expose the same model id / name).
-        if (isActiveUsable) {
-          const tip = this.modelProviderTooltipText(activeIdx);
-          if (tip) labelEl.dataset.tooltip = tip;
-          else delete labelEl.dataset.tooltip;
-        } else {
-          delete labelEl.dataset.tooltip;
-        }
-      }
-
-      // Thinking level entry -- only if active model supports it
-      let thinkingEntry = "";
-      if (isActiveUsable && isThinkingSelectable(active)) {
-        const lvlLabel = formatLevel(getCurrentLevel(active));
-        thinkingEntry = `
-          <button class="mention-dropdown-item" data-action="sub-thinking">
-            <span>${t("settings.thinkingLevel")}</span>
-            <span style="margin-inline-start:auto;color:var(--text-muted);font-size:12px">${this.esc(lvlLabel)}</span>
-            <i data-lucide="chevron-right" class="lucide"></i>
-          </button>`;
-      }
-
-      // Permission mode entry -- always shown below the thinking entry.
-      const currentPermGroup = permissionModeGroup(
-        (st as any).agentConfig?.permission_mode || "default",
-      );
-      const permissionEntry = `
-        <button class="mention-dropdown-item" data-action="sub-permission">
-          <i data-lucide="${permissionModeIcon(currentPermGroup)}" class="lucide"></i>
-          <span>${t("input.permissionMode")}</span>
-          <span style="margin-inline-start:auto;color:var(--text-muted);font-size:12px">${this.esc(permissionModeLabel(currentPermGroup))}</span>
-          <i data-lucide="chevron-right" class="lucide"></i>
-        </button>`;
-
-      // Workspace entry -- only in workspace (iwork) mode, below permission
-      // mode and above add-model.  Switching is a pre-conversation decision:
-      // once a message has been sent the session belongs to its workspace,
-      // so the entry renders muted (greyed out, unclickable) instead of
-      // allowing navigation to the sub-page.
-      let workspaceEntry = "";
-      if (st.workspaceMode === "iwork") {
-        const wsList = st.workspaces || [];
-        const activeWs = wsList.find((w) => w.path === st.activeWorkspace);
-        const wsLabel = activeWs ? activeWs.name : t("workspace.selectWorkspace");
-        const wsLocked = (st.messages?.length ?? 0) > 0;
-        workspaceEntry = wsLocked
-          ? `<button class="mention-dropdown-item" data-action="sub-workspace" disabled title="${t("input.workspaceLocked")}">
-              <span>${t("input.workspace")}</span>
-              <span style="margin-inline-start:auto;color:var(--text-muted);font-size:12px">${this.esc(wsLabel)}</span>
-              <i data-lucide="chevron-right" class="lucide" style="color:var(--text-muted)"></i>
-            </button>`
-          : `<button class="mention-dropdown-item" data-action="sub-workspace">
-              <span>${t("input.workspace")}</span>
-              <span style="margin-inline-start:auto;color:var(--text-muted);font-size:12px">${this.esc(wsLabel)}</span>
-              <i data-lucide="chevron-right" class="lucide"></i>
-            </button>`;
-      }
-
-      // Model list — only show CONFIGURED models.  The catalog ("available
-      // models") is a settings-side browsing aid for adding new models; it is
-      // NOT a pickable model here, so when nothing is configured the selector
-      // shows a muted hint plus the add-model action instead of a wall of
-      // unconfigured sample models.
-      let modelsHtml = "";
-      if (models.length === 0) {
-        const msg = poolActive ? t("app.noModelsInPool") : t("app.noModelsConfigured");
-        modelsHtml = `<button class="mention-dropdown-item muted" disabled>${msg}</button>`;
-      } else {
-        // Provider-grouped picker (OpenCode-style, no icons): a small muted
-        // provider header, the models it owns below, selected model keeping
-        // its highlight.  Both levels sort A→Z (provider names, then model
-        // names within each group) via a locale-aware, case-insensitive,
-        // numeric-aware collator ("GLM-4" < "GLM-10").  The per-row provider
-        // tooltip is gone — the header shows it.
-        const groups = new Map<string, Array<{ label: string; origIdx: number }>>();
-        for (const m of models) {
-          const origIdx = allModels.indexOf(m);
-          const pname = this.modelProviderDisplayName(origIdx) || t("app.model");
-          let list = groups.get(pname);
-          if (!list) {
-            list = [];
-            groups.set(pname, list);
-          }
-          list.push({ label: m.name || m.model_id || "", origIdx });
-        }
-        const coll = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
-        modelsHtml = [...groups.entries()]
-          .sort((a, b) => coll.compare(a[0], b[0]))
-          .map(([pname, items]) => {
-            items.sort((a, b) => coll.compare(a.label, b.label));
-            return `<div class="model-picker-group-label">${this.esc(pname)}</div>`
-              + items.map(({ label, origIdx }) => {
-                const sel = origIdx === activeIdx ? " active" : "";
-                return `<button class="mention-dropdown-item${sel}" data-idx="${origIdx}">${this.esc(label)}</button>`;
-              }).join("");
-          })
-          .join("");
-      }
-
-      const divider = models.length > 0 ? `<div class="mention-dropdown-divider"></div>` : "";
-
-      // Two regions, one scroll: the model list scrolls, while reasoning
-      // level / permission mode / add-model live in a footer pinned under it.
-      // Previously everything shared one flat list, so a long model set pushed
-      // the three actions out of reach (and past the bottom of the screen).
-      mainPage.innerHTML = `
-        <div class="model-picker-list">${modelsHtml}</div>
-        <div class="model-picker-actions">${divider}${thinkingEntry}${permissionEntry}${workspaceEntry}
-          <button class="mention-dropdown-item add-model-btn" data-action="add-model">
-            <span>${t("settings.addModel")}</span>
-            <i data-lucide="plus" class="lucide" style="margin-inline-start:auto"></i>
-          </button>
-        </div>`;
-
-      if (typeof (window as any).lucide !== "undefined") {
-        (window as any).lucide.createIcons({ root: mainPage });
-      }
-
-      // Model item click
-      mainPage.querySelectorAll(".mention-dropdown-item[data-idx]").forEach((item) => {
-        item.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const idx = parseInt((item as HTMLElement).dataset.idx || "0");
-          send({ type: "set_active_model", model_index: idx });
-          const lbl = selector.querySelector(".input-selector-label") as HTMLElement | null;
-          if (lbl) lbl.textContent = (allModels[idx]?.name || allModels[idx]?.model_id || t("app.model")) + workspaceLabelSuffix();
-          hideAnimated(dropdown);
-        });
-      });
-
-      // Thinking entry -> navigate to thinking page
-      const thinkingBtn = mainPage.querySelector('[data-action="sub-thinking"]') as HTMLElement | null;
-      if (thinkingBtn) {
-        thinkingBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          mainPage.classList.add("hidden");
-          const thinkingPage = dropdown.querySelector('[data-page="thinking"]') as HTMLElement;
-          if (thinkingPage) {
-            renderThinkingPage(thinkingPage);
-            thinkingPage.classList.remove("hidden");
-          }
-        });
-      }
-
-      // Permission entry -> navigate to permission page
-      const permissionBtn = mainPage.querySelector('[data-action="sub-permission"]') as HTMLElement | null;
-      if (permissionBtn) {
-        permissionBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          mainPage.classList.add("hidden");
-          const permissionPage = dropdown.querySelector('[data-page="permission"]') as HTMLElement;
-          if (permissionPage) {
-            renderPermissionPage(permissionPage);
-            permissionPage.classList.remove("hidden");
-          }
-        });
-      }
-
-      // Workspace entry -> navigate to workspace page.  The locked variant
-      // carries the disabled attribute, so it never reaches this handler.
-      const workspaceBtn = mainPage.querySelector('[data-action="sub-workspace"]:not([disabled])') as HTMLElement | null;
-      if (workspaceBtn) {
-        workspaceBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          mainPage.classList.add("hidden");
-          const wsPage = dropdown.querySelector('[data-page="workspace"]') as HTMLElement;
-          if (wsPage) {
-            renderWorkspacePage(wsPage);
-            wsPage.classList.remove("hidden");
-          }
-        });
-      }
-
-      // Add model
-      const addBtn = mainPage.querySelector('[data-action="add-model"]') as HTMLElement | null;
-      if (addBtn) {
-        addBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          hideAnimated(dropdown);
-          this.settings.openModelCreate();
-        });
-      }
-    };
-
-    const renderThinkingPage = (thinkingPage: HTMLElement) => {
-      const st = getState();
-      const active = st.modelConfigs[st.activeModelIndex];
-      const currentLvl = getCurrentLevel(active);
-      const levels = getThinkingLevels();
-
-      const backBtn = `<button class="mention-dropdown-item" data-action="back-model-main">
-        <i data-lucide="arrow-left" class="lucide"></i>
-        <span>${t("input.selectThinkingLevel")}</span>
-      </button>`;
-
-      const items = levels
-        .map((lvl) => `<button class="mention-dropdown-item${lvl === currentLvl ? " active" : ""}" data-level="${lvl}">${this.esc(formatLevel(lvl))}</button>`)
-        .join("");
-
-      thinkingPage.innerHTML = backBtn + `<div class="mention-dropdown-divider"></div>` + items;
-
-      if (typeof (window as any).lucide !== "undefined") {
-        (window as any).lucide.createIcons({ root: thinkingPage });
-      }
-
-      // Back button
-      const backEl = thinkingPage.querySelector('[data-action="back-model-main"]') as HTMLElement | null;
-      if (backEl) {
-        backEl.addEventListener("click", (e) => {
-          e.stopPropagation();
-          thinkingPage.classList.add("hidden");
-          const mainPage = dropdown.querySelector('[data-page="main"]') as HTMLElement;
-          if (mainPage) {
-            renderMainPage(mainPage);
-            mainPage.classList.remove("hidden");
-          }
-        });
-      }
-
-      // Level selection
-      thinkingPage.querySelectorAll(".mention-dropdown-item[data-level]").forEach((lvlItem) => {
-        lvlItem.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          const lvl = (lvlItem as HTMLElement).dataset.level === "default" ? "" : ((lvlItem as HTMLElement).dataset.level || "");
-          const currentState = getState();
-          const idx = currentState.activeModelIndex;
-          const loc = locateModelInProviders(idx);
-          const providers = [...(currentState.providers || [])];
-          if (!loc || loc.providerIdx >= providers.length) return;
-          const prov = { ...providers[loc.providerIdx] };
-          const provModels = [...(prov.models || [])];
-          if (loc.modelIdx >= provModels.length) return;
-          provModels[loc.modelIdx] = {
-            ...provModels[loc.modelIdx],
-            thinking_config: { type: "enabled", enabled: true, level: lvl, selectable: true },
-          };
-          prov.models = provModels;
-          providers[loc.providerIdx] = prov;
-          setProviders(providers);
-          send({ type: "update_providers", providers, active_model_index: currentState.activeModelIndex });
-          // Go back to main page
-          thinkingPage.classList.add("hidden");
-          const mainPage = dropdown.querySelector('[data-page="main"]') as HTMLElement;
-          if (mainPage) {
-            renderMainPage(mainPage);
-            mainPage.classList.remove("hidden");
-          }
-        });
-      });
-    };
-
-    const renderPermissionPage = (permissionPage: HTMLElement) => {
-      const st = getState();
-      const currentGroup = permissionModeGroup(
-        (st as any).agentConfig?.permission_mode || "default",
-      );
-
-      const backBtn = `<button class="mention-dropdown-item" data-action="back-model-main">
-        <i data-lucide="arrow-left" class="lucide"></i>
-        <span>${t("input.selectPermissionMode")}</span>
-      </button>`;
-
-      const items = PERMISSION_MODES
-        .map((m) => `
-          <button class="mention-dropdown-item${m.id === currentGroup ? " active" : ""}" data-perm-mode="${m.id}">
-            <i data-lucide="${m.icon}" class="lucide"></i>
-            <span>${this.esc(t(m.labelKey))}</span>
-          </button>`)
-        .join("");
-
-      permissionPage.innerHTML = backBtn
-        + `<div class="mention-dropdown-divider"></div>`
-        + items;
-
-      if (typeof (window as any).lucide !== "undefined") {
-        (window as any).lucide.createIcons({ root: permissionPage });
-      }
-
-      // Back button
-      const backEl = permissionPage.querySelector('[data-action="back-model-main"]') as HTMLElement | null;
-      if (backEl) {
-        backEl.addEventListener("click", (e) => {
-          e.stopPropagation();
-          permissionPage.classList.add("hidden");
-          const mainPage = dropdown.querySelector('[data-page="main"]') as HTMLElement;
-          if (mainPage) {
-            renderMainPage(mainPage);
-            mainPage.classList.remove("hidden");
-          }
-        });
-      }
-
-      // Mode selection: the switch goes through the shared guarded path —
-      // "bypass" needs an explicit danger confirmation, rejection keeps the
-      // current mode.  Persists via update_agent; agent_updated refreshes
-      // the store, but re-render immediately for snappy feedback.
-      permissionPage.querySelectorAll(".mention-dropdown-item[data-perm-mode]").forEach((item) => {
-        item.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          void (async () => {
-            const mode = await guardPermissionMode(
-              (item as HTMLElement).dataset.permMode || "default",
-              dialogPermissionConfirm,
-            );
-            if (mode === null) { renderPermissionPage(permissionPage); return; }
-            const cfg = (getState() as any).agentConfig;
-            if (cfg) setAgentConfig({ ...cfg, permission_mode: mode });
-            send({ type: "update_agent", permission_mode: mode });
-            renderPermissionPage(permissionPage);
-          })();
-        });
-      });
-    };
-
-    const renderWorkspacePage = (wsPage: HTMLElement) => {
-      const st = getState();
-      const wsList = st.workspaces || [];
-      const activePath = st.activeWorkspace;
-
-      const backBtn = `<button class="mention-dropdown-item" data-action="back-model-main">
-        <i data-lucide="arrow-left" class="lucide"></i>
-        <span>${t("workspace.selectWorkspace")}</span>
-      </button>`;
-
-      let items: string;
-      if (wsList.length === 0) {
-        items = `<button class="mention-dropdown-item muted" disabled>${t("workspace.noWorkspaces")}</button>`;
-      } else {
-        items = wsList
-          .map((w) => {
-            const sel = w.path === activePath ? " active" : "";
-            return `<button class="mention-dropdown-item${sel}" data-ws-path="${this.esc(w.path)}">
-              <span>${this.esc(w.name)}</span>
-            </button>`;
-          })
-          .join("");
-      }
-
-      wsPage.innerHTML = backBtn + `<div class="mention-dropdown-divider"></div>` + items;
-
-      if (typeof (window as any).lucide !== "undefined") {
-        (window as any).lucide.createIcons({ root: wsPage });
-      }
-
-      // Back button
-      const backEl = wsPage.querySelector('[data-action="back-model-main"]') as HTMLElement | null;
-      if (backEl) {
-        backEl.addEventListener("click", (e) => {
-          e.stopPropagation();
-          wsPage.classList.add("hidden");
-          const mainPage = dropdown.querySelector('[data-page="main"]') as HTMLElement;
-          if (mainPage) {
-            renderMainPage(mainPage);
-            mainPage.classList.remove("hidden");
-          }
-        });
-      }
-
-      // Workspace selection: same behavior the standalone selector had --
-      // open the workspace and close the dropdown.  Picking the already
-      // active workspace just closes.
-      wsPage.querySelectorAll(".mention-dropdown-item[data-ws-path]").forEach((item) => {
-        item.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const path = (item as HTMLElement).dataset.wsPath || "";
-          hideAnimated(dropdown);
-          if (!path || path === getState().activeWorkspace) return;
-          void this.workspace.open(path);
-        });
-      });
-    };
-
-    /** Keep the collapsed trigger in sync without rebuilding the menu. */
-    const updateCollapsedLabel = () => {
-      const s = getState();
-      const list = s.modelConfigs || [];
-      const idx = Math.min(Math.max(s.activeModelIndex || 0, 0), Math.max(list.length - 1, 0));
-      const active = list[idx];
-      const usable = !!active;
-      const label = (usable ? (active.name || active.model_id || "Auto") : "Auto") + workspaceLabelSuffix();
-      const labelEl = selector.querySelector(".input-selector-label") as HTMLElement | null;
-      if (!labelEl) return;
-      labelEl.textContent = label;
-      if (usable) {
-        const tip = this.modelProviderTooltipText(idx);
-        if (tip) labelEl.dataset.tooltip = tip;
-        else delete labelEl.dataset.tooltip;
-      } else {
-        delete labelEl.dataset.tooltip;
-      }
-    };
-
-    const render = (force = false) => {
-      // While the menu is closed only the collapsed trigger is visible.
-      // Rebuilding the whole model page on every config/model push was a
-      // measurable boot long task; the open handler calls render(true).
-      if (!force && dropdown.classList.contains("hidden")) {
-        updateCollapsedLabel();
-        return;
-      }
-      // Ensure page structure exists
-      let mainPage = dropdown.querySelector('[data-page="main"]') as HTMLElement | null;
-      let thinkingPage = dropdown.querySelector('[data-page="thinking"]') as HTMLElement | null;
-      let permissionPage = dropdown.querySelector('[data-page="permission"]') as HTMLElement | null;
-      let wsPage = dropdown.querySelector('[data-page="workspace"]') as HTMLElement | null;
-
-      if (!mainPage) {
-        mainPage = document.createElement("div");
-        mainPage.className = "mention-page";
-        mainPage.setAttribute("data-page", "main");
-        dropdown.appendChild(mainPage);
-      }
-      if (!thinkingPage) {
-        thinkingPage = document.createElement("div");
-        thinkingPage.className = "mention-page hidden";
-        thinkingPage.setAttribute("data-page", "thinking");
-        dropdown.appendChild(thinkingPage);
-      }
-      if (!permissionPage) {
-        permissionPage = document.createElement("div");
-        permissionPage.className = "mention-page hidden";
-        permissionPage.setAttribute("data-page", "permission");
-        dropdown.appendChild(permissionPage);
-      }
-      if (!wsPage) {
-        wsPage = document.createElement("div");
-        wsPage.className = "mention-page hidden";
-        wsPage.setAttribute("data-page", "workspace");
-        dropdown.appendChild(wsPage);
-      }
-
-      // Preserve whichever sub-page is currently open.  Store updates
-      // (streaming stats, model list refresh, agent_updated, ...) arrive
-      // asynchronously and must never snap the dropdown back to the main
-      // page while the user is picking a reasoning level or a permission mode.
-      if (!thinkingPage.classList.contains("hidden")) {
-        renderThinkingPage(thinkingPage);
-        mainPage.classList.add("hidden");
-        permissionPage.classList.add("hidden");
-        wsPage.classList.add("hidden");
-        return;
-      }
-      if (!permissionPage.classList.contains("hidden")) {
-        renderPermissionPage(permissionPage);
-        mainPage.classList.add("hidden");
-        thinkingPage.classList.add("hidden");
-        wsPage.classList.add("hidden");
-        return;
-      }
-      if (!wsPage.classList.contains("hidden")) {
-        renderWorkspacePage(wsPage);
-        mainPage.classList.add("hidden");
-        thinkingPage.classList.add("hidden");
-        permissionPage.classList.add("hidden");
-        return;
-      }
-
-      // No sub-page open: show the main page.
-      thinkingPage.classList.add("hidden");
-      permissionPage.classList.add("hidden");
-      wsPage.classList.add("hidden");
-      mainPage.classList.remove("hidden");
-      renderMainPage(mainPage);
-    };
-
-    // Only bind event listeners once
-    if (selector.dataset.modelSelectorBound === "true") {
-      render();
-      return;
-    }
-    selector.dataset.modelSelectorBound = "true";
-
-    selector.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (dropdown.classList.contains("hidden")) {
-        // Reopening always starts from the main page, even if a sub-page was
-        // left open the last time the dropdown was visible.
-        dropdown
-          .querySelectorAll('.mention-page[data-page="thinking"], .mention-page[data-page="permission"], .mention-page[data-page="workspace"]')
-          .forEach((page) => page.classList.add("hidden"));
-        runScheduledRenderNow("model-menu", () => render(true), 40);
-        showAnimated(dropdown);
-        this.ownEphemeral(dropdown);
-        // CSS anchors it with `inset-inline-end: 0`, so under rtl it grows
-        // towards the window edge — pull it back when it would overflow.
-        clampIntoViewport(dropdown);
-      } else {
-        hideAnimated(dropdown);
-      }
-    });
-
-    document.addEventListener("click", (e) => {
-      if (!selector.contains(e.target as Node) && !dropdown.contains(e.target as Node)) {
-        hideAnimated(dropdown);
-      }
-    });
-
-    onLocaleChange(() => {
-      if (!this.summaryPanel.classList.contains("hidden")) this.renderSummaryPanel();
-    });
-
-    // Deliberately NOT subscribed to "messages": streaming text changes that
-    // field many times per second, and rebuilding the model list on each one
-    // competed with the chat render for the same main thread.
-    subscribe(() => {
-      try {
-        // Closed menu: only the collapsed label is visible. Open menu: the
-        // rebuild goes through the same scheduler as every other surface.
-        if (dropdown.classList.contains("hidden")) {
-          updateCollapsedLabel();
-          return;
-        }
-        scheduleRender("model-menu", () => render(), 40);
-      } catch (e) {
-        reportUiFault("model-menu", "subscribe", e);
-      }
-    }, ["modelConfigs", "activeModelIndex", "workspaceMode", "activeWorkspace", "workspaceConfigs", "workspaces"]);
-
-    render();
-  }
+  private bindInputModelSelector(): void { bindInputModelSelectorImpl.call(this); }
 
   /**
    * Workspace selection lives inside the model selector as a sub-page
@@ -2985,12 +2300,12 @@ this.settings = new Settings();
     dd?.closest(".input-wrapper")?.classList.remove("slash-menu-open");
 
     // A new slash activation replaces any active command chip first (one
-    // command slot); the mode chip is preserved below — mode and command are
+    // command slot); the mode chip is preserved below —mode and command are
     // independent channels (payload.mode vs backend set_command).
     if (this.hasCommandChip()) this.deactivateCommandChip();
 
-    // The composer may already hold a draft (dropdown activation) — never
-    // wipe it. A typed invocation ("/plan rest") replaces only its own slash
+    // The composer may already hold a draft (dropdown activation) —never
+    // wipe it. A typed invocation ("/goal rest") replaces only its own slash
     // token; a draft that never resolved to a command is kept verbatim and
     // the chip lands in front of it. Non-editable children (attachment chips)
     // are preserved in every branch because we never touch the DOM wholesale
@@ -3034,8 +2349,11 @@ this.settings = new Settings();
       this.updatePlaceholder();
       this.resizeInput();
       this.updateSendButton();
-      // Don't send set_mode here — wait for the user to actually send a message.
-      // The toolbar chip only appears after the backend confirms the mode.
+      // Pre-send this is a DRAFT: the chip inside the composer is the whole
+      // projection.  The persistent dock bar belongs to a mode that was
+      // actually sent, so nothing is persisted and no machine entry is
+      // created here -- the run message carries the mode and the bar appears
+      // once it leaves the composer.
     } else if (cmd.kind === "action") {
       this.executeSlashAction(cmd, restText);
       this.updatePlaceholder();
@@ -3093,7 +2411,7 @@ this.settings = new Settings();
       this.sendSetCommand(cmd, restText);
     } else {
       this.insertCommandChip(cmd, restText);
-      // Keep the mode slot when a mode chip is present — the command chip
+      // Keep the mode slot when a mode chip is present —the command chip
       // must not overwrite the active mode bookkeeping.
       if (!this.hasModeChip()) this._currentChipMode = cmd.id;
       this.updateChipState();
@@ -3116,7 +2434,7 @@ this.settings = new Settings();
     // Optimistically render; command_changed will confirm/correct.
     this._activeCommand = { name: cmd.id, prompt: rendered, icon: cmd.icon, title: cmd.title };
     this.insertCommandChip(cmd, restText);
-    // Keep the mode slot when a mode chip is present — see executeSlashAction.
+    // Keep the mode slot when a mode chip is present —see executeSlashAction.
     if (!this.hasModeChip()) this._currentChipMode = cmd.id;
     this.updateChipState();
     this.input.focus();
@@ -3133,12 +2451,165 @@ this.settings = new Settings();
       .replace(/\{\{user_input\}\}/g, token);
   }
 
-  private deactivateModeChip(): void {
+  /* ── Dock row (squares above the composer) ──────────────────────── */
+
+  private setupDocks(): void {
+    const root = document.getElementById("dock-root");
+    if (!root) return;
+    initDocks(root);
+    startModeTicker();
+
+    // Right square —the execution dock: submit queue today, terminal tabs
+    // and scheduled jobs attach through their own modules.
+    registerDock({
+      id: "exec",
+      icon: "clock",
+      name: () => t("chat.queueTitle"),
+      emptyText: () => t("dock.empty"),
+    });
+
+    // Left square —the MODE dock: 目标 / 规格, the two modes that actually
+    // exist today.  No upward panel and no selection strip: entering a mode
+    // belongs to the input-box flow (unchanged); the dock renders the
+    // persistent bar and runs the state machine (running ⇒paused, exit).
+    // Source ids match the slash-command mode ids, since `mode_changed`
+    // carries those.  Future modes (模型池循环etc.) plug in with ONE
+    // registerDockSource("mode", — call once they ship —nothing here moves.
+    // The MODE branch of the same dock SYSTEM: a persistent bar (no square,
+    // no panel), NOT the queue's list container.  Its leading glyph carries
+    // the active mode; edit / pause-start / exit ride the far right.
+    registerDock({
+      id: "mode",
+      icon: "sliders-horizontal",
+      name: () => t("dock.modes"),
+      modeDock: true,
+      modeLabels: () => ({
+        edit: t("dock.modeEdit"),
+        pause: t("dock.modePause"),
+        resume: t("dock.modeResume"),
+        exit: t("dock.modeExit"),
+      }),
+      onModeChange: (modeId, runState) => this.onDockModeChange(modeId, runState),
+      onModeExit: (modeId) => this.onDockModeExit(modeId),
+      onModeRunState: (modeId, paused) => this.onDockModeRunState(modeId, paused),
+    });
+    const modeSource = (id: string, icon: string) =>
+      registerDockSource("mode", {
+        id,
+        icon,
+        name: () => t(`dock.mode${id.charAt(0).toUpperCase()}${id.slice(1)}`),
+        status: () => t(`dock.mode${id.charAt(0).toUpperCase()}${id.slice(1)}`),
+        rows: () => [],
+      });
+    modeSource("goal", "goal");
+    modeSource("spec", "clipboard-list");
+  }
+
+  /**
+   * The mode state machine's PROJECTION side: the composer really follows.
+   * Activation/paused only restyle the composer (the accent border rides the
+   * existing `data-input-mode` mechanism driven by `mode_changed`), so the
+   * only thing to mirror here is the paused state and the placeholder.
+   * State-driven exits (the backend's `mode_changed ""`) land here too —the
+   * backend already knows, so this path must NEVER notify it.
+   */
+  private onDockModeChange(_modeId: string | null, _runState?: ModeRunState): void {
+    // The mode bar itself projects the run state (start/pause glyph); the
+    // composer only needs its placeholder to follow the active mode.
+    this.updatePlaceholder();
+  }
+
+  /**
+   * The mode row's × — the only USER-initiated exit.  Full composer cleanup,
+   * then `set_mode ""` so the backend's mode and write gate are released.
+   * Forced: the dock machine is keyed by session and can hold an active mode
+   * with no chip and no `_persistentMode` (e.g. right after a session
+   * switch), where a naive guard would skip the notification
+   * and leave the backend blocking tools.
+   */
+  private onDockModeExit(_modeId: string): void {
+    this.deactivateModeChip(true);
+  }
+
+  /** The mode row's pause/start control — the ONLY writer of the persisted
+   *  run state.  Pause stops only the MSM: the SSM keeps running and finishes
+   *  its round.  Start from idle formally re-enters the drive and starts the
+   *  SSM: file drive asks the agent to finish its checklist, one-sentence
+   *  drive sends that sentence verbatim as a synthetic user message. */
+  private onDockModeRunState(modeId: string, paused: boolean, prompt?: string): void {
+    const st = getState();
+    // Resume is an explicit "drive again": project running immediately so a
+    // stale heartbeat cannot leave the bar showing paused while the model
+    // answers.  Pause stays projected by the server (current round finishes).
+    if (!paused && st.sessionId) setConfirmedMode(modeId, st.sessionId, false);
+    send({
+      type: "mode_run_state",
+      session_id: st.sessionId || undefined,
+      paused,
+    } as import("./core/types.js").ClientMessage);
+    // No transcript notice: the mode bar's own paused state (dashed border +
+    // start glyph) is the single source of truth for run-state changes.
+    if (paused || st.running) return;
+    const drive = this._sessionDrive;
+    // Goal resumes with the sentence the caller supplied (the goal editor
+    // passes the one it just saved), falling back to the mirrored drive.
+    const text = (prompt || "").trim();
+    const resume = drive?.kind === "auto"
+      ? (text || (drive.prompt || "").trim() || "Continue")
+      : "Please continue completing the corresponding tasks.";
+    this.sendModeResumeRun(resume, modeId);
+  }
+
+  /** Send one `run` exactly as if the user had typed the resume sentence and
+   *  pressed send —the composer, chips and drafts are left untouched.  This
+   *  turn is what puts the drive formally back into its running state. */
+  private sendModeResumeRun(prompt: string, modeId: string): void {
+    const st = getState();
+    const payload: Record<string, any> = {
+      type: "run",
+      prompt,
+      session_id: st.sessionId || undefined,
+      temp_chat: st.tempChat || undefined,
+      mode: modeId,
+      // The state machine continuing is the SAME user turn: the backend
+      // records this prompt as synthetic and the renderer draws no user
+      // bubble.  Sending it as real user input opened a new turn and made
+      // the continuation look broken.
+      synthetic: true,
+    };
+    startAssistantMessage();
+    setSessionState("running");
+    this.updateUIState(true);
+    send(payload as import("./core/types.js").ClientMessage);
+  }
+
+  /** The current session's drive configuration, mirrored from `mode_changed`. */
+  private _sessionDrive: SlashDriveConfig | null = null;
+
+  /** Single entry for mirroring the server-owned drive into the view.
+   *  Drives are fixed by the mode (goal: one-sentence auto, spec: file), so
+   *  there is nothing to ask —only the dock display follows. */
+  public applySessionDrive(drive: SlashDriveConfig | null): void {
+    this._sessionDrive = drive || null;
+    refreshDocks();
+  }
+
+  /** Per-mode composer placeholder; falls back to the generic mode copy. */
+  private modePlaceholderText(mode: string): string {
+    const key = `input.placeholder${mode.charAt(0).toUpperCase()}${mode.slice(1)}`;
+    const value = t(key);
+    return value === key ? t("input.placeholderMode") : value;
+  }
+
+  private deactivateModeChip(force = false): void {
     // A mode can be active without an inline chip: after a restart the
     // backend-confirmed persistent mode only shows the toolbar chip (the
     // inline chip is intentionally not auto-restored).  Close must work in
-    // one click in both cases, so guard on effective mode — not the chip.
-    if (!this.hasModeChip() && !this._persistentMode) return;
+    // one click in both cases, so guard on effective mode —not the chip.
+    // `force` bypasses the guard for the pending dock's ✓ the dock machine
+    // is keyed by session and can hold the mode with no chip and no
+    // _persistentMode at all, and its exit must always reach the backend.
+    if (!force && !this.hasModeChip() && !this._persistentMode && !getState().inputMode) return;
     const mode = this._currentChipMode || this.getCurrentMode() || this._persistentMode;
     this.removeModeChip();
     this._currentChipMode = "";
@@ -3148,7 +2619,7 @@ this.settings = new Settings();
     this.resizeInput();
     this.updateSendButton();
     // Notify backend that the persistent mode is cleared
-    if (mode) {
+    if (mode || force) {
       const st = getState();
       send({ type: "set_mode", mode: "", session_id: st.sessionId || undefined } as any);
     }
@@ -3159,7 +2630,7 @@ this.settings = new Settings();
   private getPlainText(): string {
     const parts: string[] = [];
     this._collectText(this.input, parts);
-    return parts.join('').trim();
+    return parts.join('').replace(/\u200B/g, '').trim();
   }
 
   /** Walk DOM nodes recursively, inserting newlines for block-level elements
@@ -3231,7 +2702,7 @@ this.settings = new Settings();
     try {
       const rawDrafts = localStorage.getItem("encre.drafts.v1");
       if (rawDrafts) {
-        const entries = JSON.parse(rawDrafts);
+        const entries = parseJsonArray(rawDrafts);
         if (Array.isArray(entries)) {
           for (const entry of entries) {
             if (Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "string") {
@@ -3242,7 +2713,7 @@ this.settings = new Settings();
       }
       const rawHistory = localStorage.getItem("encre.inputHistory.v1");
       if (rawHistory) {
-        const history = JSON.parse(rawHistory);
+        const history = parseJsonArray(rawHistory);
         if (Array.isArray(history)) {
           this._inputHistory = history.filter((t) => typeof t === "string").slice(-100);
           this._inputHistoryIdx = this._inputHistory.length;
@@ -3302,7 +2773,7 @@ this.settings = new Settings();
   /**
    * Put a queued prompt back into the composer for another pass.  The queue
    * entry itself is dropped by the caller (server-side), and whatever was
-   * already typed is saved as this session's draft first — editing must never
+   * already typed is saved as this session's draft first —editing must never
    * eat text that was there before the click.
    */
   private loadQueuedPromptForEdit(text: string, mode?: string): void {
@@ -3325,17 +2796,11 @@ this.settings = new Settings();
 
   private insertModeChip(mode: string, restText?: string): void {
     this.removeModeChip();
-    const chip = document.createElement("span");
-    chip.contentEditable = "false";
-    chip.className = "mode-chip";
-    chip.setAttribute("data-mode", mode);
     const cmd = SLASH_COMMANDS.find(c => c.id === mode);
     const label = cmd ? cmd.title : mode;
-    const icon = this.resolveIcon(cmd ? cmd.icon : "list-checks");
-    chip.innerHTML = `${icon ? `<i data-lucide="${icon}" class="chip-icon" style="width:12px;height:12px;"></i>` : ""}<span>${label}</span>`;
     // Draft-level close: the inline chip only exists pre-send; ending the
     // persistent mode globally is the toolbar chip ×'s job.
-    wireChipClose(chip, () => this.removeInlineModeChip());
+    const chip = this.buildChipElement("mode-chip", mode, label, this.resolveIcon(cmd ? cmd.icon : "goal"), () => this.removeInlineModeChip());
     // Appends the chip + separator space and places the caret after it so
     // typing continues off the chip border (see ui/chip.ts).
     appendChipWithCaret(this.input, chip, restText);
@@ -3362,14 +2827,8 @@ this.settings = new Settings();
 
   private insertCommandChip(cmd: SlashCommand, restText?: string): void {
     this.removeCommandChip();
-    const chip = document.createElement("span");
-    chip.contentEditable = "false";
-    chip.className = "command-chip";
-    chip.setAttribute("data-command", cmd.id);
-    const icon = this.resolveIcon(cmd.icon);
-    chip.innerHTML = `${icon ? `<i data-lucide="${icon}" class="chip-icon" style="width:12px;height:12px;"></i>` : ""}<span>${cmd.title}</span>`;
-    wireChipClose(chip, () => this.deactivateCommandChip());
-    // Chip + separator space + caret after the separator — see ui/chip.ts.
+    const chip = this.buildChipElement("command-chip", cmd.id, cmd.title, this.resolveIcon(cmd.icon), () => this.deactivateCommandChip());
+    // Chip + separator space + caret after the separator —see ui/chip.ts.
     appendChipWithCaret(this.input, chip, restText);
     this.refreshIcons(this.input);
   }
@@ -3382,14 +2841,14 @@ this.settings = new Settings();
 
   /** Resolve a Lucide icon name to something the bundled icon set actually
    *  has, or to the empty string.  lucide's registry is keyed by PascalCase
-   *  (e.g. ``ListChecks``), while commands store kebab-case names — normalize
-   *  before checking.  ``command`` (macOS ⌘) is a legacy stored value and is
-   *  normalized to the skills glyph.  A command that declares no icon — or one
-   *  we cannot resolve — gets no glyph: the app does not pick an identity for
+   *  (e.g. ``ListChecks``), while commands store kebab-case names —normalize
+   *  before checking.  ``command`` (macOS ⌘ is a legacy stored value and is
+   *  normalized to the skills glyph.  A command that declares no icon —or one
+   *  we cannot resolve —gets no glyph: the app does not pick an identity for
    *  somebody else's command.  Callers skip the icon element when this is empty. */
   private resolveIcon(name: string): string {
     const candidateRaw = (name && name.trim()) || "";
-    // ``command`` is the macOS ⌘ glyph — legacy default stored in old
+    // ``command`` is the macOS ⌘glyph —legacy default stored in old
     // configs.  Normalize it to the app-wide skills glyph.
     const candidate = candidateRaw === "command" ? "wand-2" : candidateRaw;
     if ((window as any).lucide && (window as any).lucide.icons) {
@@ -3406,7 +2865,7 @@ this.settings = new Settings();
   /**
    * Re-run Lucide inside `root` only.
    *
-   * `root` is required on purpose — an unscoped `createIcons()` walks the whole
+   * `root` is required on purpose —an unscoped `createIcons()` walks the whole
    * document and replaces every `[data-lucide]` node, which during streaming
    * swallows clicks (the node under the cursor changes between mousedown and
    * mouseup), resets open UI back to its default state and thrashes layout.
@@ -3436,29 +2895,6 @@ this.settings = new Settings();
   }
 
   /** Render the toolbar command chip from the backend-confirmed active command. */
-  private updateToolbarCommandChip(): void {
-    const chip = document.getElementById("toolbar-command-chip");
-    if (!chip) return;
-    const cmd = this._activeCommand;
-    if (!cmd || !cmd.name) {
-      chip.classList.add("hidden");
-      chip.setAttribute("data-command", "");
-      return;
-    }
-    chip.classList.remove("hidden");
-    chip.setAttribute("data-command", cmd.name);
-    const icon = chip.querySelector(".chip-icon") as HTMLElement;
-    const label = chip.querySelector(".toolbar-command-label") as HTMLElement;
-    const def = SLASH_COMMANDS.find((c) => c.id === cmd.name);
-    if (icon) {
-      const resolved = this.resolveIcon(def?.icon || cmd.icon || "");
-      icon.setAttribute("data-lucide", resolved);
-      icon.classList.toggle("hidden", !resolved);
-    }
-    if (label) label.textContent = def?.title || cmd.title || cmd.name;
-    this.refreshIcons(chip);
-  }
-
   private handleModeEnd(): void {
     this.removeModeChip();
     this._currentChipMode = "";
@@ -3469,11 +2905,11 @@ this.settings = new Settings();
 
   /** Draft-level close for the inline chip ×: removes the chip only.
    *
-   *  The persistent mode (toolbar chip + border) is intentionally left
-   *  alone — ending the mode globally (clear _persistentMode + notify the
-   *  backend) is the toolbar chip ×'s job (deactivateModeChip).  When no
-   *  persistent mode exists the border simply drops back to neutral, which
-   *  is visually identical to a full close. */
+   *  The persistent mode (mode dock + border) is intentionally left
+   *  alone —ending the mode globally (clear _persistentMode + notify the
+   *  backend) is the pending dock's mode-bar ✓job (onDockModeExit →
+   *  deactivateModeChip).  When no persistent mode exists the border simply
+   *  drops back to neutral, which is visually identical to a full close. */
   public removeInlineModeChip(): void {
     this.removeModeChip();
     // The chipObserver clears _currentChipMode on removal; updateChipState is
@@ -3488,14 +2924,18 @@ this.settings = new Settings();
   /** Rebuild chips mangled by native editing.
    *
    *  Chromium can split or strip contenteditable=false elements when the
-   *  user backspaces at (or inside) their boundary — the chip loses its icon
-   *  or label children and renders broken (see the "Plan Mode" corruption
+   *  user backspaces at (or inside) their boundary —the chip loses its icon
+   *  or label children and renders broken (see the mode-chip corruption
    *  report).  The beforeinput guard prevents the common case; this pass is
    *  the safety net: any chip whose icon or label is missing is rebuilt from
    *  its data attributes (mode/command id, attachment path). */
   private repairChips(): void {
-    const chips = this.input.querySelectorAll<HTMLElement>(".mode-chip, .command-chip");
+    const chips = this.input.querySelectorAll<HTMLElement>(".mode-chip, .command-chip, [data-attach]");
     chips.forEach((chip) => {
+      // Atomic-node sentinels (Lexical/ProseMirror pattern): bracket every
+      // chip with zero-width text cells so the caret always has a real text
+      // position on both sides — element-boundary carets become unreachable.
+      ensureChipSentinels(chip);
       if (chip.querySelector(".chip-icon") && chip.querySelector("span")) return; // intact
 
       // ── Attachment chip: rebuild from state, or drop if unresolvable.
@@ -3515,6 +2955,7 @@ this.settings = new Settings();
         if (!cmd) { removeChipWithSeparator(chip); return; }
         const fresh = this.buildChipElement("command-chip", cmd.id, cmd.title, this.resolveIcon(cmd.icon), () => this.deactivateCommandChip());
         chip.replaceWith(fresh);
+        ensureChipSeparator(fresh);
         this.refreshIcons(this.input);
         return;
       }
@@ -3522,32 +2963,62 @@ this.settings = new Settings();
       // ── Mode chip: rebuild from the command catalog (steer included).
       const mode = chip.getAttribute("data-mode") ?? "";
       const cmd = SLASH_COMMANDS.find((c) => c.id === mode);
-      const fresh = this.buildChipElement("mode-chip", mode, cmd ? cmd.title : mode, this.resolveIcon(cmd ? cmd.icon : "list-checks"), () => this.removeInlineModeChip());
+      const fresh = this.buildChipElement("mode-chip", mode, cmd ? cmd.title : mode, this.resolveIcon(cmd ? cmd.icon : "goal"), () => this.removeInlineModeChip());
       chip.replaceWith(fresh);
+      ensureChipSeparator(fresh);
       this.refreshIcons(this.input);
     });
   }
 
-  /** Shared DOM builder for chip rebuilds: creates the span, wires the close
-   *  affordance and guarantees a separator space after the chip so the caret
-   *  stays off the border (re-inserts one if the mangled chip lost it). */
+  /** Shared DOM builder for chip rebuilds: creates the span and wires the
+   *  close affordance.  The separator space is owned by the insertion path —
+   *  appendChipWithCaret adds its own; the replaceWith path calls
+   *  ensureChipSeparator itself.  Element skeleton comes from ui/chip.ts's
+   *  buildChip. */
   private buildChipElement(cls: string, key: string, label: string, icon: string, onClose: () => void): HTMLElement {
-    const chip = document.createElement("span");
-    chip.contentEditable = "false";
-    chip.className = cls;
-    if (cls === "mode-chip") chip.setAttribute("data-mode", key);
-    else chip.setAttribute("data-command", key);
-    chip.innerHTML = `${icon ? `<i data-lucide="${icon}" class="chip-icon" style="width:12px;height:12px;"></i>` : ""}<span>${label}</span>`;
+    const chip = buildChip({
+      className: cls,
+      attrs: cls === "mode-chip" ? { "data-mode": key } : { "data-command": key },
+      icon,
+      label,
+    });
     wireChipClose(chip, onClose);
-    if (!isChipSeparator(chip.nextSibling)) chip.after(document.createTextNode(" "));
     return chip;
+  }
+
+  /** Removes a chip through the same close path its × affordance uses, so
+   *  keyboard deletion (Backspace / Delete at a chip boundary) and click
+   *  deletion stay one behavior: state cleanup + chip + separator removal.
+   *  Belt-and-braces: if the close path left the element in the DOM (state
+   *  subscriber hasn't rebuilt the composer, or the path resolved to a
+   *  different chip than the one being deleted), the element and its
+   *  separator are force-removed so a keyboard deletion can never leave a
+   *  mangled chip behind. */
+  private removeChipThroughClosePath(chip: Element): void {
+    if (chip.classList.contains("command-chip")) {
+      this.deactivateCommandChip();
+    } else if (chip.getAttribute("data-attach") === "true") {
+      const path = chip.getAttribute("data-path");
+      if (path) removeAttachment(path);
+      removeChipWithSeparator(chip);
+    } else {
+      this.removeInlineModeChip();
+    }
+    // The mode/command close paths target the currently active chip; if the
+    // deleted element is still in the DOM after them, drop it directly.
+    if (chip.isConnected && this.input.contains(chip)) {
+      removeChipWithSeparator(chip);
+    }
+    // Deleting the last chip must bring the placeholder back; every chip kind
+    // resolves visibility through this one call.
+    this.updatePlaceholder();
   }
 
   /** Resolve the currently effective mode (single source of truth).
 
   The effective mode is what the backend should be told and what the input
   border / toolbar chip must reflect.  It is the chip mode (an active /spec
-  or /plan chip the user just inserted) falling back to the backend-confirmed
+  or /goal chip the user just inserted) falling back to the backend-confirmed
   persistent mode (so the border survives across turns after the first run).
 
   Keeping this aligned with submit()'s sendMode resolution guarantees that
@@ -3572,33 +3043,11 @@ this.settings = new Settings();
       el.setAttribute("data-input-mode", "command");
     } else {
       el.removeAttribute("data-input-mode");
-      // No mode active — remove any stale chip from the input
+      // No mode active —remove any stale chip from the input
       if (this.input && this.hasModeChip()) {
         this.removeModeChip();
         this._currentChipMode = "";
       }
-    }
-    this.updateToolbarModeChip(mode);
-    this.updateToolbarCommandChip();
-  }
-
-  private updateToolbarModeChip(mode: string): void {
-    const chip = document.getElementById("toolbar-mode-chip");
-    if (!chip) return;
-    if (!mode) {
-      chip.classList.add("hidden");
-      chip.setAttribute("data-mode", "");
-      return;
-    }
-    chip.classList.remove("hidden");
-    chip.setAttribute("data-mode", mode);
-    const icon = chip.querySelector(".chip-icon") as HTMLElement;
-    const label = chip.querySelector(".toolbar-mode-label") as HTMLElement;
-    const cmd = SLASH_COMMANDS.find(c => c.id === mode);
-    if (icon) icon.setAttribute("data-lucide", this.resolveIcon(cmd?.icon || "list-checks"));
-    if (label) label.textContent = cmd?.title || mode;
-    if ((window as any).lucide) {
-      (window as any).lucide.createIcons({ root: chip });
     }
   }
 
@@ -3608,12 +3057,22 @@ this.settings = new Settings();
     const mode = this.getCurrentMode();
     const wsMode = getState().workspaceMode;
 
-    if (mode) {
-      ph.textContent = t("input.placeholderMode");
-    } else if (wsMode === "iwork") {
-      ph.textContent = t("input.placeholderIwork");
+    if (isEokSession(getState().sessionId)) {
+      // Eok speaks in its own voice instead of the generic agent prompt.
+      ph.textContent = t("input.eokPlaceholder");
+    } else if (mode) {
+      ph.textContent = this.modePlaceholderText(mode);
     } else {
-      ph.textContent = t("input.placeholder");
+      // Backend-confirmed mode (mode_changed →state.inputMode →the dock's
+      // state machine) keeps its own placeholder even without a chip.
+      const dockMode = getActiveDockMode();
+      if (dockMode) {
+        ph.textContent = this.modePlaceholderText(dockMode.modeId);
+      } else if (wsMode === "iwork") {
+        ph.textContent = t("input.placeholderIwork");
+      } else {
+        ph.textContent = t("input.placeholder");
+      }
     }
 
     // Hide overlay when user typed text, or when any chip present (chip is the visual indicator)
@@ -3626,10 +3085,20 @@ this.settings = new Settings();
     this.updateWelcomeTitle(wsMode);
   }
 
-  private updateWelcomeTitle(mode: string): void {
-    const title = document.querySelector(".welcome-title");
+  /** Paint the welcome title, or hide it entirely on the Eok thread.
+   *
+   *  "What can I help you with?" is a fresh-conversation affordance; the
+   *  resident Eok conversation opens without it.
+   */
+  private paintWelcomeTitle(text: string): void {
+    const title = document.querySelector(".welcome-title") as HTMLElement | null;
     if (!title) return;
+    const eok = isEokSession(getState().sessionId);
+    title.textContent = eok ? "" : text;
+    title.classList.toggle("hidden", eok);
+  }
 
+  private updateWelcomeTitle(mode: string): void {
     const st = getState();
     const newText = st.tempChat ? t("session.tempChatActive") :
                     mode === "iwork" ? t("welcome.iwork") :
@@ -3637,22 +3106,22 @@ this.settings = new Settings();
 
     // If an animation is in progress, skip setting text here
     if (this._welcomeTitleAnimating) return;
-    title.textContent = newText;
+    this.paintWelcomeTitle(newText);
   }
 
   /**
-   * Replay the content entrance after an iwork ⇄ normal switch.
+   * Replay the content entrance after an iwork ⇒normal switch.
    *
    * The move lives entirely in CSS (`#chat-container.mode-in-forward/back`
    * and `#session-list.mode-in-forward/back`); this only picks the class.
-   * Only the changing content moves — the nav row, "All tasks" heading,
+   * Only the changing content moves —the nav row, "All tasks" heading,
    * batch button, input area and disclaimer stay static. The direction is a
    * small vertical settle rather than a horizontal push: entering iWork
-   * drops in from above, returning to normal rises from below — the same
+   * drops in from above, returning to normal rises from below —the same
    * language every other surface uses when it appears, so a mode switch
    * reads as content arriving instead of a page sliding past. The two
    * class names carry distinct animation-names because re-adding the one
-   * already running would be a no-op — the browser sees no change and never
+   * already running would be a no-op —the browser sees no change and never
    * restarts. The class is dropped on animationend, so an interrupted or
    * rapid second switch cannot strand it, and nothing inline is ever written.
    */
@@ -3672,7 +3141,7 @@ this.settings = new Settings();
       content.classList.add(next);
     }
 
-    // Only the history rows travel — the nav row (New task / temp-chat /
+    // Only the history rows travel —the nav row (New task / temp-chat /
     // workspace), the "All tasks" heading and the batch button stay put, so
     // the chrome never appears to shift while the list content changes.
     const list = document.getElementById("session-list");
@@ -3695,13 +3164,11 @@ this.settings = new Settings();
    *
    *  The motion is already carried by the chat-container entrance
    *  (`#chat-container.mode-in-forward/back`), so no separate title animation
-   *  runs here — stacking a second animation on the title made it look like it
+   *  runs here —stacking a second animation on the title made it look like it
    *  moved twice. */
   private animateWelcomeTitle(mode: string): void {
     this._welcomeTitleAnimating = false;
-    const title = document.querySelector(".welcome-title") as HTMLElement | null;
-    if (!title) return;
-    title.textContent = mode === "iwork" ? t("welcome.iwork") : t("welcome.title");
+    this.paintWelcomeTitle(mode === "iwork" ? t("welcome.iwork") : t("welcome.title"));
   }
 
   /** Programmatically close the session inner sidebar if it's open */
@@ -3716,8 +3183,38 @@ this.settings = new Settings();
       mainBody.classList.add("sidebar-hidden");
     }
     // The inner sidebar collapsing the app sidebar was an automatic side
-    // effect, not a user choice — undo it so the app sidebar re-expands.
+    // effect, not a user choice —undo it so the app sidebar re-expands.
     this.restoreAppSidebar();
+  }
+
+  /**
+   * Leave a conversation the backend has just deleted: its last remaining
+   * turn was removed, or the user deleted it from the session list.
+   *
+   * Runs the same content-area teardown as an explicit session switch and
+   * then undoes the layout the inner sidebar left behind. Without this the
+   * empty state kept the right-hand panel open (in workspace mode that panel
+   * is keyed per workspace, so a session going away never folded it) and the
+   * app sidebar stayed collapsed.
+   *
+   * Must be called BEFORE the session id is cleared: cleanupContentArea()
+   * saves the composer draft against the outgoing id, and the inner sidebar
+   * stores its tab set and visibility under that same id.
+   */
+  private leaveRemovedSession(sid: string): void {
+    if (!sid) return;
+    this.cleanupContentArea({ keepAutomationFlag: false });
+    // cleanupContentArea only hides the panel; the app-level sidebar has to be
+    // re-expanded explicitly, otherwise the empty chat renders next to a
+    // collapsed sidebar with no way to tell it apart from a broken layout.
+    this.restoreAppSidebar();
+    // The conversation no longer exists server-side, so a draft for it can
+    // never be restored —drop the orphan instead of persisting it.
+    this.deleteDraft(sid);
+    // The pending state flush still writes the outgoing tab set under the old
+    // session key; forget it one task later so the deleted conversation does
+    // not leave tabs behind. Workspace-keyed tabs are untouched on purpose.
+    window.setTimeout(() => this.sessionInner?.forgetSession?.(sid), 0);
   }
 
   /** Re-expand the app-level sidebar unless the user collapsed it by hand or
@@ -3732,7 +3229,7 @@ this.settings = new Settings();
    * Re-initialize the main content area to its default "fresh chat" state.
    * Called AFTER cleanupContentArea() on session/mode switches so the user
    * sees a clean welcome screen with empty input, no sub-agent header, no
-   * pending panel, no status bar, and no leftover dropdowns — exactly like
+   * pending panel, no status bar, and no leftover dropdowns —exactly like
    * the app's first launch.
    */
   private enterChatMode(): void {
@@ -3747,10 +3244,7 @@ this.settings = new Settings();
     }
     // Reset welcome title to default.  animateWelcomeTitle() will replace
     // this with the right "iWork" / "default" text in a moment.
-    const title = document.querySelector(".welcome-title") as HTMLElement | null;
-    if (title) {
-      title.textContent = t("welcome.title");
-    }
+    this.paintWelcomeTitle(t("welcome.title"));
     // Show placeholder, hide mode chip.
     const placeholder = document.getElementById("prompt-placeholder");
     if (placeholder) placeholder.classList.remove("hidden");
@@ -3793,10 +3287,10 @@ this.settings = new Settings();
     // header buttons) first so it cannot leak into the next mode/session.
     // The mode-switch path already closes it via ModeTransitionManager's
     // onLeaveAutomation before the panel slides away; this is the safety
-    // net for every other caller (tray switch, new session, temp chat…).
+    // net for every other caller (tray switch, new session, temp chat—.
     if (this.automation.isDetailVisible()) this.automation.hideDetail();
 
-    // Plugin market occupies the same content slot — close it so a session
+    // Plugin market occupies the same content slot —close it so a session
     // switch / new task never repaints "underneath" the open market view.
     this.market?.close();
 
@@ -3862,7 +3356,9 @@ this.settings = new Settings();
       statusBar.innerHTML = "";
       statusBar.style.maxWidth = "";
     }
-    resetPendingPanel();
+    resetDocks();
+    // The new session's drive arrives with its own `mode_changed`.
+    this._sessionDrive = null;
 
     // ── 7. Input area — clear leftover text/chip/attachments ───────
     // Capture the current composer content against the *outgoing* session
@@ -3879,11 +3375,11 @@ this.settings = new Settings();
       this.input.style.height = "56px";
     }
     this._currentChipMode = "";
-    this._persistentMode = "";  // Clear — the new session's mode_changed will set the correct value
+    this._persistentMode = "";  // Clear —the new session's mode_changed will set the correct value
     setInputMode("");
     clearAttachments();
     // Clear the local queue mirror; the freshly selected session's
-    // authoritative snapshot arrives via queue_list → queued_submits.
+    // authoritative snapshot is pushed by the backend right after `resume`.
     clearQueuedPrompts();
 
     // ── 8. Restore mode chip + border via the single updateChipState() path ──
@@ -3891,15 +3387,10 @@ this.settings = new Settings();
     // and ensures: border colour, toolbar chip, AND prompt-input chip are
     // all in sync.  The new session's mode_changed will arrive shortly and
     // trigger updateChipState() again with the correct mode.
-    // mode_changed for the new session — the chip reappears automatically.
+    // mode_changed for the new session —the chip reappears automatically.
     this.updateChipState();
     const inputAreaEl = document.getElementById("input-area");
     if (inputAreaEl) inputAreaEl.style.display = "";
-    const cmdChip = document.getElementById("toolbar-command-chip");
-    if (cmdChip) {
-      cmdChip.classList.add("hidden");
-      cmdChip.setAttribute("data-command", "");
-    }
     const sessionMenuBtn = document.getElementById("btn-session-menu");
     if (sessionMenuBtn) sessionMenuBtn.style.display = "";
     const mainContent = document.getElementById("main-content");
@@ -3911,7 +3402,7 @@ this.settings = new Settings();
     // ── 10. Floating popups ─────────────────────────────────────────
     // Every click-away surface declared itself to the scope host when it
     // opened (context menus, dropdowns, the tab-add popups), so one call
-    // dismisses them all — including any popup added later that nobody
+    // dismisses them all —including any popup added later that nobody
     // remembered to list here. Tooltips are a hover artefact of the view that
     // is being repainted, so they are simply un-marked.
     closeEphemeralSurfaces();
@@ -3925,7 +3416,7 @@ this.settings = new Settings();
     // in the previous view (e.g. opened a terminal tab in normal mode and
     // then switched to iWork).  If we only tear down the dynamic tabs and
     // leave the container visible, the user sees an empty blank panel
-    // sitting on top of the workspace tree — which is wrong.  Force-hide
+    // sitting on top of the workspace tree —which is wrong.  Force-hide
     // the container here so the content area is fully reset, regardless
     // of whatever state the previous view left it in.
     const sessionInnerSidebar = document.getElementById("session-inner-sidebar");
@@ -3985,7 +3476,7 @@ this.settings = new Settings();
     // ── 17. Clear #child-view content ──────────────────────────────
     // The child view hosts sub-windows (license, easter-egg, logs, etc.).
     // Switching modes or sessions must not leave those webviews/canvases
-    // running in the background — that wastes GPU and is a security smell.
+    // running in the background —that wastes GPU and is a security smell.
     const childView = document.getElementById("child-view");
     if (childView) {
       hideViewAnimated(childView);
@@ -3995,8 +3486,10 @@ this.settings = new Settings();
     // ── 18. Reset session-bar text + btn-session-menu state ───────
     // When sub-agent view is active the session-bar shows a breadcrumb
     // trail; after cleanup we want the plain "New Session" label back.
+    // In the Eok conversation the bar keeps its fixed label, so leave it
+    // alone — updateSessionBarName() re-asserts "Eok" on the next render.
     const sessionBarName = document.getElementById("session-bar-name");
-    if (sessionBarName) {
+    if (sessionBarName && !isEokSession(getState().sessionId)) {
       this.setSessionBarName(sessionBarName, t("session.newSession"));
       sessionBarName.removeAttribute("title");
     }
@@ -4010,11 +3503,10 @@ this.settings = new Settings();
       sessionBar.style.display = "";
     }
 
-    // ── 20. (removed) main-area inline-style reset ─────────────────
-    // Mode switching no longer writes inline positioning onto #main-body,
-    // #main-content or #automation-view — the slide is pure CSS. There is
-    // consequently no residue to clear when a switch is interrupted, which
-    // is what this step used to exist for.
+    // ── 20. Main-area inline-style reset ───────────────────────────
+    // Mode switching never writes inline positioning onto #main-body,
+    // #main-content or #automation-view —the slide is pure CSS. There is
+    // consequently no residue to clear when a switch is interrupted.
 
     // ── 21. Scroll position reset for chat-container ───────────────
     // The chat container keeps its scrollTop across renders.  If the user
@@ -4025,13 +3517,12 @@ this.settings = new Settings();
     if (chatContainer) chatContainer.scrollTop = chatContainer.scrollHeight;
 
     // ── 22. Scroll progress indicator reset ────────────────────────
-    // The right-edge turn ruler is owned by ChatScrollIndicator. This step
-    // used to empty `.chat-scroll-track` and put `.hidden` on the progress
-    // thumb from the outside, which left the indicator's own bookkeeping
-    // stale: the next update() saw an unchanged turn signature and skipped
-    // the rebuild, so the ruler stayed blank until a new user turn arrived,
-    // and the thumb -- `.hidden` is `display:none !important` -- never came
-    // back at all. Hand the reset to the component instead.
+    // The right-edge turn ruler is owned by ChatScrollIndicator. Mutating
+    // `.chat-scroll-track` and `.hidden` on the progress thumb from outside
+    // would leave the indicator's own bookkeeping stale: the next update()
+    // would see an unchanged turn signature, skip the rebuild, and leave the
+    // ruler blank and the thumb (`display:none !important`) invisible until a
+    // new user turn arrived. Hand the reset to the component instead.
     this.chat.resetScrollIndicator();
     this.chat.resetScrollButton();
 
@@ -4068,7 +3559,7 @@ this.settings = new Settings();
   /**
    * Auto-height the composer. Height is measured in a requestAnimationFrame
    * callback so the browser has committed the latest DOM mutation and layout
-   * first — contenteditable scrollHeight can otherwise lag one frame, which
+   * first —contenteditable scrollHeight can otherwise lag one frame, which
    * made the box fail to grow (or shrink) right after a big paste or a
    * programmatic textContent/innerHTML write. Calls within a frame coalesce.
    */
@@ -4082,18 +3573,26 @@ this.settings = new Settings();
         this.updateInputExpandButton();
         return;
       }
+      // Auto-grow is a MEASUREMENT, not a user fold. Mute the shared fold
+      // transition for this frame so the auto → target write lands instantly;
+      // otherwise it stacks a second glide on top of an in-flight expand/
+      // collapse (the "shrinks a bit mid-way then slides back" artifact).
+      this.input.classList.add("ea-fold-no-anim");
       this.input.style.height = "auto";
       this.input.style.maxHeight = "none";
       const contentH = this.input.scrollHeight;
       this.input.style.maxHeight = "";
-      // 5-line cap — must match the CSS `max-height: 121px` on .prompt-input
+      // 5-line cap —must match the CSS `max-height: 121px` on .prompt-input
       // (5 × 14.5px × 1.55 line-height + 8px vertical padding).
       const h = Math.min(Math.max(contentH, 56), 121);
       this.input.style.height = `${h}px`;
+      // Restore the shared motion on the next frame, once the instant height
+      // is committed — never in the same frame (that re-arms the transition).
+      requestAnimationFrame(() => this.input.classList.remove("ea-fold-no-anim"));
       this.updateInputExpandButton();
       // Second frame: pin the caret line AFTER the browser's own caret
       // scroll-into-view pass has run against the committed height. Doing it
-      // in the same frame lost the race — Chrome's selection scrolling fires
+      // in the same frame lost the race —Chrome's selection scrolling fires
       // after this rAF's layout and reset the offset back, which is why line
       // 6 stayed hidden while typing. By the next frame the height is real,
       // the browser has done whatever it wanted to scrollTop, and this final
@@ -4116,7 +3615,7 @@ this.settings = new Settings();
     if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return;
     const range = sel.getRangeAt(0).cloneRange();
     if (!box.contains(range.startContainer)) return;
-    // The collapsed range's own rect IS the caret position — regardless of
+    // The collapsed range's own rect IS the caret position —regardless of
     // how the line was produced (typed <div> vs soft-wrapped bare text).  The
     // previous parentElement approach returned the whole input box for bare
     // text nodes, whose rect equals the viewport box, so the overshoot was
@@ -4178,188 +3677,75 @@ this.settings = new Settings();
    *   would just hold the reserved slot open for another frame or two).
    */
   private setInputExpanded(v: boolean, animate = false): void {
-    // Collapsing is not a no-op while an animated collapse is still pending:
-    // the send paths need the slot handed back right away, not 340ms later.
-    if (this._inputExpanded === v && this._inputCollapseTimer === 0) return;
+    // Collapsing is not a no-op while an animated fold is still pending: the
+    // send paths need the slot handed back right away, not after the glide.
+    if (this._inputExpanded === v && this._inputFold.state.fallback === 0) return;
+
+    // Only an EXPAND settles a mid-flight collapse first: it must measure the
+    // real flex slot, not the floating overlay. A collapse must do the exact
+    // opposite — the overlay and its placeholder stay up for the WHOLE glide
+    // (so the transcript above never moves a pixel), and the slot is handed
+    // back by onSettled once the height has actually settled. Pulling the
+    // composer back into the flow before the fold would run the animation in
+    // the flow and drag the transcript with every frame.
+    if (v && this._inputExpanded !== v) {
+      settleFold(this._inputFold);
+      this._inputExpanded = false;
+      this.finishCollapseHandoff();
+    }
+    // The editor leaves invisible leftovers behind once chips or text are
+    // removed; they occupy line boxes and would pin the fold target too tall.
+    this.normalizeEmptyComposer();
+
+    // The ONE shared fold driver does the whole animation: capture rest height,
+    // pin start, flip `.expanded`, write target, settle on `transitionend`.
+    // Floating is supplied through `_inputFold`'s hooks —the dialog editors
+    // call the same function with no hooks. `animate=false` lands instantly.
+    if (!v) this._inputExpanded = false; // flag only; overlay stays until settle
+    // Expands always glide; collapses only when the caller asked for it.
+    runFold(this._inputFold, v, v ? true : animate);
 
     if (v) {
-      // A collapse animation may still be mid-flight with `#input-area` still
-      // absolute.  Settle it first — otherwise `offsetHeight` below would
-      // measure the floating overlay instead of the real flex slot.
-      this.finishCollapseHandoff();
-      // Measure the composer's height while it is STILL in the flex flow,
-      // BEFORE the `input-expanded` class turns it into an absolute overlay.
-      // Reading offsetHeight here forces a synchronous layout, so the value
-      // is exact for the slot being vacated — including any status bar /
-      // pending panel that is visible this very instant.  Trusting the
-      // ResizeObserver cache instead is racy: the callback only runs at the
-      // END of a frame, so a status-bar/pending-panel that just appeared or
-      // disappeared leaves a stale height there.  A stale value makes the
-      // padding-bottom placeholder larger/smaller than the real slot, the
-      // chat container's height shifts by the difference, and the next
-      // streaming `scrollToBottom()` re-pins to the new (wrong) bottom —
-      // the user sees the whole timeline jump as if the wheel scrolled.
-      const h = this.inputArea.offsetHeight;
-      if (h > 0) this._inputNaturalHeight = h;
-      this._inputExpanded = true;
-      // Temporarily enable the height transition so the expand glides with
-      // the app's standard easing; clears once the animation settles so
-      // normal typing auto-resize stays snappy.
-      this.input.classList.add("input-anim");
-      this.armInputAnimTimer();
-      this.input.classList.add("expanded");
-      this.inputArea.classList.add("input-expanded");
-      this.input.style.height = "";
-      // Compensate the vacated slot IMMEDIATELY, before any layout-reading
-      // step below (updateInputExpandButton reads innerText, resizeInput
-      // schedules a rAF, placeCursorAtEnd touches the selection) forces a
-      // reflow.  If the padding-bottom placeholder were applied later, the
-      // browser would lay out the intermediate state — input-area absolute,
-      // no padding-bottom yet — which grows the chat container by the
-      // input's height, shrinks the scrollable range, and clamps scrollTop.
-      // The timeline then jumps up by roughly the input height and never
-      // comes back, even though the placeholder eventually restores the
-      // container's height.
-      this.syncInputAreaHeight();
       this.updateInputExpandButton();
       this.resizeInput();
       this.placeCursorAtEnd();
       this.input.focus();
-      // Safe to touch the editor's scroll offset only now: the vacated slot
-      // has already been compensated, so reading `scrollHeight` no longer
-      // reflows the chat container (see `scheduleInputScrollToEnd`).
       this.scheduleInputScrollToEnd();
-      return;
-    }
-
-    const collapsed = this.collapsedInputHeight();
-
-    if (animate) {
-      // Keep `#input-area` as an absolute overlay for the WHOLE shrink
-      // animation.  While it is out of the flex flow, the chat container keeps
-      // the geometry granted by the padding-bottom placeholder, so animating
-      // the height can never squeeze the timeline — which is exactly why the
-      // collapse used to be instant: settling the height first (the old
-      // approach) left nothing left to animate.  The slot is handed back in a
-      // single synchronous block once the height has settled.
-      const startH = this.input.getBoundingClientRect().height;
-      this._inputExpanded = false;
-      this.input.classList.remove("input-anim");
-      this.input.classList.remove("expanded");
-      this.input.style.height = `${startH}px`;
-      void this.input.offsetHeight; // commit the start height without easing
-      this.input.classList.add("input-anim");
-      this.input.style.height = `${collapsed}px`;
-      this.armInputAnimTimer();
-      window.clearTimeout(this._inputCollapseTimer);
-      // `--transition-emphasized` is 0.28s; hand back slightly after it ends.
-      this._inputCollapseTimer = window.setTimeout(
-        () => this.finishCollapseHandoff(),
-        340
-      );
+    } else if (!animate) {
+      // Programmatic collapse (send / queue / steer): ensure the slot is back
+      // in flow synchronously — runFold's animated settle is intentionally
+      // deferred, but these paths need the geometry now.
+      this.finishCollapseHandoff();
+      this.updateInputExpandButton();
+      this.resizeInput();
+      this.placeCursorAtEnd();
+      this.input.focus();
+    } else {
       this.updateInputExpandButton();
       this.placeCursorAtEnd();
       this.input.focus();
-      return;
     }
-
-    // Instant collapse (programmatic): settle the editor height synchronously
-    // BEFORE the `.input-expanded` class is removed, so the composer re-enters
-    // the flex flow at its collapsed size.  Two traps here:
-    //   1. `.expanded`'s fixed `height` must be dropped first — otherwise the
-    //      composer re-enters the flow taller than its natural slot, which
-    //      squeezes `#chat-container` by the difference and, when scrolled
-    //      near the bottom, pushes the timeline up (scrollTop gets clamped).
-    //   2. The `height` transition must be OFF for the re-flow frame:
-    //      with `input-anim` active the browser renders the previous frame's
-    //      expanded height on the very frame the composer returns to the
-    //      flow, which causes the same one-frame squeeze.
-    this._inputExpanded = false;
-    this.input.classList.remove("expanded");
-    this.input.classList.remove("input-anim");
-    this.input.style.height = `${collapsed}px`;
-    this.finishCollapseHandoff();
-    this.updateInputExpandButton();
-    this.resizeInput();
-    this.placeCursorAtEnd();
-    this.input.focus();
-    // Composer is back in the flex flow — re-enable the height transition so
-    // resizeInput()'s rAF behaves as before, without the re-flow squeeze.
-    this.input.classList.add("input-anim");
-    this.armInputAnimTimer();
-  }
-
-  /** Re-arms the timer that drops the temporary height-transition class. */
-  private armInputAnimTimer(): void {
-    window.clearTimeout(this._inputAnimTimer);
-    this._inputAnimTimer = window.setTimeout(() => {
-      this.input.classList.remove("input-anim");
-    }, 400);
-  }
-
-  /**
-   * Height the composer collapses back to — the content height clamped to the
-   * same `[56, 121]` window `resizeInput()` uses for the non-expanded state
-   * (5-line cap, see the CSS on .prompt-input).
-   * Measured with the transition OFF so the probe height never animates.
-   */
-  private collapsedInputHeight(): number {
-    const hadAnim = this.input.classList.contains("input-anim");
-    if (hadAnim) this.input.classList.remove("input-anim");
-    const prevH = this.input.style.height;
-    const prevMax = this.input.style.maxHeight;
-    this.input.style.height = "auto";
-    this.input.style.maxHeight = "none";
-    const contentH = this.input.scrollHeight;
-    this.input.style.height = prevH;
-    this.input.style.maxHeight = prevMax;
-    if (hadAnim) this.input.classList.add("input-anim");
-    return Math.min(Math.max(contentH, 56), 121);
   }
 
   /**
    * Final step of a collapse: hand the composer slot back to the flex flow.
-   * Removing the overlay class and clearing the compensating padding-bottom
-   * MUST happen in ONE synchronous block — split across tasks, the browser
-   * would lay out the in-between state (`#chat-container` resizes, its
-   * scrollable range shifts, `scrollTop` gets clamped) and the timeline would
-   * visibly jump.  Idempotent: safe to call when no collapse is pending.
+   * Clearing the placeholder and removing the overlay class MUST happen in ONE
+   * synchronous block — split across tasks, the browser would lay out the
+   * in-between state (doubled height) and the welcome/transcript would jump.
+   * Idempotent: safe to call when the composer is not floating.
    */
   private finishCollapseHandoff(): void {
-    window.clearTimeout(this._inputCollapseTimer);
-    this._inputCollapseTimer = 0;
     if (!this.inputArea.classList.contains("input-expanded")) return;
-    this.input.classList.remove("input-anim");
-    this.inputArea.classList.remove("input-expanded");
+    // Clear the placeholder BEFORE the overlay re-enters the flow. The old
+    // order (remove `input-expanded` first) left one layout pass where the
+    // composer was in-flow AND the padding was still reserving its slot —
+    // the clip doubled in height and the welcome/transcript jumped UP, then
+    // snapped back down when the padding cleared. `_inputExpanded` is already
+    // false here, so syncInputAreaHeight() writes 0; it is a pure style write
+    // (no layout read), so no reflow happens between these two lines.
     this.syncInputAreaHeight();
+    this.inputArea.classList.remove("input-expanded");
     this.refreshInputNaturalHeight();
-  }
-
-  /**
-   * The expanded editor has a FIXED height, so a draft longer than that
-   * overflows inside the box. Land its viewport on the last line instead of
-   * the first — otherwise expanding looks like the tail of the text vanished.
-   *
-   * MUST be deferred past the current frame. Doing it synchronously inside
-   * `setInputExpanded()` reads `scrollHeight` (i.e. forces a layout) at the
-   * exact moment `#input-area` has just gone absolute but the compensating
-   * `padding-bottom` has not been written yet. The browser then lays out that
-   * intermediate state: `#chat-container` grows into the vacated slot, its
-   * scrollable range shrinks, and `scrollTop` gets clamped — the timeline
-   * visibly jumps up a couple of lines and never comes back.
-   */
-  private scheduleInputScrollToEnd(): void {
-    if (this._inputScrollEndRaf) return;
-    this._inputScrollEndRaf = requestAnimationFrame(() => {
-      this._inputScrollEndRaf = 0;
-      if (!this._inputExpanded) return;
-      this.input.scrollTop = this.input.scrollHeight;
-    });
-  }
-
-  private toggleInputExpand(): void {
-    // The user-facing toggle animates both ways; programmatic collapses snap.
-    this.setInputExpanded(!this._inputExpanded, true);
   }
 
   /**
@@ -4369,11 +3755,11 @@ this.settings = new Settings();
    * to keep the chat container's geometry stable.
    */
   private refreshInputNaturalHeight(): void {
-    // Skip while the composer is floating — its `offsetHeight` then
+    // Skip while the composer is floating —its `offsetHeight` then
     // reflects the tall overlay (up to ~700px), which is NOT the slot
     // size we want to preserve.  The last cache written before the
     // expand is good enough until the user collapses it again.
-    // NB: check the CLASS, not `_inputExpanded` — during an animated
+    // NB: check the CLASS, not `_inputExpanded` —during an animated
     // collapse the flag is already false while the overlay is still up.
     if (this._inputExpanded) return;
     if (this.inputArea.classList.contains("input-expanded")) return;
@@ -4396,20 +3782,91 @@ this.settings = new Settings();
     }
   }
 
+  /**
+   * The expanded editor has a FIXED height, so a draft longer than that
+   * overflows inside the box. Land its viewport on the last line instead of
+   * the first —otherwise expanding looks like the tail of the text vanished.
+   *
+   * MUST be deferred past the current frame. Doing it synchronously inside
+   * `setInputExpanded()` reads `scrollHeight` (i.e. forces a layout) at the
+   * exact moment `#input-area` has just gone absolute but the compensating
+   * `padding-bottom` has not been written yet. The browser then lays out that
+   * intermediate state: `#chat-container` grows into the vacated slot, its
+   * scrollable range shrinks, and `scrollTop` gets clamped —the timeline
+   * visibly jumps up a couple of lines and never comes back.
+   */
+  private scheduleInputScrollToEnd(): void {
+    if (this._inputScrollEndRaf) return;
+    this._inputScrollEndRaf = requestAnimationFrame(() => {
+      this._inputScrollEndRaf = 0;
+      if (!this._inputExpanded) return;
+      this.input.scrollTop = this.input.scrollHeight;
+    });
+  }
+
+  private toggleInputExpand(): void {
+    // The user-facing toggle animates both ways; programmatic collapses snap.
+    this.setInputExpanded(!this._inputExpanded, true);
+  }
+
+  /**
+   * Drops invisible leftovers (empty block nodes / stray newlines the editor
+   * leaves behind after chips or text are removed).  They render no text —
+   * getPlainText() stays empty and the placeholder shows —but they DO
+   * occupy line boxes under `white-space: pre-wrap`, so height probes read
+   * them and the composer folds back taller than it started.  Only runs when
+   * there is truly nothing visible to lose.
+   */
+  private normalizeEmptyComposer(): void {
+    if (this.hasModeChip() || this.hasCommandChip()) return;
+    if (this.input.querySelector("[data-attach]")) return;
+    if (this.getPlainText() !== "") return;
+    if (this.input.innerHTML === "") return;
+    this.input.innerHTML = "";
+    this.updatePlaceholder();
+  }
+
+  /**
+   * Height the composer collapses back to —the content height clamped to
+   * the same `[56, 121]` window `resizeInput()` uses for the non-expanded
+   * state (5-line cap, see the CSS on .prompt-input).  Measured with the
+   * transition OFF so the probe height never animates.
+   */
+  private collapsedInputHeight(): number {
+    // Mute the shared fold transition for this measurement — writing `auto`
+    // then back must not glide. `runFold` mutes its own writes too; this is a
+    // second measurement site (the fallback when no rest height was captured).
+    this.input.classList.add("ea-fold-no-anim");
+    const prevH = this.input.style.height;
+    const prevMax = this.input.style.maxHeight;
+    this.input.style.height = "auto";
+    this.input.style.maxHeight = "none";
+    const contentH = this.input.scrollHeight;
+    this.input.style.height = prevH;
+    this.input.style.maxHeight = prevMax;
+    this.input.classList.remove("ea-fold-no-anim");
+    return Math.min(Math.max(contentH, 56), 121);
+  }
+
+
   private updateSendButton(): void {
     const hasText = this.getPlainText().length > 0;
     const running = getState().running;
+    // Eok is a chat, not a run monitor: its composer always keeps the send
+    // button and never morphs into the run-state stop control (the machine
+    // state that a messenger window does not show).
+    const showStop = running && !isEokMode();
     if (hasText) {
       this.btnSend.style.display = "flex";
       this.btnStop.style.display = "none";
-    } else if (running) {
+    } else if (showStop) {
       this.btnSend.style.display = "none";
       this.btnStop.style.display = "flex";
     } else {
       this.btnSend.style.display = "flex";
       this.btnStop.style.display = "none";
     }
-    this.btnSend.disabled = !hasText && !this.effectiveMode() && !this.hasCommandChip();
+    this.btnSend.disabled = !hasText && !this.effectiveMode() && !this.hasCommandChip() && getState().attachments.length === 0;
   }
 
   private placeCursorAtEnd(): void {
@@ -4427,21 +3884,21 @@ this.settings = new Settings();
     if (!slashPage) return;
 
     const backBtn = `<button class="mention-dropdown-item" data-action="back-main">
-      <i data-lucide="arrow-left" class="lucide"></i>
+      ${lucideIcon("arrow-left")}
       <span>${t("general.slashCommands")}</span>
     </button>`;
 
     const mode = getState().workspaceMode;
     const visible = matchingSlashCommands("", mode);
 
-    // Mode commands (Plan / Spec) live on the dropdown's main page as
+    // Mode commands (Goal / Spec) live on the dropdown's main page as
     // first-class entries; the slash sub-page only lists actions and
     // user/project commands.  Palette labels are resolved at render time —
     // freezing them at module load would bake in one locale.  The chip and
     // the payload keep the command's own title / id, so only what the
     // palette shows changes here.
     const paletteModeLabel = (cmd: SlashCommand): string => {
-      if (cmd.id === "plan") return t("slashCommands.planEntry");
+      if (cmd.id === "goal") return t("slashCommands.goalEntry");
       if (cmd.id === "spec") return t("slashCommands.specEntry");
       return cmd.title;
     };
@@ -4469,11 +3926,11 @@ this.settings = new Settings();
   }
 
   /** Fills one resource sub-page of the "+" dropdown.  Pages mirror the
-   *  plugin-market naming (智能体 / 技能 / 连接器 / 工具) plus rules and
-   *  library documents, and are always rendered — an empty group shows a
-   *  muted empty row instead of hiding the page.  Plugin rows render the
-   *  plugin's own declared icon through pluginIconHtml (the market's one
-   *  icon path); no generic substitute glyph is ever invented here. */
+   *  plugin-market naming (智能体/ 技能/ 连接器/ 工具) plus rules and
+   *  library documents, and are always rendered —an empty group shows a
+   *  muted empty row instead of hiding the page.  Connector rows list the
+   *  real gateway adapters (the same data the settings gateway panel owns)
+   *  and deep-link into that panel instead of injecting a chip. */
   private renderResPage(page: HTMLElement, kind: string): void {
     const st = getState();
 
@@ -4482,7 +3939,7 @@ this.settings = new Settings();
       if (!v) return "";
       return v.length > max ? `${v.slice(0, max)}…` : v;
     };
-    const lucide = (name: string) => `<i data-lucide="${name}" class="lucide"></i>`;
+    const lucide = (name: string) => `${lucideIcon(name)}`;
     const entry = (resKind: string, name: string, title: string, iconHtml: string, h = "") => `
       <button class="mention-dropdown-item" data-resource-kind="${resKind}" data-resource-name="${this.esc(name)}">
         ${iconHtml}
@@ -4490,9 +3947,8 @@ this.settings = new Settings();
       </button>`;
     const empty = `<button class="mention-dropdown-item muted" disabled>${this.esc(t("mention.emptyGroup"))}</button>`;
 
-    const enabledPlugins = (pluginStates() || []).filter(p => p.enabled && p.state !== "failed");
     // The app-wide sub-agent glyph is the settled sa-loader chevron (settings
-    // sidebar, agent panel, chat strip) — mirrored here, not a second icon.
+    // sidebar, agent panel, chat strip) —mirrored here, not a second icon.
     const saAgentGlyph = '<span class="sa-loader" data-running="false"><i></i><i></i><i class="sa-chevron"></i><i></i><i class="sa-chevron"></i><i></i><i></i><i></i><i class="sa-chevron"></i></span>';
     // Library node glyphs mirror the settings library tree's per-type icons.
     const libIcon = (type: string): string =>
@@ -4503,26 +3959,44 @@ this.settings = new Settings();
       : "file-text";
     let items = "";
     if (kind === "agents") {
-      const list = (st.subAgents || []).filter(a => !a.hidden);
+      const list = (st.subAgents || []).filter(a => !a.hidden).sort((a: any, b: any) =>
+        String(a.name).localeCompare(String(b.name), undefined, { sensitivity: "base", numeric: true }));
       items = list.length
         ? list.map(a => entry("subagent", a.name, a.name, saAgentGlyph, hint(a.description))).join("")
         : empty;
     } else if (kind === "skills") {
-      // The exact list the settings skills panel shows — every registered
+      // The exact list the settings skills panel shows —every registered
       // skill, including the ones shipped by installed plugins and the ones
       // the user installed by hand. No extra filter: a skill is a skill.
-      const list = st.skillsList || [];
+      const list = (st.skillsList || []).slice().sort((a: any, b: any) =>
+        String(a.name).localeCompare(String(b.name), undefined, { sensitivity: "base", numeric: true }));
       items = list.length
         ? list.map(s => entry("skill", s.name, s.name, lucide("wand-2"), hint(s.description))).join("")
         : empty;
     } else if (kind === "connectors") {
-      // Only plugins that actually provide an MCP server are connectors;
-      // a plugin's skills surface as skills, its agents as agents — the
-      // plugin itself is never filed as a "tool" here.
-      const isConnector = (p: PluginStateEntry): boolean => ((p.provides || {}).mcp || []).length > 0;
-      const list = enabledPlugins.filter(isConnector);
+      // The real gateway connectors —exactly what the settings gateway
+      // panel shows, including its filter: only adapters carrying a
+      // plugin-provided declarative ui spec are IM connectors; built-in
+      // infrastructure adapters (api_server & co) carry no ui spec and
+      // never appear.  A connector is managed, not picked: the row
+      // deep-links into that panel instead of injecting a command.
+      const list = (st.gatewayStatus?.adapters || []).filter(a => {
+        const ui = a.ui || {};
+        return !!ui.name || !!(ui.fields && ui.fields.length);
+      }).sort((a: any, b: any) =>
+        String(a.ui?.name || a.name).localeCompare(String(b.ui?.name || b.name), undefined, {
+          sensitivity: "base",
+          numeric: true,
+        }));
       items = list.length
-        ? list.map(p => entry("plugin", p.name, p.display_name || p.name, pluginIconHtml(p.icon, p.name), hint(p.description))).join("")
+        ? list.map(a => {
+            const status = a.connected ? t("settings.adapterStatusConnected") : t("settings.adapterStatusDisconnected");
+            return `<button class="mention-dropdown-item" data-action="open-connector">
+              ${lucide("cable")}
+              <span>${this.esc(a.ui?.name || a.name)}${a.ui?.desc ? ` <span class="mention-hint">${this.esc(hint(a.ui.desc))}</span>` : ""}</span>
+              <span class="mention-hint" style="margin-inline-start:auto">${this.esc(status)}</span>
+            </button>`;
+          }).join("")
         : empty;
     } else if (kind === "rules") {
       const list = [...(st.globalRules || []), ...(st.projectRules || [])];
@@ -4551,7 +4025,7 @@ this.settings = new Settings();
       return;
     }
 
-    // Sub-page titles reuse the app's own terminology keys — sidebar and
+    // Sub-page titles reuse the app's own terminology keys —sidebar and
     // market already name these surfaces, so this menu never coins a second
     // word for the same thing.
     const title: Record<string, string> = {
@@ -4575,9 +4049,9 @@ this.settings = new Settings();
 
   /** Activates a user-defined resource through the shared chip pipeline.
    *  Skills and sub-agents carry a prompt body, so they persist on the
-   *  backend via set_command (sticky, re-injected every turn); rules,
-   *  library documents and plugins have no prompt body and render a
-   *  local-only chip whose `<command>` tag reaches the model on submit. */
+   *  backend via set_command (sticky, re-injected every turn); rules and
+   *  library documents have no prompt body and render a local-only chip
+   *  whose `<command>` tag reaches the model on submit. */
   private activateResourceChip(kind: string, name: string): void {
     const st = getState();
     // Chip icons follow the mention entries' unified mapping (settings
@@ -4599,12 +4073,6 @@ this.settings = new Settings();
       const agent = (st.subAgents || []).find(a => a.name === name);
       if (!agent) return;
       cmd = { id: `subagent:${agent.name}`, name: agent.name, title: agent.name, description: agent.description, icon: "bot", kind: "action", prompt: agent.description || agent.system_prompt || undefined };
-    } else if (kind === "plugin") {
-      const plugin = (pluginStates() || []).find(p => p.name === name);
-      if (!plugin) return;
-      // Only connector plugins are reachable here (see renderResPage), so the
-      // chip carries the connector glyph throughout.
-      cmd = { id: `plugin:${plugin.name}`, name: plugin.name, title: plugin.display_name || plugin.name, description: plugin.description || "", icon: "cable", kind: "action" };
     } else if (kind === "rule") {
       cmd = { id: `rule:${name}`, name, title: name, description: "", icon: "list-checks", kind: "action" };
     } else if (kind === "doc") {
@@ -4637,7 +4105,7 @@ this.settings = new Settings();
     // Inside the dead band, keep current state to avoid flicker.
     // COLLAPSE_BP matches the CSS `@media (max-width: 920px)` breakpoint so
     // the sidebar auto-collapses at the EXACT width where it would otherwise
-    // flip into absolute/overlay mode — no gray zone where the sidebar covers
+    // flip into absolute/overlay mode —no gray zone where the sidebar covers
     // the main area but refuses to hide.
     const COLLAPSE_BP = 920;
     const EXPAND_BP = 1280;
@@ -4667,10 +4135,10 @@ this.settings = new Settings();
 
     // Triple-redundant trigger so the auto-collapse / auto-expand can never
     // silently miss a viewport change:
-    //   1. matchMedia change listeners — fire EXACTLY when the viewport
+    //   1. matchMedia change listeners —fire EXACTLY when the viewport
     //      crosses the breakpoint; this is the most reliable signal.
-    //   2. window resize event — fires on every viewport tick during drag.
-    //   3. ResizeObserver on the documentElement — kept as belt-and-braces;
+    //   2. window resize event —fires on every viewport tick during drag.
+    //   3. ResizeObserver on the documentElement —kept as belt-and-braces;
     //      known to be flaky for the root element but costs nothing.
     const collapseMql = window.matchMedia(`(max-width: ${COLLAPSE_BP}px)`);
     const expandMql = window.matchMedia(`(min-width: ${EXPAND_BP}px)`);
@@ -4704,7 +4172,7 @@ this.settings = new Settings();
     const st = getState();
     const hasAttachments = st.attachments.length > 0;
 
-    if (!text.trim() && !this.effectiveMode() && !this.hasCommandChip() && !hasAttachments) return;
+    if (!text.trim() && !this.getCurrentMode() && !this._persistentMode && !this.hasCommandChip() && !hasAttachments) return;
 
     // Safety net: if the input text is a known slash command but no chip
     // is active yet (e.g. user clicked the send button instead of Enter,
@@ -4719,10 +4187,16 @@ this.settings = new Settings();
 
     const isQueued = st.running;
 
-    // Send mode: the same effective mode the border reflects (chip OR
-    // persistent).  Using effectiveMode() here guarantees "border visible
-    // == this exact mode is sent" -- the two can never disagree.
-    const sendMode = this.effectiveMode() || undefined;
+    // Send mode: ONLY a chip the user just inserted is a mode decision.
+    // The persistent mode lives in the backend metadata and survives every
+    // run without an echo; echoing `_persistentMode` here let a stale value
+    // resurrect itself — run.py treats a differing echo as a real transition
+    // (_apply_mode) and re-applies it, which is how a goal session flipped
+    // back to spec.  The border still reflects the persistent mode via
+    // updateChipState(); the payload simply never re-states it.
+    // Eok is an ordinary conversation: the payload re-states mode exactly like
+    // any other session, so the run follows the same flow.
+    const sendMode = this.getCurrentMode() || undefined;
     console.log("[submit] sendMode:", JSON.stringify(sendMode), "hasChip:", this.hasModeChip(), "chipMode:", this._currentChipMode, "persistent:", this._persistentMode);
 
     // If user submitted with no text, generate default text
@@ -4739,12 +4213,30 @@ this.settings = new Settings();
       }
     }
 
-    const fileRefs = st.attachments.length > 0 ? st.attachments.map(a => ({ name: a.name, size: a.size, icon: a.mime_type === "text/x-terminal" ? getTerminalIcon() : a.mime_type === "text/x-directory" ? getFolderIcon(a.name) : getFileIcon(a.name), path: a.path, mime_type: a.mime_type })) : undefined;
+    const fileRefs = st.attachments.length > 0 ? st.attachments.map(a => ({ name: a.name, size: a.size, icon: a.mime_type === "text/x-terminal" ? terminalIconDataUri() : a.mime_type === "text/x-directory" ? getFolderIcon(a.name) : getFileIcon(a.name), path: a.path, mime_type: a.mime_type })) : undefined;
+
+    // The composer quote preview is a separate slot from the contenteditable.
+    // Fold it into the outgoing prompt at send time, using the same textual
+    // form the old insert-into-draft path used, so the persisted user message
+    // and the local bubble stay identical after a resume.  The draft itself is
+    // never modified by quoting.
+    const quote = getComposerQuote();
+    let outgoingText = text;
+    if (quote) {
+      // A quoted passage travels as a markdown blockquote.  The composer
+      // preview, the sent bubble and the replayed history all read this one
+      // form, so a quote keeps its card look instead of degrading to a string.
+      const author = quote.author || t("chat.quoteYou");
+      const lines = quote.text.split("\n");
+      const block = lines.map((l, i) => (i === 0 ? `> ${author}：${l}` : `> ${l}`)).join("\n");
+      outgoingText = block + "\n\n" + text;
+    }
 
     // /steer: mid-run injection - don't add a user message or start a new turn
     if (this._currentChipMode === "steer") {
       if (!text.trim()) return;
-      send({ type: "steer", session_id: st.sessionId || undefined, prompt: text } as any);
+      send({ type: "steer", session_id: st.sessionId || undefined, prompt: outgoingText } as any);
+      if (quote) setComposerQuote(null);
       this.deleteDraft(st.sessionId || "");
       this.input.innerHTML = "";
       this.input.style.height = "56px";
@@ -4759,31 +4251,52 @@ this.settings = new Settings();
 
     // Busy sessions send immediately: the backend queues the prompt behind
     // the running turn (persisted, auto-drained FIFO) and mirrors it back
-    // via the queued_submits broadcast.  No local bubble here — the
+    // via the queued_submits broadcast.  No local bubble here —the
     // queued_run_started event renders it when the queued turn starts.
     if (!isQueued) {
-      addUserMessage(text, sendMode, fileRefs);
+      addUserMessage(outgoingText, sendMode, fileRefs);
       startAssistantMessage();
       setSessionState("running");
       this.updateUIState(true);
+    } else if (isEokSession(st.sessionId)) {
+      // Eok is a conversation: a sent message is delivered and painted at once,
+      // even while the previous reply is still being written.  The flag lets
+      // `queued_run_started` adopt this bubble when its turn comes.
+      const echo = addUserMessage(outgoingText, sendMode, fileRefs);
+      echo.pendingEcho = true;
     }
 
-    const activeModel = st.modelConfigs.length > 0 ? st.modelConfigs[Math.min(st.activeModelIndex, st.modelConfigs.length - 1)] : undefined;
-    const multimodal = activeModel?.multimodal === true;
-    const mediaTypes = ["image/", "video/", "audio/"];
-
-    const attachments = st.attachments.length > 0 ? st.attachments
-      .filter((a) => {
-        if (!multimodal && mediaTypes.some((t) => a.mime_type?.startsWith(t))) {
-          showToast(t("files.skippedMedia") + ": " + (a.name || ""), "", "warning", "Files");
-          return false;
-        }
-        return true;
-      })
-      .map(a => a.mime_type === "text/x-terminal" ? { ...a, content: `<terminal>\n${a.content}\n</terminal>` } : { ...a, content: "", is_binary: false }) : undefined;
+    // Attachments carry their payload in exactly one place.  The backend
+    // resolves every attachment (inline base64 or absolute path) through one
+    // normalizer, so the renderer must not strip media merely because the
+    // active model's multimodal toggle looks off — the harness decides that
+    // with the probe result and degrades to a file reference instead.
+    // Binary payloads that have a stable path are sent by path only: inlining
+    // megabytes of base64 bloated every WS frame, the durable queue row and
+    // the session JSON.  Path-less binaries (clipboard paste) keep their
+    // base64 because that is their only carrier.
+    const isBinaryAttachment = (a: { mime_type?: string; is_binary?: boolean }): boolean =>
+      a.is_binary === true
+      || !!a.mime_type?.startsWith("image/")
+      || !!a.mime_type?.startsWith("video/")
+      || !!a.mime_type?.startsWith("audio/")
+      || a.mime_type === "application/pdf"
+      || a.mime_type === "application/zip";
+    const attachments = st.attachments.length > 0 ? st.attachments.map((a) => {
+      if (a.mime_type === "text/x-terminal") {
+        return { ...a, content: `<terminal>\n${a.content}\n</terminal>` };
+      }
+      const binary = isBinaryAttachment(a);
+      const dropPayload = binary && !!a.path;
+      return {
+        ...a,
+        content: dropPayload ? "" : a.content,
+        is_binary: binary,
+      };
+    }) : undefined;
     const payload: Record<string, any> = {
       type: "run",
-      prompt: text,
+      prompt: outgoingText,
       session_id: st.sessionId || undefined,
       attachments: attachments as any,
       temp_chat: st.tempChat || undefined,
@@ -4802,6 +4315,7 @@ this.settings = new Settings();
       }
     }
     send(payload as import("./core/types.js").ClientMessage);
+    if (quote) setComposerQuote(null);
     clearAttachments();
     // Record the sent prompt in the recall history (dedup consecutive
     // duplicates, cap at 100) and persist it so it survives app restarts.
@@ -4815,9 +4329,9 @@ this.settings = new Settings();
     const _chatContainer = document.getElementById("chat-container");
     if (_chatContainer) _chatContainer.scrollTop = _chatContainer.scrollHeight;
 
-    // Clear input — mode chip is hidden during agent execution.
+    // Clear input —mode chip is hidden during agent execution.
     // A sticky *command* (active_command) is one-shot: it fires on submit
-    // and then is cleared.  Unlike plan/spec it does NOT persist across
+    // and then is cleared.  Unlike goal/spec it does NOT persist across
     // turns in the input chip (the backend re-injects its instructions
     // every turn until the next message).
     this.deleteDraft(st.sessionId || "");
@@ -4826,7 +4340,7 @@ this.settings = new Settings();
     this.setInputExpanded(false);
     this._currentChipMode = "";
     setInputMode("");
-    // Only persist mode commands (plan/spec) — action commands (init, custom)
+    // Only persist mode commands (goal/spec) —action commands (init, custom)
     // are one-shot and must not keep the toolbar chip visible after send.
     // The inline mode-chip is intentionally NOT re-inserted here: after
     // sending, the input shows only the toolbar mode-chip + persistent border
@@ -4835,6 +4349,11 @@ this.settings = new Settings();
       const _cmd = SLASH_COMMANDS.find(c => c.id === sendMode);
       if (_cmd?.kind === "mode") {
         this._persistentMode = sendMode;
+        // The mode leaves the composer now: the draft chip becomes the
+        // session's persistent mode, and the dock bar appears.  The backend
+        // confirms via mode_changed; this is the optimistic first paint.
+        setConfirmedMode(sendMode, st.sessionId || undefined, false);
+        refreshDocks();
       }
     }
     // Command chips are one-shot: clear the in-memory slot.
@@ -4850,14 +4369,16 @@ this.settings = new Settings();
     this.chat.render();
   }
 
-  /** 「继续」 on an interrupted turn: sends the resume prompt exactly as if the
-   *  user had typed it and pressed send — same mode/chip resolution and the
+  /** 「继续」on an interrupted turn: sends the resume prompt exactly as if the
+   *  user had typed it and pressed send —same mode/chip resolution and the
    *  same run payload as submit(), but without touching whatever the composer
    *  holds. The timeline stops rendering the button as soon as this lands. */
   private resumeInterrupted(): void {
     const st = getState();
     if (st.running) return;
-    const sendMode = this.effectiveMode() || undefined;
+    // Chip-only, same contract as submit(): the persistent mode is already
+    // in the backend metadata — echoing it here would re-apply a stale value.
+    const sendMode = this.getCurrentMode() || undefined;
     const payload: Record<string, any> = {
       type: "run",
       prompt: CONTINUE_PROMPT,
@@ -4888,13 +4409,17 @@ this.settings = new Settings();
 
     const s = getState();
     if (s.running) {
+      // Eok is a person, not a machine: a reply that is already being written
+      // is never interrupted — no stop button, no Escape cancel. The message
+      // the user just sent waits its turn behind it.
+      if (isEokMode()) return;
       this.btnStop.classList.add("cancelling");
       this.btnStop.style.pointerEvents = "none";
       send({ type: "cancel", session_id: s.sessionId });
     }
-
-    // Always remove mode chip regardless of running state
-    this.deactivateModeChip();
+    // Stopping a turn is NOT leaving the mode.  The old chip-deactivation
+    // call cleared the persistent mode and told the backend set_mode("") --
+    // the mode dock vanished mid-run.  Exiting is the dock's own ×.
   }
 
   private updateUIState(running: boolean): void {
@@ -4908,9 +4433,9 @@ this.settings = new Settings();
   private resumeSession(sid: string): void {
     const requestId = crypto.randomUUID();
     setRequestedSessionId(sid, requestId);
+    // The backend pushes the queue snapshot right after this resume, so no
+    // separate queue_list round-trip is needed here.
     send({ type: "resume", session_id: sid, request_id: requestId });
-    // Pull the freshly selected session's queue snapshot for the panel.
-    send({ type: "queue_list", session_id: sid });
   }
 
   /**
@@ -4918,7 +4443,7 @@ this.settings = new Settings();
    * button does, so the automation page / plugin market never opens on top
    * of a live session and closing them later lands on the fresh new-task
    * state. No-op when the welcome screen is already up (not inside a
-   * session) — that also avoids firing redundant `new_session` round-trips.
+   * session) —that also avoids firing redundant `new_session` round-trips.
    */
   private exitSessionForOverlay(): void {
     const welcome = document.getElementById("welcome-screen");
@@ -4932,9 +4457,58 @@ this.settings = new Settings();
   }
 
   /**
+   * Opens the persistent Eok conversation through the ordinary session path.
+   *
+   * Eok is not a separate view: it is a normal conversation whose id is
+   * `eok-main`, so opening it resumes the transcript exactly like clicking any
+   * session in the sidebar. The backend tags it `channel="eok"`, which keeps it
+   * out of the task list while still letting it be loaded and streamed.
+   */
+  private openEokOverlay(): void {
+    this.exitTempChat();
+    this.cleanupContentArea({ keepAutomationFlag: false });
+    resetChat();
+    setSessionId(EOK_SESSION_ID);
+    setSessionState("idle", EOK_SESSION_ID);
+    setEokMode(true);
+    this.updateSessionBarName();
+    this.updatePlaceholder();
+    this.updateSendButton();
+    this.chat.render();
+    // Ordinary session open: the backend replays the persisted transcript and
+    // answers with session_ready, so the conversation survives a restart and
+    // proactive messages that arrived while Eok was closed are visible.
+    this.resumeSession(EOK_SESSION_ID);
+  }
+
+  /** Closes Eok and leaves a fresh backend-backed normal task view. */
+  private closeEokOverlay(): void {
+    if (getState().sessionId !== EOK_SESSION_ID) return;
+    setEokMode(false);
+    this.cleanupContentArea({ keepAutomationFlag: false });
+    resetChat();
+    this.enterChatMode();
+    const requestId = crypto.randomUUID();
+    setRequestedSessionId("", requestId);
+    send({ type: "new_session", request_id: requestId });
+  }
+
+  /**
+   * Opens Eok from a launcher (sidebar entry / shortcut / tray). Opening is
+   * idempotent: Eok no longer closes on a second activation.
+   */
+  private toggleEokOverlay(): void {
+    if (isEokSession(getState().sessionId)) {
+      this.input.focus();
+      return;
+    }
+    this.openEokOverlay();
+  }
+
+  /**
    * Single entry for opening/closing the automation PAGE (sidebar entry,
    * keyboard shortcuts, tray). Exits an open session first so the page —
-   * like the plugin market — always reveals the new-task state on close.
+   * like the plugin market —always reveals the new-task state on close.
    * NOT used by the startup-session restore path, which must not kill an
    * existing session.
    */
@@ -4943,485 +4517,13 @@ this.settings = new Settings();
     this.modeTransition.toggleAutomation();
   }
 
-  private initKeybindActions(): void {
-    const a = this._keybindActions;
+  private initKeybindActions(): void { initKeybindActionsImpl.call(this); }
 
-    // ── Application ──────────────────────────────────────────────────
-    a["quit"] = () => (window as any).electronAPI?.windowClose?.();
-    a["devtools"] = () => {
-      const devMode = (typeof localStorage !== "undefined") && localStorage.getItem("encre-dev-mode") === "1";
-      if (!devMode) return;
-      (window as any).electronAPI?.toggleDevTools?.();
-    };
-    a["reload"] = () => {
-      refreshAllData();
-      this.chat.render();
-    };
-    a["fullscreen"] = () => {
-      if (document.fullscreenElement) {
-        document.exitFullscreen();
-      } else {
-        document.documentElement.requestFullscreen();
-      }
-    };
+  private applyShortcutHints(): void { applyShortcutHintsImpl.call(this); }
 
-    // ── Session Management ───────────────────────────────────────────
-    a["new_session"] = () => {
-      this.automationPanel.hide();
-      this.exitTempChat();
-      // Clear all residual content-area widgets (sub-agent view, tool
-      // detail panel, pending panel, model dropdown, …) before requesting
-      // a brand-new session.  resetChat() below wipes the state slice
-      // but does not touch the DOM directly.
-      this.cleanupContentArea({ keepAutomationFlag: false });
-      resetChat();
-      const requestId = crypto.randomUUID();
-      setRequestedSessionId("", requestId);
-      send({ type: "new_session", request_id: requestId });
-    };
-    a["new_temp_chat"] = () => {
-      if (getState().tempChat) return;
-      // Temp chat is a normal-mode feature; ignore in workspace mode.
-      if (getState().workspaceMode === "iwork") return;
-      this.automationPanel.hide();
-      this.exitTempChat();
-      this.cleanupContentArea({ keepAutomationFlag: false });
-      resetChat();
-      setTempChat(true);
-      document.getElementById("btn-temp-chat")?.classList.add("active");
-      const requestId = crypto.randomUUID();
-      setRequestedSessionId("", requestId);
-      send({ type: "new_session", request_id: requestId });
-    };
-    a["close_tab"] = () => {
-      const app = document.getElementById("app");
-      if (app?.classList.contains("settings-mode")) {
-        this.settings.close();
-      } else if (getState().sessionId) {
-        const requestId = crypto.randomUUID();
-        setRequestedSessionId("", requestId);
-        send({ type: "new_session", request_id: requestId });
-      }
-    };
-    a["next_session"] = () => {
-      const sessions = getState().sessionsList;
-      if (!sessions || sessions.length === 0) return;
-      const currentId = getState().sessionId;
-      const idx = sessions.findIndex(s => s.session_id === currentId);
-      const next = sessions[(idx + 1) % sessions.length];
-      if (next) this.resumeSession(next.session_id);
-    };
-    a["prev_session"] = () => {
-      const sessions = getState().sessionsList;
-      if (!sessions || sessions.length === 0) return;
-      const currentId = getState().sessionId;
-      const idx = sessions.findIndex(s => s.session_id === currentId);
-      const prev = sessions[(idx - 1 + sessions.length) % sessions.length];
-      if (prev) this.resumeSession(prev.session_id);
-    };
-    a["delete_session"] = async () => {
-      const sid = getState().sessionId;
-      if (!sid) return;
-      const sessions = getState().sessionsList;
-      const s = sessions?.find(x => x.session_id === sid);
-      const name = s?.name || s?.preview || sid.slice(0, 8);
-      const ok = await Dialog.confirm(t("session.confirmDeleteTitle"), t("session.confirmDelete", { name }), { scope: "app" });
-      if (ok) {
-        send({ type: "delete_session", session_id: sid });
-        resetChat();
-      }
-    };
-    a["rename_session"] = () => {
-      const sid = getState().sessionId;
-      if (sid) showRenameDialogForSession(sid);
-    };
-    a["export_session"] = () => {
-      const sid = getState().sessionId;
-      if (sid) send({ type: "export_session", session_id: sid });
-    };
+  private toggleShortcutsCard(): void { toggleShortcutsCardImpl.call(this); }
 
-    // ── Message Operations ──────────────────────────────────────────
-    a["edit_last_message"] = () => {
-      const btns = document.querySelectorAll<HTMLElement>(".msg-rollback-btn");
-      if (btns.length > 0) btns[btns.length - 1].click();
-    };
-    a["copy_last_response"] = () => {
-      const msgs = getState().messages;
-      for (let i = msgs.length - 1; i >= 0; i--) {
-        if (msgs[i].role === "assistant" && msgs[i].content) {
-          navigator.clipboard.writeText(msgs[i].content).catch(() => {});
-          break;
-        }
-      }
-    };
-    a["undo_message"] = () => {
-      const btns = document.querySelectorAll<HTMLElement>(".msg-rollback-btn");
-      if (btns.length > 0) btns[btns.length - 1].click();
-    };
-    a["delete_message"] = () => {
-      const btns = document.querySelectorAll<HTMLElement>(".msg-delete-btn");
-      if (btns.length > 0) btns[btns.length - 1].click();
-    };
-    const doRetry = (mode: "normal" | "detailed" | "concise") => {
-      const msgs = getState().messages;
-      const lastAssistantIdx = msgs.length - 1;
-      if (lastAssistantIdx < 0 || msgs[lastAssistantIdx].role !== "assistant") return;
-      // 0-based among REAL user turns: the notice modes (compact_marker /
-      // compact_notice / model_switch) are user-role but consume no
-      // data-user-idx, so counting them drifted the retry one turn early.
-      const userMsgIdx = realUserMessages(msgs.slice(0, lastAssistantIdx)).length - 1;
-      if (userMsgIdx < 0) return;
-      const removed = new Set<string>();
-      for (let i = lastAssistantIdx; i < msgs.length; i++) removed.add(msgs[i].id);
-      removeBranchMessages(removed);
-      startAssistantMessage();
-      setSessionState("running");
-      const branchId = getState().activeBranchId;
-      sendRetry(branchId, userMsgIdx, mode);
-    };
-    a["retry"] = () => doRetry("normal");
-    a["retry_detailed"] = () => doRetry("detailed");
-    a["retry_concise"] = () => doRetry("concise");
-
-    // ── Search ──────────────────────────────────────────────────────
-    a["search_global"] = () => this.search.open();
-    a["search_settings"] = () => {
-      const app = document.getElementById("app");
-      if (app?.classList.contains("settings-mode")) {
-        this.settings.focusSearch();
-      }
-    };
-
-    // ── Settings ─────────────────────────────────────────────────────
-    const openSetting = (panel: PanelId) => {
-      this.automationPanel.hide();
-      this.settings.open();
-      this.settings.switchPanel(panel);
-    };
-    a["open_settings"] = () => openSetting("general");
-    a["settings_general"] = () => openSetting("general");
-    a["settings_models"] = () => openSetting("model");
-    a["settings_skills"] = () => openSetting("skills");
-    a["settings_mcp"] = () => openSetting("mcp");
-    a["settings_agent"] = () => openSetting("agent");
-    a["settings_library"] = () => openSetting("library");
-    // The four auxiliary surfaces merged into the 辅助面板 settings page;
-    // the dedicated keybind actions land there too.
-    a["settings_terminal"] = () => openSetting("assist");
-    a["settings_editor"] = () => openSetting("assist");
-    a["settings_review"] = () => openSetting("assist");
-    a["settings_browser"] = () => openSetting("assist");
-    a["settings_memory"] = () => openSetting("memory");
-    a["settings_usage"] = () => openSetting("usage");
-    a["settings_about"] = () => openSetting("about");
-    a["settings_gateway"] = () => openSetting("gateway");
-    a["settings_plugins"] = () => openSetting("plugins");
-    a["settings_shortcuts"] = () => openSetting("shortcuts");
-    a["settings_storage"] = () => openSetting("storage");
-    a["settings_developer"] = () => {
-      // The developer nav entry only exists in dev mode.
-      if (!document.getElementById("settings-nav-developer")?.offsetParent) return;
-      openSetting("developer");
-    };
-
-    // ── Navigation / Sidebar ─────────────────────────────────────────
-    a["toggle_sidebar"] = () => {
-      this.userToggledSidebar = true;
-      document.getElementById("app")?.classList.toggle("sidebar-collapsed");
-    };
-    a["view_chat"] = () => this.viewManager.switchTo("chat");
-    a["view_automation"] = () => this.toggleAutomationPage();
-
-    // ── Input Area ───────────────────────────────────────────────────
-    a["attach_file"] = () => { this.files.promptForFiles(); };
-    a["upload_file"] = () => { this.files.promptForFiles(); };
-    a["history_prev"] = () => {
-      if (this._inputHistory.length === 0) return;
-      if (this._inputHistoryIdx > 0) {
-        this._inputHistoryIdx--;
-        const mode = this.getCurrentMode();
-        this.input.innerHTML = "";
-        if (mode) this.insertModeChip(mode);
-        document.execCommand("insertText", false, this._inputHistory[this._inputHistoryIdx]);
-      }
-    };
-    a["history_next"] = () => {
-      const mode = this.getCurrentMode();
-      if (this._inputHistoryIdx < this._inputHistory.length - 1) {
-        this._inputHistoryIdx++;
-        this.input.innerHTML = "";
-        if (mode) this.insertModeChip(mode);
-        document.execCommand("insertText", false, this._inputHistory[this._inputHistoryIdx]);
-      } else {
-        this._inputHistoryIdx = this._inputHistory.length;
-        this.input.innerHTML = "";
-        if (mode) this.insertModeChip(mode);
-      }
-    };
-
-    // ── Modes ────────────────────────────────────────────────────────
-    a["toggle_plan_mode"] = () => {
-      this.input.focus();
-      document.execCommand("insertText", false, "/plan ");
-    };
-    a["toggle_spec_mode"] = () => {
-      this.input.focus();
-      document.execCommand("insertText", false, "/spec ");
-    };
-    a["cancel"] = () => this.cancel();
-
-    // ── Panel Tabs (session inner sidebar) ───────────────────────────
-    const ensureTab = (id: string) => {
-      const tabs = this.sessionInner.getTabs();
-      if (tabs.some((t: TabDef) => t.id === id)) {
-        this.sessionInner.activateTab(id);
-      } else {
-        this.sessionInner.createTab(id);
-      }
-    };
-    a["toggle_terminal"] = () => ensureTab("terminal");
-    a["toggle_editor"] = () => ensureTab("editor");
-    a["toggle_review"] = () => ensureTab("review");
-    a["toggle_info"] = () => ensureTab("info");
-    a["prev_tab"] = () => {
-      const tabs = this.sessionInner.getTabs();
-      if (tabs.length < 2) return;
-      const active = this.sessionInner.getActiveTab();
-      const idx = tabs.findIndex((t: TabDef) => t.id === active);
-      const prev = tabs[(idx - 1 + tabs.length) % tabs.length];
-      this.sessionInner.activateTab(prev.id);
-    };
-    a["next_tab"] = () => {
-      const tabs = this.sessionInner.getTabs();
-      if (tabs.length < 2) return;
-      const active = this.sessionInner.getActiveTab();
-      const idx = tabs.findIndex((t: TabDef) => t.id === active);
-      const next = tabs[(idx + 1) % tabs.length];
-      this.sessionInner.activateTab(next.id);
-    };
-
-    // ── Theme / Language / Voice ─────────────────────────────────────
-    a["toggle_theme"] = () => {
-      const current = getState().themePreference || "system";
-      const next = current === "dark" ? "light" : current === "light" ? "system" : "dark";
-      Dialog.confirm(t("theme.switchTitle"), t("theme.switchConfirm", { label: t(`theme.${next}`) }), { priority: "low", scope: "app" }).then(ok => {
-        if (!ok) return;
-        setThemePreference(next);
-        if (next === "system") {
-          const isDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-          setTheme(isDark ? "dark" : "light");
-        } else {
-          setTheme(next as "dark" | "light");
-        }
-        localStorage.setItem("encre-theme", next);
-      });
-    };
-    a["toggle_language"] = () => {
-      // Cycle through ALL supported locales (matches the picker order in LOCALES).
-      const current = (getState().settings.language as string) || getLocale();
-      const idx = Math.max(0, (LOCALES as readonly string[]).indexOf(current));
-      const next = LOCALES[(idx + 1) % LOCALES.length];
-      Dialog.confirm(t("language.switchTitle"), t("language.switchConfirm", { label: t(`language.${next}`) }), { priority: "low", scope: "app" }).then(ok => {
-        if (!ok) return;
-        const settings = { ...getState().settings, language: next };
-        setSettings(settings);
-        setLocale(next);
-        send({ type: "configure", config: { language: next } });
-      });
-    };
-    // ── Automation ───────────────────────────────────────────────────
-    a["automation_open"] = () => this.toggleAutomationPage();
-    a["automation_new"] = () => {
-      document.getElementById("automation-create-btn")?.click();
-    };
-    a["automation_run"] = () => {
-      const firstEdit = document.querySelector<HTMLElement>('[data-action="edit"]');
-      firstEdit?.click();
-    };
-    a["automation_toggle"] = () => {
-      const firstToggle = document.querySelector<HTMLElement>(".auto-toggle");
-      if (firstToggle) {
-        firstToggle.click();
-      }
-    };
-    a["automation_history"] = () => {
-      const btn = document.querySelector<HTMLElement>("[data-automation-tab=\"history\"]");
-      btn?.click();
-    };
-
-    // ── Workspace ────────────────────────────────────────────────────
-    a["workspace_open"] = () => this.workspace.openFolder();
-    a["workspace_close"] = () => this.workspace.forceExit();
-    // ── Notifications ────────────────────────────────────────────────
-    a["notifications_open"] = () => {
-      if (!document.getElementById("encre-menu-dropdown")) this.openEncreMenu();
-      this.showEncreNotifications();
-    };
-    a["notifications_clear"] = () => clearAllNotifications();
-    a["show_shortcuts"] = () => this.toggleShortcutsCard();
-
-  }
-
-  private applyShortcutHints(): void {
-    if (this._shortcutsApplied) return;
-    const cfg = (getState().settings.keybinds as any);
-    const binds: any[] = cfg?.keybinds || [];
-    if (binds.length === 0) {
-      if (!this._shortcutSub) this._shortcutSub = subscribe(() => this.applyShortcutHints(), ["settings"]);
-      return;
-    }
-    this._shortcutsApplied = true;
-    if (this._shortcutSub) { this._shortcutSub(); this._shortcutSub = undefined; }
-    const els = document.querySelectorAll<HTMLElement>("[data-shortcut]");
-    for (const el of els) {
-      const id = el.getAttribute("data-shortcut");
-      if (!id) continue;
-      const shortcut = lookupShortcut(id);
-      if (!shortcut) continue;
-      const existingTitle = el.getAttribute("title") || el.getAttribute("data-i18n-title") || "";
-      if (existingTitle) {
-        el.setAttribute("title", augmentTitle(existingTitle, shortcut));
-      }
-    }
-  }
-
-  private toggleShortcutsCard(): void {
-    const cfg = (getState().settings.keybinds as any);
-    const binds: any[] = cfg?.keybinds || [];
-    if (binds.length === 0) return;
-
-    const scroll = document.createElement("div");
-    scroll.className = "shortcuts-scroll";
-
-    const grid = document.createElement("div");
-    grid.className = "shortcuts-grid";
-
-    const categories = new Map<string, Array<{ id: string; keys: string[]; desc: string }>>();
-    for (const b of binds) {
-      const cat = b.category || "general";
-      if (!categories.has(cat)) categories.set(cat, []);
-      categories.get(cat)!.push({ id: b.id, keys: b.keys, desc: b.description || b.id });
-    }
-
-    for (const [cat, items] of categories) {
-      const cell = document.createElement("div");
-      cell.className = "sc-category";
-      const catKey = "settings.shortcutCategory" + cat.charAt(0).toUpperCase() + cat.slice(1);
-      cell.textContent = t(catKey) || cat.charAt(0).toUpperCase() + cat.slice(1);
-      grid.appendChild(cell);
-
-      for (const item of items) {
-        const cellDesc = document.createElement("div");
-        cellDesc.className = "sc-cell sc-cell-desc";
-        cellDesc.textContent = t("shortcuts." + item.id);
-        grid.appendChild(cellDesc);
-
-        const keyText = item.keys && item.keys.length > 0
-          ? formatShortcut(item.keys[0])
-          : "—";
-        const cellKey = document.createElement("div");
-        cellKey.className = "sc-cell sc-cell-key";
-        cellKey.textContent = keyText;
-        grid.appendChild(cellKey);
-      }
-    }
-
-    scroll.appendChild(grid);
-    Dialog.showHtmlDialog(t("settings.keyboardShortcuts"), scroll, { priority: "low", scope: "app" });
-  }
-
-  private bindKeyboardShortcuts(): void {
-    document.addEventListener("keydown", (e) => {
-      // Skip when shortcut recording is active in settings
-      if (document.documentElement.dataset.shortcutRecording === "true") return;
-      // When shortcuts panel is open, only allow Escape to close settings
-      if (document.documentElement.dataset.shortcutPanelActive === "true") {
-        if (e.key === "Escape") {
-          this.settings.close();
-          setActiveToolId(null);
-        }
-        return;
-      }
-
-      const key = e.key;
-      const mod = e.ctrlKey || e.metaKey;
-      const alt = e.altKey;
-      const shift = e.shiftKey;
-
-      let parts: string[] = [];
-      if (mod) parts.push("ctrlcmd");
-      if (alt) parts.push("alt");
-      if (shift) parts.push("shift");
-
-      const mappedKey = key === "Escape" ? "escape"
-        : key === " " ? "space"
-        : key === "," ? ","
-        : key === "." ? "."
-        : key === "`" ? "`"
-        : key === "=" ? "="
-        : key === "-" ? "-"
-        : key === "[" ? "["
-        : key === "]" ? "]"
-        : key === ";" ? ";"
-        : key === "'" ? "'"
-        : key === "\\" ? "\\"
-        : key === "/" ? "/"
-        : key.toLowerCase();
-      parts.push(mappedKey);
-      const pattern = parts.join("+");
-
-      if (pattern === "escape") {
-        // Escape has two roles: dismiss an open overlay (settings / search),
-        // or — when nothing is open — fall through to the keybind table so
-        // the `cancel` action can stop generation.  Previously this branch
-        // always returned, which made the `cancel` binding dead code.
-        const wasSettingsOpen = document.getElementById("app")?.classList.contains("settings-mode") ?? false;
-        const wasSearchOpen = !document.getElementById("search-overlay")?.classList.contains("hidden");
-
-        this.settings.close();
-        setActiveToolId(null);
-        this.search.close();
-
-        if (wasSettingsOpen || wasSearchOpen) return;
-        // Otherwise fall through — the dispatch loop below will fire
-        // `cancel` (bound to `escape`) if its scope is satisfied.
-      }
-
-      // Never intercept Shift-only + printable character (e.g. shift+? = typing ?)
-      if (shift && !mod && !alt && key.length === 1) {
-        return;
-      }
-
-      const keybindsCfg = (getState().settings.keybinds as any);
-      const binds: any[] = keybindsCfg?.keybinds || [];
-
-      // Block native browser handling only for keys that will actually fire.
-      // A key whose scope is unsatisfied (e.g. `Ctrl+Z` pressed while the
-      // settings panel is foregrounded) must fall through to the browser's
-      // own handler so a settings form field can still undo.
-      if (mappedKey.match(/^f(1[0-2]|[1-9])$/) || binds.some((kb) => kb.keys && kb.keys.includes(pattern) && scopeAllows(kb.id))) {
-        // Don't intercept Ctrl+Z when the composer is focused — let the
-        // browser handle the native undo for the contenteditable.
-        if (!(mappedKey === 'z' && mod && this.input.contains(document.activeElement))) {
-          e.preventDefault();
-        }
-      }
-
-      for (const kb of binds) {
-        if (!kb.keys || !kb.keys.includes(pattern) || !scopeAllows(kb.id)) continue;
-        // Skip undo_message when the composer is focused (native browser undo)
-        if (kb.id === "undo_message" && this.input.contains(document.activeElement)) {
-          return;
-        }
-        const action = this._keybindActions[kb.id];
-        if (action) {
-          e.preventDefault();
-          action();
-          return;
-        }
-      }
-    });
-  }
+  private bindKeyboardShortcuts(): void { bindKeyboardShortcutsImpl.call(this); }
 
   // ── Encre menu (language / theme / notifications / settings) ──────────
   private initEncreMenu(): void {
@@ -5545,7 +4647,7 @@ this.settings = new Settings();
       <button type="button" class="encre-menu-item-row encre-menu-action-row" data-action="notifications">
         <div class="encre-menu-item-info">
           <div class="encre-menu-item-title">
-            <i data-lucide="bell" class="lucide"></i>
+            ${lucideIcon("bell")}
             ${t("header.notifications")}
           </div>
         </div>
@@ -5557,7 +4659,7 @@ this.settings = new Settings();
       <button type="button" class="encre-menu-item-row encre-menu-action-row" data-action="settings">
         <div class="encre-menu-item-info">
           <div class="encre-menu-item-title">
-            <i data-lucide="settings" class="lucide"></i>
+            ${lucideIcon("settings")}
             ${t("header.settings")}
           </div>
         </div>
@@ -5602,6 +4704,10 @@ this.settings = new Settings();
           this.applyThemeIcons(e.matches);
         }
       });
+
+    // Glass surfaces sample their real backdrop at runtime; start the engine
+    // once the initial theme/skin is on <html>.
+    initDynamicGlass();
   }
 
   private applyThemeIcons(dark: boolean): void {
@@ -5658,7 +4764,7 @@ try {
  *  queries are whitespace-normalized so repeated identical queries dedupe.
  *  MCP calls collapse onto the tool name so the same MCP tool invoked
  *  repeatedly renders as a single row. */
-function refDedupeKey(r: { tool: string; summary: string }): string {
+export function refDedupeKey(r: { tool: string; summary: string }): string {
   const t = (r.tool || "").toLowerCase();
   if (t.startsWith("memory_") && t !== "memory_search" && t !== "memory_profile") {
     const text = stripRefTypePrefix(r.tool, r.summary).trim().toLowerCase();
@@ -5696,7 +4802,7 @@ function normalizeUrlForDedup(url: string): string {
 
 /** Truncate reference display text for single-line display.  The full text
  *  stays available via the element's title attribute. */
-function truncateRefText(text: string, max = 64): string {
+export function truncateRefText(text: string, max = 64): string {
   if (text.length <= max) return text;
   return text.slice(0, max - 1) + "\u2026";
 }
@@ -5705,7 +4811,7 @@ function truncateRefText(text: string, max = 64): string {
  *  "Fetched: https://..." web-fetch reference).  Returns "" when the summary
  *  carries no URL (e.g. a web-search query), in which case the row stays
  *  non-interactive text. */
-function extractRefUrl(summary: string): string {
+export function extractRefUrl(summary: string): string {
   const m = (summary || "").match(/https?:\/\/[^\s"'<>]+/);
   if (!m) return "";
   // Strip trailing punctuation that likely belongs to the sentence.
@@ -5716,7 +4822,7 @@ function extractRefUrl(summary: string): string {
  *  reference summary (e.g. "Memory:", "Web search:", "Fetched:").  The
  *  summary panel already groups references under a typed header, so repeating
  *  the type on every row is redundant. */
-function stripRefTypePrefix(tool: string, summary: string): string {
+export function stripRefTypePrefix(tool: string, summary: string): string {
   const t = (tool || "").toLowerCase();
   let s = (summary || "").trim();
   if (t.startsWith("mcp__")) {
@@ -5745,8 +4851,11 @@ export function updateRunningUI(running: boolean): void {
   const welcomeScreen = document.getElementById("welcome-screen");
   const messageList = document.getElementById("message-list");
 
-  if (btnSend) btnSend.style.display = running ? "none" : "flex";
-  if (btnStop) btnStop.style.display = running ? "flex" : "none";
+  // Eok keeps its plain send button: the run-state stop control is machine
+  // UI and never replaces it in that conversation.
+  const showStop = running && !isEokMode();
+  if (btnSend) btnSend.style.display = showStop ? "none" : "flex";
+  if (btnStop) btnStop.style.display = showStop ? "flex" : "none";
   if (running && welcomeScreen) welcomeScreen.classList.add("hidden");
   if (running && messageList) messageList.classList.remove("hidden");
 }

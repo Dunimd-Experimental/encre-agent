@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 # Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -86,8 +86,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from encre.tools.base import build_tool
-from encre.tools._encoding import decode_bytes
+from encre.pluginapi.encoding import decode_bytes
+from encre.pluginapi.tools import build_tool
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -102,7 +102,8 @@ def _popen_kwargs() -> dict[str, Any]:
     (e.g. enabling POSIX job control for Unix) only has to be made in
     one place.
     """
-    from encre.capabilities.process import hidden_subprocess_kwargs
+    from encre.pluginapi.process import hidden_subprocess_kwargs
+
     return hidden_subprocess_kwargs()
 
 
@@ -202,6 +203,7 @@ class LintDiagnostic:
     - ``fixed``: whether the tool auto-fixed this diagnostic in the
       same run.
     """
+
     file: str
     line: int = 0
     column: int = 0
@@ -221,6 +223,7 @@ class LintReport:
     whether to show a green or red panel; the agent uses ``summary``
     for a quick one-liner.
     """
+
     linter: str
     mode: str
     ok: bool
@@ -275,8 +278,7 @@ async def _run_ruff(workspace: str, paths: list[str], mode: str, timeout: float)
     t0 = time.time()
     code, out, err = await _exec(cmd, workspace, timeout)
     duration = round(time.time() - t0, 3)
-    report = LintReport(linter="ruff", mode=mode, ok=code == 0, duration_s=duration,
-                        raw_output=(out + "\n" + err).strip())
+    report = LintReport(linter="ruff", mode=mode, ok=code == 0, duration_s=duration, raw_output=(out + "\n" + err).strip())
     diagnostics: list[LintDiagnostic] = []
     fixed_files: set[str] = set()
     if mode in ("fix", "check"):
@@ -355,9 +357,7 @@ async def _run_eslint(workspace: str, paths: list[str], mode: str, timeout: floa
     """
     npx = shutil.which("npx") or shutil.which("npm")
     if npx is None:
-        return LintReport(
-            linter="eslint", mode=mode, ok=False, summary="npx/npm not found in PATH"
-        )
+        return LintReport(linter="eslint", mode=mode, ok=False, summary="npx/npm not found in PATH")
     diagnostics: list[LintDiagnostic] = []
     fixed_files: set[str] = set()
     raw_lines: list[str] = []
@@ -426,12 +426,12 @@ async def _run_eslint(workspace: str, paths: list[str], mode: str, timeout: floa
         code, out, err = await _exec(cmd, workspace, timeout)
         raw_lines.append(out + "\n" + err)
     duration = round(time.time() - t0, 3)
-    ok = not any(
-        d.severity == "error"
-        for d in diagnostics
-    ) and (mode != "check" or code == 0)
+    ok = not any(d.severity == "error" for d in diagnostics) and (mode != "check" or code == 0)
     report = LintReport(
-        linter="eslint", mode=mode, ok=ok, duration_s=duration,
+        linter="eslint",
+        mode=mode,
+        ok=ok,
+        duration_s=duration,
         raw_output="\n".join(raw_lines).strip(),
         diagnostics=diagnostics,
         fixed_files=sorted(fixed_files),
@@ -526,7 +526,10 @@ async def _run_cargo(workspace: str, paths: list[str], mode: str, timeout: float
     duration = round(time.time() - t0, 3)
     ok = not any(d.severity == "error" for d in diagnostics) and code == 0
     report = LintReport(
-        linter="cargo", mode=mode, ok=ok, duration_s=duration,
+        linter="cargo",
+        mode=mode,
+        ok=ok,
+        duration_s=duration,
         raw_output="\n".join(raw_lines).strip(),
         diagnostics=diagnostics,
         fixed_files=sorted(fixed_files),
@@ -659,10 +662,7 @@ lint_format_tool = build_tool(
         "properties": {
             "workspace": {
                 "type": "string",
-                "description": (
-                    "Absolute path to the project root (required). Must be "
-                    "an existing directory."
-                ),
+                "description": ("Absolute path to the project root (required). Must be an existing directory."),
             },
             "linter": {
                 "type": "string",
@@ -693,14 +693,22 @@ lint_format_tool = build_tool(
             },
             "max_duration": {
                 "type": "number",
-                "description": (
-                    "Maximum wall-clock duration in seconds (optional, "
-                    "default 120). The subprocess is killed if it overruns."
-                ),
+                "description": ("Maximum wall-clock duration in seconds (optional, default 120). The subprocess is killed if it overruns."),
             },
         },
     },
     execute=_lint_format_execute,
+    # UI declared by the plugin itself, via the SDK's ``ui`` argument.
+    # The desktop renders ``lint_format`` as a non-expandable item card
+    # whose inline summary is the target workspace directory (full path) --
+    # never the raw JSON diagnostics dump.
+    ui={
+        "icon": "search-check",
+        "label": "Lint Format",
+        "card": "item",
+        "result": "path",
+        "keys": ["workspace"],
+    },
     intents=["coding", "data", "general"],
     category="code_intel",
     semantic_type="exec",

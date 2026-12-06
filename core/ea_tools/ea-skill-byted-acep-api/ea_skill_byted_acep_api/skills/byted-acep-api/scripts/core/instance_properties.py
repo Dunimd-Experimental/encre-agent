@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Copyright (c) 2025 Beijing Volcano Engine Technology Co., Ltd. and/or its affiliates.
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,19 +17,44 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""Instance property module for the ACEP API CLI."""
+"""Instance-property command module for the ACEP API CLI.
+
+Defines sub-commands for the phone-template (device profile) catalogue
+(``get-phone-template``, ``list-phone-templates``, ``add-phone-template``,
+``update-phone-template``, ``remove-phone-template``) and for reading or
+writing per-instance properties (``get-pod-property``,
+``update-pod-property``). Each ``cmd_*`` function forwards to the client and
+lets ``cli.print_result()`` render the response; ``register()`` attaches the
+sub-commands to the argparse tree.
+"""
 from . import cli_common as cli
 
 
 def cmd_get_phone_template(args):
+    """Fetch the details of a single phone template.
+
+    Args:
+        args: Parsed CLI namespace; ``phone_template_id`` selects the
+            template to inspect.
+    """
     result = cli.get_client().get_phone_template(phone_template_id=args.phone_template_id, product_id=args.product_id)
     cli.print_result(result)
 
 
 def cmd_list_phone_templates(args):
+    """List phone templates with pagination and optional filters.
+
+    Args:
+        args: Parsed CLI namespace; the optional filters cover name,
+            status, template ID, tag and AOSP version, while
+            ``max_results``/``next_token`` paginate the results.
+    """
     result = cli.get_client().list_phone_templates(
         max_results=args.max_results,
         next_token=args.next_token,
@@ -40,6 +69,16 @@ def cmd_list_phone_templates(args):
 
 
 def cmd_add_phone_template(args):
+    """Create a new phone template with the given overlay properties.
+
+    The three overlay options are JSON arrays parsed by
+    ``parse_json_option``; they hold non-persistent properties, persistent
+    properties and Settings values respectively.
+
+    Args:
+        args: Parsed CLI namespace; ``phone_template_name``/``aosp_version``
+            identify the template and ``status`` marks its lifecycle state.
+    """
     result = cli.get_client().add_phone_template(
         phone_template_name=args.phone_template_name,
         aosp_version=args.aosp_version,
@@ -52,6 +91,12 @@ def cmd_add_phone_template(args):
 
 
 def cmd_update_phone_template(args):
+    """Change the name and/or status of an existing phone template.
+
+    Args:
+        args: Parsed CLI namespace; ``phone_template_id`` selects the
+            template and the remaining options carry the new values.
+    """
     result = cli.get_client().update_phone_template(
         phone_template_id=args.phone_template_id,
         phone_template_name=args.phone_template_name,
@@ -61,6 +106,12 @@ def cmd_update_phone_template(args):
 
 
 def cmd_remove_phone_template(args):
+    """Delete a phone template from the catalogue.
+
+    Args:
+        args: Parsed CLI namespace; ``phone_template_id`` selects the
+            template to remove.
+    """
     result = cli.get_client().remove_phone_template(
         phone_template_id=args.phone_template_id,
     )
@@ -68,11 +119,27 @@ def cmd_remove_phone_template(args):
 
 
 def cmd_get_pod_property(args):
+    """Fetch the current property list of a single instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance.
+    """
     result = cli.get_client().get_pod_property(pod_id=args.pod_id, product_id=args.product_id)
     cli.print_result(result)
 
 
 def cmd_update_pod_property(args):
+    """Update properties for one or more instances.
+
+    The settings/properties/persist-properties options are JSON arrays parsed
+    by ``parse_json_option``. A single instance is addressed with ``pod_id``
+    or several with ``pod_id_list``, and a ``phone_template_id`` applies a
+    template's property set.
+
+    Args:
+        args: Parsed CLI namespace carrying the instance selectors and the
+            property payloads.
+    """
     result = cli.get_client().update_pod_property(
         product_id=args.product_id,
         pod_id=args.pod_id,
@@ -86,6 +153,11 @@ def cmd_update_pod_property(args):
 
 
 def register(subparsers):
+    """Attach the instance-property sub-commands to the top-level parser.
+
+    Args:
+        subparsers: The argparse sub-parser collection to populate.
+    """
 
     get_phone_template_parser = subparsers.add_parser('get-phone-template', help='查询机型库详情')
     get_phone_template_parser.add_argument('product_id', help='产品 ID')

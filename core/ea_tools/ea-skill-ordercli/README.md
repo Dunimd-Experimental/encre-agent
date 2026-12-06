@@ -1,25 +1,26 @@
-# ea-skill-ordercli
+# Order CLI
 
-EA (Encre Agent) system-default skill package.
+Orders and tracks food delivery via the Foodora CLI.
 
-| Field | Value |
-| --- | --- |
-| Skill | `ordercli` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A Foodora-only CLI skill (Deliveroo support is a work in progress). It wraps the `ordercli` commands:
 
-```
-ea-skill-ordercli/
-  pyproject.toml
-  ea_skill_ordercli/
-    __init__.py
-    plugin.py
-    skills/
-      ordercli/   # SKILL.md + references/assets
-```
+- `ordercli foodora countries` — list available countries.
+- `ordercli config set --country AT` — set the country.
+- `ordercli login --email --password-stdin` — authenticate.
+- `ordercli orders` / `ordercli orders --watch` — list active orders with arrival/status.
+- `ordercli history --limit 20` and `ordercli history show <orderCode>` — past orders, `--json` for structured output.
+- `ordercli order <orderCode>` — fetch a specific order.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it when the user asks to check an order, place an order, or view their Foodora order history. Set the country and log in first.
+
+## Configuration
+
+None required beyond `ordercli` being installed and logged in.
+
+## Requirements
+
+Bundled with Encre Agent; requires the `ordercli` CLI installed and an authenticated Foodora account.

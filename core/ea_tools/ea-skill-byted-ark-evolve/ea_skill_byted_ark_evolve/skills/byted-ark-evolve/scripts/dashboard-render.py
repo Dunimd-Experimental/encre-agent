@@ -1,14 +1,38 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
 from __future__ import annotations
 
-"""
-Render evolution dashboard from SQLite DB + bundled gene library.
+"""Render the evolution dashboard from the SQLite database and gene library.
 
-Reads data from DB, injects JSON into the frozen HTML template.
-The template handles all rendering via JS - this script never touches HTML/CSS.
+Builds three payloads (overview, review history, gene usage) from aggregate
+queries over ``evolution.db``, then injects the assembled JSON into the frozen
+HTML template. All HTML and CSS rendering happens client-side in the template;
+this script never touches markup directly.
 
 Usage:
-  python dashboard-render.py --db evolution.db --output dashboard.html
-  python dashboard-render.py --db evolution.db --data-dir evolution-data/
+    python dashboard-render.py --db evolution.db --output dashboard.html
+    python dashboard-render.py --db evolution.db --data-dir evolution-data/
 """
 
 import argparse
@@ -18,6 +42,8 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+# Force UTF-8 on every standard stream so Chinese labels and the HTML payload
+# never raise UnicodeEncodeError on mixed-locale hosts.
 for stream in [sys.stdout, sys.stderr, sys.stdin]:
     if stream and hasattr(stream, "reconfigure") and stream.encoding != "utf-8":
         stream.reconfigure(encoding="utf-8")
@@ -31,13 +57,29 @@ DEFAULT_DATA_DIR = _WS / "evolution-data"
 
 
 def conn(db_path):
+    """Open the evolution database with dict-like row access.
+
+    Args:
+        db_path: Path to ``evolution.db``.
+
+    Returns:
+        An sqlite3 connection whose rows behave like read-only dicts.
+    """
     c = sqlite3.connect(str(db_path))
     c.row_factory = sqlite3.Row
     return c
 
 
 def fmt_date(dt_str):
-    """Convert '2026-03-22 10:15:00' to '3/22'."""
+    """Render a DB timestamp as a compact ``M/D`` day label.
+
+    Args:
+        dt_str: ISO timestamp as stored in the database, or empty.
+
+    Returns:
+        ``'M/D'`` when the timestamp parses; the raw string's date prefix (or
+        the raw string itself) when parsing fails. Empty input yields "".
+    """
     if not dt_str:
         return ""
     try:
@@ -47,29 +89,46 @@ def fmt_date(dt_str):
         return dt_str[:10] if len(dt_str) >= 10 else dt_str
 
 
-def fmt_date_cn(dt_str):
-    """Convert to '3月2日 10:15' format."""
+def fmt_date(dt_str):
+    """Render a DB timestamp as a ``M/D HH:MM`` label."""
     if not dt_str:
         return ""
     try:
         dt = datetime.fromisoformat(dt_str.replace("Z", "+00:00"))
-        return f"{dt.month}月{dt.day}日 {dt.hour:02d}:{dt.minute:02d}"
+        return f"{dt.month}/{dt.day} {dt.hour:02d}:{dt.minute:02d}"
     except Exception:
         return dt_str
 
 
 def split_gene_ids(gene_id_str):
-    """Split comma-separated gene_id string into individual IDs."""
+    """Split a comma-separated gene_id cell into clean, ordered ids.
+
+    A mutation may reference several genes in one column, so callers always
+    go through this helper rather than comparing the raw string.
+
+    Args:
+        gene_id_str: Comma-separated gene id string, possibly empty.
+
+    Returns:
+        List of stripped, non-empty ids in original order.
+    """
     if not gene_id_str:
         return []
     return [gid.strip() for gid in gene_id_str.split(",") if gid.strip()]
 
 
 def week_label(dt_str):
-    """Convert date to 'M/D' week label."""
+    """Return the ``M/D`` label of the Monday that starts the given week.
+
+    Args:
+        dt_str: ISO timestamp to bucket.
+
+    Returns:
+        Monday label of the containing week, or "" when it cannot parse.
+    """
     try:
         dt = datetime.fromisoformat(dt_str.replace("Z", "+00:00"))
-        # Monday of that week
+        # Monday is the first day of the ISO week and anchors the label.
         monday = dt - timedelta(days=dt.weekday())
         return f"{monday.month}/{monday.day}"
     except Exception:
@@ -77,10 +136,20 @@ def week_label(dt_str):
 
 
 def build_overview(c):
-    """Build overview tab data from DB."""
+    """Assemble the overview tab payload from aggregate DB queries.
+
+    Produces the headline cards, the eight-week signal/mutation trend, the
+    verified and pending mutation feeds, and the per-layer signal split.
+
+    Args:
+        c: Open evolution database connection.
+
+    Returns:
+        Dict with keys cards, trend, verified_items, pending_items and layers.
+    """
     cur = c.cursor()
 
-    # Basic counts
+    # Headline counters: distinct sessions, total and weekly signals, runs.
     cur.execute(
         "SELECT COUNT(DISTINCT session_id) FROM signals WHERE session_id IS NOT NULL"
     )
@@ -100,7 +169,7 @@ def build_overview(c):
     cur.execute("SELECT MAX(created_at) FROM reviews WHERE status = 'completed'")
     last_evo_row = cur.fetchone()
     last_evo = (
-        fmt_date_cn(last_evo_row[0]) if last_evo_row and last_evo_row[0] else "日"
+        fmt_date(last_evo_row[0]) if last_evo_row and last_evo_row[0] else "-"
     )
 
     cur.execute("SELECT COUNT(*) FROM mutations WHERE status = 'applied'")
@@ -122,37 +191,37 @@ def build_overview(c):
 
     cards = [
         {
-            "label": "总会话数",
+            "label": "Total sessions",
             "value": session_counts,
-            "delta": f"+{signals_week} 本周反馈",
+            "delta": f"+{signals_week} this week",
             "delta_up": signals_week > 0,
         },
         {
-            "label": "收集反馈",
+            "label": "Collected feedback",
             "value": signals_total,
             "cls": "accent",
-            "delta": f"+{signals_week} 鏈懆",
+            "delta": f"+{signals_week} this week",
             "delta_up": signals_week > 0,
         },
-        {"label": "进化执行", "value": evo_runs, "delta": f"上次 {last_evo}"},
+        {"label": "Evolution runs", "value": evo_runs, "delta": f"Last {last_evo}"},
         {
-            "label": "已应用改动",
+            "label": "Applied changes",
             "value": applied,
             "cls": "accent",
-            "delta": f"命中率 {hit_rate}%",
+            "delta": f"Hit rate {hit_rate}%",
             "delta_up": True,
         },
-        {"label": "关联基因", "value": genes_matched},
+        {"label": "Associated genes", "value": genes_matched},
         {
-            "label": "验证通过",
+            "label": "Verified",
             "value": verified,
             "cls": "accent",
-            "delta": f"通过率 {verify_rate}%",
+            "delta": f"Pass rate {verify_rate}%",
             "delta_up": verify_rate > 0,
         },
     ]
 
-    # Trend: signals and mutations per week (last 8 weeks)
+    # Weekly trend over the trailing eight weeks for the sparkline chart.
     trend = []
     for i in range(7, -1, -1):
         now_utc = datetime.now(timezone.utc)
@@ -181,7 +250,7 @@ def build_overview(c):
             }
         )
 
-    # Verified items
+    # Newest verified mutations form the success feed on the overview tab.
     cur.execute(
         "SELECT target_file, description FROM mutations WHERE status = 'verified' ORDER BY applied_at DESC LIMIT 20"
     )
@@ -190,7 +259,7 @@ def build_overview(c):
         for r in cur.fetchall()
     ]
 
-    # Pending items
+    # Mutations still awaiting verification form the pending feed.
     cur.execute(
         "SELECT target_file, description FROM mutations WHERE status IN ('applied', 'proposed', 'approved') AND status != 'verified' ORDER BY created_at DESC LIMIT 20"
     )
@@ -199,7 +268,7 @@ def build_overview(c):
         for r in cur.fetchall()
     ]
 
-    # Layer distribution
+    # Signal volume bucketed by the five evolution layers for the bar chart.
     layers = {"identity": 0, "context": 0, "protocol": 0, "capability": 0, "runtime": 0}
     cur.execute(
         "SELECT layer, COUNT(*) as cnt FROM signals WHERE layer IS NOT NULL GROUP BY layer"
@@ -218,7 +287,15 @@ def build_overview(c):
 
 
 def build_reviews(c):
-    """Build activity tab data - one entry per completed review."""
+    """Assemble the activity tab payload, one entry per completed review.
+
+    Args:
+        c: Open evolution database connection.
+
+    Returns:
+        List of review dicts, newest first, each holding signals, mutations
+        with diff lines, stats and a rendered summary sentence.
+    """
     cur = c.cursor()
     cur.execute(
         "SELECT * FROM reviews WHERE status = 'completed' ORDER BY created_at DESC LIMIT 20"
@@ -230,13 +307,13 @@ def build_reviews(c):
         review_id = rev["review_id"]
         date_label = fmt_date(rev["created_at"])
 
-        # Get mutations for this review
+        # Pull every mutation produced by this review run.
         cur.execute(
             "SELECT * FROM mutations WHERE review_id = ? ORDER BY id", (review_id,)
         )
         mutations_rows = [dict(r) for r in cur.fetchall()]
 
-        # Get signals linked to these mutations
+        # Gather the source signal ids referenced by those mutations.
         signal_ids = set()
         for m in mutations_rows:
             try:
@@ -269,7 +346,7 @@ def build_reviews(c):
                     }
                 )
 
-        # Build mutations list
+        # Build the mutation list with resolved status, diff lines and genes.
         mutations = []
         applied_count = 0
         rejected_count = 0
@@ -303,25 +380,26 @@ def build_reviews(c):
                     "reason": m.get("gene_reason") or "",
                     "diff_lines": diff_lines,
                     "gene_id": m.get("gene_id") or "",
-                    "gene_name": "",  # filled later from gene cache
+                    # Filled in later by enrich_gene_names() from the genes tab.
+                    "gene_name": "",
                 }
             )
 
-        # Summary
+        # Header counters and one-line prose for the review card.
         total_signals = len(signals)
         total_mutations = len(mutations)
         stats = [
-            {"value": total_signals, "label": "反馈处理"},
-            {"value": total_mutations, "label": "提出改动"},
+            {"value": total_signals, "label": "Feedback processed"},
+            {"value": total_mutations, "label": "Changes proposed"},
             {"value": applied_count, "label": "applied"},
         ]
         if rejected_count:
             stats.append({"value": rejected_count, "label": "rejected"})
         if genes_linked:
-            stats.append({"value": len(genes_linked), "label": "关联基因"})
+            stats.append({"value": len(genes_linked), "label": "Associated genes"})
 
         summary_parts = [
-            f"处理了 <strong>{total_signals} 条反馈</strong>，产生了 <strong>{total_mutations} 条改动</strong>"
+            f"Processed <strong>{total_signals} feedback</strong>, produced <strong>{total_mutations} changes</strong>"
         ]
         if applied_count and rejected_count:
             summary_parts.append(
@@ -347,10 +425,19 @@ def build_reviews(c):
 
 
 def build_genes(c, data_dir):
-    """Build genes tab data from gene_matches + bundled gene-library.json."""
+    """Assemble the genes tab payload from gene_matches and the bundled library.
+
+    Args:
+        c: Open evolution database connection.
+        data_dir: Evolution data directory (accepted for parity with other
+            builders; gene data comes from the bundled library file).
+
+    Returns:
+        Dict with total, matched, mutations_linked, unused and the items list.
+    """
     cur = c.cursor()
 
-    # Load static gene library (bundled with the skill release)
+    # Index the static gene library that ships alongside the skill.
     gene_cache = {}
     library_path = (
         Path(__file__).resolve().parent.parent / "references" / "gene-library.json"
@@ -365,7 +452,7 @@ def build_genes(c, data_dir):
         except Exception:
             pass
 
-    # Get hit counts per gene
+    # How often each gene has matched, and when it last did.
     cur.execute("""
         SELECT gene_id, COUNT(*) as hits, MAX(created_at) as last_used
         FROM gene_matches
@@ -378,7 +465,7 @@ def build_genes(c, data_dir):
         for r in cur.fetchall()
     }
 
-    # Get mutations per gene
+    # Group the mutations each gene has produced by its id.
     cur.execute("""
         SELECT gene_id, target_file, description, status, created_at
         FROM mutations
@@ -387,7 +474,7 @@ def build_genes(c, data_dir):
     """)
     gene_mutations = {}
     for r in cur.fetchall():
-        # gene_id may be comma-separated (e.g. "PG-D1-001,PG-C3-001")
+        # gene_id can hold several ids, e.g. "PG-D1-001,PG-C3-001"
         for gid in split_gene_ids(r["gene_id"]):
             if gid not in gene_mutations:
                 gene_mutations[gid] = []
@@ -400,7 +487,7 @@ def build_genes(c, data_dir):
                 }
             )
 
-    # Merge all gene IDs
+    # Union of genes that matched and genes shipped in the library.
     all_gene_ids = set(hit_data.keys()) | set(gene_cache.keys())
 
     items = []
@@ -438,7 +525,7 @@ def build_genes(c, data_dir):
             }
         )
 
-    # Sort: hits > 0 first (desc), then hits == 0
+    # Most-used genes first; genes with no hits follow in id order.
     items.sort(key=lambda x: (-x["hits"], x["id"]))
 
     matched = sum(1 for i in items if i["hits"] > 0)
@@ -455,19 +542,36 @@ def build_genes(c, data_dir):
 
 
 def enrich_gene_names(reviews, genes_data):
-    """Fill gene_name in review mutations from genes data."""
+    """Fill human-readable gene names into the review mutation entries.
+
+    A mutation's gene_id may list several genes, so the joined name string
+    keeps them comma separated and falls back to the raw id when a gene is
+    unknown.
+
+    Args:
+        reviews: Review payload built by build_reviews, mutated in place.
+        genes_data: Genes payload built by build_genes.
+    """
     gene_names = {g["id"]: g["name"] for g in genes_data.get("items", [])}
     for review in reviews:
         for m in review.get("mutations", []):
             if m.get("gene_id") and not m.get("gene_name"):
-                # gene_id may be comma-separated
+                # gene_id may list several genes at once.
                 ids = split_gene_ids(m["gene_id"])
                 names = [gene_names.get(gid, gid) for gid in ids]
                 m["gene_name"] = ", ".join(n for n in names if n)
 
 
 def build_dashboard_data(db_path, data_dir):
-    """Build complete dashboard JSON."""
+    """Assemble the complete dashboard JSON payload.
+
+    Args:
+        db_path: Path to ``evolution.db``.
+        data_dir: Evolution data directory, forwarded to the gene builder.
+
+    Returns:
+        Dict with generated_at timestamp, overview, reviews and genes payloads.
+    """
     c = conn(db_path)
     try:
         overview = build_overview(c)
@@ -479,7 +583,7 @@ def build_dashboard_data(db_path, data_dir):
 
     now_utc = datetime.now(timezone.utc)
     return {
-        "generated_at": f"{now_utc.month}月{now_utc.day}日 {now_utc.hour:02d}:{now_utc.minute:02d} UTC",
+        "generated_at": f"{now_utc.month}/{now_utc.day} {now_utc.hour:02d}:{now_utc.minute:02d} UTC",
         "overview": overview,
         "reviews": reviews,
         "genes": genes,
@@ -487,7 +591,20 @@ def build_dashboard_data(db_path, data_dir):
 
 
 def render(db_path, data_dir, output_path, template_path=None):
-    """Main render: DB → JSON → inject into template → write HTML."""
+    """Render the dashboard by injecting the payload into the HTML template.
+
+    Args:
+        db_path: Path to ``evolution.db``.
+        data_dir: Evolution data directory.
+        output_path: Where the rendered HTML file is written.
+        template_path: Optional override for the template file location.
+
+    Returns:
+        Path of the written HTML file.
+
+    Raises:
+        SystemExit: With status 1 when the template file is missing.
+    """
     tpl = Path(template_path) if template_path else TEMPLATE_PATH
     if not tpl.exists():
         print(f"ERROR: template not found: {tpl}", file=sys.stderr)
@@ -506,6 +623,7 @@ def render(db_path, data_dir, output_path, template_path=None):
 
 
 def main():
+    """CLI entry point that renders the dashboard and reports its path."""
     parser = argparse.ArgumentParser(description="Render evolution dashboard from DB")
     parser.add_argument("--db", default=str(DEFAULT_DB), help="Path to evolution.db")
     parser.add_argument(

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -37,10 +37,17 @@ Brings self-improving behaviour to the agent:
 
 :class:`EvolutionConfig` wires the individual components together and
 toggles each one on or off.
+
+The flagship facade is :class:`~encre.improve.evolution.engine.SelfEvolutionEngine`:
+one owner for the memory graph substrate, the per-turn curator, the
+competence/perception satellites, the arbitration funnel and the nightly
+dream (consolidation + :class:`~encre.improve.evolution.distiller.DreamDistiller`
+hypothesis mining) -- self-evolution and memory are one system, never two.
 """
 
 from encre.improve.evolution.config import EvolutionConfig
-from encre.improve.evolution.event_store import EventStore, StoredEvent
+from encre.improve.evolution.distiller import DreamDistiller
+from encre.improve.evolution.engine import SelfEvolutionEngine
 from encre.improve.evolution.learner import EncreEvolutionLearner, ErrorRecord, SuccessRecord
 from encre.improve.evolution.meta import CapabilityProfile, EncreMetaCognition
 from encre.improve.evolution.optimizer import EncreStrategyOptimizer, ToolStrategy
@@ -51,20 +58,42 @@ from encre.improve.evolution.plan_do_review import (
     StepNode,
     StepStatus,
 )
+from encre.improve.evolution.port import (
+    DefaultEvolutionPort,
+    EvolutionWriteGate,
+    FeedbackStrategy,
+    MemoryDreamStrategy,
+    ProbationLedger,
+    SkillCrystallisationStrategy,
+    StrategyBase,
+    ToolExperienceStrategy,
+)
 from encre.improve.evolution.reflex import EncreReflexLoop, ReflexResult
 from encre.improve.evolution.reviewer import BackgroundReviewer, ReviewSuggestion
 
 __all__ = [
+    "BackgroundReviewer",
     "CapabilityProfile",
+    "DefaultEvolutionPort",
     "EncreEvolutionLearner",
     "EncreMetaCognition",
     "EncreReflexLoop",
     "EncreStrategyOptimizer",
+    "DreamDistiller",
+    "EvolutionWriteGate",
+    "FeedbackStrategy",
+    "MemoryDreamStrategy",
+    "ProbationLedger",
+    "SelfEvolutionEngine",
+    "SkillCrystallisationStrategy",
+    "StrategyBase",
+    "ToolExperienceStrategy",
     "ErrorRecord",
     "EvolutionConfig",
     "PlanDoReviewEngine",
     "ReflexResult",
     "ReviewGrade",
+    "ReviewSuggestion",
     "RuntimePlan",
     "StepNode",
     "StepStatus",

@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 """
 上传本地视频文件到火山引擎 TOS 对象存储，返回签名 URL。

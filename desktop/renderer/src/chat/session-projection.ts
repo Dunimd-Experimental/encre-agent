@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -46,8 +46,8 @@ function escIconText(s: string): string {
  * With `force` (workspace/iWork rows), an icon is ALWAYS returned: the real
  * icon when the workspace is known, a deterministic letter avatar derived
  * from the path when the workspace list has not loaded it yet, and a neutral
- * default avatar when the session carries no workspace path at all (legacy
- * data) — the icon therefore never disappears from any surface.
+ * default avatar when the session carries no workspace path at all — the icon
+ * therefore never disappears from any surface.
  */
 export function workspaceIconHtml(
   wsPath: string,
@@ -66,8 +66,8 @@ export function workspaceIconHtml(
   }
   if (!wsPath) {
     if (!force) return "";
-    // Workspace row whose attribution is missing (legacy data): neutral
-    // avatar so the icon never disappears.
+    // Workspace row whose attribution is missing: neutral avatar so the icon
+    // never disappears.
     return `<span class="session-ws-icon" style="background:hsl(0, 0%, 42%)"><span class="session-ws-icon-letter">W</span></span>`;
   }
   const base = String(wsPath).split(/[\\/]/).filter(Boolean).pop() || wsPath;

@@ -22,18 +22,16 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from encre.kernel.services import get_store
+from encre.logging_config import get_logger
 from encre.memdir.age import memory_age_text, memory_freshness_text
 from encre.memdir.entrypoint import load_entrypoint_raw
 
-
-
-from encre.logging_config import get_logger
 logger = get_logger(__name__)
 
 FRONTMATTER_MAX_LINES = 30
@@ -96,16 +94,11 @@ class EncreMemorySystem:
 
     def __init__(self, auto_memory_path: str, layer_store: Any = None):
         self.auto_memory_path = auto_memory_path
-        self._ensure_dir()
         # Optional collaborator: when attached, :meth:`refresh` ingests the
         # memory directory into the layer store.  When unattached, ``refresh``
         # degrades to a harmless no-op so call sites that only construct the
         # facade stay safe.
         self.layer_store = layer_store
-
-    def _ensure_dir(self) -> None:
-        """Create the memory directory if it does not already exist."""
-        os.makedirs(self.auto_memory_path, exist_ok=True)
 
     def scan(self) -> list[MemoryHeader]:
         """Enumerate memory files and extract their headers.
@@ -120,66 +113,44 @@ class EncreMemorySystem:
             List of :class:`MemoryHeader` objects (empty on OS errors).
         """
         memories: list[MemoryHeader] = []
-        try:
-            with os.scandir(self.auto_memory_path) as entries:
-                for entry in entries:
-                    if not entry.is_file(follow_symlinks=False):
-                        continue
-                    if entry.name == ENTRYPOINT_NAME:
-                        continue
-                    # Hide dotfiles and underscore-prefixed internal files
-                    # (e.g. _profile.md) from the user-facing memory list.
-                    # They are still loaded by the system; just not shown.
-                    if entry.name.startswith(".") or entry.name.startswith("_"):
-                        continue
-                    if not entry.name.endswith(".md"):
-                        continue
+        for entry in get_store().list(self.auto_memory_path):
+            if entry.is_dir:
+                continue
+            if entry.name == ENTRYPOINT_NAME:
+                continue
+            # Hide dotfiles and underscore-prefixed internal files
+            # (e.g. _profile.md) from the user-facing memory list.
+            # They are still loaded by the system; just not shown.
+            if entry.name.startswith(".") or entry.name.startswith("_"):
+                continue
+            if not entry.name.endswith(".md"):
+                continue
+            header = MemoryHeader(
+                filename=entry.name,
+                file_path=entry.key,
+                mtime_ms=entry.mtime * 1000.0,
+            )
+            text = self._read_decrypted(entry.key)
+            if text is None:
+                memories.append(header)
+                continue
+            head = "\n".join(text.splitlines()[: FRONTMATTER_MAX_LINES + 5])
+            fm = self._parse_frontmatter(head)
+            if fm:
+                header.description = fm.get("description")
+                header.memory_type = fm.get("type")
+                header.tags = fm.get("tags", [])
+                branch_of = fm.get("branch_of")
+                if branch_of:
+                    header.branch_of = str(branch_of)
+                branch_index = fm.get("branch_index")
+                if branch_index is not None:
                     try:
-                        stat = entry.stat(follow_symlinks=False)
-                    except OSError:
-                        continue
-                    # st_mtime_ns is nanoseconds; convert to milliseconds
-                    mtime_ms = stat.st_mtime_ns / 1_000_000.0
-                    header = MemoryHeader(
-                        filename=entry.name,
-                        file_path=entry.path,
-                        mtime_ms=mtime_ms,
-                    )
-                    try:
-                        with open(entry.path, encoding="utf-8") as f:
-                            raw_head = "".join(
-                                f.readline() for _ in range(FRONTMATTER_MAX_LINES + 5)
-                            )
-                        # Decrypt if needed
-                        if raw_head.strip() and not raw_head.strip().startswith("---") and not raw_head.strip().startswith("#"):
-                            try:
-                                from encre.crypto import decrypt
-                                head = decrypt(raw_head.strip())
-                            except Exception:
-                                head = raw_head
-                        else:
-                            head = raw_head
-                    except (OSError, UnicodeDecodeError):
-                        memories.append(header)
-                        continue
-                    fm = self._parse_frontmatter(head)
-                    if fm:
-                        header.description = fm.get("description")
-                        header.memory_type = fm.get("type")
-                        header.tags = fm.get("tags", [])
-                        branch_of = fm.get("branch_of")
-                        if branch_of:
-                            header.branch_of = str(branch_of)
-                        branch_index = fm.get("branch_index")
-                        if branch_index is not None:
-                            try:
-                                header.branch_index = int(branch_index)
-                            except (TypeError, ValueError):
-                                header.branch_index = None
-                    header.age_text = memory_age_text(header.mtime_ms)
-                    memories.append(header)
-        except OSError:
-            return []
+                        header.branch_index = int(branch_index)
+                    except (TypeError, ValueError):
+                        header.branch_index = None
+            header.age_text = memory_age_text(header.mtime_ms)
+            memories.append(header)
 
         memories.sort(key=lambda m: m.mtime_ms, reverse=True)
         if len(memories) > MAX_MEMORY_FILES:
@@ -262,14 +233,9 @@ class EncreMemorySystem:
         )
 
     def write_entrypoint(self, content: str) -> None:
-        """Encrypt and persist the MEMORY.md entrypoint (fail closed)."""
-        from encre.crypto import encrypt
+        """Persist the MEMORY.md entrypoint through the active store."""
         file_path = os.path.join(self.auto_memory_path, ENTRYPOINT_NAME)
-        os.makedirs(self.auto_memory_path, exist_ok=True)
-        with open(file_path, "w", encoding="utf-8") as f:
-            # Encrypt before persisting; an encryption failure must propagate
-            # rather than silently writing plaintext to disk.
-            f.write(encrypt(content))
+        get_store().write(file_path, content.encode("utf-8"))
 
     def _get_file_age(self, mtime_ms: float) -> str:
         """Return the human-readable age string for a timestamp."""
@@ -296,33 +262,24 @@ class EncreMemorySystem:
         return os.path.join(self.auto_memory_path, f"{slug}.md")
 
     def _read_decrypted(self, file_path: str) -> str | None:
-        """Read one memory file: decrypt ciphertext, keep legacy plaintext.
+        """Read one memory file through the store.
 
-        Returns ``""`` for an empty file and ``None`` when the file cannot be
-        read or decrypted.
+        The store decrypts ciphertext and keeps legacy plaintext as-is, so
+        this returns the text directly; ``""`` for an empty document and
+        ``None`` when the key does not exist.
         """
-        try:
-            with open(file_path, encoding="utf-8") as f:
-                raw = f.read().strip()
-        except (OSError, UnicodeDecodeError):
+        data = get_store().read(file_path)
+        if data is None:
             return None
-        if not raw:
-            return ""
-        if raw.startswith("---"):
-            return raw  # legacy plaintext file, kept as-is
-        from encre.crypto import decrypt
         try:
-            return decrypt(raw)
-        except Exception:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
             return None
 
     def _write_encrypted_file(self, filename: str, content: str) -> None:
-        """Encrypt and persist a single memory file (no branching here)."""
-        from encre.crypto import encrypt
+        """Persist a single memory file through the store (no branching here)."""
         file_path = os.path.join(self.auto_memory_path, filename)
-        os.makedirs(self.auto_memory_path, exist_ok=True)
-        with open(file_path, "w", encoding="utf-8") as f:
-            f.write(encrypt(content))
+        get_store().write(file_path, content.encode("utf-8"))
 
     def _list_branches(self, base: str) -> list[tuple[int, str]]:
         """List continuation branch files of ``base`` (stem, no ``.md``).
@@ -332,21 +289,17 @@ class EncreMemorySystem:
             ``<base>__<N>.md`` file present in the memory directory.
         """
         branches: list[tuple[int, str]] = []
-        try:
-            with os.scandir(self.auto_memory_path) as entries:
-                for entry in entries:
-                    if not entry.is_file(follow_symlinks=False):
-                        continue
-                    match = BRANCH_SUFFIX_RE.match(entry.name)
-                    if match is None or match.group("base") != base:
-                        continue
-                    try:
-                        index = int(match.group("idx"))
-                    except ValueError:
-                        continue
-                    branches.append((index, entry.name))
-        except OSError:
-            return []
+        for entry in get_store().list(self.auto_memory_path):
+            if entry.is_dir:
+                continue
+            match = BRANCH_SUFFIX_RE.match(entry.name)
+            if match is None or match.group("base") != base:
+                continue
+            try:
+                index = int(match.group("idx"))
+            except ValueError:
+                continue
+            branches.append((index, entry.name))
         branches.sort(key=lambda item: item[0])
         return branches
 
@@ -367,8 +320,7 @@ class EncreMemorySystem:
         base = base_filename[:-3] if base_filename.endswith(".md") else base_filename
         base_file = f"{base}.md"
         for _idx, branch_name in self._list_branches(base):
-            with contextlib.suppress(OSError):
-                os.remove(os.path.join(self.auto_memory_path, branch_name))
+            get_store().delete(os.path.join(self.auto_memory_path, branch_name))
         if len(content) <= MAX_MEMORY_FILE_CHARS:
             self._write_encrypted_file(base_file, content)
             return [base_file]
@@ -422,7 +374,7 @@ class EncreMemorySystem:
             ValueError: If creating would exceed ``MAX_MEMORY_FILES``.
         """
         file_path = self._mem_path(filename)
-        if os.path.exists(file_path):
+        if get_store().exists(file_path):
             raise FileExistsError(f"memory file '{os.path.basename(file_path)}' already exists")
         if len(self.scan()) + 1 > MAX_MEMORY_FILES:
             raise ValueError("memory file limit reached; consolidate or delete old memories first")
@@ -444,7 +396,7 @@ class EncreMemorySystem:
             FileNotFoundError: If the base memory file does not exist.
         """
         file_path = self._mem_path(filename)
-        if not os.path.isfile(file_path):
+        if not get_store().exists(file_path):
             raise FileNotFoundError(f"memory file '{os.path.basename(file_path)}' does not exist")
         parts: list[str] = []
         base = self._read_decrypted(file_path)
@@ -473,7 +425,7 @@ class EncreMemorySystem:
             FileNotFoundError: If the base memory file does not exist.
         """
         file_path = self._mem_path(filename)
-        if not os.path.isfile(file_path):
+        if not get_store().exists(file_path):
             raise FileNotFoundError(f"memory file '{os.path.basename(file_path)}' does not exist")
         written = self._write_with_branches(os.path.basename(file_path), content)
         self._sync_store()
@@ -489,17 +441,17 @@ class EncreMemorySystem:
             FileNotFoundError: If the base memory file does not exist.
         """
         file_path = self._mem_path(filename)
-        if not os.path.isfile(file_path):
+        if not get_store().exists(file_path):
             raise FileNotFoundError(f"memory file '{os.path.basename(file_path)}' does not exist")
         base = os.path.basename(file_path)
         removed = [base]
-        os.remove(file_path)
+        get_store().delete(file_path)
         for _idx, branch_name in self._list_branches(base[:-3]):
             branch_path = os.path.join(self.auto_memory_path, branch_name)
             try:
-                os.remove(branch_path)
+                get_store().delete(branch_path)
                 removed.append(branch_name)
-            except OSError:
+            except Exception:
                 logger.debug("exception suppressed", exc_info=True)
         self._sync_store()
         return removed

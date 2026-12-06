@@ -1,25 +1,25 @@
-# ea-skill-academic-paper-review
+# Academic Paper Review
 
-EA (Encre Agent) system-default skill package.
+Produces structured, peer-review-quality analyses of academic papers and research publications.
 
-| Field | Value |
-| --- | --- |
-| Skill | `academic-paper-review` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+This skill follows the review standards used by top-tier venues (NeurIPS, ICML, ACL, Nature, IEEE) to deliver rigorous, constructive, and balanced assessments. The review covers **summary, strengths, weaknesses, methodology assessment, contribution evaluation, literature positioning, and actionable recommendations** — all grounded in evidence from the paper itself.
 
-```
-ea-skill-academic-paper-review/
-  pyproject.toml
-  ea_skill_academic_paper_review/
-    __init__.py
-    plugin.py
-    skills/
-      academic-paper-review/   # SKILL.md + references/assets
-```
+The methodology runs in three phases:
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+1. **Paper comprehension** — read the paper thoroughly before forming any judgment.
+2. **Critical analysis** — assess methodology soundness, validity of claims, and the novelty/impact of the contribution.
+3. **Review synthesis** — produce a structured review from a template with a clear verdict and prioritized recommendations.
+
+## How to use
+
+Trigger it when the user requests a review, analysis, critique, or summary of academic papers, research articles, preprints, or scientific publications — on paper URLs, uploaded PDFs, arXiv links, or requests like "review this paper", "analyze this research", "summarize this study", or "write a peer review".
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

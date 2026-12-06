@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -104,8 +104,7 @@ class TestAnthropicBackendConstruction:
 
         The test exercises construction and asserts ``_client`` is not None and
         has a ``base_url`` attribute because the Anthropic backend creates its
-        own HTTP client eagerly (unlike the OpenAI backend which uses lazy init)
-        so that connection pooling is ready immediately.
+        own HTTP client eagerly so that connection pooling is ready immediately.
         """
         be = AnthropicBackend(api_key="sk-ant-test")
         assert be._client is not None
@@ -167,8 +166,7 @@ class TestAnthropicBackendCapabilities:
         """Validate that Claude Sonnet reports thinking support.
 
         The test exercises the sonnet model and asserts ``supports_thinking()``
-        is ``True`` because sonnet also supports the extended-thinking mode
-        introduced in the 2025 model series.
+        is ``True`` because sonnet also supports the extended-thinking mode.
         """
         be = AnthropicBackend(api_key="sk-ant-test", model="claude-sonnet-4-20250514")
         assert be.supports_thinking() is True

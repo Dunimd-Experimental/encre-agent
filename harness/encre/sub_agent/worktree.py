@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -29,6 +29,8 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from encre.capabilities.process import create_subprocess_run
 
 
 @dataclass
@@ -52,8 +54,9 @@ class WorktreeIsolation:
     use_git_worktree: bool = False
     _copied_paths: list[str] = field(default_factory=list, repr=False)
     _original_cwd: str = ""
+    _branch: str = field(default="", repr=False)
 
-    async def __aenter__(self) -> "WorktreeIsolation":
+    async def __aenter__(self) -> WorktreeIsolation:
         self._original_cwd = os.getcwd()
         if self.use_git_worktree:
             self.temp_dir = self._create_git_worktree()
@@ -74,10 +77,27 @@ class WorktreeIsolation:
         if not self.temp_dir or not os.path.isdir(self.temp_dir):
             return []
         changed: list[str] = []
-        for root, _dirs, files in os.walk(self.temp_dir):
+        for root, dirs, files in os.walk(self.temp_dir):
+            # A linked worktree carries a ``.git`` file (and possibly caches);
+            # never copy those back into the parent working tree.
+            dirs[:] = [
+                d
+                for d in dirs
+                if d
+                not in (
+                    ".git",
+                    "__pycache__",
+                    "node_modules",
+                    ".pytest_cache",
+                    ".mypy_cache",
+                    ".ruff_cache",
+                )
+            ]
             for fname in files:
                 src = os.path.join(root, fname)
                 rel = os.path.relpath(src, self.temp_dir)
+                if rel.split(os.sep, 1)[0] == ".git":
+                    continue
                 dst = os.path.join(target, rel)
                 if os.path.isfile(dst):
                     with open(src, "rb") as f_src, open(dst, "rb") as f_dst:
@@ -89,9 +109,37 @@ class WorktreeIsolation:
         return changed
 
     def cleanup(self) -> None:
-        if self.temp_dir and os.path.isdir(self.temp_dir):
+        if not self.temp_dir:
+            return
+        if self.use_git_worktree:
+            # Remove the linked worktree properly so the parent repo's
+            # ``.git/worktrees`` metadata and the agent branch do not leak.
+            td = self.temp_dir
+            try:
+                create_subprocess_run(
+                    ["git", "worktree", "remove", "--force", td],
+                    cwd=self.workspace_root,
+                    capture_output=True,
+                    timeout=30,
+                )
+                create_subprocess_run(
+                    ["git", "worktree", "prune"],
+                    cwd=self.workspace_root,
+                    capture_output=True,
+                    timeout=30,
+                )
+                if self._branch:
+                    create_subprocess_run(
+                        ["git", "branch", "-D", self._branch],
+                        cwd=self.workspace_root,
+                        capture_output=True,
+                        timeout=30,
+                    )
+            except Exception:
+                pass
+        if os.path.isdir(self.temp_dir):
             shutil.rmtree(self.temp_dir, ignore_errors=True)
-            self.temp_dir = ""
+        self.temp_dir = ""
 
     def _create_copy_worktree(self) -> str:
         td = tempfile.mkdtemp(prefix="encre_sub_agent_")
@@ -109,13 +157,26 @@ class WorktreeIsolation:
         return td
 
     def _create_git_worktree(self) -> str:
-        import subprocess
         td = tempfile.mkdtemp(prefix="encre_sub_agent_")
+        # ``git worktree add`` wants to create the directory itself.
+        os.rmdir(td)
         branch = f"_sub_agent_{os.urandom(4).hex()}"
-        subprocess.run(
-            ["git", "worktree", "add", "-b", branch, td],
-            cwd=self.workspace_root,
-            capture_output=True,
-            timeout=30,
-        )
+        try:
+            result = create_subprocess_run(
+                ["git", "worktree", "add", "-b", branch, td],
+                cwd=self.workspace_root,
+                capture_output=True,
+                timeout=30,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(f"git worktree add failed with code {result.returncode}")
+        except Exception:
+            # Any failure (no git, not a repo, dirty path) falls back to the
+            # copy strategy so the sub-agent still runs in isolation.
+            self.use_git_worktree = False
+            self._branch = ""
+            if os.path.isdir(td):
+                shutil.rmtree(td, ignore_errors=True)
+            return self._create_copy_worktree()
+        self._branch = branch
         return td

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -55,8 +55,8 @@ edit support, markdown dialect -- are all derived from that descriptor.
 Outbound RPCs (``send``/``edit``/``typing``/``follow_up``/``get_chat_info``)
 block on a per-``requestId`` :class:`asyncio.Future` until the matching
 ``outbound_result`` arrives, with a 30-second timeout.  A timeout yields a
-failure result rather than raising, so the stream consumer can back off
-instead of aborting an agent turn.
+failure result rather than raising, so the stream consumer can back off instead
+of aborting an agent turn.
 
 A 4401 close after a successful handshake is a terminal revocation: the
 transport stops reconnecting and surfaces ``was_revoked=True`` so the adapter
@@ -81,7 +81,7 @@ from encre.gateway.relay.descriptor import CapabilityDescriptor
 
 logger = logging.getLogger("encre.gateway.relay.ws_transport")
 
-# A 4401 close after a successful handshake indicates a terminal revocation.
+# A 4401 close after a successful handshake marks a terminal revocation.
 _RELAY_UNAUTHORIZED_CLOSE_CODE = 4401
 
 RECONNECT_BASE = 1.0
@@ -92,23 +92,23 @@ OUTBOUND_TIMEOUT = 30.0
 def _ws_dial_url(url: str) -> str:
     """Normalize a relay URL to a ws(s)://host/relay dial target.
 
-    Converts https:// to wss:// and http:// to ws://; the path is forced to
-    end with /relay (the connector's WebSocket endpoint).
+    Converts https:// to wss:// and http:// to ws://; the path is forced to end
+    with /relay (the connector's WebSocket endpoint).
 
     Args:
         url: The configured relay URL, typically the value of
             ``GATEWAY_RELAY_URL``.  Query and fragment are preserved so an
-            operator can pass connector routing hints without a dedicated
-            config key.
+            operator can pass connector routing hints without a dedicated config
+            key.
 
     Returns:
         A dialable ``ws(s)://`` URL whose path ends with ``/relay``.
 
     Note:
         An unrecognized scheme falls back to ``ws`` for ``http``-like input and
-        to ``wss`` only for an explicit ``https``.  The fallback exists so a
-        typo in the scheme does not crash at dial time but still dials
-        plaintext-ish and fails visibly.
+        to ``wss`` only for an explicit ``https``.  The fallback exists so a typo
+        in the scheme does not crash at dial time but still dials plaintext-ish
+        and fails visibly.
     """
     parsed = urlparse(url)
     scheme = parsed.scheme.lower()
@@ -196,8 +196,8 @@ class WebSocketRelayTransport:
 
         Args:
             url: The connector origin.  Normalized by :func:`_ws_dial_url`.
-            platform: The primary platform this transport fronts.  Used to
-                label the connection; the full identity set is in *identities*.
+            platform: The primary platform this transport fronts.  Used to label
+                the connection; the full identity set is in *identities*.
             bot_id: The primary bot/identity id on the fronted platform.
             identities: All identities this gateway fronts, echoed in the hello
                 frame.  Empty list is allowed and means "let the connector
@@ -229,7 +229,7 @@ class WebSocketRelayTransport:
         self._running = False
         self._connected = False
         self._handshake_done = False
-        # True once the connector closed with 4401 after a successful handshake
+        # Set once the connector closes with 4401 after a successful handshake
         # (terminal revocation -- stop reconnecting).
         self._was_revoked = False
         self._descriptor: CapabilityDescriptor | None = None
@@ -340,7 +340,7 @@ class WebSocketRelayTransport:
             self._running = False
             return False
 
-        # Send hello frame and wait for the descriptor handshake response.
+        # Send the hello frame, then wait for the descriptor handshake response.
         hello: dict[str, Any] = {"type": "hello"}
         if self._gateway_id:
             hello["gatewayId"] = self._gateway_id
@@ -400,8 +400,8 @@ class WebSocketRelayTransport:
 
         Note:
             ``_handshake_done`` and ``_was_revoked`` are preserved, so a
-            revocation observed before shutdown still reports
-            :attr:`was_revoked` as True after teardown.
+            revocation observed before shutdown still reports :attr:`was_revoked`
+            as True after teardown.
         """
         self._running = False
         self._connected = False
@@ -413,7 +413,7 @@ class WebSocketRelayTransport:
             except Exception:
                 pass
             self._ws = None
-        # Fail any pending outbound RPCs.
+        # Fail any outstanding outbound RPC.
         for fut in self._pending.values():
             if not fut.done():
                 fut.set_exception(RuntimeError("relay transport closed"))
@@ -514,9 +514,9 @@ class WebSocketRelayTransport:
             chat_id: The chat to describe.
 
         Returns:
-            The connector's ``chat_info`` dict when the call succeeds,
-            otherwise a synthetic ``{"name": chat_id, "type": "dm"}`` record so
-            callers that only need a display name never crash.
+            The connector's ``chat_info`` dict when the call succeeds, otherwise
+            a synthetic ``{"name": chat_id, "type": "dm"}`` record so callers
+            that only need a display name never crash.
         """
         result = await self._send_with_request(
             "outbound", {"op": "get_chat_info", "chat_id": chat_id}
@@ -547,9 +547,9 @@ class WebSocketRelayTransport:
     async def go_idle(self, timeout_s: float = 10.0) -> bool:
         """Emit going_idle and await going_idle_ack (scale-to-zero primitive).
 
-        The connector buffers inbound platform traffic while the gateway is
-        away and replays it on reconnect, so the acknowledgment is what makes it
-        safe to suspend the process.
+        The connector buffers inbound platform traffic while the gateway is away
+        and replays it on reconnect, so the acknowledgment is what makes it safe
+        to suspend the process.
 
         Args:
             timeout_s: How long to wait for the acknowledgment.
@@ -562,8 +562,8 @@ class WebSocketRelayTransport:
 
         Note:
             The future is cleared in ``finally``, so an acknowledgment that
-            arrives after a timeout is dropped rather than leaking into the
-            next idle attempt.
+            arrives after a timeout is dropped rather than leaking into the next
+            idle attempt.
         """
         if not self._connected:
             return False
@@ -585,18 +585,18 @@ class WebSocketRelayTransport:
         """Send a raw JSON frame as a newline-terminated message.
 
         The trailing newline is part of the wire framing: the read loop on the
-        other end splits on newlines, so a frame sent without one would never
-        be delivered as a complete line.
+        other end splits on newlines, so a frame sent without one would never be
+        delivered as a complete line.
 
         Args:
             frame: The frame dict to send.
 
         Note:
             A send failure clears ``_connected`` and logs rather than raising.
-            This is deliberate -- outbound callers convert "not connected" into
-            a retryable result, whereas an exception here would escape through
-            an agent turn.  The tradeoff is that a silently dropped frame is
-            only visible through the warning log.
+            This is deliberate -- outbound callers convert "not connected" into a
+            retryable result, whereas an exception here would escape through an
+            agent turn.  The tradeoff is that a silently dropped frame is only
+            visible through the warning log.
         """
         if self._ws is None:
             return
@@ -611,23 +611,22 @@ class WebSocketRelayTransport:
     async def _read_loop(self) -> None:
         """Continuously read frames from the WebSocket and dispatch them.
 
-        Frames are newline-delimited JSON, and a single socket read may return
-        a partial line or several lines at once.  Reads are therefore
-        accumulated in :attr:`_read_buf`, split on newlines, and the tail kept
-        for the next read.
+        Frames are newline-delimited JSON, and a single socket read may return a
+        partial line or several lines at once.  Reads are therefore accumulated
+        in :attr:`_read_buf`, split on newlines, and the tail kept for the next
+        read.
 
         Note:
             A malformed line is logged and skipped rather than fatal, so one
-            corrupted frame cannot take the connection down.  Handler
-            exceptions are likewise caught, because a handler bug must not
-            close the socket.
+            corrupted frame cannot take the connection down.  Handler exceptions
+            are likewise caught, because a handler bug must not close the socket.
         """
         try:
             async for raw in self._ws:
                 if isinstance(raw, bytes):
                     raw = raw.decode("utf-8")
                 self._read_buf += raw
-                # Newline-delimited JSON: split complete lines, keep the tail.
+                # Frames are newline-delimited JSON: split complete lines, keep the tail.
                 while "\n" in self._read_buf:
                     line, self._read_buf = self._read_buf.split("\n", 1)
                     line = line.strip()
@@ -640,7 +639,7 @@ class WebSocketRelayTransport:
                     except Exception as e:
                         logger.warning("[relay] frame handler error: %s %s", type(e).__name__, e)
         except Exception as e:
-            # Detect a 4401 close after a successful handshake as revocation.
+            # A 4401 close after a successful handshake is a revocation.
             close_code = getattr(getattr(e, "code", None), "value", None) or getattr(e, "code", None)
             if close_code == _RELAY_UNAUTHORIZED_CLOSE_CODE and self._handshake_done:
                 self._was_revoked = True
@@ -649,7 +648,7 @@ class WebSocketRelayTransport:
                 logger.info("[relay] read loop ended: %s %s", type(e).__name__, e)
         finally:
             self._connected = False
-            # Fail pending RPCs.
+            # Fail outstanding RPCs.
             for fut in list(self._pending.values()):
                 if not fut.done():
                     fut.set_exception(RuntimeError("relay connection closed"))
@@ -682,7 +681,7 @@ class WebSocketRelayTransport:
         if ftype == "inbound":
             if self._inbound_handler:
                 self._inbound_handler(frame.get("event", {}))
-            # Acknowledge buffered delivery if a bufferId was present.
+            # Ack a buffered delivery when a bufferId was present.
             buf = frame.get("bufferId")
             if buf:
                 await self._send_raw({"type": "inbound_ack", "bufferId": buf})
@@ -691,7 +690,7 @@ class WebSocketRelayTransport:
             if fut is not None and not fut.done():
                 fut.set_result(frame.get("result", {}))
         elif ftype == "interrupt_inbound":
-            # Bridged by the adapter's on_interrupt via the inbound handler path.
+            # Reached by the adapter's on_interrupt via the inbound handler path.
             if self._inbound_handler:
                 self._inbound_handler({
                     "__interrupt__": True,
@@ -705,7 +704,7 @@ class WebSocketRelayTransport:
             if self._passthrough_handler:
                 self._passthrough_handler(frame.get("forward", {}))
         elif ftype == "descriptor":
-            # A late or re-handshake descriptor -- accept it.
+            # A late or re-handshake descriptor -- apply it.
             self._descriptor = CapabilityDescriptor.from_dict(frame.get("descriptor", {}))
         else:
             logger.debug("[relay] unhandled frame type: %s", ftype)

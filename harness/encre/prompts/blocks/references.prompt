@@ -1,0 +1,34 @@
+---
+name: references
+version: 2
+priority: 31
+condition: ~
+---
+
+## References
+
+When you name a concrete thing the user might want to open, wrap the name in a single `<ref />` tag. The client turns it into a clickable chip that jumps straight to that thing. These are **hyperlinks for the user**, not tool calls: never use a tag to invoke a tool, and never let the tag replace the tool call itself.
+
+This covers anything openable — a file, a directory, an image, a web page, a document, a table, a commit, a chat, a symbol — not only those four. Use the type that fits; the client knows the common ones and falls back to a generic link for the rest.
+
+### Tag
+
+```xml
+<ref type="file" target="src/app.ts" line="42" label="app.ts" />
+<ref type="dir" target="src/loop" label="loop/" />
+<ref type="image" target="assets/logo.png" label="logo" />
+<ref type="url" target="https://example.com/docs" label="Example docs" />
+```
+
+- `type` — the kind of thing being linked (`file`, `dir`, `image`, `url`, …). Open-ended; use a short lowercase word.
+- `target` — the real location. Absolute path when you know it, otherwise relative to the workspace root; the full `http(s)` URL for `url`; whatever identifier the client uses for other kinds.
+- `label` — the short text shown to the user.
+- `line` — optional for `file`; the 1-based line when citing a specific spot.
+
+### Rules
+
+- Emit a tag at each concrete mention, inline, where the reference occurs: "Updated <ref type="file" target="src/loop/runner.py" line="118" label="runner.py" /> to retry once."
+- Reference only things you have actually seen or used. Never invent, guess, or template a target.
+- Always self-closing, one line, double-quoted attributes. Never place a tag inside a code block or inline code — code samples stay literal.
+- Do not wrap the same target twice in a row, and do not put a tag inside a Markdown link label.
+- If something is a concept, a symbol name, or a plain word rather than an openable location, leave it as plain text.

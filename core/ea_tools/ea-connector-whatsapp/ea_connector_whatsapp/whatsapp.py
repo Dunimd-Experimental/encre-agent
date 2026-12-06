@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,21 +23,21 @@
 
 from __future__ import annotations
 
-"""
-WhatsApp platform adapter.
+"""WhatsApp platform adapter.
 
-WhatsApp integration is more complex than Telegram/Discord because:
-- No official bot API for personal accounts
-- Business API requires Meta Business verification
-- Most solutions use web-based automation
+WhatsApp integration is more complex than Telegram/Discord because there is no
+official bot API for personal accounts, the Business API requires Meta Business
+verification, and most practical solutions rely on web-based automation.
 
-This adapter supports multiple backends:
-1. WhatsApp Business API (requires Meta verification)
-2. whatsapp-web.js (via Node.js subprocess) - for personal accounts
-3. Baileys (via Node.js subprocess) - alternative for personal accounts
+Several backends are possible:
 
-For simplicity, we'll implement a generic interface that can work
-with different backends via a bridge pattern.
+1. WhatsApp Business API (requires Meta verification).
+2. whatsapp-web.js, driven through a Node.js subprocess, for personal accounts.
+3. Baileys, also through a Node.js subprocess, as an alternative for personal
+   accounts.
+
+This adapter speaks a backend-agnostic HTTP bridge protocol, so any of those
+bridges can sit behind the same code path.
 """
 
 import asyncio
@@ -53,16 +53,19 @@ from pathlib import Path
 from typing import Dict, Optional, Any
 
 import os
+
 windows_detach_popen_kwargs = {}
-from encre.config import get_data_dir
+from encre.pluginapi.system import get_data_dir
+
 find_node_executable = lambda: None
 get_encre_dir = lambda: get_data_dir()
 with_encre_node_path = lambda p: p
 
 logger = logging.getLogger(__name__)
 
-# Inbound owner-typed WhatsApp text is prefixed at MessageEvent construction so
-# transcripts stay disambiguated even if downstream plugins fail before silent_ingest.
+# Prefix applied to inbound owner-typed text at MessageEvent construction time,
+# so transcripts stay unambiguous even when downstream plugins fail before
+# silent_ingest gets to run.
 _OWNER_REPLY_PREFIX = "[owner reply] "
 
 
@@ -75,12 +78,21 @@ def _listener_pids_on_port(port: int) -> list:
     sharing the port. SIGTERMing those closed the user's browser at irregular
     intervals. Restricting to LISTEN state frees the port for a new bridge
     without ever touching an unrelated client.
+
+    Args:
+        port: The TCP port to inspect.
+
+    Returns:
+        Integer PIDs of LISTEN-state processes on the port, empty if none or
+        if neither ``lsof`` nor ``ss`` is available.
     """
     pids: list = []
     try:
         result = subprocess.run(
             ["lsof", "-ti", f"tcp:{port}", "-sTCP:LISTEN"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True,
+            text=True,
+            timeout=5,
         )
         for line in result.stdout.strip().splitlines():
             try:
@@ -95,7 +107,9 @@ def _listener_pids_on_port(port: int) -> list:
     try:
         result = subprocess.run(
             ["ss", "-ltnHp", f"sport = :{port}"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True,
+            text=True,
+            timeout=5,
         )
         for m in re.finditer(r"pid=(\d+)", result.stdout):
             pids.append(int(m.group(1)))
@@ -105,15 +119,24 @@ def _listener_pids_on_port(port: int) -> list:
 
 
 def _kill_port_process(port: int) -> None:
-    """Kill any process *listening* on the given TCP port (a stale bridge)."""
+    """Kill any process *listening* on the given TCP port (a stale bridge).
+
+    All failures are swallowed: a port conflict that cannot be cleared is
+    reported later by the bridge startup path, not by this helper.
+
+    Args:
+        port: The TCP port a leftover bridge may still hold.
+    """
     try:
         if _IS_WINDOWS:
-            windows_hide_flags = 0  # stub
+            windows_hide_flags = 0  # placeholder; no creation flags here
 
-            # Use netstat to find the PID bound to this port, then taskkill
+            # netstat reports the PID bound to the port, which taskkill then reaps
             result = subprocess.run(
                 ["netstat", "-ano", "-p", "TCP"],
-                capture_output=True, text=True, timeout=5,
+                capture_output=True,
+                text=True,
+                timeout=5,
                 creationflags=windows_hide_flags(),
             )
             for line in result.stdout.splitlines():
@@ -124,7 +147,8 @@ def _kill_port_process(port: int) -> None:
                         try:
                             subprocess.run(
                                 ["taskkill", "/PID", parts[4], "/F"],
-                                capture_output=True, timeout=5,
+                                capture_output=True,
+                                timeout=5,
                                 creationflags=windows_hide_flags(),
                             )
                         except subprocess.SubprocessError:
@@ -145,28 +169,40 @@ def _kill_port_process(port: int) -> None:
 def _bridge_pid_is_ours(pid: int, session_path: Path, expected_start) -> bool:
     """True only if ``pid`` is alive AND still our node bridge for this session.
 
-    The PID is read from a file written by a previous run.  Once that process
+    The PID is read from a file written by a previous run. Once that process
     exits and is reaped the kernel can recycle the number onto an unrelated
-    process -- observed in the wild landing on a desktop browser's main process,
-    which a bare-liveness ``os.kill`` then SIGTERMed, closing the whole browser
-    at irregular intervals (every time the flapping bridge restarted).
+    process -- observed landing on a desktop browser's main process, which a
+    bare-liveness ``os.kill`` then SIGTERMed, closing the whole browser at
+    irregular intervals (every time the flapping bridge restarted).
 
     Identity is confirmed two ways: the kernel start time captured when we wrote
-    the pidfile (definitive), and -- for legacy pidfiles with no baseline -- the
-    command line, which must contain ``node`` and this session's unique path.
-    A recycled PID (different start time / different cmdline) is never ours.
+    the pidfile (definitive), and -- for pidfiles with no recorded baseline --
+    the command line, which must contain ``node`` and this session's unique
+    path. A recycled PID (different start time / different cmdline) is never
+    ours.
+
+    Args:
+        pid: The candidate PID read from the bridge pidfile.
+        session_path: This adapter's session directory, used for cmdline matching.
+        expected_start: Kernel start time recorded with the pid, or ``None``.
+
+    Returns:
+        ``True`` only when the live process provably is our bridge.
     """
-    from encre.gateway.status import _pid_exists
+    from encre.pluginapi.gateway import _pid_exists
+
     if not _pid_exists(pid):
         return False
     if expected_start is not None:
-        from encre.gateway.status import get_process_start_time
+        from encre.pluginapi.gateway import get_process_start_time
+
         # A matching (pid, start time) pair uniquely identifies the process.
         return get_process_start_time(pid) == expected_start
-    # Legacy pidfile (no recorded start time): fall back to a command-line
-    # signature so a recycled PID is still never signalled.  If we cannot read
-    # the cmdline we refuse to kill rather than risk a stranger.
-    from encre.gateway.status import _read_process_cmdline
+    # No recorded start time: fall back to a command-line signature so a
+    # recycled PID is still never signalled. If we cannot read the cmdline we
+    # refuse to kill rather than risk a stranger.
+    from encre.pluginapi.gateway import _read_process_cmdline
+
     cmdline = _read_process_cmdline(pid)
     if not cmdline:
         return False
@@ -177,12 +213,15 @@ def _kill_stale_bridge_by_pidfile(session_path: Path) -> None:
     """Kill a bridge process recorded in a PID file from a previous run.
 
     The bridge writes ``bridge.pid`` into the session directory when it
-    starts.  If the gateway crashed without a clean shutdown the old bridge
+    starts. If the gateway crashed without a clean shutdown the old bridge
     process becomes orphaned -- this helper finds and kills it.
 
     Critically, the recorded PID is re-validated against the live process
-    (:func:`_bridge_pid_is_ours`) before any signal, so a recycled PID that now
+    (``_bridge_pid_is_ours``) before any signal, so a recycled PID that now
     names an unrelated process (e.g. the user's browser) is never killed.
+
+    Args:
+        session_path: The bridge session directory holding ``bridge.pid``.
     """
     pid_file = session_path / "bridge.pid"
     if not pid_file.exists():
@@ -190,8 +229,8 @@ def _kill_stale_bridge_by_pidfile(session_path: Path) -> None:
     pid = None
     recorded_start = None
     try:
-        # Format: line 1 = pid, optional line 2 = kernel start time. Legacy
-        # files written before the guard existed have only the pid.
+        # Format: line 1 = pid, optional line 2 = kernel start time. Files
+        # without a recorded start time carry only the pid.
         lines = pid_file.read_text().split("\n")
         pid = int(lines[0].strip())
         if len(lines) > 1 and lines[1].strip():
@@ -209,12 +248,14 @@ def _kill_stale_bridge_by_pidfile(session_path: Path) -> None:
         except (ProcessLookupError, PermissionError, OSError):
             pass
     else:
-        from encre.gateway.status import _pid_exists
+        from encre.pluginapi.gateway import _pid_exists
+
         if _pid_exists(pid):
             logger.warning(
                 "[whatsapp] Not killing pidfile PID %d: it is no longer the "
                 "bridge (recycled onto an unrelated process); skipping to avoid "
-                "killing a stranger.", pid,
+                "killing a stranger.",
+                pid,
             )
     try:
         pid_file.unlink()
@@ -227,10 +268,15 @@ def _write_bridge_pidfile(session_path: Path, pid: int) -> None:
 
     The start time on line 2 lets a future run prove the PID still names this
     exact process before signalling it, so a recycled PID can never be killed
-    as a "stale bridge". Older single-line files remain readable.
+    as a "stale bridge". Single-line files without a start time remain readable.
+
+    Args:
+        session_path: Session directory where ``bridge.pid`` is stored.
+        pid: The PID of the bridge process just started.
     """
     try:
-        from encre.gateway.status import get_process_start_time
+        from encre.pluginapi.gateway import get_process_start_time
+
         start = get_process_start_time(pid)
         text = str(pid) if start is None else "{}\n{}".format(pid, start)
         (session_path / "bridge.pid").write_text(text)
@@ -239,7 +285,15 @@ def _write_bridge_pidfile(session_path: Path, pid: int) -> None:
 
 
 def _terminate_bridge_process(proc, *, force: bool = False) -> None:
-    """Terminate the bridge process using process-tree semantics where possible."""
+    """Terminate the bridge process using process-tree semantics where possible.
+
+    Args:
+        proc: The ``subprocess.Popen`` handle of the bridge.
+        force: Kill outright instead of sending a graceful termination first.
+
+    Raises:
+        OSError: On Windows, when ``taskkill`` reports a non-zero exit status.
+    """
     if _IS_WINDOWS:
         cmd = ["taskkill", "/PID", str(proc.pid), "/T"]
         if force:
@@ -264,6 +318,7 @@ def _terminate_bridge_process(proc, *, force: bool = False) -> None:
         return
 
     import psutil
+
     try:
         parent = psutil.Process(proc.pid)
         children = parent.children(recursive=True)
@@ -284,13 +339,15 @@ def _terminate_bridge_process(proc, *, force: bool = False) -> None:
     except psutil.NoSuchProcess:
         return
 
+
 import sys
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from encre.gateway.config import Platform, PlatformConfig
+from encre.pluginapi import Platform, PlatformConfig
 from .whatsapp_common import WhatsAppBehaviorMixin
-from encre.gateway.whatsapp_identity import to_whatsapp_jid
-from encre.gateway.platforms.base import (
+from encre.pluginapi.gateway import to_whatsapp_jid
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
     MessageEvent,
     MessageType,
@@ -299,6 +356,7 @@ from encre.gateway.platforms.base import (
     cache_image_from_url,
     cache_audio_from_url,
 )
+
 env_int = lambda n, d: int(os.environ.get(n, d))
 
 
@@ -311,8 +369,14 @@ def _is_allowed_bridge_path(url: str) -> bool:
     back an arbitrary path (e.g. ``/etc/passwd``) which would otherwise be
     attached verbatim and sent to the model. Resolve the path (following any
     symlinks) and require it to live under one of the real cache roots -- this
-    covers both the canonical ``cache/<kind>`` layout and the legacy
-    ``<kind>_cache`` layout that ``get_encre_dir`` may return.
+    covers both the canonical ``cache/<kind>`` layout and the ``<kind>_cache``
+    layout that ``get_encre_dir`` may return.
+
+    Args:
+        url: The absolute path the bridge reported for a downloaded asset.
+
+    Returns:
+        ``True`` when the resolved path sits inside an allowed cache root.
     """
     try:
         resolved = Path(url).resolve()
@@ -322,7 +386,7 @@ def _is_allowed_bridge_path(url: str) -> bool:
     # constants) so this validator follows the active profile override; under a
     # profile override the inbound bridge writes media into that profile's
     # cache, which the frozen constants would not match.
-    from encre.gateway.platforms.base import (
+    from encre.pluginapi.gateway import (
         get_audio_cache_dir,
         get_document_cache_dir,
         get_image_cache_dir,
@@ -348,11 +412,18 @@ def _file_content_hash(path: Path) -> str:
 
     Used for the bridge staleness handshake: bridge.js reports its own
     source hash in ``/health`` (``scriptHash``), and the adapter compares
-    it against the hash of bridge.js currently on disk.  A mismatch means
+    it against the hash of bridge.js currently on disk. A mismatch means
     a long-lived bridge process is serving code from before an update.
     Returns ``""`` when the file can't be read.
+
+    Args:
+        path: The file to hash.
+
+    Returns:
+        A 16-character hash prefix, or ``""`` if the file is unreadable.
     """
     import hashlib
+
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
     except OSError:
@@ -360,10 +431,13 @@ def _file_content_hash(path: Path) -> str:
 
 
 def check_whatsapp_requirements() -> bool:
-    """
-    Check if WhatsApp dependencies are available.
-    
-    WhatsApp requires a Node.js bridge for most implementations.
+    """Check whether the WhatsApp prerequisites are satisfiable.
+
+    WhatsApp requires a Node.js bridge for most implementations, so this
+    probes for a usable Node executable and verifies it runs.
+
+    Returns:
+        ``True`` when a working Node.js runtime is available.
     """
     # Prefer Encre-managed Node/npm so Windows installs are not broken by a
     # bad or elevation-triggering system Node on PATH.
@@ -371,31 +445,25 @@ def check_whatsapp_requirements() -> bool:
     if not _node:
         return False
     try:
-        result = subprocess.run(
-            [_node, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
+        result = subprocess.run([_node, "--version"], capture_output=True, text=True, timeout=5)
         return result.returncode == 0
     except Exception:
         return False
 
 
 class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
-    """
-    WhatsApp adapter.
-    
+    """WhatsApp adapter driven by a local Node.js HTTP bridge.
+
     This implementation uses a simple HTTP bridge pattern where:
     1. A Node.js process runs the WhatsApp Web client
     2. Messages are forwarded via HTTP/IPC to this Python adapter
     3. Responses are sent back through the bridge
-    
+
     The actual Node.js bridge implementation can vary:
     - whatsapp-web.js based
     - Baileys based
     - Business API based
-    
+
     Configuration:
     - bridge_script: Path to the Node.js bridge script
     - bridge_port: Port for HTTP communication (default: 3000)
@@ -419,7 +487,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
 
         Everything here is wiring, not I/O: no bridge process is started and no
         HTTP request is made, so constructing the adapter is cheap and safe to
-        do ahead of :meth:`connect`. Values that may legitimately be absent --
+        do ahead of ``connect``. Values that may legitimately be absent --
         session path, reply prefix, allow lists -- fall back to environment
         variables or a sensible default instead of raising, so a partial config
         still produces a working adapter.
@@ -429,12 +497,13 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             the class, so a read-only install tree is only walked the first time
             an adapter is created. Per-instance state such as the message queue,
             the text-debounce timers, and the ``_shutting_down`` flag is left in
-            its initial state here and populated later by :meth:`connect`.
+            its initial state here and populated later by ``connect``.
         """
         super().__init__(config, Platform.WHATSAPP)
         # Use shared helper for bridge directory resolution (handles read-only install tree)
         if WhatsAppAdapter._DEFAULT_BRIDGE_DIR is None:
             from .whatsapp_common import resolve_whatsapp_bridge_dir
+
             WhatsAppAdapter._DEFAULT_BRIDGE_DIR = resolve_whatsapp_bridge_dir()
         self._bridge_process: Optional[subprocess.Popen] = None
         self._bridge_port: int = config.extra.get("bridge_port", 3000)
@@ -442,10 +511,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             "bridge_script",
             str(self._DEFAULT_BRIDGE_DIR / "bridge.js"),
         )
-        self._session_path: Path = Path(config.extra.get(
-            "session_path",
-            get_encre_dir("platforms/whatsapp/session", "whatsapp/session")
-        ))
+        self._session_path: Path = Path(config.extra.get("session_path", get_encre_dir("platforms/whatsapp/session", "whatsapp/session")))
         self._reply_prefix: Optional[str] = config.extra.get("reply_prefix")
         self._dm_policy = str(config.extra.get("dm_policy") or os.getenv("WHATSAPP_DM_POLICY", "pairing")).strip().lower()
         self._allow_from = self._coerce_allow_list(config.extra.get("allow_from") or config.extra.get("allowFrom"))
@@ -469,17 +535,13 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         # WhatsApp often delivers multiple messages in rapid succession
         # (e.g. forwarded batches, paste-splits) -- without debounce each
         # message triggers a separate agent invocation, wasting tokens and
-        # flooding the user with reply fragments.  Default 5s delay /
+        # flooding the user with reply fragments. Default 5s delay /
         # 10s split delay are conservative for WhatsApp's delivery cadence.
         # Tunable via config.yaml under
         # ``encre.gateway.platforms.whatsapp.extra.text_batch_delay_seconds`` /
         # ``text_batch_split_delay_seconds``.
-        self._text_batch_delay_seconds = self._coerce_float_extra(
-            "text_batch_delay_seconds", 5.0
-        )
-        self._text_batch_split_delay_seconds = self._coerce_float_extra(
-            "text_batch_split_delay_seconds", 10.0
-        )
+        self._text_batch_delay_seconds = self._coerce_float_extra("text_batch_delay_seconds", 5.0)
+        self._text_batch_split_delay_seconds = self._coerce_float_extra("text_batch_split_delay_seconds", 10.0)
         self._pending_text_batches: Dict[str, MessageEvent] = {}
         self._pending_text_batch_tasks: Dict[str, asyncio.Task] = {}
 
@@ -488,6 +550,13 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
 
         The result is fed directly to ``asyncio.sleep()``, so NaN/Inf and
         unparseable values fall back to ``default``.
+
+        Args:
+            key: The ``config.extra`` key to read.
+            default: Value used when the key is missing or unusable.
+
+        Returns:
+            A non-negative finite float, ``default`` when coercing failed.
         """
         import math
 
@@ -503,20 +572,27 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         return parsed
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
-        """
-        Start the WhatsApp bridge.
-        
-        This launches the Node.js bridge process and waits for it to be ready.
+        """Start the WhatsApp bridge and wait until it is usable.
+
+        Launches the Node.js bridge process (installing its npm dependencies
+        first when needed), waits for its HTTP server and for WhatsApp
+        authentication, then starts the inbound poll task.
+
+        Args:
+            is_reconnect: Whether this call is part of a reconnect attempt.
+
+        Returns:
+            ``True`` when the bridge is up and polling has started.
         """
         if not check_whatsapp_requirements():
             logger.warning("[%s] Node.js not found. WhatsApp requires Node.js.", self.name)
             self._set_fatal_error(
                 "whatsapp_node_missing",
-                "Node.js is not installed 鈥?install Node.js and re-run `encre gateway`.",
+                "Node.js is not installed —install Node.js and re-run `encre gateway`.",
                 retryable=False,
             )
             return False
-        
+
         bridge_path = Path(self._bridge_script)
         if not bridge_path.exists():
             logger.warning("[%s] Bridge script not found: %s", self.name, bridge_path)
@@ -528,33 +604,34 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return False
 
         # Pre-flight: skip the 30s bridge bootstrap entirely if the user
-        # never finished pairing.  Without creds.json the bridge prints
-        # QR codes to its log file and never reaches status:connected,
-        # so every gateway restart paid the 30s timeout + queued WhatsApp
-        # for indefinite retries.  Mark non-retryable so the user gets a
-        # clear pairing message instead of the watcher
-        # silently hammering an unconfigured platform.
+        # never finished pairing. Without creds.json the bridge prints
+        # QR codes to its log file and never reaches status:connected, so
+        # every gateway restart paid the 30s timeout + queued WhatsApp for
+        # indefinite retries. Mark non-retryable so the user gets a clear
+        # pairing message instead of the watcher silently hammering an
+        # unconfigured platform.
         creds_path = self._session_path / "creds.json"
         if not creds_path.exists():
             logger.warning(
                 "[%s] WhatsApp is enabled but not paired (no creds.json at %s). "
                 "Pair from the dashboard or run `encre whatsapp`; remove "
                 "WHATSAPP_ENABLED from your .env to disable.",
-                self.name, creds_path,
+                self.name,
+                creds_path,
             )
             self._set_fatal_error(
                 "whatsapp_not_paired",
-                "WhatsApp enabled but not paired 鈥?pair from the dashboard or run `encre whatsapp`.",
+                "WhatsApp enabled but not paired —pair from the dashboard or run `encre whatsapp`.",
                 retryable=False,
             )
             return False
 
         logger.info("[%s] Bridge found at %s", self.name, bridge_path)
-        
+
         try:
             # Auto-install npm dependencies when node_modules is missing OR
             # package.json changed since the last install (e.g. after
-            # `encre update` bumps the Baileys pin).  The stamp file records
+            # `encre update` bumps the Baileys pin). The stamp file records
             # the package.json hash of the last successful install.
             bridge_dir = bridge_path.parent
             _pkg_json = bridge_dir / "package.json"
@@ -598,28 +675,26 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
 
             # Ensure session directory exists
             self._session_path.mkdir(parents=True, exist_ok=True)
-            
-            # Check if bridge is already running and connected
+
+            # Check whether a bridge is already running and connected
             import aiohttp
+
             try:
                 async with aiohttp.ClientSession() as session:
-                    async with session.get(
-                        f"http://127.0.0.1:{self._bridge_port}/health",
-                        timeout=aiohttp.ClientTimeout(total=2)
-                    ) as resp:
+                    async with session.get(f"http://127.0.0.1:{self._bridge_port}/health", timeout=aiohttp.ClientTimeout(total=2)) as resp:
                         if resp.status == 200:
                             data = await resp.json()
                             bridge_status = data.get("status", "unknown")
                             if bridge_status == "connected":
                                 # Staleness handshake: only reuse a running
                                 # bridge if it is serving the same bridge.js
-                                # that is on disk right now.  A long-lived
+                                # that is on disk right now. A long-lived
                                 # bridge survives gateway restarts AND
                                 # `encre update`, so without this check it
                                 # keeps serving pre-update code forever
-                                # (e.g. no inbound media download).  Old
-                                # bridges that don't report scriptHash are
-                                # treated as stale by definition.
+                                # (e.g. no inbound media download). Bridges
+                                # that do not report scriptHash are treated
+                                # as stale by definition.
                                 running_hash = data.get("scriptHash", "")
                                 disk_hash = _file_content_hash(bridge_path)
                                 if running_hash and disk_hash and running_hash == disk_hash:
@@ -637,12 +712,12 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                                 print(f"[{self.name}] Bridge found but not connected (status: {bridge_status}), restarting")
             except Exception:
                 pass  # Bridge not running, start a new one
-            
+
             # Kill any orphaned bridge from a previous gateway run
             _kill_stale_bridge_by_pidfile(self._session_path)
             _kill_port_process(self._bridge_port)
             await asyncio.sleep(1)
-            
+
             # Start the bridge process in its own process group.
             # Route output to a log file so QR codes, errors, and reconnection
             # messages are preserved for troubleshooting.
@@ -659,14 +734,15 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             if self._reply_prefix is not None:
                 bridge_env["WHATSAPP_REPLY_PREFIX"] = self._reply_prefix
             # Pass the profile-aware cache directories so the bridge writes
-            # media where the Python side reads it.  Without these the bridge
+            # media where the Python side reads it. Without these the bridge
             # hardcodes data dir/image,audio,document_cache, which diverges
             # under data dir overrides, profiles, and the new cache/ layout.
-            from encre.gateway.platforms.base import (
+            from encre.pluginapi.gateway import (
                 get_audio_cache_dir as _get_audio_dir,
                 get_document_cache_dir as _get_doc_dir,
                 get_image_cache_dir as _get_img_dir,
             )
+
             bridge_env["ENCRE_IMAGE_CACHE_DIR"] = str(_get_img_dir())
             bridge_env["ENCRE_AUDIO_CACHE_DIR"] = str(_get_audio_dir())
             bridge_env["ENCRE_DOCUMENT_CACHE_DIR"] = str(_get_doc_dir())
@@ -675,9 +751,12 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 [
                     find_node_executable("node") or "node",
                     str(bridge_path),
-                    "--port", str(self._bridge_port),
-                    "--session", str(self._session_path),
-                    "--mode", whatsapp_mode,
+                    "--port",
+                    str(self._bridge_port),
+                    "--session",
+                    str(self._session_path),
+                    "--mode",
+                    whatsapp_mode,
                 ],
                 stdout=bridge_log_fh,
                 stderr=bridge_log_fh,
@@ -685,11 +764,12 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 **windows_detach_popen_kwargs(),
             )
             _write_bridge_pidfile(self._session_path, self._bridge_process.pid)
-            
+
             # Wait for the bridge to connect to WhatsApp.
             # Phase 1: wait for the HTTP server to come up (up to 15s).
             # Phase 2: wait for WhatsApp status: connected (up to 15s more).
             import aiohttp
+
             http_ready = False
             data = {}
             for attempt in range(15):
@@ -702,8 +782,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 try:
                     async with aiohttp.ClientSession() as session:
                         async with session.get(
-                            f"http://127.0.0.1:{self._bridge_port}/health",
-                            timeout=aiohttp.ClientTimeout(total=2)
+                            f"http://127.0.0.1:{self._bridge_port}/health", timeout=aiohttp.ClientTimeout(total=2)
                         ) as resp:
                             if resp.status == 200:
                                 http_ready = True
@@ -719,7 +798,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 print(f"[{self.name}] Check log: {self._bridge_log}")
                 self._close_bridge_log()
                 return False
-            
+
             # Phase 2: HTTP is up but WhatsApp may still be connecting.
             # Give it more time to authenticate with saved credentials.
             if data.get("status") != "connected":
@@ -734,8 +813,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                     try:
                         async with aiohttp.ClientSession() as session:
                             async with session.get(
-                                f"http://127.0.0.1:{self._bridge_port}/health",
-                                timeout=aiohttp.ClientTimeout(total=2)
+                                f"http://127.0.0.1:{self._bridge_port}/health", timeout=aiohttp.ClientTimeout(total=2)
                             ) as resp:
                                 if resp.status == 200:
                                     data = await resp.json()
@@ -747,29 +825,32 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 else:
                     # Still not connected -- warn but proceed (bridge may
                     # auto-reconnect later, e.g. after a code 515 restart).
-                    print(f"[{self.name}] 鈿?WhatsApp not connected after 30s")
+                    print(f"[{self.name}] ⚠️WhatsApp not connected after 30s")
                     print(f"[{self.name}]   Bridge log: {self._bridge_log}")
                     print(f"[{self.name}]   If session expired, re-pair: encre whatsapp")
-            
+
             # Create a persistent HTTP session for all bridge communication
             self._http_session = aiohttp.ClientSession()
 
             # Start message polling task
             self._poll_task = asyncio.create_task(self._poll_messages())
-            
+
             self._mark_connected()
             print(f"[{self.name}] Bridge started on port {self._bridge_port}")
             return True
-            
+
         except Exception as e:
             logger.error("[%s] Failed to start bridge: %s", self.name, e, exc_info=True)
             return False
         finally:
             if not self._running:
                 self._close_bridge_log()
-    
+
     def _close_bridge_log(self) -> None:
-        """Close the bridge log file handle if open."""
+        """Close the bridge log file handle if open.
+
+        Safe to call repeatedly; a closed or missing handle is a no-op.
+        """
         if self._bridge_log_fh:
             try:
                 self._bridge_log_fh.close()
@@ -778,7 +859,13 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             self._bridge_log_fh = None
 
     async def _check_managed_bridge_exit(self) -> Optional[str]:
-        """Return a fatal error message if the managed bridge child exited."""
+        """Return a fatal error message if the managed bridge child exited.
+
+        Returns:
+            ``None`` while the bridge is alive (or exited as part of a planned
+            shutdown), otherwise a human-readable reason to surface to the
+            gateway.
+        """
         if self._bridge_process is None:
             return None
 
@@ -810,7 +897,11 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         return self.fatal_error_message or message
 
     async def disconnect(self) -> None:
-        """Stop the WhatsApp bridge and clean up any orphaned processes."""
+        """Stop the WhatsApp bridge and clean up any orphaned processes.
+
+        Signals the child bridge (escalating to a force kill), removes the
+        pidfile, cancels the poll task, and closes the HTTP session.
+        """
         # Flip the shutdown flag BEFORE signalling the child so the exit-check
         # path (which runs from other tasks like send() and the poll loop)
         # doesn't race us and report the intentional termination as fatal.
@@ -857,18 +948,24 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         self._bridge_process = None
         self._close_bridge_log()
         print(f"[{self.name}] Disconnected")
-    
+
     async def send(
-        self,
-        chat_id: str,
-        content: str,
-        reply_to: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None
+        self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None
     ) -> SendResult:
         """Send a message via the WhatsApp bridge.
 
-        Formats markdown for WhatsApp, splits long messages into chunks
-        that preserve code block boundaries, and sends each chunk sequentially.
+        Formats markdown for WhatsApp, splits long messages into chunks that
+        preserve code block boundaries, and sends each chunk sequentially.
+
+        Args:
+            chat_id: The destination chat (JID or raw id).
+            content: The markdown text to deliver.
+            reply_to: Optional id of the message to quote; applied to the first
+                chunk only.
+            metadata: Optional caller metadata, unused by this transport.
+
+        Returns:
+            A ``SendResult``; the raw payload carries every chunk's message id.
         """
         if not self._running or not self._http_session:
             return SendResult(success=False, error="Not connected")
@@ -901,9 +998,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                     payload["replyTo"] = reply_to
 
                 async with self._http_session.post(
-                    f"http://127.0.0.1:{self._bridge_port}/send",
-                    json=payload,
-                    timeout=aiohttp.ClientTimeout(total=30)
+                    f"http://127.0.0.1:{self._bridge_port}/send", json=payload, timeout=aiohttp.ClientTimeout(total=30)
                 ) as resp:
                     if resp.status == 200:
                         data = await resp.json()
@@ -921,8 +1016,10 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return SendResult(
                 success=True,
                 message_id=last_message_id,
-                continuation_message_ids=tuple(sent_message_ids[:-1]),
-                raw_response={"message_ids": sent_message_ids},
+                raw={
+                    "message_ids": sent_message_ids,
+                    "continuation_message_ids": tuple(sent_message_ids[:-1]),
+                },
             )
         except Exception as e:
             return SendResult(success=False, error=str(e))
@@ -935,7 +1032,17 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         *,
         finalize: bool = False,
     ) -> SendResult:
-        """Edit a previously sent message via the WhatsApp bridge."""
+        """Edit a message that was already sent via the WhatsApp bridge.
+
+        Args:
+            chat_id: The chat that owns the message.
+            message_id: The id of the message to replace.
+            content: The new markdown text.
+            finalize: Accepted for base-class signature parity.
+
+        Returns:
+            A ``SendResult`` reporting success or the bridge's error text.
+        """
         if not self._running or not self._http_session:
             return SendResult(success=False, error="Not connected")
         bridge_exit = await self._check_managed_bridge_exit()
@@ -943,6 +1050,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return SendResult(success=False, error=bridge_exit)
         try:
             import aiohttp
+
             async with self._http_session.post(
                 f"http://127.0.0.1:{self._bridge_port}/edit",
                 json={
@@ -950,7 +1058,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                     "messageId": message_id,
                     "message": content,
                 },
-                timeout=aiohttp.ClientTimeout(total=15)
+                timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
                 if resp.status == 200:
                     return SendResult(success=True, message_id=message_id)
@@ -968,7 +1076,18 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         caption: Optional[str] = None,
         file_name: Optional[str] = None,
     ) -> SendResult:
-        """Send any media file via bridge /send-media endpoint."""
+        """Send any media file via the bridge ``/send-media`` endpoint.
+
+        Args:
+            chat_id: The destination chat.
+            file_path: Absolute path to the local file to attach.
+            media_type: One of ``image``/``video``/``audio``/``document``.
+            caption: Optional caption text for the media bubble.
+            file_name: Optional filename override for document sends.
+
+        Returns:
+            A ``SendResult`` carrying the bridge's decoded payload in ``raw``.
+        """
         if not self._running or not self._http_session:
             return SendResult(success=False, error="Not connected")
         bridge_exit = await self._check_managed_bridge_exit()
@@ -1000,7 +1119,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                     return SendResult(
                         success=True,
                         message_id=data.get("messageId"),
-                        raw_response=data,
+                        raw=data,
                     )
                 else:
                     error = await resp.text()
@@ -1022,6 +1141,15 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         This is a low-level transport primitive only. Gateway approval UX must
         remain gateway-owned and add text fallback plus explicit confirmation
         semantics before approval prompts are ever mapped onto polls.
+
+        Args:
+            chat_id: The chat the poll is posted to.
+            question: The poll question text.
+            options: The poll answer choices.
+            selectable_count: How many choices a voter may pick.
+
+        Returns:
+            A ``SendResult`` carrying the bridge's decoded payload in ``raw``.
         """
         if not self._running or not self._http_session:
             return SendResult(success=False, error="Not connected")
@@ -1047,7 +1175,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                     return SendResult(
                         success=True,
                         message_id=data.get("messageId"),
-                        raw_response=data,
+                        raw=data,
                     )
                 error = await resp.text()
                 return SendResult(success=False, error=error)
@@ -1070,6 +1198,18 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         message text, the normal clarify text-intercept resolves the pending
         question and the blocked agent continues. Open-ended clarifies use the
         text fallback so the user's next typed message is captured.
+
+        Args:
+            chat_id: The chat to prompt in.
+            question: The clarify question text.
+            choices: Optional answer choices; a poll needs 2-12 of them.
+            clarify_id: The gateway's clarify identifier.
+            session_key: The gateway's session key.
+            metadata: Optional gateway metadata.
+
+        Returns:
+            The poll ``SendResult`` on success, otherwise the base-class text
+            fallback result.
         """
         clean_choices = [str(choice).strip() for choice in (choices or []) if str(choice).strip()]
         if 2 <= len(clean_choices) <= 12:
@@ -1106,7 +1246,20 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> SendResult:
-        """Send a native WhatsApp location pin via the Baileys bridge."""
+        """Send a native WhatsApp location pin via the Baileys bridge.
+
+        Args:
+            chat_id: The chat to send the pin into.
+            latitude: Pin latitude.
+            longitude: Pin longitude.
+            name: Optional pin label.
+            address: Optional pin address.
+            reply_to: Accepted for base-class signature parity.
+            metadata: Accepted for base-class signature parity.
+
+        Returns:
+            A ``SendResult`` carrying the bridge's decoded payload in ``raw``.
+        """
         if not self._running or not self._http_session:
             return SendResult(success=False, error="Not connected")
         bridge_exit = await self._check_managed_bridge_exit()
@@ -1134,7 +1287,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                     return SendResult(
                         success=True,
                         message_id=data.get("messageId"),
-                        raw_response=data,
+                        raw=data,
                     )
                 error = await resp.text()
                 return SendResult(success=False, error=error)
@@ -1155,6 +1308,17 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         batch sender ``send_multiple_images`` passes it through to every
         send path. The bridge media call doesn't use it, matching the
         sibling overrides (send_video / send_voice / send_document).
+
+        Args:
+            chat_id: The destination chat.
+            image_url: Remote image URL to download first.
+            caption: Optional caption text.
+            reply_to: Optional quoted message id, unused on this path.
+            metadata: Optional caller metadata, unused on this path.
+
+        Returns:
+            The bridge ``SendResult``, or the base-class fallback result when
+            the download fails.
         """
         try:
             local_path = await cache_image_from_url(image_url)
@@ -1170,7 +1334,18 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         reply_to: Optional[str] = None,
         **kwargs,
     ) -> SendResult:
-        """Send a local image file natively via bridge."""
+        """Send a local image file natively via bridge.
+
+        Args:
+            chat_id: The destination chat.
+            image_path: Absolute path of the image to attach.
+            caption: Optional caption text.
+            reply_to: Accepted for base-class signature parity.
+            **kwargs: Additional base-class arguments, unused here.
+
+        Returns:
+            The bridge ``SendResult``.
+        """
         return await self._send_media_to_bridge(chat_id, image_path, "image", caption)
 
     async def send_video(
@@ -1181,7 +1356,18 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         reply_to: Optional[str] = None,
         **kwargs,
     ) -> SendResult:
-        """Send a video natively via bridge -- plays inline in WhatsApp."""
+        """Send a video natively via bridge -- plays inline in WhatsApp.
+
+        Args:
+            chat_id: The destination chat.
+            video_path: Absolute path of the video to attach.
+            caption: Optional caption text.
+            reply_to: Accepted for base-class signature parity.
+            **kwargs: Additional base-class arguments, unused here.
+
+        Returns:
+            The bridge ``SendResult``.
+        """
         return await self._send_media_to_bridge(chat_id, video_path, "video", caption)
 
     async def send_voice(
@@ -1192,7 +1378,18 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         reply_to: Optional[str] = None,
         **kwargs,
     ) -> SendResult:
-        """Send an audio file as a WhatsApp voice message via bridge."""
+        """Send an audio file as a WhatsApp voice message via bridge.
+
+        Args:
+            chat_id: The destination chat.
+            audio_path: Absolute path of the audio to attach.
+            caption: Optional caption text.
+            reply_to: Accepted for base-class signature parity.
+            **kwargs: Additional base-class arguments, unused here.
+
+        Returns:
+            The bridge ``SendResult``.
+        """
         return await self._send_media_to_bridge(chat_id, audio_path, "audio", caption)
 
     async def send_document(
@@ -1204,19 +1401,42 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         reply_to: Optional[str] = None,
         **kwargs,
     ) -> SendResult:
-        """Send a document/file as a downloadable attachment via bridge."""
+        """Send a document/file as a downloadable attachment via bridge.
+
+        Args:
+            chat_id: The destination chat.
+            file_path: Absolute path of the file to attach.
+            caption: Optional caption text.
+            file_name: Optional filename override (defaults to the basename).
+            reply_to: Accepted for base-class signature parity.
+            **kwargs: Additional base-class arguments, unused here.
+
+        Returns:
+            The bridge ``SendResult``.
+        """
         return await self._send_media_to_bridge(
-            chat_id, file_path, "document", caption,
+            chat_id,
+            file_path,
+            "document",
+            caption,
             file_name or os.path.basename(file_path),
         )
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
-        """Send typing indicator via bridge."""
+        """Send typing indicator via bridge.
+
+        Failures are swallowed: a lost typing indicator must never surface as a
+        send error.
+
+        Args:
+            chat_id: The chat to show typing in.
+            metadata: Optional caller metadata, unused here.
+        """
         if not self._running or not self._http_session:
             return
         if await self._check_managed_bridge_exit():
             return
-        
+
         try:
             import aiohttp
 
@@ -1226,25 +1446,33 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             async with self._http_session.post(
                 f"http://127.0.0.1:{self._bridge_port}/typing",
                 json={"chatId": to_whatsapp_jid(chat_id)},
-                timeout=aiohttp.ClientTimeout(total=5)
+                timeout=aiohttp.ClientTimeout(total=5),
             ):
                 pass
         except Exception:
             pass  # Ignore typing indicator failures
-    
+
     async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
-        """Get information about a WhatsApp chat."""
+        """Get information about a WhatsApp chat.
+
+        Args:
+            chat_id: The chat to look up.
+
+        Returns:
+            A dict with ``name``, ``type`` (``dm`` or ``group``), and
+            ``participants``; falls back to a synthesized dm entry when the
+            adapter or bridge is unavailable.
+        """
         if not self._running or not self._http_session:
             return {"name": "Unknown", "type": "dm"}
         if await self._check_managed_bridge_exit():
             return {"name": chat_id, "type": "dm"}
-        
+
         try:
             import aiohttp
 
             async with self._http_session.get(
-                f"http://127.0.0.1:{self._bridge_port}/chat/{to_whatsapp_jid(chat_id)}",
-                timeout=aiohttp.ClientTimeout(total=10)
+                f"http://127.0.0.1:{self._bridge_port}/chat/{to_whatsapp_jid(chat_id)}", timeout=aiohttp.ClientTimeout(total=10)
             ) as resp:
                 if resp.status == 200:
                     data = await resp.json()
@@ -1255,11 +1483,15 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                     }
         except Exception as e:
             logger.debug("Could not get WhatsApp chat info for %s: %s", chat_id, e)
-        
+
         return {"name": chat_id, "type": "dm"}
-    
+
     async def _poll_messages(self) -> None:
-        """Poll the bridge for incoming messages."""
+        """Poll the bridge for incoming messages.
+
+        Long-running task started by ``connect``; text events go through the
+        debounce batcher while everything else is dispatched immediately.
+        """
         import aiohttp
 
         while self._running:
@@ -1271,8 +1503,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 break
             try:
                 async with self._http_session.get(
-                    f"http://127.0.0.1:{self._bridge_port}/messages",
-                    timeout=aiohttp.ClientTimeout(total=30)
+                    f"http://127.0.0.1:{self._bridge_port}/messages", timeout=aiohttp.ClientTimeout(total=30)
                 ) as resp:
                     if resp.status == 200:
                         messages = await resp.json()
@@ -1292,7 +1523,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                     break
                 print(f"[{self.name}] Poll error: {e}")
                 await asyncio.sleep(5)
-            
+
             await asyncio.sleep(1)  # Poll interval
 
     # -- Text debounce batching --------------------------------------
@@ -1300,8 +1531,16 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     _SPLIT_THRESHOLD = 6000  # WhatsApp supports ~65K chars; generous threshold
 
     def _text_batch_key(self, event: MessageEvent) -> str:
-        """Session-scoped key for text message batching."""
-        from encre.gateway.session import build_session_key
+        """Session-scoped key for text message batching.
+
+        Args:
+            event: The inbound text event being buffered.
+
+        Returns:
+            The gateway session key the batch belongs to.
+        """
+        from encre.pluginapi.gateway import build_session_key
+
         return build_session_key(
             event.source,
             group_sessions_per_user=self.config.extra.get("group_sessions_per_user", True),
@@ -1312,9 +1551,12 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     def _enqueue_text_event(self, event: MessageEvent) -> None:
         """Buffer a text event and reset the flush timer.
 
-        When WhatsApp delivers rapid-fire messages (e.g. forwarded
-        batches), this concatenates them and waits for a short quiet
-        period before dispatching the combined message.
+        When WhatsApp delivers rapid-fire messages (e.g. forwarded batches),
+        this concatenates them and waits for a short quiet period before
+        dispatching the combined message.
+
+        Args:
+            event: The inbound text event to accumulate.
         """
         key = self._text_batch_key(event)
         existing = self._pending_text_batches.get(key)
@@ -1333,12 +1575,17 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         prior_task = self._pending_text_batch_tasks.get(key)
         if prior_task and not prior_task.done():
             prior_task.cancel()
-        self._pending_text_batch_tasks[key] = asyncio.create_task(
-            self._flush_text_batch(key)
-        )
+        self._pending_text_batch_tasks[key] = asyncio.create_task(self._flush_text_batch(key))
 
     async def _flush_text_batch(self, key: str) -> None:
-        """Wait for quiet period then dispatch aggregated text."""
+        """Wait for the quiet period, then dispatch the aggregated text.
+
+        Longer chunks use the split delay so multi-part pastes settle before
+        they are handed to the agent.
+
+        Args:
+            key: The session key of the batch to flush.
+        """
         current_task = asyncio.current_task()
         try:
             pending = self._pending_text_batches.get(key)
@@ -1357,7 +1604,15 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 self._pending_text_batch_tasks.pop(key, None)
 
     async def _build_message_event(self, data: Dict[str, Any]) -> Optional[MessageEvent]:
-        """Build a MessageEvent from bridge message data, downloading images to cache."""
+        """Build a MessageEvent from bridge message data, downloading media to cache.
+
+        Args:
+            data: One inbound message dict as delivered by the bridge.
+
+        Returns:
+            The assembled ``MessageEvent``, or ``None`` when the message is
+            gated out or cannot be built.
+        """
         try:
             if not self._should_process_message(data):
                 return None
@@ -1380,11 +1635,11 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                     msg_type = MessageType.AUDIO
                 else:
                     msg_type = MessageType.DOCUMENT
-            
+
             # Determine chat type
             is_group = data.get("isGroup", False)
             chat_type = "group" if is_group else "dm"
-            
+
             # Build source
             source = self.build_source(
                 chat_id=data.get("chatId", ""),
@@ -1393,7 +1648,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 user_id=data.get("senderId"),
                 user_name=data.get("senderName"),
             )
-            
+
             # Download media URLs to the local cache so agent tools
             # can access them reliably regardless of URL expiration.
             raw_urls = data.get("mediaUrls", [])
@@ -1490,7 +1745,10 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                         try:
                             file_size = Path(doc_path).stat().st_size
                             if file_size > MAX_TEXT_INJECT_BYTES:
-                                print(f"[{self.name}] Skipping text injection for {doc_path} ({file_size} bytes > {MAX_TEXT_INJECT_BYTES})", flush=True)
+                                print(
+                                    f"[{self.name}] Skipping text injection for {doc_path} ({file_size} bytes > {MAX_TEXT_INJECT_BYTES})",
+                                    flush=True,
+                                )
                                 continue
                             content = Path(doc_path).read_text(encoding="utf-8", errors="replace")
                             fname = Path(doc_path).name
@@ -1518,9 +1776,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 metadata["whatsapp_native"] = native_metadata
             # The bridge sets ``fromOwner: true`` on inbound fromMe messages
             # that look owner-typed (linked-device send, not echoed from our
-            # own /send).  Surfaced under a platform-prefixed key so plugins
+            # own /send). Surfaced under a platform-prefixed key so plugins
             # can detect "owner just replied in this customer chat" without
-            # having to peek at raw_message.  We also prefix ``MessageEvent.text``
+            # having to peek at raw_message. We also prefix ``MessageEvent.text``
             # with ``[owner reply] `` here so the marker survives any downstream
             # failure (e.g. handover-rule errors that bypass silent_ingest).
             # Gated by ``WHATSAPP_FORWARD_OWNER_MESSAGES`` at the bridge layer;
@@ -1551,17 +1809,15 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
 
 
 # --------------------------------------------------------------------------
-# Plugin migration glue (#41112 / #3823)
+# Module-level hooks the Encre core invokes on this plugin's behalf
 #
-# Added when the WhatsApp adapter moved from gateway/platforms/whatsapp.py into
-# this bundled plugin. Mirrors the Discord (#24356) / Slack migrations: a
-# register(ctx) entry point plus hook implementations that replace the
-# per-platform core touchpoints (the Platform.WHATSAPP elif in gateway/run.py,
-# the whatsapp_cfg YAML->env block + _PLATFORM_CONNECTED_CHECKERS entry in
-# gateway/config.py, the _setup_whatsapp wizard + _PLATFORMS["whatsapp"] static
-# dict in encre/cli.py, and the _send_whatsapp dispatch in
-# tools/send_message_tool.py).  WhatsApp auth is handled by the Node.js bridge,
-# so is_connected is always True (matches the legacy checker).
+# These entry points stand in for the per-platform touchpoints in the gateway
+# core: a ``register(ctx)`` entry point plus hook implementations that replace
+# the platform-conditional branches in gateway/run.py, the WhatsApp YAML->env
+# block and connected-platform check in gateway/config.py, the interactive
+# setup wizard and static platform dict in encre/cli.py, and the outbound
+# dispatch in tools/send_message_tool.py. WhatsApp auth is handled by the
+# Node.js bridge, so ``_is_connected`` keys off the opt-in flag only.
 # --------------------------------------------------------------------------
 
 
@@ -1571,12 +1827,20 @@ _WA_AUDIO_EXTS = {".ogg", ".opus", ".mp3", ".wav", ".m4a", ".flac"}
 
 
 def _bridge_media_type(file_path: str, is_voice: bool, force_document: bool) -> str:
-    """Map a local media file to the bridge /send-media ``mediaType``.
+    """Map a local media file to the bridge ``/send-media`` ``mediaType``.
 
     Returns one of ``image`` | ``video`` | ``audio`` | ``document`` so the
     Baileys bridge renders the right native WhatsApp message kind. Voice notes
     and audio files route to ``audio``; ``force_document`` (the [[as_document]]
     directive) forces every file to ``document`` regardless of extension.
+
+    Args:
+        file_path: The local file to classify.
+        is_voice: Whether the caller marked the file as a voice note.
+        force_document: Whether the [[as_document]] directive was used.
+
+    Returns:
+        The bridge media type string for the file.
     """
     if force_document:
         return "document"
@@ -1603,16 +1867,29 @@ async def _standalone_send(
     """Out-of-process WhatsApp delivery via the local bridge HTTP API.
 
     Implements the standalone_sender_fn contract so deliver=whatsapp cron jobs
-    succeed when cron runs separately from the encre.gateway. Replaces the legacy
-    _send_whatsapp helper.
+    succeed when cron runs separately from the encre.gateway.
 
     When ``caption`` is provided (single-file ``MEDIA:<path> caption`` send),
     the text rides on the media bubble's native caption via the bridge
     ``/send-media`` ``caption`` field instead of being posted as a separate
     ``/send`` message beforehand.
+
+    Args:
+        pconfig: The platform config carrying bridge settings in ``extra``.
+        chat_id: The destination chat id.
+        message: The text payload, if any.
+        thread_id: Accepted for contract parity, unused by WhatsApp.
+        media_files: List of ``(path, is_voice)`` tuples to attach.
+        force_document: Force every file to be sent as a document.
+        caption: Caption text to attach to a single media file.
+
+    Returns:
+        A result dict: ``{"success": ...}`` on success or ``{"error": ...}``
+        describing the failure.
     """
     extra = getattr(pconfig, "extra", {}) or {}
     import aiohttp
+
     try:
         bridge_port = extra.get("bridge_port", 3000)
         normalized_chat_id = to_whatsapp_jid(chat_id)
@@ -1693,10 +1970,12 @@ async def _standalone_send(
 def interactive_setup() -> None:
     """Guide the user through WhatsApp setup.
 
-    Replaces the central _setup_whatsapp in encre/cli.py and the
-    static _PLATFORMS["whatsapp"] dict. CLI helpers are lazy-imported so the
-    plugin's module-load surface stays minimal.
+    Owns the WhatsApp half of the interactive wizard (the equivalent of the
+    central setup prompt in ``encre/cli.py``), including the per-platform config
+    dict. CLI helpers are lazy-imported so the plugin's module-load surface
+    stays minimal.
     """
+
     def _ge(k, d=None):
         """Read an environment variable, defaulting to ``d`` when unset.
 
@@ -1705,27 +1984,37 @@ def interactive_setup() -> None:
         local means this plugin does not import the CLI's config layer at module
         load time, which would widen the gateway's import surface for no gain.
 
+        Args:
+            k: The environment variable name.
+            d: The value to return when the variable is unset.
+
         Returns:
             The variable's string value, or ``d`` when it is not set.
         """
         return os.environ.get(k, d)
+
     def _se(k, v):
         """Write a value into the process environment as a string.
 
-        Counterpart of :func:`_ge`, standing in for the CLI's ``save_env_value``.
+        Counterpart of ``_ge``, standing in for the CLI's ``save_env_value``.
         The ``str()`` coercion is deliberate: a raw ``input()`` answer is already
         a string, but a bool or numeric answer would otherwise be stored as its
         ``repr()``, which a later ``os.environ.get`` comparison would then never
         match against what the user typed.
 
+        Args:
+            k: The environment variable name.
+            v: The value to store.
+
         Returns:
             Nothing; the process environment is mutated in place.
         """
         os.environ[k] = str(v)
+
     get_env_value = _ge
     save_env_value = _se
-    prompt = lambda x='': input(x)
-    prompt_yes_no = lambda x: input(x).strip().lower() in ('y','yes')
+    prompt = lambda x="": input(x)
+    prompt_yes_no = lambda x: input(x).strip().lower() in ("y", "yes")
     print_header = print
     print_info = print
     print_success = print
@@ -1747,9 +2036,7 @@ def interactive_setup() -> None:
         print_info("WhatsApp left disabled")
         return
 
-    allowed_users = prompt(
-        "Allowed user IDs (comma-separated, leave empty for no allowlist)"
-    )
+    allowed_users = prompt("Allowed user IDs (comma-separated, leave empty for no allowlist)")
     if allowed_users:
         save_env_value("WHATSAPP_ALLOWED_USERS", allowed_users.replace(" ", ""))
         print_success("WhatsApp allowlist configured")
@@ -1760,13 +2047,21 @@ def interactive_setup() -> None:
 
 
 def _apply_yaml_config(yaml_cfg: dict, whatsapp_cfg: dict) -> dict | None:
-    """Translate config.yaml whatsapp: keys into WHATSAPP_* env vars.
+    """Translate ``config.yaml`` ``whatsapp:`` keys into ``WHATSAPP_*`` env vars.
 
-    Implements the apply_yaml_config_fn contract (#24849). Mirrors the legacy
-    whatsapp_cfg block from gateway/config.py::load_gateway_config(). Env vars
-    take precedence over YAML. Returns None -- everything flows through env.
+    Implements the apply_yaml_config_fn contract, which is how the gateway and
+    the setup wizard end up reading one consistent set of values for this
+    platform. Environment variables always take precedence over YAML.
+
+    Args:
+        yaml_cfg: The full parsed YAML config, handed in by the contract.
+        whatsapp_cfg: The ``whatsapp`` sub-dict of the YAML config.
+
+    Returns:
+        Always ``None`` -- everything flows through environment variables.
     """
     import json as _json
+
     if "require_mention" in whatsapp_cfg and not os.getenv("WHATSAPP_REQUIRE_MENTION"):
         os.environ["WHATSAPP_REQUIRE_MENTION"] = str(whatsapp_cfg["require_mention"]).lower()
     if "mention_patterns" in whatsapp_cfg and not os.getenv("WHATSAPP_MENTION_PATTERNS"):
@@ -1794,15 +2089,17 @@ def _apply_yaml_config(yaml_cfg: dict, whatsapp_cfg: dict) -> dict | None:
 
 
 def _is_connected(config) -> bool:
-    """WhatsApp is considered connected when the user has explicitly enabled it
+    """Report whether WhatsApp counts as connected for this config.
+
+    WhatsApp is considered connected when the user has explicitly enabled it
     via ``WHATSAPP_ENABLED`` (or the YAML-bridged equivalent on the config).
 
-    Auth itself is handled by the external Node.js bridge -- we can't verify the
-    bridge token here -- so the opt-in flag is the connection signal. The legacy
-    built-in path keyed off ``WHATSAPP_ENABLED`` in both the connected-platforms
-    check and the setup-status display; returning an unconditional True here
-    would make WhatsApp always show as "configured" in ``encre setup`` even
-    when the user never enabled it. #41112.
+    Auth itself is handled by the external Node.js bridge -- the bridge token
+    cannot be verified here -- so the opt-in flag is the connection signal. The
+    same ``WHATSAPP_ENABLED`` value backs both the connected-platforms check and
+    the setup-status display, so returning an unconditional True here would make
+    WhatsApp show as "configured" in ``encre setup`` even when the user never
+    enabled it.
     """
     extra = getattr(config, "extra", {}) or {}
     if config is not None and getattr(config, "enabled", False) and extra:
@@ -1817,5 +2114,12 @@ def _is_connected(config) -> bool:
 
 
 def _build_adapter(config):
-    """Factory wrapper that constructs WhatsAppAdapter from a PlatformConfig."""
+    """Factory wrapper that constructs WhatsAppAdapter from a PlatformConfig.
+
+    Args:
+        config: The resolved platform config for WhatsApp.
+
+    Returns:
+        A ready-to-connect ``WhatsAppAdapter`` instance.
+    """
     return WhatsAppAdapter(config)

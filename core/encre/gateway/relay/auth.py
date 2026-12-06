@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -78,9 +78,9 @@ from typing import Optional, Sequence
 DELIVERY_TS_HEADER = "x-relay-timestamp"
 DELIVERY_SIG_HEADER = "x-relay-signature"
 
-# Default replay window for an inbound delivery signature (connector default).
+# Replay window for an inbound delivery signature (connector default).
 _DEFAULT_MAX_SKEW_SECONDS = 300
-# Default TTL for an upgrade token (connector makeUpgradeToken default).
+# Lifetime for an upgrade token (connector makeUpgradeToken default).
 _DEFAULT_UPGRADE_TTL_SECONDS = 300
 
 
@@ -110,8 +110,7 @@ def sign(payload: str, secret: str) -> str:
 
     Returns:
         The hex digest.  Exposed as a named function so a caller that signs
-        arbitrary relay payloads does not need to reach into the private
-        helper.
+        arbitrary relay payloads does not need to reach into the private helper.
     """
     return _hmac_hex(payload, secret)
 
@@ -121,8 +120,7 @@ def verify_signature(payload: str, sig_hex: str, secrets: Sequence[str]) -> bool
 
     Iterates the rotation verify list and accepts the first match, so a token
     minted under the outgoing key keeps verifying until the rotation window
-    closes.  The comparison itself is constant time via
-    :func:`hmac.compare_digest`.
+    closes.  The comparison itself is constant time via :func:`hmac.compare_digest`.
 
     Args:
         payload: The signed material.
@@ -131,10 +129,10 @@ def verify_signature(payload: str, sig_hex: str, secrets: Sequence[str]) -> bool
             misconfigured rotation slot cannot accidentally validate anything.
 
     Returns:
-        True when any key produces the candidate digest.  A malformed,
-        non-hex, or empty candidate returns False.  Candidates whose length
-        differs from the 32-byte HMAC output are skipped before the constant-time
-        compare, so a truncated signature is rejected outright.
+        True when any key produces the candidate digest.  A malformed, non-hex,
+        or empty candidate returns False.  Candidates whose length differs from
+        the 32-byte HMAC output are skipped before the constant-time compare, so
+        a truncated signature is rejected outright.
     """
     try:
         sig_buf = bytes.fromhex(sig_hex)
@@ -156,9 +154,8 @@ def verify_signature(payload: str, sig_hex: str, secrets: Sequence[str]) -> bool
 def make_token(payload: str, secret: str, ttl_seconds: int = 0) -> str:
     """Build a signed, optionally-expiring token -- the connector's ``makeToken``.
 
-    Format: ``base64url(f"{payload}:{exp}:{sig}")`` where ``exp`` is a
-    unix-seconds expiry (0 meaning never) and
-    ``sig = HMAC_SHA256(f"{payload}:{exp}", secret)``.
+    Format: ``base64url(f"{payload}:{exp}:{sig}")`` where ``exp`` is a unix-seconds
+    expiry (0 meaning never) and ``sig = HMAC_SHA256(f"{payload}:{exp}", secret)``.
 
     Args:
         payload: The claim the token carries.  For upgrade tokens this is the
@@ -220,7 +217,7 @@ def verify_token(token: str, secrets: Sequence[str]) -> Optional[str]:
         None as "not authorized" and must not retry with the same token.
     """
     try:
-        # base64url decode with padding restored.
+        # base64url decode, restoring any stripped padding.
         padded = token + "=" * (-len(token) % 4)
         decoded = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
     except (ValueError, TypeError):
@@ -243,9 +240,8 @@ def verify_token(token: str, secrets: Sequence[str]) -> Optional[str]:
 def _delivery_payload(ts: int, body_json: str) -> str:
     """Signed material for an inbound delivery: ``f"{ts}.{body_json}"``.
 
-    The timestamp is included in the signed material rather than only the
-    header, so an attacker cannot replay a captured body with a fresh
-    timestamp.
+    The timestamp is included in the signed material rather than only the header,
+    so an attacker cannot replay a captured body with a fresh timestamp.
 
     Args:
         ts: The unix-seconds timestamp from the delivery header.
@@ -289,9 +285,9 @@ def verify_delivery_signature(
 
     Returns:
         True only when the timestamp is within the replay window **and** the
-        HMAC matches one of the keys.  Missing headers, a non-integer
-        timestamp, or a bad signature all return False rather than raising, so a
-        caller can reject unauthenticated deliveries inline.
+        HMAC matches one of the keys.  Missing headers, a non-integer timestamp,
+        or a bad signature all return False rather than raising, so a caller can
+        reject unauthenticated deliveries inline.
     """
     if not timestamp or not signature:
         return False

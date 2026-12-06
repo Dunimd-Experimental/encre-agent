@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,36 +23,33 @@
 
 from __future__ import annotations
 
-"""
-Inspired by the Hermes Agent project (https://github.com/NousResearch/hermes-agent.git).
-Thanks to Hermes Agent for the inspiration on this module.
+"""Turn agent markdown into Slack Block Kit block payloads.
 
-Render agent markdown into Slack Block Kit blocks.
+Block Kit is an opt-in (``slack.extra.rich_blocks: true``) alternative to the
+flat mrkdwn ``text`` payload produced by :meth:`SlackAdapter.format_message`.
+It unlocks real structural primitives -- section headers, dividers, and
+genuinely *nested* lists through ``rich_text`` -- that flat mrkdwn can only
+approximate.
 
-Opt-in (``slack.extra.rich_blocks: true``) alternative to the flat mrkdwn
-``text`` payload produced by :meth:`SlackAdapter.format_message`.  Block Kit
-gives us real structural primitives — section headers, dividers, and true
-*nested* lists via ``rich_text`` — that plain mrkdwn can only approximate.
+Design constraints, which is why this module stays deliberately conservative:
 
-Design constraints (why this module is deliberately conservative):
-
-* **Markdown pipe-tables render as native ``table`` blocks** — real grid
-  cells with per-column alignment and inline-formatted ``rich_text`` content.
-  A table that exceeds Slack's limits (100 rows / 20 cols / 10k aggregate
-  cell chars) or won't parse falls back to aligned monospace
-  ``rich_text_preformatted`` so a large table never breaks the message.
-* **Slack caps a message at 50 blocks** and a ``section``/text object at 3000
-  characters.  :func:`render_blocks` enforces both and, if the content simply
-  cannot be expressed within them, returns ``None`` so the caller falls back
-  to the plain-text path.  A rich render is a nice-to-have; it must never lose
-  a message.
-* **Every blocks payload MUST ship a ``text`` fallback.**  Slack uses it for
-  notifications, screen readers, and old clients.  This module only builds the
+* **Markdown pipe tables become native ``table`` blocks** -- real grid cells
+  with per-column alignment and inline-formatted ``rich_text`` content. A table
+  that breaches Slack's limits (100 rows / 20 columns / 10,000 aggregate cell
+  characters) or that fails to parse degrades to column-aligned monospace
+  ``rich_text_preformatted``, so an oversized table can never break the send.
+* **Slack limits a message to 50 blocks** and caps a ``section``/text object at
+  3000 characters. :func:`render_blocks` enforces both and returns ``None`` when
+  the content simply cannot be expressed inside them, which sends the caller
+  down the plain-text path. A rich rendering is a bonus; it must never cost a
+  message.
+* **Every blocks payload needs a ``text`` fallback.** Slack uses that field for
+  notifications, screen readers, and older clients. This module only builds the
   ``blocks`` list; the adapter pairs it with the existing mrkdwn string.
 
-The renderer never raises: any unexpected input degrades to ``None`` (caller
-uses plain text).  It is a pure function of its input — no Slack client, no
-adapter state — so it is trivially unit-testable.
+The renderer never raises: any unexpected input degrades to ``None`` (the caller
+then uses plain text). It is a pure function of its input -- no Slack client, no
+adapter state -- which keeps it trivially unit-testable.
 """
 
 import re
@@ -83,12 +80,20 @@ _TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)+\|?\s*$")
 
 
 def _is_list_line(line: str) -> bool:
-    """True if ``line`` is a markdown list item (bullet or ordered)."""
+    """Report whether ``line`` is a markdown list item (bullet or ordered)."""
     return bool(_BULLET_RE.match(line) or _ORDERED_RE.match(line))
 
 
 def _indent_level(spaces: str) -> int:
-    """Map leading whitespace to a nesting level (2 spaces or 1 tab per level)."""
+    """Translate leading whitespace into a nesting level (2 spaces or 1 tab each).
+
+    Args:
+        spaces: The leading whitespace prefix of a list line.
+
+    Returns:
+        The clamped nesting level, capped at 5 because that is the deepest
+        ``indent`` value Slack's ``rich_text_list`` accepts.
+    """
     width = 0
     for ch in spaces:
         width += 4 if ch == "\t" else 1
@@ -99,7 +104,7 @@ def _indent_level(spaces: str) -> int:
 # Inline markdown → rich_text elements
 # ----------------------------------------------------------------------------
 
-# Order matters: code first (opaque), then links, then emphasis.
+# Marker precedence matters: code first (opaque), then links, then emphasis.
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _LINK_RE = re.compile(r"(?<!!)\[([^\]]+)\]\(([^()\s]+(?:\([^()]*\)[^()\s]*)*)\)")
 _BOLD_RE = re.compile(r"(?:\*\*|__)(.+?)(?:\*\*|__)")
@@ -108,19 +113,32 @@ _STRIKE_RE = re.compile(r"~~(.+?)~~")
 
 
 def _inline_elements(text: str) -> List[Dict[str, Any]]:
-    """Parse a run of inline markdown into rich_text section child elements.
+    """Parse one run of inline markdown into ``rich_text`` section children.
 
-    Produces ``text`` elements (optionally styled bold/italic/strike/code) and
-    ``link`` elements.  Unmatched markup is emitted verbatim as plain text, so
-    this never loses characters.
+    Emits ``text`` elements (optionally styled bold/italic/strike/code) plus
+    ``link`` elements. Unmatched markup is passed through verbatim as plain text,
+    so no character is ever lost.
+
+    Args:
+        text: The raw string holding inline markdown.
+
+    Returns:
+        The list of ``rich_text`` child element dicts. If ``text`` produces no
+        elements at all, a single plain ``text`` element carrying the input is
+        returned so the caller always has something renderable.
     """
     elements: List[Dict[str, Any]] = []
 
     def emit_text(s: str, style: Optional[Dict[str, bool]] = None) -> None:
-        """Append one ``text`` element, attaching ``style`` when non-empty.
+        """Append one ``text`` element, attaching ``style`` only when non-empty.
 
-        Empty strings are skipped because Slack rejects zero-length
-        ``text`` elements inside a ``rich_text`` section.
+        Empty strings are skipped because Slack rejects zero-length ``text``
+        elements inside a ``rich_text`` section.
+
+        Args:
+            s: The element's text content.
+            style: Optional style flags (bold/italic/strike/code) applied to
+                the element. No ``style`` key is written when it is empty.
         """
         if not s:
             return
@@ -129,16 +147,19 @@ def _inline_elements(text: str) -> List[Dict[str, Any]]:
             el["style"] = style
         elements.append(el)
 
-    # Tokenize by the highest-priority markers first using a single scan.
-    # We recursively split on code, then links, then emphasis to keep spans
-    # from overlapping incorrectly.
+    # Tokenize in marker-priority order with a single scan: code spans are
+    # extracted first, then links, then emphasis, so the spans never overlap.
     def walk(s: str, style: Dict[str, bool]) -> None:
-        """Handle inline code spans, recursing on the gaps between them.
+        """Consume inline code spans, recursing over the gaps between them.
 
-        Code spans are opaque so they are extracted first and the
-        segments between them are handed to :func:`_walk_links` with the
-        inherited style; each span gets ``code`` added to a copy of that
-        style rather than mutating it.
+        Code spans are opaque, so they are pulled out first and the segments
+        between them go to :func:`_walk_links` carrying the inherited style; a
+        ``code`` flag is added to a copy of that style for each span rather than
+        mutating it.
+
+        Args:
+            s: The remaining input to tokenize.
+            style: The style flags inherited from enclosing emphasis.
         """
         pos = 0
         # inline code is opaque — no nested styling
@@ -151,11 +172,15 @@ def _inline_elements(text: str) -> List[Dict[str, Any]]:
         _walk_links(s[pos:], style)
 
     def _walk_links(s: str, style: Dict[str, bool]) -> None:
-        """Handle ``[label](url)`` spans, recursing on the gaps between them.
+        """Consume ``[label](url)`` spans, recursing over the gaps between them.
 
-        Each link is emitted as a ``link`` element carrying a copy of the
-        surrounding style, so ``**[x](u)**`` stays bold. The lookbehind in
-        ``_LINK_RE`` keeps image syntax out of this pass.
+        Each link becomes a ``link`` element carrying a copy of the surrounding
+        style, so ``**[x](u)**`` stays bold. The lookbehind in ``_LINK_RE`` keeps
+        image syntax out of this pass.
+
+        Args:
+            s: The remaining input to tokenize.
+            style: The style flags inherited from enclosing emphasis.
         """
         pos = 0
         for m in _LINK_RE.finditer(s):
@@ -168,12 +193,16 @@ def _inline_elements(text: str) -> List[Dict[str, Any]]:
         _walk_emphasis(s[pos:], style)
 
     def _walk_emphasis(s: str, style: Dict[str, bool]) -> None:
-        """Peel one emphasis marker at a time, outermost match first.
+        """Strip one emphasis marker at a time, outermost match first.
 
-        Bold outranks strike, which outranks italic, so ``***x***``
-        resolves to bold wrapping italic. Each match recurses into its
-        inner span with the new flag set, then into the surrounding
-        segments; text with no markers is emitted as a plain element.
+        Bold outranks strike, which outranks italic, so ``***x***`` resolves to
+        bold wrapping italic. Each match recurses into its inner span with the
+        new flag set, then into the surrounding segments; text with no markers is
+        emitted as a plain element.
+
+        Args:
+            s: The remaining input to tokenize.
+            style: The style flags accumulated so far.
         """
         if not s:
             return
@@ -201,9 +230,15 @@ def _inline_elements(text: str) -> List[Dict[str, Any]]:
 def _header_block(text: str) -> Block:
     """Build a Slack ``header`` block from an ATX markdown heading line.
 
-    ``header`` accepts ``plain_text`` only (no mrkdwn) and is capped at
-    150 characters by Slack, so markdown emphasis markers are stripped
-    and the text is truncated with an ellipsis when it overflows.
+    ``header`` accepts ``plain_text`` only (no mrkdwn) and Slack caps it at 150
+    characters, so markdown emphasis markers are stripped and overflowing text is
+    truncated with an ellipsis.
+
+    Args:
+        text: The heading text (markdown markers already removed).
+
+    Returns:
+        A ``header`` block dict.
     """
     # header blocks are plain_text only, 150 char cap.
     clean = re.sub(r"[*_~`]", "", text).strip()
@@ -213,17 +248,22 @@ def _header_block(text: str) -> Block:
 
 
 def _divider_block() -> Block:
-    """Build a ``divider`` block; the type carries no text or children."""
+    """Build a ``divider`` block; the type carries no text and no children."""
     return {"type": "divider"}
 
 
 def _preformatted_block(text: str) -> Block:
     """Wrap monospace text in a ``rich_text`` preformatted element.
 
-    ``rich_text_preformatted`` cannot stand alone -- Block Kit requires
-    it inside a ``rich_text`` container -- so a single-element wrapper
-    is emitted. Used for fenced code blocks and for the aligned-text
-    table fallback.
+    ``rich_text_preformatted`` cannot stand alone -- Block Kit requires it inside
+    a ``rich_text`` container -- so a single-element wrapper is emitted. Used for
+    fenced code blocks and for the aligned-text table fallback.
+
+    Args:
+        text: The monospace content to render.
+
+    Returns:
+        A ``rich_text`` block wrapping one ``rich_text_preformatted`` element.
     """
     # rich_text_preformatted renders monospace; used for code fences + tables.
     return {
@@ -240,9 +280,15 @@ def _preformatted_block(text: str) -> Block:
 def _quote_block(lines: List[str]) -> Block:
     """Group consecutive blockquote lines into one ``rich_text_quote``.
 
-    Slack only renders a quote line break as an explicit ``text``
-    newline element, so ``{"type": "text", "text": "\\n"}`` separators
-    are inserted between runs instead of embedding newlines in text.
+    Slack renders a quote line break only as an explicit ``text`` newline element,
+    so ``{"type": "text", "text": "\\n"}`` separators are inserted between runs
+    rather than embedding newlines inside text values.
+
+    Args:
+        lines: The stripped body lines of one blockquote group.
+
+    Returns:
+        A ``rich_text`` block wrapping a single ``rich_text_quote``.
     """
     section_children: List[Dict[str, Any]] = []
     for i, ln in enumerate(lines):
@@ -256,12 +302,19 @@ def _quote_block(lines: List[str]) -> Block:
 
 
 def _list_block(items: List[Tuple[int, bool, str]]) -> Block:
-    """Build ONE rich_text block from consecutive list items.
+    """Build ONE ``rich_text`` block from consecutive list items.
 
-    ``items`` is a list of ``(indent, ordered, text)``.  Each contiguous run
-    sharing the same (indent, ordered) becomes a ``rich_text_list`` element;
-    indentation changes start a new element, which is how Slack renders true
-    nesting.
+    ``items`` is a list of ``(indent, ordered, text)`` triples. Each contiguous
+    run sharing one ``(indent, ordered)`` pair becomes a ``rich_text_list``
+    element; changing indentation starts a new element, which is what produces
+    Slack's true nesting.
+
+    Args:
+        items: Consecutive list items as ``(indent, ordered, text)`` tuples.
+
+    Returns:
+        A ``rich_text`` block whose children are one ``rich_text_list`` per
+        distinct ``(indent, ordered)`` run.
     """
     elements: List[Dict[str, Any]] = []
     cur: Optional[Dict[str, Any]] = None
@@ -287,9 +340,15 @@ def _list_block(items: List[Tuple[int, bool, str]]) -> Block:
 def _section_block(text: str) -> Block:
     """Emit a plain ``section`` block carrying mrkdwn ``text``.
 
-    Paragraph text arrives already mrkdwn-converted by the adapter's
+    Paragraph text arrives already converted to mrkdwn by the adapter's
     ``format_message`` (passed in as ``mrkdwn_fn``); the 3000-character
     ``section`` cap is enforced upstream by :func:`_split_text`.
+
+    Args:
+        text: The mrkdwn-formatted paragraph text.
+
+    Returns:
+        A ``section`` block.
     """
     return {"type": "section", "text": {"type": "mrkdwn", "text": text}}
 
@@ -302,7 +361,11 @@ def _section_block(text: str) -> Block:
 def _parse_alignment(sep_line: str) -> List[str]:
     """Parse a markdown separator row (``|:--|:-:|--:|``) into column aligns.
 
-    Returns a list of ``"left"``/``"center"``/``"right"`` per column.
+    Args:
+        sep_line: The ``|---|`` alignment separator row.
+
+    Returns:
+        A list of ``"left"``/``"center"``/``"right"`` values, one per column.
     """
     aligns: List[str] = []
     for cell in sep_line.strip().strip("|").split("|"):
@@ -321,8 +384,14 @@ def _parse_alignment(sep_line: str) -> List[str]:
 def _split_row(row: str) -> List[str]:
     """Split a markdown table row into trimmed cell strings.
 
-    Respects backslash-escaped pipes (``\\|``) so they aren't treated as
+    Backslash-escaped pipes (``\\|``) are respected so they are not mistaken for
     column separators.
+
+    Args:
+        row: A single markdown table row (it may carry a leading/trailing pipe).
+
+    Returns:
+        The trimmed cell strings.
     """
     # Temporarily protect escaped pipes, split on real ones, then restore.
     protected = row.strip().strip("|").replace(r"\|", "\x00PIPE\x00")
@@ -330,7 +399,14 @@ def _split_row(row: str) -> List[str]:
 
 
 def _rich_text_cell(text: str) -> Dict[str, Any]:
-    """A ``rich_text`` table cell carrying inline-formatted content."""
+    """Build a ``rich_text`` table cell carrying inline-formatted content.
+
+    Args:
+        text: The cell's markdown content.
+
+    Returns:
+        A ``rich_text`` block wrapping one ``rich_text_section``.
+    """
     return {
         "type": "rich_text",
         "elements": [
@@ -342,11 +418,19 @@ def _rich_text_cell(text: str) -> Dict[str, Any]:
 def _table_block(rows: List[str], sep_line: str) -> Optional[Block]:
     """Build a native Slack ``table`` block from markdown pipe-table rows.
 
-    ``rows`` includes the header row (index 0) and body rows; ``sep_line`` is
-    the ``|---|`` alignment row (already consumed by the caller).  Returns
-    ``None`` when the table exceeds Slack's limits (100 rows / 20 cols /
-    10,000 aggregate cell chars) or parses to nothing — the caller then falls
-    back to the monospace preformatted rendering.
+    ``rows`` holds the header row (index 0) plus body rows; ``sep_line`` is the
+    ``|---|`` alignment row (already consumed by the caller). Returns ``None``
+    when the table exceeds Slack's limits (100 rows / 20 columns / 10,000
+    aggregate cell chars) or parses to nothing -- the caller then falls back to
+    the monospace preformatted rendering.
+
+    Args:
+        rows: The header row followed by body rows.
+        sep_line: The alignment separator row.
+
+    Returns:
+        A ``table`` block, or ``None`` when the table cannot be expressed within
+        Slack's structural limits.
     """
     parsed = [_split_row(r) for r in rows if r.strip()]
     if not parsed:
@@ -380,7 +464,15 @@ def _table_block(rows: List[str], sep_line: str) -> Optional[Block]:
 
 
 def _render_table(rows: List[str]) -> str:
-    """Render markdown pipe-table rows as aligned monospace text (fallback)."""
+    """Render markdown pipe-table rows as column-aligned monospace text (fallback).
+
+    Args:
+        rows: The header row followed by body rows.
+
+    Returns:
+        Plain text with columns padded to equal widths and a ``-+-`` underline
+        beneath the header row.
+    """
     parsed: List[List[str]] = []
     for r in rows:
         cells = _split_row(r)
@@ -409,18 +501,18 @@ def render_blocks(
     markdown: str,
     mrkdwn_fn=None,
 ) -> Optional[List[Block]]:
-    """Convert agent markdown to a Slack Block Kit ``blocks`` list.
+    """Convert agent markdown into a Slack Block Kit ``blocks`` list.
 
     Args:
         markdown: The agent's response text (standard markdown).
         mrkdwn_fn: Optional callable converting a markdown paragraph to Slack
             mrkdwn for ``section`` blocks (the adapter passes
-            ``format_message``).  When ``None``, the raw paragraph text is used.
+            ``format_message``). When ``None``, the raw paragraph text is used.
 
     Returns:
         A list of Block Kit block dicts, or ``None`` when the content is empty,
-        exceeds Slack's structural limits, or hits an unexpected shape — the
-        caller then falls back to the flat ``text`` payload.  Never raises.
+        exceeds Slack's structural limits, or takes an unexpected shape -- the
+        caller then falls back to the flat ``text`` payload. Never raises.
     """
     if not markdown or not markdown.strip():
         return None
@@ -437,10 +529,10 @@ def render_blocks(
         def flush_para() -> None:
             """Flush buffered plain lines into mrkdwn ``section`` blocks.
 
-            The paragraph is joined and run through ``fmt`` (the
-            adapter's mrkdwn converter), then split at
-            ``MAX_SECTION_TEXT`` so no single ``section`` block can
-            exceed Slack's 3000-character cap and fail the whole send.
+            The paragraph is joined and pushed through ``fmt`` (the adapter's
+            mrkdwn converter), then split at ``MAX_SECTION_TEXT`` so no single
+            ``section`` block can exceed Slack's 3000-character cap and fail the
+            whole send.
             """
             if not para:
                 return
@@ -581,7 +673,16 @@ def render_blocks(
 
 
 def _split_text(text: str, limit: int) -> List[str]:
-    """Split ``text`` into <= ``limit``-char chunks on line, then hard, boundaries."""
+    """Split ``text`` into <= ``limit``-char chunks on line, then hard, boundaries.
+
+    Args:
+        text: The text to split.
+        limit: Maximum character length per chunk.
+
+    Returns:
+        A list of chunks, each at most ``limit`` characters long. When ``text``
+        already fits inside the limit, a single-element list is returned.
+    """
     if len(text) <= limit:
         return [text]
     out: List[str] = []

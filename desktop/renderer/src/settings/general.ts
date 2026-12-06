@@ -1,9 +1,8 @@
-// @ts-nocheck
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -16,12 +15,13 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
 
-import { getState, setSettings, setCustomCommands, setTheme, setThemePreference, setThemeSkin, THEME_SKINS, setPermissionPolicies, subscribe, showToast, isEnabled } from "../core/state.js";
+// @ts-nocheck
+import { getState, setSettings, setCustomCommands, setTheme, setThemePreference, setThemeSkin, setPermissionPolicies, subscribe, showToast, isEnabled } from "../core/state.js";
 import { send } from "../core/ws.js";
 import { waitForModelValidation, onWechatScanResult, refreshAllData } from "../core/stream.js";
 import { setModelConfigs, setMcpServers, setSkillsList, setSubAgents } from "../core/state.js";
@@ -37,21 +37,23 @@ import {
 } from "./model-selection.js";
 import { t, initLocale, setLocale, getLocale, getIntlLocale, clearLocaleCache, onLocaleChange, LOCALES, type Locale } from "../features/i18n.js";
 import { generalSectionsHtml, bindGeneralSections } from "../features/plugin_contributions.js";
+import { settingsCard, lucideIcon, settingsItemDivider, settingsItemInfo, settingsItemRow, settingsItemControl, modelFormRow, modelFormLabel, modelFormHelpButton } from "../ui/primitives.js";
 import { applyServerCommands } from "../ui/slash-commands.js";
-import { renderMarkdown } from "../chat/chat.js";
+import { normalizeToolTimelineMode } from "../chat/timeline.js";
 import { platformIconHtml, searchEngineIconSrc } from "../ui/icons.js";
 import { formatShortcut } from "../ui/shortcut-display.js";
 // Chart.js is lazy-loaded on first render of the usage panel (see
-// _renderUsageSection) so it no longer blocks startup parsing.
+// _renderUsageSection), which keeps it out of startup parsing.
 import { showTooltipAt, hideTooltip } from "../ui/tooltip.js";
 import { SEARCH_ENGINES, getDefaultSearchEngine } from "../features/browser.js";
 import { searchSettingsNavItems, SEARCH_FILTER_META, SETTINGS_NAV_ITEMS } from "../features/search.js";
 import { setSearchFilter } from "../core/state.js";
+import { isDemoMode } from "../features/demo_mode.js";
 import type { DropdownOption } from "../ui/dropdown.js";
 
 export function modeHintImpl(this: any, modeKey: string): string {
   return `<span class="mode-hint-icon" data-tooltip="${this.esc(t(modeKey))}">
-    <i data-lucide="circle-alert" class="lucide"></i>
+    ${lucideIcon("circle-alert")}
   </span>`;
 }
 
@@ -61,7 +63,6 @@ export function renderGeneralImpl(this: any): void {
   // mounted editor's bindings. Mirrors the guard the model/assist panels use.
   if (this._panelEditorActive("general")) return;
   const st = getState();
-  const currentTheme = st.themePreference;
   const s = st.settings;
   const deviceEnabled = s.device_context_enabled === undefined || isEnabled(s.device_context_enabled);
 
@@ -72,18 +73,21 @@ export function renderGeneralImpl(this: any): void {
   const currentStartupMode = (s.startup_session_mode as string) || "normal";
   const currentStartupBehavior = (s.startup_session_behavior as string) || "new";
 
-  const themeOptions: DropdownOption[] = [
-    { id: "system", label: t("theme.system") },
-    { id: "light", label: t("theme.light") },
-    { id: "dark", label: t("theme.dark") },
-  ];
-
-  const currentSkin = getState().themeSkin || "ink";
-  const skinOptions: DropdownOption[] = (THEME_SKINS as readonly string[]).map(
-    (id) => ({ id, label: t(`theme.skin_${id}`) }),
-  );
-
   const langOptions: DropdownOption[] = LOCALES.map((c) => ({ id: c, label: t(`language.${c}`) }));
+  // Demo mode pins the UI to English; keep the language control visibly locked.
+  const demoOn = isDemoMode();
+
+  // Disable a rendered dropdown: dim the wrapper and mark the trigger disabled
+  // so it is skipped by keyboard focus and assistive tech, not only visually.
+  const lockDropdown = (html: string, locked: boolean): string =>
+    locked
+      ? html
+          .replace('class="settings-dropdown-wrap"', 'class="settings-dropdown-wrap is-disabled"')
+          .replace(
+            'class="settings-dropdown-trigger"',
+            'class="settings-dropdown-trigger" disabled aria-disabled="true"',
+          )
+      : html;
 
   const behaviorOptions: DropdownOption[] = [
     { id: "system", label: t("settings.systemBrowser") },
@@ -105,177 +109,114 @@ export function renderGeneralImpl(this: any): void {
     { id: "new", label: t("settings.startupNew") },
     { id: "last", label: t("settings.startupLast") },
   ];
-  const currentBehavior = startupBehaviors.find(o => o.id === currentStartupBehavior) || startupBehaviors[0];
-  const behaviorItems = startupBehaviors.map(o =>
-    `<div class="settings-dropdown-item${o.id === currentStartupBehavior ? " selected" : ""}" data-value="${o.id}">${o.label}</div>`
-  ).join("");
 
   this.panels.general.innerHTML = `
-    <div class="settings-section-title"><i data-lucide="settings" class="lucide section-title-icon"></i> ${t("settings.basicSettings")}</div>
-    <div class="settings-card">
-      <div class="settings-item-row">
-        <div class="settings-item-info">
-          <div class="settings-item-title">${t("settings.theme")}</div>
-          <div class="settings-item-desc">${t("settings.themeDesc")}</div>
-        </div>
-        <div class="settings-item-control">
-          ${this.renderDropdown("dd-theme", themeOptions, currentTheme, (v) => this.saveTheme(v))}
-        </div>
-      </div>
-      <div class="settings-item-divider"></div>
-      <div class="settings-item-row">
-        <div class="settings-item-info">
-          <div class="settings-item-title">${t("theme.skin")}</div>
-          <div class="settings-item-desc">${t("theme.skinDesc")}</div>
-        </div>
-        <div class="settings-item-control">
-          ${this.renderDropdown("dd-skin", skinOptions, currentSkin, (v) => this.saveSkin(v))}
-        </div>
-      </div>
-      <div class="settings-item-divider"></div>
-      <div class="settings-item-row">
-        <div class="settings-item-info">
-          <div class="settings-item-title">${t("settings.language")}</div>
-          <div class="settings-item-desc">${t("settings.languageDesc")}</div>
-        </div>
-        <div class="settings-item-control">
-          ${this.renderDropdown("dd-lang", langOptions, currentLang, (v) => { this.saveSetting("language", v); this.renderGeneral(); })}
-        </div>
-      </div>
+    <div class="settings-section-title">${lucideIcon("settings", "lucide section-title-icon")} ${t("settings.basicSettings")}</div>
+    ${settingsCard()}
+      ${settingsItemRow(settingsItemInfo(t("settings.language"), t("settings.languageDesc")), `${settingsItemControl()}
+          ${lockDropdown(this.renderDropdown("dd-lang", langOptions, currentLang, (v) => { if (isDemoMode()) return; this.saveSetting("language", v); this.renderGeneral(); }), demoOn)}
+        </div>`)}
     </div>
 
-    <div class="settings-section-title"><i data-lucide="pencil" class="lucide section-title-icon"></i> ${t("settings.preferences")}</div>
-    <div class="settings-card">
-      <div class="settings-item-row">
-        <div class="settings-item-info">
-          <div class="settings-item-title">${t("settings.shortcutSendMode")}</div>
-          <div class="settings-item-desc">${t("settings.shortcutSendModeDesc")}</div>
-        </div>
-        <div class="settings-item-control">
+    <div class="settings-section-title">${lucideIcon("pencil", "lucide section-title-icon")} ${t("settings.preferences")}</div>
+    ${settingsCard()}
+      ${settingsItemRow(settingsItemInfo(t("settings.shortcutSendMode"), t("settings.shortcutSendModeDesc")), `${settingsItemControl()}
           ${this.renderDropdown("dd-send", sendModes, currentSendMode, (v) => { this.saveSetting("shortcut_send_mode", v); this.renderGeneral(); })}
-        </div>
-      </div>
-      <div class="settings-item-divider"></div>
-      <div class="settings-item-row">
-        <div class="settings-item-info">
-          <div class="settings-item-title">${t("settings.startupSessionMode")}</div>
-          <div class="settings-item-desc">${t("settings.startupSessionModeDesc")}</div>
-        </div>
-        <div class="settings-item-control">
+        </div>`)}
+      ${settingsItemDivider()}
+      ${settingsItemRow(settingsItemInfo(t("settings.startupSessionMode"), t("settings.startupSessionModeDesc")), `${settingsItemControl()}
           ${this.renderDropdown("dd-startup", startupModes, currentStartupMode, (v) => { this.saveSetting("startup_session_mode", v); this.renderGeneral(); })}
-        </div>
-      </div>
-      <div class="settings-item-divider"></div>
-      <div class="settings-item-row">
-        <div class="settings-item-info">
-          <div class="settings-item-title">${t("settings.startupSessionBehavior")}</div>
-          <div class="settings-item-desc">${t("settings.startupSessionBehaviorDesc")}</div>
-        </div>
-        <div class="settings-item-control">
-          <div class="settings-dropdown-wrap${currentStartupMode === "automation" ? " is-disabled" : ""}" id="dd-startup-behavior-wrap">
-            <button class="settings-dropdown-trigger" id="dd-startup-behavior-trigger" type="button">
-              <span>${currentBehavior.label}</span>
-              <i data-lucide="chevron-down" class="lucide settings-dropdown-chevron"></i>
-            </button>
-            <div class="settings-dropdown" id="dd-startup-behavior-dropdown">${behaviorItems}</div>
-          </div>
-        </div>
-      </div>
-      <div class="settings-item-divider"></div>
-      <div class="settings-item-row">
-        <div class="settings-item-info">
-          <div class="settings-item-title">${t("settings.localLinkBehavior")}</div>
-          <div class="settings-item-desc">${t("settings.localLinkBehaviorDesc")}</div>
-        </div>
-        <div class="settings-item-control">
+        </div>`)}
+      ${settingsItemDivider()}
+      ${settingsItemRow(settingsItemInfo(t("settings.startupSessionBehavior"), t("settings.startupSessionBehaviorDesc")), `${settingsItemControl()}
+          ${lockDropdown(
+            this.renderDropdown("dd-startup-behavior", startupBehaviors, currentStartupBehavior, (v) => { this.saveSetting("startup_session_behavior", v); this.renderGeneral(); }),
+            currentStartupMode === "automation",
+          )}
+        </div>`)}
+      ${settingsItemDivider()}
+      ${settingsItemRow(settingsItemInfo(t("settings.localLinkBehavior"), t("settings.localLinkBehaviorDesc")), `${settingsItemControl()}
           ${this.renderDropdown("dd-link", behaviorOptions, currentLinkBehavior, (v) => { this.saveSetting("default_link_behavior", v); this.renderGeneral(); })}
-        </div>
-      </div>
-      <div class="settings-item-divider"></div>
-      <div class="settings-item-row">
-        <div class="settings-item-info">
-          <div class="settings-item-title">${t("settings.subAgentAutoOpenTitle")}</div>
-          <div class="settings-item-desc">${t("settings.subAgentAutoOpenDesc")}</div>
-        </div>
-        <div class="settings-item-control">
+        </div>`)}
+      ${settingsItemDivider()}
+      ${settingsItemRow(settingsItemInfo(t("settings.subAgentAutoOpenTitle"), t("settings.subAgentAutoOpenDesc")), `${settingsItemControl()}
           <label class="toggle-switch">
             <input type="checkbox" id="sub-agent-auto-open-toggle" ${s.sub_agent_auto_open_view === undefined || isEnabled(s.sub_agent_auto_open_view) ? "checked" : ""} />
             <span class="toggle-slider"></span>
           </label>
-        </div>
-      </div>
-      <div class="settings-item-divider"></div>
-      <div class="settings-item-row">
-        <div class="settings-item-info">
-          <div class="settings-item-title">${t("settings.automationAutoOpenTitle")}</div>
-          <div class="settings-item-desc">${t("settings.automationAutoOpenDesc")}</div>
-        </div>
-        <div class="settings-item-control">
+        </div>`)}
+      ${settingsItemDivider()}
+      ${settingsItemRow(settingsItemInfo(t("settings.automationAutoOpenTitle"), t("settings.automationAutoOpenDesc")), `${settingsItemControl()}
           <label class="toggle-switch">
             <input type="checkbox" id="automation-auto-open-toggle" ${isEnabled(s.automation_auto_open_view) ? "checked" : ""} />
             <span class="toggle-slider"></span>
           </label>
-        </div>
-      </div>
+        </div>`)}
+      ${settingsItemDivider()}
+      ${settingsItemRow(settingsItemInfo(t("settings.esdSidebarLauncherTitle"), t("settings.esdSidebarLauncherDesc")), `${settingsItemControl()}
+          <label class="toggle-switch">
+            <input type="checkbox" id="esd-sidebar-launcher-toggle" ${(s.esd_sidebar_launcher === undefined || s.esd_sidebar_launcher === null || s.esd_sidebar_launcher === "" || isEnabled(s.esd_sidebar_launcher)) ? "checked" : ""} />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>`)}
     </div>
 
     <!-- Device permissions — a single master switch, same shape as the
          automation auto-open row: ON collects every provider, OFF collects
          nothing.  No per-provider list is shown. -->
-    <div class="settings-section-title"><i data-lucide="shield-half" class="lucide section-title-icon"></i> ${t("settings.devicePermissions")}</div>
-    <div class="settings-card">
-      <div class="settings-item-row">
-        <div class="settings-item-info">
-          <div class="settings-item-title">${t("settings.deviceContextEnabled")}</div>
-          <div class="settings-item-desc">${t("settings.deviceContextEnabledDesc")}</div>
-        </div>
-        <div class="settings-item-control">
+    <div class="settings-section-title">${lucideIcon("shield-half", "lucide section-title-icon")} ${t("settings.devicePermissions")}</div>
+    ${settingsCard()}
+      ${settingsItemRow(settingsItemInfo(t("settings.deviceContextEnabled"), t("settings.deviceContextEnabledDesc")), `${settingsItemControl()}
           <label class="toggle-switch">
             <input type="checkbox" id="device-context-enabled" ${deviceEnabled ? "checked" : ""} />
             <span class="toggle-slider"></span>
           </label>
-        </div>
-      </div>
+        </div>`)}
+    </div>
+
+    <!-- Agent safety: domain fetch policy.  Enforcement lives in the
+         harness permission layer (EncreSafetyEngine), not here; this panel
+         only edits the persisted config value.  Low-risk auto-approval is
+         NOT configured here -- it is built into permission mode "auto"
+         (check_yolo_permission + EncreAutoSafetyClassifier). -->
+    <div class="settings-section-title">${lucideIcon("shield-check", "lucide section-title-icon")} ${t("settings.fetchDomainPolicy")}</div>
+    ${settingsCard()}
+      ${settingsItemRow(settingsItemInfo(t("settings.fetchDomainPolicy"), t("settings.fetchDomainPolicyDesc")), `${settingsItemControl()}
+          <input type="text" id="fetch-domain-policy" class="settings-input" value="${this.esc(typeof s.fetch_domain_policy === "string" ? s.fetch_domain_policy : "")}" placeholder="*.example.com:deny, good.com:allow" />
+        </div>`)}
     </div>
 
     <!-- Service section -->
-    <div class="settings-section-title"><i data-lucide="server" class="lucide section-title-icon"></i> ${t("settings.service")}</div>
-    <div class="settings-card" id="service-settings-card">
-      <div class="settings-item-row">
-        <div class="settings-item-info">
-          <div class="settings-item-title">${t("settings.autoStart")}</div>
-          <div class="settings-item-desc">${t("settings.autoStartDesc")}</div>
-        </div>
-        <div class="settings-item-control">
+    <div class="settings-section-title">${lucideIcon("server", "lucide section-title-icon")} ${t("settings.service")}</div>
+    ${settingsCard(' id="service-settings-card"')}
+      ${settingsItemRow(settingsItemInfo(t("settings.autoStart"), t("settings.autoStartDesc")), `${settingsItemControl()}
           <label class="toggle-switch">
             <input type="checkbox" id="auto-start-checkbox" />
             <span class="toggle-slider"></span>
           </label>
-        </div>
-      </div>
+        </div>`)}
+      ${settingsItemDivider()}
+      ${settingsItemRow(settingsItemInfo(t("settings.preventSleepTitle"), t("settings.preventSleepDesc")), `${settingsItemControl()}
+          <label class="toggle-switch">
+            <input type="checkbox" id="prevent-sleep-toggle" ${isEnabled(s.prevent_sleep) ? "checked" : ""} />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>`)}
     </div>
 
     <!-- Network section: proxy mode for every outbound backend request -->
-    <div class="settings-section-title"><i data-lucide="globe" class="lucide section-title-icon"></i> ${t("settings.networkSection")}</div>
-    <div class="settings-card">
-      <div class="settings-item-row">
-        <div class="settings-item-info">
-          <div class="settings-item-title">${t("settings.networkProxy")}</div>
-          <div class="settings-item-desc">${t("settings.networkProxyDesc")}</div>
-        </div>
-        <div class="settings-item-control">
+    <div class="settings-section-title">${lucideIcon("globe", "lucide section-title-icon")} ${t("settings.networkSection")}</div>
+    ${settingsCard()}
+      ${settingsItemRow(settingsItemInfo(t("settings.networkProxy"), t("settings.networkProxyDesc")), `${settingsItemControl()}
           <button class="btn-icon" id="open-network-proxy" data-tooltip="${t("settings.configure")}">
-            <i data-lucide="arrow-up-right" class="lucide"></i>
+            ${lucideIcon("arrow-up-right")}
           </button>
-        </div>
-      </div>
+        </div>`)}
     </div>
     ${generalSectionsHtml(this)}`;
 
   // Bind dropdowns
-  this.bindDropdown("dd-theme", (v) => this.saveTheme(v));
-  this.bindDropdown("dd-skin", (v) => this.saveSkin(v));
-  this.bindDropdown("dd-lang", (v) => { this.saveSetting("language", v); this.renderGeneral(); });
+  this.bindDropdown("dd-lang", (v) => { if (isDemoMode()) return; this.saveSetting("language", v); this.renderGeneral(); });
   this.bindDropdown("dd-send", (v) => { this.saveSetting("shortcut_send_mode", v); this.renderGeneral(); });
   this.bindDropdown("dd-startup", (v) => { this.saveSetting("startup_session_mode", v); this.renderGeneral(); });
   this.bindDropdown("dd-startup-behavior", (v) => { this.saveSetting("startup_session_behavior", v); this.renderGeneral(); });
@@ -293,16 +234,28 @@ export function renderGeneralImpl(this: any): void {
     this.saveSetting("sub_agent_auto_open_view", checked ? "true" : "false");
   });
 
+  // Demo mode toggle lives in the Developer panel (renderDeveloper); the
+  // app-level subscription applies (or releases) the forced English + light
+  // theme environment when the flag changes.
+
   // Automation auto-open toggle (default OFF)
   document.getElementById("automation-auto-open-toggle")?.addEventListener("change", (e) => {
     const checked = (e.target as HTMLInputElement).checked;
     this.saveSetting("automation_auto_open_view", checked ? "true" : "false");
   });
 
+  // ESD sidebar launcher toggle (default OFF). When ON, a quick "ESD" button
+  // appears in the main window's sidebar between the plugin market and All
+  // tasks (see app.ts syncEsdLauncher); when OFF it is removed entirely.
+  document.getElementById("esd-sidebar-launcher-toggle")?.addEventListener("change", (e) => {
+    const checked = (e.target as HTMLInputElement).checked;
+    this.saveSetting("esd_sidebar_launcher", checked ? "true" : "false");
+  });
+
   // ── Device permissions (single master switch) ────────────────────────
   // ON = collect every provider (backend whitelist reset to []), OFF =
   // collect nothing.  The provider whitelist is never narrowed from this
-  // UI, so a previously stored list is reset to [] on either transition.
+  // UI, so a stored list is reset to [] on either transition.
   const deviceMaster = document.getElementById("device-context-enabled") as HTMLInputElement | null;
   deviceMaster?.addEventListener("change", () => {
     const enabled = deviceMaster.checked;
@@ -311,6 +264,22 @@ export function renderGeneralImpl(this: any): void {
     // real array directly and mirror both keys into local state.
     setSettings({ ...getState().settings, device_context_enabled: enabled ? "true" : "false", device_context_providers: [] });
     send({ type: "configure", config: { device_context_enabled: enabled ? "true" : "false", device_context_providers: [] } });
+  });
+
+  // ── Domain fetch policy ───────────────────────────────────────────────
+  // The backend's generic configure handler sets any key present on
+  // EncreConfig; the value is persisted and enforced by the permission
+  // layer, never by this panel. The policy textarea is parsed into a
+  // pattern -> verdict mapping before sending (no string sent to the server).
+  const domainPolicy = document.getElementById("fetch-domain-policy") as HTMLInputElement | null;
+  domainPolicy?.addEventListener("change", () => {
+    const rules: Record<string, string> = {};
+    for (const token of domainPolicy.value.split(",")) {
+      const [pattern, verdict, ...rest] = token.trim().split(":");
+      if (!pattern || rest.length || !["allow", "deny"].includes(verdict)) continue;
+      rules[pattern] = verdict;
+    }
+    send({ type: "configure", config: { fetch_domain_policy: rules } });
   });
 
   // Auto-start toggle
@@ -339,29 +308,52 @@ export function renderGeneralImpl(this: any): void {
     })();
   }
 
+  // Prevent-computer-sleep toggle (lives in the Service section, under
+  // auto-start).  Persisting via saveSetting also drives the app-level settings
+  // subscription, which forwards the value to the main process
+  // (powerSaveBlocker) — so the OS wake lock follows this switch and is
+  // restored on cold start from the same config.
+  document.getElementById("prevent-sleep-toggle")?.addEventListener("change", (e) => {
+    const checked = (e.target as HTMLInputElement).checked;
+    this.saveSetting("prevent_sleep", checked ? "true" : "false");
+  });
+
   if (typeof (window as any).lucide !== "undefined") {
     (window as any).lucide.createIcons({ root: this.panels.general });
   }
 }
 
-/** 对话流 panel: the reply-related presentation preferences moved here from
- *  常规, plus the state-machine driving budgets for plan/spec modes.  The
- *  mode rows reuse the same map/target icon set as the Plan/Goal entries in
- *  the "+" menu, and the budgets are preset dropdowns (unlimited / capped /
- *  never) instead of free-form number inputs. */
+/**
+ * Reply-flow panel: the reply-related presentation preferences, plus the
+ * fixed per-mode turn budgets. Drives are not user-selectable: goal is a
+ * one-sentence auto drive, spec is a file drive. The mode rows reuse the
+ * same target icon set as the Goal/Spec entries in the "+" menu, and the
+ * budgets are preset dropdowns (unlimited / capped / never).
+ */
 export function renderFlowImpl(this: any): void {
   if (this._panelEditorActive("flow")) return;
   const st = getState();
   const s = st.settings;
   const currentLangPref = (s.language_preference as string) || "auto";
+  const currentSubLangPref = (s.sub_agent_language_preference as string) || "auto";
 
+  // Every bundled UI locale is offered for the reply language, so the picker
+  // and the backend ``prompts/language/*.prompt`` files cover the same set.
+  // Locales are listed alphabetically by code (A→Z), matching the app-language
+  // switcher's LOCALES order; only the native display labels differ.
+  const LANG_ORDER: readonly string[] = ["ar", "de", "en", "es", "he", "ja", "ko", "pt", "tr", "zh", "zh-Hant"];
   const langPrefOptions: DropdownOption[] = [
     { id: "auto", label: t("language.autoFollow") },
-    { id: "zh", label: t("language.zh") },
-    { id: "en", label: t("language.en") },
+    ...LANG_ORDER.map((code) => ({ id: code, label: t(`language.${code}`) })),
+  ];
+  // Sub-agent reply language: "auto" follows the main agent's resolved reply
+  // language (default).  Same language list -- no duplicated English entry.
+  const subLangPrefOptions: DropdownOption[] = [
+    { id: "auto", label: t("language.autoFollowMain") },
+    ...LANG_ORDER.map((code) => ({ id: code, label: t(`language.${code}`) })),
   ];
 
-  // Preset turn budgets for the plan/spec state machine: -1 = unlimited,
+  // Preset turn budgets for the goal/spec state machine: -1 = unlimited,
   // 0 = never auto-push, a positive preset = that many pushes at most.
   // Anything unset falls back to the unlimited entry.
   const turnOptions: DropdownOption[] = [
@@ -377,63 +369,68 @@ export function renderFlowImpl(this: any): void {
     const v = String(raw ?? "").trim();
     return turnIds.has(v) ? v : "-1";
   };
+  // Assistant execution density: how the thinking/tool run before the answer is
+  // grouped and folded in the transcript.
+  const timelineOptions: DropdownOption[] = [
+    { id: "concise", label: t("flow.timelineConcise") },
+    { id: "standard", label: t("flow.timelineStandard") },
+    { id: "detailed", label: t("flow.timelineDetailed") },
+    { id: "full", label: t("flow.timelineFull") },
+  ];
+  const timelineMode = normalizeToolTimelineMode(s.tool_timeline_mode);
 
   this.panels.flow.innerHTML = `
-    <div class="settings-section-title"><i data-lucide="message-circle" class="lucide section-title-icon"></i> ${t("flow.replySection")}</div>
-    <div class="settings-card">
-      <div class="settings-item-row">
-        <div class="settings-item-info">
-          <div class="settings-item-title">${t("settings.languagePreference")}</div>
-          <div class="settings-item-desc">${t("settings.languagePreferenceDesc")}</div>
-        </div>
-        <div class="settings-item-control">
+    <div class="settings-section-title">${lucideIcon("message-circle", "lucide section-title-icon")} ${t("flow.replySection")}</div>
+    ${settingsCard()}
+      ${settingsItemRow(settingsItemInfo(t("settings.languagePreference"), t("settings.languagePreferenceDesc")), `${settingsItemControl()}
           ${this.renderDropdown("dd-lang-pref", langPrefOptions, currentLangPref, () => {})}
-        </div>
-      </div>
-      <div class="settings-item-divider"></div>
-      <div class="settings-item-row">
-        <div class="settings-item-info">
-          <div class="settings-item-title">${t("settings.autoExpandTitle")}</div>
-          <div class="settings-item-desc">${t("settings.autoExpandDesc")}</div>
-        </div>
-        <div class="settings-item-control">
+        </div>`)}
+      ${settingsItemDivider()}
+      ${settingsItemRow(settingsItemInfo(t("settings.subAgentLanguagePreference"), t("settings.subAgentLanguagePreferenceDesc")), `${settingsItemControl()}
+          ${this.renderDropdown("dd-sub-lang-pref", subLangPrefOptions, currentSubLangPref, () => {})}
+        </div>`)}
+      ${settingsItemDivider()}
+      ${settingsItemRow(settingsItemInfo(t("settings.autoExpandTitle"), t("settings.autoExpandDesc")), `${settingsItemControl()}
           <label class="toggle-switch">
             <input type="checkbox" id="auto-expand-toggle" ${isEnabled(s.auto_expand) ? "checked" : ""} />
             <span class="toggle-slider"></span>
           </label>
-        </div>
-      </div>
+        </div>`)}
+      ${settingsItemDivider()}
+      ${settingsItemRow(settingsItemInfo(t("flow.timelineDensity"), t("flow.timelineDensityDesc")), `${settingsItemControl()}
+          ${this.renderDropdown("dd-timeline-mode", timelineOptions, timelineMode, () => {})}
+        </div>`)}
     </div>
 
-    <div class="settings-section-title"><i data-lucide="target" class="lucide section-title-icon"></i> ${t("flow.modeSection")}</div>
-    <div class="settings-card">
-      <div class="settings-item-row">
-        <div class="settings-item-info">
-          <div class="settings-item-title">${t("flow.planMaxTurns")}</div>
-          <div class="settings-item-desc">${t("flow.planMaxTurnsDesc")}</div>
-        </div>
-        <div class="settings-item-control">
-          ${this.renderDropdown("dd-plan-turns", turnOptions, normTurns(s.plan_mode_max_turns), () => {})}
-        </div>
-      </div>
-      <div class="settings-item-divider"></div>
-      <div class="settings-item-row">
-        <div class="settings-item-info">
-          <div class="settings-item-title">${t("flow.specMaxTurns")}</div>
-          <div class="settings-item-desc">${t("flow.specMaxTurnsDesc")}</div>
-        </div>
-        <div class="settings-item-control">
+    <div class="settings-section-title">${lucideIcon("bell", "lucide section-title-icon")} ${t("flow.notifySection")}</div>
+    ${settingsCard()}
+      ${settingsItemRow(settingsItemInfo(t("flow.notifyTitle"), t("flow.notifyDesc")), `${settingsItemControl()}
+          <label class="toggle-switch">
+            <input type="checkbox" id="task-complete-notify-toggle" ${(s.task_complete_notify === undefined || isEnabled(s.task_complete_notify)) ? "checked" : ""} />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>`)}
+    </div>
+
+    <div class="settings-section-title">${lucideIcon("target", "lucide section-title-icon")} ${t("flow.modeSection")}</div>
+    ${settingsCard()}
+      ${settingsItemRow(settingsItemInfo(t("flow.goalMaxTurns"), t("flow.goalMaxTurnsDesc")), `${settingsItemControl()}
+          ${this.renderDropdown("dd-goal-turns", turnOptions, normTurns(s.goal_mode_max_turns), () => {})}
+        </div>`)}
+      ${settingsItemDivider()}
+      ${settingsItemRow(settingsItemInfo(t("flow.specMaxTurns"), t("flow.specMaxTurnsDesc")), `${settingsItemControl()}
           ${this.renderDropdown("dd-spec-turns", turnOptions, normTurns(s.spec_mode_max_turns), () => {})}
-        </div>
-      </div>
+        </div>`)}
     </div>`;
 
   this.bindDropdown("dd-lang-pref", (v) => { this.saveSetting("language_preference", v); this.renderFlow(); });
+  this.bindDropdown("dd-sub-lang-pref", (v) => { this.saveSetting("sub_agent_language_preference", v); this.renderFlow(); });
+  this.bindDropdown("dd-timeline-mode", (v) => { this.saveSetting("tool_timeline_mode", v); this.renderFlow(); });
 
   // Turn budgets: -1 unlimited, 0 never push, a positive preset caps the
   // pushes.  The dropdown switches in place, so only the store write is
   // needed here.
-  this.bindDropdown("dd-plan-turns", (v) => this.saveSetting("plan_mode_max_turns", v));
+  this.bindDropdown("dd-goal-turns", (v) => this.saveSetting("goal_mode_max_turns", v));
   this.bindDropdown("dd-spec-turns", (v) => this.saveSetting("spec_mode_max_turns", v));
 
   // Auto-expand toggle
@@ -442,12 +439,18 @@ export function renderFlowImpl(this: any): void {
     this.saveSetting("auto_expand", checked ? "true" : "false");
   });
 
+  // Task-completion notification toggle
+  this.panels.flow.querySelector("#task-complete-notify-toggle")?.addEventListener("change", (e) => {
+    const checked = (e.target as HTMLInputElement).checked;
+    this.saveSetting("task_complete_notify", checked ? "true" : "false");
+  });
+
   if (typeof (window as any).lucide !== "undefined") {
     (window as any).lucide.createIcons({ root: this.panels.flow });
   }
 }
 
-/** Keybind rows shared by the 快捷键 panel view and the inline editor card. */
+/** Keybind rows shared by the shortcuts panel view and the inline editor card. */
 export function shortcutsRowsHtmlImpl(this: any): string {
   const keybindsCfg = (getState().settings.keybinds as any);
   const binds: any[] = keybindsCfg?.keybinds || [];
@@ -474,10 +477,19 @@ export function shortcutsRowsHtmlImpl(this: any): string {
     notifications: t("settings.shortcutCategoryNotifications"),
     appearance: t("settings.shortcutCategoryAppearance"),
     general: t("settings.shortcutCategoryGeneral"),
+    browser: t("settings.shortcutCategoryBrowser"),
   };
 
+  // The browser/ESD section always renders as its own bottom section, below
+  // Workspace / Notifications, rather than being folded into whichever
+  // position the persisted keybind array happens to have.
+  const order: string[] = [];
+  for (const cat of categories.keys()) if (cat !== "browser") order.push(cat);
+  if (categories.has("browser")) order.push("browser");
+
   let rowsHtml = "";
-  for (const [cat, items] of categories) {
+  for (const cat of order) {
+    const items = categories.get(cat)!;
     rowsHtml += `<div class="shortcut-category-label">${this.esc(CAT_LABELS[cat] || cat)}</div>`;
     for (const item of items) {
       const displayKeys = item.keys && item.keys.length > 0 ? formatShortcut(item.keys[0]) : "—";
@@ -494,7 +506,7 @@ export function shortcutsRowsHtmlImpl(this: any): string {
         <div class="settings-item-info">
           <div class="settings-item-title">${this.esc(desc)}</div>
         </div>
-        <div class="settings-item-control">
+        ${settingsItemControl()}
           <button class="shortcut-key-btn${isRecording ? " recording" + recUrgent : ""}" data-id="${item.id}">${isRecording ? recRemain : this.esc(displayKeys)}</button>
         </div>
       </div>`;
@@ -504,20 +516,17 @@ export function shortcutsRowsHtmlImpl(this: any): string {
   return rowsHtml;
 }
 
-/** 个性化 (memory) panel's 快捷键 row opens this card — the same sub-page
- *  shape as the Assist panel's rows, so keybinds are configured inside a card
- *  rather than stacked inline in the panel. */
+/** The Memory panel's Shortcuts row opens this card — the same sub-page
+ * shape as the Assist panel's rows, so keybinds are configured inside a
+ * card rather than stacked inline in the panel. */
 export function openShortcutsEditorImpl(this: any): void {
   const bodyHtml = `
       <div class="settings-item-desc" style="margin: 0 0 16px; padding: 0 2px;">${t("settings.shortcutsDisabledDesc")}</div>
-      <div class="settings-card" id="shortcuts-editor-card">${this.shortcutsRowsHtml()}</div>`;
-  const { overlay } = this._showFormDialog(t("settings.keyboardShortcuts"), bodyHtml, true);
-  const footerEl = overlay.querySelector(".dialog-footer") as HTMLElement | null;
-  if (footerEl) footerEl.style.display = "none";
-  // The shell ships the arrow with an inline `display:none`; this card has no
-  // footer, so the arrow IS its exit and must always be up.
-  const panelBack = overlay.querySelector(".panel-editor-back") as HTMLElement | null;
-  if (panelBack) panelBack.style.display = "";
+      ${settingsCard(' id="shortcuts-editor-card"')}${this.shortcutsRowsHtml()}</div>`;
+  // Real-time card: `footer: "none"` drops the save/cancel row and the
+  // unified arrow contract keeps the top-bar arrow up as the only exit —
+  // no per-open style flips needed.
+  const { overlay } = this._showFormDialog(t("settings.keyboardShortcuts"), bodyHtml, true, { footer: "none" });
   this._keepPanelEditorClean(overlay);
 
   if (typeof (window as any).lucide !== "undefined") {
@@ -530,7 +539,7 @@ export function openShortcutsEditorImpl(this: any): void {
   this.bindShortcutsCard(card);
 }
 
-/** Repaint an open 快捷键 card in place so its recording labels stay live. */
+/** Repaint an open shortcuts card in place so its recording labels stay live. */
 export function refreshOpenShortcutsEditorImpl(this: any): void {
   const card = this._shortcutsEditorCard as HTMLElement | null | undefined;
   if (!card) return;
@@ -544,9 +553,9 @@ export function refreshOpenShortcutsEditorImpl(this: any): void {
 
 export function renderShortcutsImpl(this: any): void {
   this.panels.shortcuts.innerHTML = `
-    <div class="settings-section-title"><i data-lucide="keyboard" class="lucide section-title-icon"></i> ${t("settings.keyboardShortcuts")}</div>
+    <div class="settings-section-title">${lucideIcon("keyboard", "lucide section-title-icon")} ${t("settings.keyboardShortcuts")}</div>
     <div class="settings-item-desc" style="margin: -8px 0 16px; padding: 0 2px;">${t("settings.shortcutsDisabledDesc")}</div>
-    <div class="settings-card" id="shortcuts-card">${this.shortcutsRowsHtml()}</div>`;
+    ${settingsCard(' id="shortcuts-card"')}${this.shortcutsRowsHtml()}</div>`;
 
   if (typeof (window as any).lucide !== "undefined") {
     (window as any).lucide.createIcons({ root: this.panels.shortcuts });
@@ -555,7 +564,7 @@ export function renderShortcutsImpl(this: any): void {
   const card = this.panels.shortcuts.querySelector<HTMLElement>("#shortcuts-card");
   if (card) this.bindShortcutsCard(card);
 
-  // An open 快捷键 card repaints in place so its countdown stays live.
+  // An open shortcuts card repaints in place so its countdown stays live.
   this.refreshOpenShortcutsEditor();
 }
 
@@ -569,8 +578,9 @@ export function bindShortcutsCardImpl(this: any, card: HTMLElement): void {
 
       // Fully tear down a recording already in progress — whether the user
       // clicks the same button (cancel) or a different one (switch target).
-      // The old button's label must be restored here: the countdown left it
-      // showing a frozen number, which read as two buttons "recording" at once.
+      // The recording button's label must be restored here: the countdown
+      // left it showing a frozen number, which read as two buttons
+      // "recording" at once.
       const wasRecording = this._recordingShortcutId;
       if (wasRecording) {
         document.removeEventListener("keydown", this._captureHandler as any, true);
@@ -636,8 +646,8 @@ export function bindShortcutsCardImpl(this: any, card: HTMLElement): void {
 
         if (ev.repeat) return;
 
-        // Escape cancels recording — it must NOT be captured as a shortcut,
-        // and it must NOT be eaten by the global keydown dispatcher either.
+        // Escape cancels recording — it must not be captured as a shortcut,
+        // and it must not be eaten by the global keydown dispatcher either.
         if (ev.key === "Escape") {
           stopRecording();
           this.renderShortcuts();
@@ -738,7 +748,7 @@ export function saveThemeImpl(this: any, value: string): void {
   setTheme(value === "dark" ? "dark" : "light");
   localStorage.setItem("encre-theme", value);
   send({ type: "configure", config: { theme: value } });
-  this.renderGeneral();
+  this.renderPersonalization();
 }
 
 /**
@@ -759,12 +769,12 @@ export function saveSkinImpl(this: any, value: string): void {
   } catch {
     // Tray bridge unavailable (e.g. non-Electron host): tray keeps last skin.
   }
-  this.renderGeneral();
+  this.renderPersonalization();
 }
 
-/**
- * 系统网络代理 sub-page — an inline panel card (inline-editor host, general is
- * in INLINE_EDITOR_PANELS) that behaves like the model provider form.
+/** System network-proxy sub-page — an inline panel card (inline-editor host,
+ * general is in INLINE_EDITOR_PANELS) that behaves like the model provider
+ * form.
  *
  * The footer (Cancel / Save) only exists for the custom-proxy draft: picking
  * "manual" turns the card into a draft that Save persists in one `configure`
@@ -808,26 +818,17 @@ export function openNetworkProxyEditorImpl(this: any): void {
   const manualHidden = mode !== "manual" ? "display:none" : "";
   // Same field idiom as the model provider form: one `.model-form-row` per
   // field, label on top (`.model-form-label`), control filling the row, and
-  // the hint for a non-obvious field parked behind a `?` (`model-form-help-btn`)
-  // instead of a second line of body text under the label.
-  const help = (hintKey: string): string => `
-        <button type="button" class="model-form-help-btn" data-tooltip="${this.esc(t(hintKey))}" tabindex="-1">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="10"/>
-            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/>
-            <path d="M12 17h.01"/>
-          </svg>
-        </button>`;
+  // the hint for a non-obvious field parked behind a `?` (`model-form-help-btn`,
+  // built by ui/primitives' modelFormHelpButton) instead of a second line of
+  // body text under the label.
+  const help = (hintKey: string): string => modelFormHelpButton(this.esc(t(hintKey)));
   const row = (
     forId: string,
     labelKey: string,
     controlHtml: string,
     opts: { hintKey?: string; required?: boolean } = {},
-  ): string => `
-    <div class="model-form-row">
-      <label class="model-form-label${opts.hintKey ? " model-form-label--inline" : ""}" for="${forId}">${opts.required ? '<span class="model-form-required">*</span>' : ""}${t(labelKey)}${opts.hintKey ? help(opts.hintKey) : ""}</label>
-      ${controlHtml}
-    </div>`;
+  ): string =>
+    modelFormRow(`${modelFormLabel(forId, "", opts.hintKey ? " model-form-label--inline" : "")}${opts.required ? '<span class="model-form-required">*</span>' : ""}${t(labelKey)}${opts.hintKey ? help(opts.hintKey) : ""}</label>${controlHtml}`);
   const dropdownRow = (id: string, labelKey: string, options: DropdownOption[], current: string): string =>
     row(id, labelKey, `<div class="model-form-dropdown-row">${this.renderDropdown(id, options, current, () => {})}</div>`);
 
@@ -869,7 +870,12 @@ export function openNetworkProxyEditorImpl(this: any): void {
       )}
     </div>`;
 
-  const { overlay, close } = this._showFormDialog(t("settings.networkProxyTitle"), bodyHtml, true);
+  // The back arrow is always visible on this editor: the mode picker changes
+  // the footer (manual shows Save/Cancel, system/direct are real-time), and
+  // flipping the arrow alongside it made the chrome look inconsistent. The
+  // arrow is the single exit — in manual mode it behaves like Cancel (asks
+  // about unsaved changes), in system/direct it closes silently.
+  const { overlay, close, rebaseline } = this._showFormDialog(t("settings.networkProxyTitle"), bodyHtml, true, { back: true });
   const okBtn = overlay.querySelector<HTMLButtonElement>("#dialog-form-ok");
   const footer = overlay.querySelector<HTMLElement>(".dialog-footer");
   if (okBtn) okBtn.textContent = t("common.save");
@@ -910,9 +916,11 @@ export function openNetworkProxyEditorImpl(this: any): void {
 
   // Cancel / Save are only meaningful for the custom-proxy draft.  System and
   // direct have nothing to type: hide the footer and let every selection
-  // apply at once.
+  // apply at once. The back arrow stays visible in all modes (it is the one
+  // consistent exit), so only the footer row is toggled here.
   const syncFooter = (): void => {
-    if (footer) footer.style.display = draftMode === "manual" ? "" : "none";
+    const manual = draftMode === "manual";
+    if (footer) footer.style.display = manual ? "" : "none";
   };
   syncFooter();
 
@@ -923,7 +931,13 @@ export function openNetworkProxyEditorImpl(this: any): void {
     const manual = overlay.querySelector("#network-manual-fields") as HTMLElement | null;
     if (manual) manual.style.display = v === "manual" ? "" : "none";
     syncFooter();
-    if (v !== "manual") persist();
+    if (v !== "manual") {
+      // System/direct are real-time: the moment the mode changes the whole
+      // card is saved.  Re-snapshot the dirty baseline so closing via the
+      // now-visible back arrow never asks "discard changes" for values that
+      // were already persisted.
+      if (persist()) rebaseline();
+    }
   });
   this.bindDropdown("dd-network-proxy-scheme", (v: string) => { draftScheme = v; });
   // Port: clamp in place on commit (blur/steppers) so the field never shows a
@@ -936,8 +950,7 @@ export function openNetworkProxyEditorImpl(this: any): void {
 
   // Nothing is written while the manual draft is open: Save persists the whole
   // card in one go and Cancel (or the shell's discard prompt when leaving
-  // settings) throws the draft away.  The back arrow stays hidden — on a main
-  // editor page it would only duplicate Cancel, same as the model provider form.
+  // settings) throws the draft away.
   okBtn?.addEventListener("click", () => {
     if (!persist()) return;
     close();
@@ -948,11 +961,11 @@ export function escImpl(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-export function _maxTokensDefaultImpl(backendType: string, context?: number): number {
-  const catalog = getState().modelCatalog;
-  const defOutput = catalog.default_output_tokens[backendType] || 8192;
+export function _maxTokensDefaultImpl(_backendType: string, context?: number): number {
+  // No per-provider default output budget: the provider catalog ships no such
+  // table.  An explicit context window caps the value; 0 means "unset".
   if (context && context > 0) {
-    return Math.min(context, defOutput);
+    return context;
   }
-  return defOutput;
+  return 0;
 }

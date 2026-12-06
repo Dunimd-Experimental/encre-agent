@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -266,7 +266,7 @@ def _make_loop(tmp_path, monkeypatch, backend: _BenchBackend) -> EncreLoop:
 
 
 # ----------------------------------------------------------------------
-# 1 -- 300-iteration long turn: linear time, bounded memory, correct log
+# A 300-iteration long turn runs in linear time with bounded memory
 # ----------------------------------------------------------------------
 
 
@@ -402,8 +402,8 @@ async def test_long_turn_300_iterations_linear_bounded_correct(tmp_path, monkeyp
 
 
 # ----------------------------------------------------------------------
-# 2 -- stateless requests: one system message, identical content, no
-#      duplicated tool definitions (within a run and across two runs)
+# Stateless requests: one system message, identical content, no duplicated
+# tool definitions (within a run and across two runs)
 # ----------------------------------------------------------------------
 
 

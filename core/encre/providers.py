@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -28,10 +28,10 @@ from __future__ import annotations
 Configuration stores providers by their stable slug (``deepseek``,
 ``azure-openai``, ...).  Users should see a friendly name (``DeepSeek``,
 ``Azure OpenAI``).  The authoritative slug -> label mapping lives in the
-harness provider catalog; this module surfaces it to core code that only has a
+harness provider catalog; this module exposes it to core code that only has a
 provider id in hand.
 
-When the catalog cannot be imported, or an unknown slug is passed, a
+When the catalog cannot be imported, or an unknown slug arrives, a
 best-effort Title-Case fallback keeps the UI readable instead of leaking a raw
 slug.
 """
@@ -41,7 +41,7 @@ from typing import Any
 
 __all__ = ["get_label", "provider_label", "known_provider_labels"]
 
-# Tokens that should be shouted rather than title-cased.
+# Tokens that should stay uppercase rather than title-cased.
 _ACRONYMS = {
     "ai",
     "api",
@@ -54,20 +54,20 @@ _ACRONYMS = {
     "url",
 }
 
-# A token that is numeric or a version-ish blob (``4``, ``4o``, ``3.5``,
+# A token that is numeric or a version-shaped blob (``4``, ``4o``, ``3.5``,
 # ``v1``) is preserved verbatim rather than title-cased.
 _VERSION_RE = re.compile(r"^v?\d[\d.]*[a-z]{0,3}$")
 
 
 def _load_catalog_labels() -> dict[str, str]:
-    """Build ``{lowercased_provider_id: label}`` from the harness catalog.
+    """Build ``{lowercased_provider_id: label}`` out of the harness catalog.
 
     Returns an empty mapping when the catalog cannot be imported, so callers
     degrade to :func:`_pretty_slug` instead of failing.
     """
     labels: dict[str, str] = {}
     try:
-        from encre.backends.catalog import PROVIDERS  # type: ignore
+        from encre.provider_catalog import PROVIDERS  # type: ignore
     except Exception:
         return labels
     for entry in PROVIDERS or ():
@@ -84,12 +84,12 @@ _LABELS = _load_catalog_labels()
 
 
 def known_provider_labels() -> dict[str, str]:
-    """Return a copy of the catalog-backed ``id -> label`` mapping."""
+    """Provide a copy of the catalog-backed ``id -> label`` mapping."""
     return dict(_LABELS)
 
 
 def _pretty_slug(slug: str) -> str:
-    """Title-case an unknown provider/model slug for display."""
+    """Title-case an unknown provider/model slug so it renders nicely."""
     tokens = re.split(r"[-_/]+", slug.strip())
     rendered: list[str] = []
     for token in tokens:
@@ -106,7 +106,7 @@ def _pretty_slug(slug: str) -> str:
 
 
 def get_label(provider: Any) -> str:
-    """Return the display label for a provider slug.
+    """Resolve the display label for a provider slug.
 
     Args:
         provider: A provider id such as ``"deepseek"``.  ``None`` or an empty
@@ -127,5 +127,5 @@ def get_label(provider: Any) -> str:
 
 
 def provider_label(provider: Any) -> str:
-    """Alias for :func:`get_label` for call sites that read better this way."""
+    """Thin alias for :func:`get_label` where the name reads better at the call site."""
     return get_label(provider)

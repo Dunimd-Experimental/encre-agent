@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -26,10 +26,10 @@ from __future__ import annotations
 """Tests for the rate limiter: construction, check, backoff, slots, and reset.
 
 The suite covers the ``RateLimitResult`` data model, ``EncreRateLimiter``
-construction with default and custom quotas, the quota-check logic over
-minute and day windows, the async concurrent-slot protocol, the
-exponential-backoff policy with its cap, and the reset operation that
-restores the limiter to its initial state.
+construction with default and custom quotas, the quota-check logic over minute
+and day windows, the async concurrent-slot protocol, the exponential-backoff
+policy with its cap, and the reset operation that restores the limiter to its
+initial state.
 """
 
 import asyncio
@@ -40,11 +40,10 @@ import pytest
 class TestRateLimitResult:
     """Tests for the ``RateLimitResult`` dataclass contract.
 
-    Confirms an allowed result yields ``retry_after == 0.0`` plus the
-    reported remaining quota, that a denied result carries the reported
-    ``retry_after`` with zero remaining, that omitted fields default to
-    ``retry_after=0.0`` and ``remaining=0``, and that the class is
-    recognised as a dataclass.
+    Confirms an allowed result yields ``retry_after == 0.0`` plus the reported
+    remaining quota, that a denied result carries the reported ``retry_after``
+    with zero remaining, that omitted fields default to ``retry_after=0.0`` and
+    ``remaining=0``, and that the class is recognised as a dataclass.
     """
 
     def test_verify_ratelimit_result_allowed(self):
@@ -81,10 +80,10 @@ class TestRateLimitResult:
 class TestEncreRateLimiterConstruction:
     """Tests for ``EncreRateLimiter`` default and custom construction.
 
-    Asserts the constructor applies the documented default quotas
-    (60/min, 500/hour, 5000/day, 10 concurrent), that custom values are
-    stored verbatim on the matching attributes, and that the internal
-    counters and containers start empty.
+    Asserts the constructor applies the documented default quotas (60/min,
+    500/hour, 5000/day, 10 concurrent), that custom values are stored verbatim
+    on the matching attributes, and that the internal counters and containers
+    start empty.
     """
 
     def test_verify_ratelimit_result_default_values(self):
@@ -128,10 +127,10 @@ class TestEncreRateLimiterCheck:
     """Tests for the rate-limit check logic.
 
     Covers the first-request case, which is always allowed with positive
-    remaining quota, cumulative counting across repeated requests,
-    per-tool window isolation so heavy use of one tool does not starve
-    another, per-minute limit enforcement, and per-day limit enforcement
-    with zero remaining on denial.
+    remaining quota, cumulative counting across repeated requests, per-tool
+    window isolation so heavy use of one tool does not starve another,
+    per-minute limit enforcement, and per-day limit enforcement with zero
+    remaining on denial.
     """
 
     def test_verify_ratelimit_check_first_check_allowed(self):
@@ -192,10 +191,10 @@ class TestEncreRateLimiterCheck:
 class TestEncreRateLimiterSlots:
     """Tests for the async concurrent-slot acquisition protocol.
 
-    Confirms acquire increments ``_concurrent_count``, release decrements
-    it, releasing without an acquire never drives the count negative,
-    and a second acquire blocks while capacity is saturated -- verified
-    by racing the acquire against a timeout after a short spin.
+    Confirms acquire increments ``_concurrent_count``, release decrements it,
+    releasing without an acquire never drives the count negative, and a second
+    acquire blocks while capacity is saturated -- verified by racing the acquire
+    against a timeout after a short spin.
     """
 
     @pytest.mark.asyncio
@@ -262,11 +261,10 @@ class TestEncreRateLimiterSlots:
 class TestEncreRateLimiterBackoff:
     """Tests for the exponential-backoff-with-jitter policy.
 
-    Asserts ``backoff(0)`` returns approximately one second, that the
-    delay grows with the attempt count within the jitter bounds, that
-    delays are capped at sixty seconds (checkable at attempt 10, where
-    the base value already exceeds the cap), and that the return value
-    is always a float.
+    Asserts ``backoff(0)`` returns approximately one second, that the delay
+    grows with the attempt count within the jitter bounds, that delays are
+    capped at sixty seconds (checkable at attempt 10, where the base value
+    already exceeds the cap), and that the return value is always a float.
     """
 
     def test_verify_ratelimit_backoff_with_zero_attempts(self):
@@ -309,9 +307,9 @@ class TestEncreRateLimiterBackoff:
 class TestEncreRateLimiterReset:
     """Tests for the rate-limiter reset operation.
 
-    Confirms reset clears every sliding window, zeroes
-    ``_concurrent_count``, and empties the active-tools tracking list,
-    restoring the limiter to its construction state.
+    Confirms reset clears every sliding window, zeroes ``_concurrent_count``,
+    and empties the active-tools tracking list, restoring the limiter to its
+    construction state.
     """
 
     def test_verify_ratelimit_reset_clears_windows(self):
@@ -346,9 +344,9 @@ class TestEncreRateLimiterReset:
 class TestEncreRateLimiterActiveTools:
     """Tests for the active-tools tracking list.
 
-    Asserts ``active_tools`` starts empty and that every ``check`` call
-    records its tool name, so the list reflects every tool exercised
-    since the last reset.
+    Asserts ``active_tools`` starts empty and that every ``check`` call records
+    its tool name, so the list reflects every tool exercised since the last
+    reset.
     """
 
     def test_verify_ratelimit_active_tools_returns_names(self):

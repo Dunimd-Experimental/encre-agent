@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -31,10 +31,11 @@
  * snapshots and notify listeners on a microtask.
  */
 
-import { AppState, createEmptyState, createEmptySessionSnapshot, Message, ToolCallState, TelemetryData, UsageStatsData, TokenUsage, PlanItem, PlanProposal, NotificationItem, AttachmentMeta, TimelineSegment, BranchMeta, SessionSnapshot, SearchFilter, defaultSearchFilter, SessionState, QueuedPrompt } from "./types.js";
+import { AppState, createEmptyState, createEmptySessionSnapshot, Message, ToolCallState, TelemetryData, UsageStatsData, TokenUsage, PlanItem, NotificationItem, AttachmentMeta, TimelineSegment, BranchMeta, SessionSnapshot, SearchFilter, defaultSearchFilter, SessionState, QueuedPrompt } from "./types.js";
 import { t } from "../features/i18n.js";
+import { isDemoMode, demoTaskName, demoWorkspaceName } from "../features/demo_mode.js";
 import { findSlashCommand } from "../ui/slash-commands.js";
-import { wireChipClose, removeChipWithSeparator } from "../ui/chip.js";
+import { wireChipClose, removeChipWithSeparator, buildChip } from "../ui/chip.js";
 import { buildTraySessionData, dedupeSessions } from "../chat/session-projection.js";
 import { reportUiFault } from "./ui_boundary.js";
 import {
@@ -42,6 +43,7 @@ import {
   setSurfaceSession,
   swapSession as swapSurfaceSession,
 } from "./scope.js";
+import { parseJson, parseJsonArray, tryParseJson } from "./json.js";
 
 type Key = keyof AppState;
 type Listener = (changed: ReadonlySet<Key>) => void;
@@ -56,7 +58,7 @@ function loadSearchFilter(): SearchFilter {
   try {
     const raw = localStorage.getItem("encre-search-filter");
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<SearchFilter>;
+      const parsed = parseJson<Partial<SearchFilter>>(raw, {});
       return { ...defaultSearchFilter(), ...parsed };
     }
   } catch {
@@ -103,8 +105,7 @@ function syncActiveSessionState(): void {
   state.tokenUsage = snapshot.tokenUsage;
   state.telemetry = snapshot.telemetry;
   state.planItems = snapshot.planItems;
-  state.planModeActive = snapshot.planModeActive;
-  state.planProposals = snapshot.planProposals;
+  state.goalModeActive = snapshot.goalModeActive;
   state.artifacts = snapshot.artifacts;
   state.references = snapshot.references;
 state.compactEvents = snapshot.compactEvents;
@@ -115,9 +116,9 @@ state.compactEvents = snapshot.compactEvents;
   state.activeBranchId = snapshot.activeBranchId;
   state.running = snapshot.running;
   state.agentState = snapshot.agentState ?? null;
-  state.planReview = snapshot.planReview;
+  state.reviewCard = snapshot.reviewCard;
   // The spec card reads `state.spec` from the timeline; mirroring only
-  // planReview left the previous conversation's spec floating over a new one.
+  // reviewCard would leave a stale spec floating over the new conversation.
   state.spec = snapshot.spec;
 }
 
@@ -182,6 +183,12 @@ function _scheduleFlush(): void {
 }
 
 let _batchDepth = 0;
+/** Monotonic count of state mutations (incremented by every `emit`). The
+ *  chat render caches its built timeline/key against this stamp. */
+let _mutationRev = 0;
+export function getMutationRev(): number {
+  return _mutationRev;
+}
 let _batchChanged: Set<Key> | null = null;
 
 /** Batches multiple state mutations so subscribers fire exactly once at the
@@ -203,6 +210,13 @@ export function batch<T>(fn: () => T): T {
 }
 
 function emit(...changedKeys: Key[]): void {
+  // Monotonic mutation stamp: EVERY state mutation funnels through here, so
+  // this counter is a cheap "did the transcript data change since the last
+  // paint" check. renderImpl uses it to skip the full buildTimeline +
+  // buildRenderKey pass when a render was scheduled by a NON-message event
+  // (config_data, sessions_list, telemetry, ...) — on long sessions that
+  // rebuild was the single largest per-tick cost of streaming.
+  _mutationRev++;
   if (_batchDepth > 0) {
     if (!_batchChanged) _batchChanged = new Set();
     if (changedKeys.length === 0) _allChanged = true;
@@ -326,7 +340,7 @@ export function isNoticeMode(mode: string | undefined): boolean {
  * the three notice modes are skipped. Any consumer that resolves an ordinal
  * (rollback, delete, retry, truncate) must therefore filter the same way — a
  * bare ``role === "user"`` filter counts the notice records too and drifts by
- * one per notice, which is what made rollback hit the wrong turn.
+ * one per notice, resolving the wrong turn.
  */
 export function realUserMessages(messages: readonly Message[]): Message[] {
   return messages.filter(m => m.role === "user" && !isNoticeMode(m.mode));
@@ -436,12 +450,10 @@ function restoreToolCalls(rawToolCalls: any[] | undefined): ToolCallState[] {
 
   for (const tc of rawToolCalls) {
     const func = tc.function || {};
-    let params: Record<string, unknown> = {};
-    try {
-      params = JSON.parse(func.arguments || "{}");
-    } catch {
-      params = { arguments: func.arguments };
-    }
+    const params: Record<string, unknown> = parseJson<Record<string, unknown>>(
+      func.arguments || "{}",
+      { arguments: func.arguments },
+    );
     // Prefer the synthetic client-facing id (``_client_id``) so that
     // streaming tool_result events delivered via client_id can be
     // correlated with the right tc.  The backend persists both the
@@ -468,7 +480,7 @@ function restoreToolCalls(rawToolCalls: any[] | undefined): ToolCallState[] {
  * Whether a restored tool result is a failure.
  *
  * The backend persists the authoritative flag (`is_error`), so it wins; the
- * text heuristics only cover sessions written before that flag existed.  The
+ * text heuristics only cover sessions whose records lack that flag.  The
  * prefix list must also cover the recovery engine's terminal markers
  * (`[Exhausted]`, `[Aborted]`, ...), otherwise a plugin fault silently loses
  * its card the moment the session is reloaded.
@@ -659,11 +671,41 @@ export function restoreMessages(rawMessages: Array<{ role: string; content: stri
 }
 
 /** Loads a session's raw messages into the active session snapshot. */
+/**
+ * True when `raw` (a server snapshot) ends on the same backend message this
+ * client already holds locally.
+ *
+ * A snapshot that matches the live tail carries nothing new for THIS client:
+ * the server view may have folded earlier rounds away through context
+ * compaction, so swapping it in deletes rounds the user already watched
+ * ("the later messages disappeared").  Every whole-transcript replace goes
+ * through this guard, so no resync path can shrink a live transcript.
+ */
+export function snapshotMatchesLiveTail(
+  raw: ReadonlyArray<unknown>,
+  sessionId = state.sessionId,
+): boolean {
+  if (!raw || raw.length === 0) return false;
+  if (sessionId && state.sessionId && sessionId !== state.sessionId) return false;
+  const local = getOrCreateSessionSnapshot(sessionId).messages;
+  if (!local.length) return false;
+  const lastLocal = local[local.length - 1];
+  const inId = ((raw[raw.length - 1] as { id?: string } | undefined)?.id) || "";
+  const localId = lastLocal.serverId || lastLocal.id || "";
+  return !!inId && !!localId && inId === localId;
+}
+
 export function loadSessionMessages(
   rawMessages: Array<{ role: string; content: string | Array<{ type: string; text: string }>; tool_calls?: any[]; reasoning_content?: string }>,
   sessionId = state.sessionId,
   opts?: { userIndexOffset?: number },
 ): void {
+  // A snapshot that describes the tail we already have is a no-op for the
+  // transcript.  Callers that only need the summary planes keep doing their
+  // own setPlanItems/artifacts/references below this call site.
+  if (opts?.userIndexOffset === undefined && snapshotMatchesLiveTail(rawMessages, sessionId)) {
+    return;
+  }
   // Tail-first open: the tail chunk resumes the absolute user-message
   // ordinal where the (incoming) pre-tail backfill chunk will leave off, so
   // per-user-message storage keys (fr:<sid>:<idx>) keep full-list numbering.
@@ -804,7 +846,7 @@ export function loadSessionMessages(
         + messages.filter(m => m.role === "user" && !isNoticeMode(m.mode)).length;
       try {
         const stored = localStorage.getItem(`fr:${sid}:${idx}`);
-        if (stored) rawFileRefs = JSON.parse(stored);
+        if (stored) rawFileRefs = parseJson<typeof rawFileRefs>(stored, rawFileRefs);
       } catch {}
     }
 
@@ -826,6 +868,7 @@ export function loadSessionMessages(
       tokenUsage: tu,
       serverId: (raw as any).id,
       mode: msgMode,
+      userTurn: typeof (raw as any).user_turn === "number" ? (raw as any).user_turn : undefined,
       taskIndex: (raw as any).task_index,
       taskName: (raw as any).task_name,
       taskStatus: (raw as any).task_status,
@@ -864,7 +907,10 @@ export function loadSessionMessages(
         if (!_duplicateTurnWarned.has(dupKey)) {
           _duplicateTurnWarned.add(dupKey);
           if (_duplicateTurnWarned.size > 256) _duplicateTurnWarned.clear();
-          showToast(t("chat.duplicateTurnCollapsed"), message.content.slice(0, 60), "warning", "Chat");
+          // User decision (2026-11-29): do NOT surface this as a toast — a
+          // popped notice mid-load was also what dragged the fresh render to
+          // the bottom late, which read as "it only pins when the toast
+          // fires". The console.warn above keeps the diagnostic trail.
         }
         continue;
       }
@@ -1144,8 +1190,8 @@ export function hasPendingRollbackEdit(sessionId?: string): boolean {
 export function applyPendingRollbackEdit<T extends { role?: string; content?: string | Array<{ type: string; text: string }>; id?: string }>(rawMessages: T[], sessionId?: string): T[] {
   if (!pendingRollbackEdit) return rawMessages;
   // The edit belongs to the conversation it was started in. Loading another
-  // session's list must not consume it — the old code cut the wrong session's
-  // messages at whichever ordinal/content happened to match.
+  // session's list must not consume it — cutting by ordinal/content alone
+  // would truncate the wrong session's messages.
   const targetSid = sessionId || state.sessionId;
   if (!pendingRollbackEdit.sid || pendingRollbackEdit.sid !== targetSid) return rawMessages;
   // A marker whose operation has not been confirmed within the TTL is stale:
@@ -1164,9 +1210,9 @@ export function applyPendingRollbackEdit<T extends { role?: string; content?: st
     // turns consume an ordinal. compact_marker / compact_notice /
     // model_switch arrive as their own roles in a raw backend list, or as
     // mode-tagged user-role messages in a normalised one, and are skipped
-    // either way; synthetic loop plumbing is skipped here too. The old rule
-    // counted compact_marker IN and compact_notice/model_switch OUT, so the
-    // ordinal base drifted from the stored userIdx after compaction.
+    // either way; synthetic loop plumbing is skipped here too. Excluding all
+    // three notice modes keeps the ordinal base aligned with the stored
+    // userIdx after compaction.
     const isSynthetic = raw.role === "user" && (raw as any).is_synthetic;
     if (raw.role !== "user" || isSynthetic
         || isNoticeMode(raw.role)
@@ -1280,9 +1326,8 @@ export function addUserMessage(content: string, mode?: string, fileRefs?: { name
       // localStorage has a hard quota; keep a per-session index list so the
       // oldest entries are evicted instead of accumulating for life.
       const listKey = `fr-idx:${sid}`;
-      let list: number[] = [];
       const rawList = localStorage.getItem(listKey);
-      if (rawList) { try { const parsed = JSON.parse(rawList); if (Array.isArray(parsed)) list = parsed; } catch {} }
+      const list: number[] = parseJsonArray<number>(rawList);
       list.push(idx);
       while (list.length > FR_CACHE_MAX) {
         const drop = list.shift();
@@ -1304,6 +1349,9 @@ export function startAssistantMessage(sessionId = state.sessionId): Message {
     toolCalls: [],
     segments: [],
     timestamp: Date.now(),
+    // Continuation of the last real user turn: an auto-driven round (goal/
+    // spec state machine) is the same round pushed further, not new input.
+    userTurn: lastRealUserTurn(sessionId),
   };
   addMessage(msg, sessionId);
   return msg;
@@ -1337,11 +1385,11 @@ export function recordSegment(kind: TimelineSegment["kind"], toolId?: string, se
  * user message), if any.
  *
  * The scan stops at the last user message: tool-call / text-delta events must
- * never attach to an assistant message from a PREVIOUS turn.  The old
- * "scan back for any assistant" behavior let a stale streaming assistant (e.g.
- * one left open by a suspended question tool or a missed finish event) swallow
- * the next turn's tool calls, which rendered new question cards up inside the
- * old turn instead of at the bottom.
+ * never attach to an assistant message from a PREVIOUS turn. Scanning back
+ * past the last user message would let a stale streaming assistant (e.g. one
+ * left open by a suspended question tool or a missed finish event) swallow
+ * the next turn's tool calls, which renders new question cards up inside the
+ * previous turn instead of at the bottom.
  */
 export function getLastAssistantMessage(sessionId = state.sessionId): Message | undefined {
   const snapshot = getOrCreateSessionSnapshot(sessionId);
@@ -1351,6 +1399,19 @@ export function getLastAssistantMessage(sessionId = state.sessionId): Message | 
     if (msg.role === "assistant") return msg;
   }
   return undefined;
+}
+
+/** 1-based index of the last REAL user message in the session, or undefined. */
+function lastRealUserTurn(sessionId = state.sessionId): number | undefined {
+  const msgs = getOrCreateSessionSnapshot(sessionId).messages;
+  let n = 0;
+  let last: number | undefined;
+  for (const m of msgs) {
+    if (m.role !== "user" || isNoticeMode(m.mode)) continue;
+    n += 1;
+    last = n;
+  }
+  return last;
 }
 
 /** Appends raw content to the last assistant message. */
@@ -1387,6 +1448,82 @@ export function appendTextDelta(text: string, sessionId = state.sessionId): void
   }
   msg.content += text;
   syncSessionState(sessionId);
+  emit();
+}
+
+/**
+ * Commits one complete Eok answer block.
+ *
+ * Eok never streams: a block is written once, when it is finished.  The user
+ * may already have sent the next message (it queues behind this reply), so the
+ * block must keep landing in the running reply's bubble instead of opening a
+ * new one below the queued message.  When the turn has no bubble yet, one is
+ * created just above the queued bubble to preserve chronological order.
+ */
+export function appendEokTextBlock(text: string, sessionId = state.sessionId): void {
+  if (!text) return;
+  if (sessionId && state.sessionId && sessionId !== state.sessionId) return;
+  finishThinking();
+  const msgs = getOrCreateSessionSnapshot(sessionId).messages;
+  let msg: Message | undefined;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i].role === "assistant") { msg = msgs[i]; break; }
+  }
+  if (!msg) {
+    msg = startAssistantMessage(sessionId);
+    const list = getOrCreateSessionSnapshot(sessionId).messages;
+    const at = list.indexOf(msg);
+    const echoIdx = list.findIndex(m => m.role === "user" && m.pendingEcho);
+    if (at >= 0 && echoIdx >= 0 && echoIdx < at) {
+      list.splice(at, 1);
+      list.splice(echoIdx, 0, msg);
+    }
+  }
+  const last = msg.segments[msg.segments.length - 1];
+  if (!last || last.kind !== "text") {
+    msg.segments.push({ kind: "text", text });
+  } else {
+    last.text = (last.text || "") + text;
+  }
+  msg.content += text;
+  syncSessionState(sessionId);
+  emit();
+}
+
+/**
+ * Starts a queued turn in place.
+ *
+ * Eok paints a prompt's bubble the moment it is sent, so a queued prompt
+ * already has its bubble in the transcript: this adopts that bubble and starts
+ * the reply directly under it.  Anything else (every non-Eok session, or a
+ * prompt sent while the renderer was not showing it) falls back to the plain
+ * "add user bubble, then reply" pair.
+ */
+export function beginQueuedTurn(prompt: string, mode?: string): void {
+  const snapshot = getOrCreateSessionSnapshot(state.sessionId);
+  const echoIdx = snapshot.messages.findIndex(
+    m => m.role === "user" && m.pendingEcho && (m.content || "").trim() === (prompt || "").trim(),
+  );
+  const asst = startAssistantMessage();
+  const list = getOrCreateSessionSnapshot(state.sessionId).messages;
+  if (echoIdx >= 0) {
+    list[echoIdx].pendingEcho = false;
+    const at = list.indexOf(asst);
+    if (at >= 0 && echoIdx + 1 < at) {
+      list.splice(at, 1);
+      list.splice(echoIdx + 1, 0, asst);
+    }
+  } else {
+    addUserMessage(prompt, mode);
+    const fresh = getOrCreateSessionSnapshot(state.sessionId).messages;
+    const at = fresh.indexOf(asst);
+    const userIdx = fresh.length - 1;
+    if (at >= 0 && at < userIdx) {
+      fresh.splice(at, 1);
+      fresh.splice(userIdx, 0, asst);
+    }
+  }
+  syncSessionState(state.sessionId);
   emit();
 }
 
@@ -1663,8 +1800,16 @@ export function setThemePreference(pref: "system" | "dark" | "light"): void {
 
 /** Colour skins shipped with the app — the keys of themes/<skin>.css. */
 export const THEME_SKINS = [
-  "ink", "spring", "autumn", "winter", "honey", "grass", "sky", "sunset",
+  "ink", "song", "indigo", "zhu",
 ] as const;
+
+/** Skin ids removed in the V6 palette convergence, mapped to their closest
+ *  replacement. Applied wherever a persisted skin id is read so an old
+ *  profile keeps a valid skin instead of falling back to ink. */
+export const LEGACY_SKIN_MAP: Record<string, string> = {
+  spring: "zhu", autumn: "zhu", sunset: "zhu", honey: "zhu",
+  winter: "indigo", grass: "song",
+};
 
 /**
  * Sets the active colour skin and mirrors it onto `<html data-skin>`.
@@ -1756,29 +1901,10 @@ export function setPlanItems(items: PlanItem[], sessionId = state.sessionId): vo
   emit();
 }
 
-/** Toggles plan mode for the (active) session. */
-export function setPlanModeActive(active: boolean, sessionId = state.sessionId): void {
+/** Mirrors the backend-confirmed goal mode for the (active) session. */
+export function setGoalModeActive(active: boolean, sessionId = state.sessionId): void {
   const snapshot = getOrCreateSessionSnapshot(sessionId);
-  snapshot.planModeActive = active;
-  if (!active) {
-    snapshot.planProposals = [];
-  }
-  syncSessionState(sessionId);
-  emit();
-}
-
-/** Adds a plan proposal to the (active) session. */
-export function addPlanProposal(proposal: PlanProposal, sessionId = state.sessionId): void {
-  const snapshot = getOrCreateSessionSnapshot(sessionId);
-  snapshot.planProposals = [...snapshot.planProposals, proposal];
-  syncSessionState(sessionId);
-  emit();
-}
-
-/** Removes a plan proposal by id. */
-export function removePlanProposal(proposalId: string, sessionId = state.sessionId): void {
-  const snapshot = getOrCreateSessionSnapshot(sessionId);
-  snapshot.planProposals = snapshot.planProposals.filter((p) => p.proposal_id !== proposalId);
+  snapshot.goalModeActive = active;
   syncSessionState(sessionId);
   emit();
 }
@@ -2053,10 +2179,10 @@ export function updateSpec(spec: any, sessionId?: string): void {
   emit();
 }
 
-export function updatePlanReview(data: import("./types.js").PlanReviewData | null, sessionId?: string): void {
+export function updateReview(data: import("./types.js").ReviewData | null, sessionId?: string): void {
   const sid = sessionId || state.sessionId;
   const snapshot = getOrCreateSessionSnapshot(sid);
-  snapshot.planReview = data;
+  snapshot.reviewCard = data;
   syncSessionState(sid);
   emit();
 }
@@ -2190,7 +2316,7 @@ export async function initNotificationPersistence(onLoaded?: () => void): Promis
       if (raw) {
         const { decrypt } = await import("./crypto.js");
         const json = await decrypt(raw.content);
-        const items = JSON.parse(json);
+        const items = tryParseJson<unknown>(json);
         if (Array.isArray(items)) {
           state.notifications = items;
           emit();
@@ -2234,11 +2360,7 @@ export function restoreInputModeChip(mode: string): void {
   // only this app's own marker for a mode the command table does not know.
   const icon = cmd ? (cmd.icon || "") : "list-checks";
 
-  const chip = document.createElement("span");
-  chip.contentEditable = "false";
-  chip.className = "mode-chip";
-  chip.setAttribute("data-mode", mode);
-  chip.innerHTML = `${icon ? `<i data-lucide="${icon}" class="chip-icon" style="width:12px;height:12px;"></i>` : ""}<span>${label}</span>`;
+  const chip = buildChip({ className: "mode-chip", attrs: { "data-mode": mode }, icon, label });
   // Draft-level close (removeInlineModeChip) — the restored chip is an
   // editable draft; ending the persistent mode globally is the toolbar ×.
   wireChipClose(chip, () => (window as any).__app?.removeInlineModeChip?.());
@@ -2248,21 +2370,10 @@ export function restoreInputModeChip(mode: string): void {
     (window as any).lucide.createIcons({ root: chip });
   }
 
-  // Sync toolbar mode chip and input area styling
+  // Sync input area styling (the persistent MODE display lives in the
+  // pending dock's mode bar now — no toolbar chip to mirror into).
   const area = document.getElementById("input-area");
   if (area) area.setAttribute("data-input-mode", mode);
-  const tbChip = document.getElementById("toolbar-mode-chip");
-  if (tbChip) {
-    tbChip.classList.remove("hidden");
-    tbChip.setAttribute("data-mode", mode);
-    const tbIcon = tbChip.querySelector(".chip-icon") as HTMLElement;
-    const tbLabel = tbChip.querySelector(".toolbar-mode-label") as HTMLElement;
-    if (tbIcon) tbIcon.setAttribute("data-lucide", icon);
-    if (tbLabel) tbLabel.textContent = label;
-    if ((window as any).lucide) {
-      (window as any).lucide.createIcons({ root: tbChip });
-    }
-  }
 }
 
 /** Restore a sticky command chip into the prompt input after a rollback.
@@ -2283,11 +2394,7 @@ export function restoreInputCommandChip(name: string): void {
   const label = cmd ? cmd.title : name;
   const icon = cmd ? (cmd.icon || "") : "wand-2";
 
-  const chip = document.createElement("span");
-  chip.contentEditable = "false";
-  chip.className = "command-chip";
-  chip.setAttribute("data-command", name);
-  chip.innerHTML = `${icon ? `<i data-lucide="${icon}" class="chip-icon" style="width:12px;height:12px;"></i>` : ""}<span>${label}</span>`;
+  const chip = buildChip({ className: "command-chip", attrs: { "data-command": name }, icon, label });
   // Shared delegation — see ui/chip.ts for why the icon element cannot carry
   // the listener (lucide swaps it for an <svg>).
   wireChipClose(chip, () => (window as any).__app?.deactivateCommandChip?.());
@@ -2324,9 +2431,9 @@ function _hash32(text: string, seed: number): number {
 /**
  * Stable identity of a session list for change detection.
  *
- * Two independent 32-bit hashes (64 bits total) replace the previous
- * ~500KB concatenated string, which was rebuilt and compared on every
- * sessions push (boot, streaming, tray sync). Collision odds are negligible.
+ * Two independent 32-bit hashes (64 bits total) give a compact signature
+ * that is cheap to rebuild and compare on every sessions push (boot,
+ * streaming, tray sync). Collision odds are negligible.
  */
 function _sessionsSignature(list: import("./types.js").SessionEntryData[]): string {
   let h1 = 2166136261;
@@ -2352,7 +2459,12 @@ export function setAllSessions(
     (s) =>
       !(s.metadata as Record<string, unknown>)?.temp_chat &&
       !((s as unknown as Record<string, unknown>).temp_chat as boolean | undefined) &&
-      !isTempChatSession(s.session_id),
+      !isTempChatSession(s.session_id) &&
+      // Autonomy self-run sessions are not conversations: keep them out of
+      // the global search cache too (their entry point is the graph).
+      (s.metadata as Record<string, unknown>)?.origin !== "autonomy" &&
+      !String((s.metadata as Record<string, unknown>)?.origin_run || "") &&
+      !String(s.session_id || "").startsWith("autonomy-"),
   );
   if (mode === "replace") {
     const sig = _sessionsSignature(filtered);
@@ -2383,6 +2495,11 @@ export function setSessionsList(sessions: import("./types.js").SessionEntryData[
     // External-channel sessions (iclaw, telegram, ...) never belong in the
     // normal/iwork sidebar lists.
     if (isExternalChannelSession(session.session_id)) return false;
+    // Machine-initiated (autonomy) self-run sessions never belong to the
+    // conversation surface: their only entry point is the evolution graph.
+    const meta = (session.metadata as Record<string, unknown> | undefined) || {};
+    if (meta.origin === "autonomy" || String(meta.origin_run || "").length > 0) return false;
+    if (String(session.session_id || "").startsWith("autonomy-")) return false;
     const ch = (session as { channel?: string }).channel || "normal";
     if (ch !== "normal" && ch !== "iwork") return false;
     // A session only becomes "history" once it has at least one message:
@@ -2452,11 +2569,23 @@ export function getTraySessions(): { normal: any[]; iwork: any[] } {
 let _lastTraySig = "";
 
 function publishTraySessions(): void {
-  const projected = buildTraySessionData(
+  let projected = buildTraySessionData(
     traySessionsCache.normal,
     traySessionsCache.iwork,
     state.workspaces,
   );
+  // Demo mode: mask the name surface before it leaves the renderer (the tray
+  // popup is a separate window fed over IPC). Switching uses session_id, so
+  // masked names keep quick-switch fully functional.
+  if (isDemoMode()) {
+    const maskList = (list: typeof projected.normal) =>
+      list.map((s) => ({ ...s, name: demoTaskName(s.session_id || s.name || "") }));
+    projected = {
+      normal: maskList(projected.normal),
+      iwork: maskList(projected.iwork),
+      workspaces: projected.workspaces.map((w) => ({ ...w, name: demoWorkspaceName(w.path || w.name) })),
+    };
+  }
   const sig =
     projected.normal.map((s) => `${s.session_id}:${s.state}:${s.name}:${s.last_active}`).join("|") +
     "#" +
@@ -2659,10 +2788,7 @@ export function setWorkspaceConfig(path: string, config: import("./types.js").Wo
   update({ workspaceConfigs: { ...state.workspaceConfigs, [path]: config } });
 }
 
-/** Sets the context-file availability map for a workspace (keyed by its path). */
-export function setWorkspaceFiles(path: string, files: Record<string, boolean>): void {
-  update({ workspaceFiles: { ...state.workspaceFiles, [path]: files } });
-}/** Sets the workspace mode (`iwork`/`normal`). */
+/** Sets the workspace mode (`iwork`/`normal`). */
 export function setWorkspaceMode(mode: "iwork" | "normal"): void {
   update({ workspaceMode: mode });
 }
@@ -2680,7 +2806,10 @@ export function updateContextUsage(
   if (sessionId !== state.sessionId) return;
   state.contextTokens = tokens;
   state.contextWindow = window;
-  state.contextUsageBreakdown = breakdown ?? null;
+  // `breakdown` arrives on some events only (mid-turn and post-rollback
+  // context_usage carry totals without composition). Missing field keeps the
+  // last known breakdown; only an explicit null clears it.
+  if (breakdown !== undefined) state.contextUsageBreakdown = breakdown ?? null;
   emit();
 }
 
@@ -2734,6 +2863,13 @@ export function setMemoryGraph(graph: { nodes: import("./types.js").MemoryGraphN
   update({ memoryGraph: graph });
 }
 
+/** Appends one mirrored live evolution event to the bounded log
+ *  (newest first, capped at 50). */
+export function pushEvolutionEvent(evt: import("./types.js").EvolutionEventRecord): void {
+  const next = [evt, ...(state.evolutionEvents || [])].slice(0, 50);
+  update({ evolutionEvents: next });
+}
+
 /** Sets the global rules list. */
 export function setGlobalRulesList(rules: import("./types.js").GlobalRuleEntry[]): void {
   update({ globalRules: rules });
@@ -2744,9 +2880,23 @@ export function setProjectRulesList(rules: import("./types.js").ProjectRuleEntry
   update({ projectRules: rules });
 }
 
-/** Sets the project hooks list. */
-export function setProjectHooksList(hooks: import("./types.js").ProjectHookEntry[]): void {
-  update({ projectHooks: hooks });
+/** Merges a ``mode_hooks_list`` frame into the mode-scoped hook store. */
+export function setModeHooksList(
+  hooks: Record<string, import("./types.js").ModeHookEntry[]>,
+): void {
+  const current = state.modeHooks || {};
+  const next: Record<string, import("./types.js").ModeHookEntry[]> = { ...current };
+  for (const [scope, list] of Object.entries(hooks || {})) {
+    next[scope] = Array.isArray(list) ? list : [];
+  }
+  update({ modeHooks: next });
+}
+
+/** Replaces the work-mode workspace rows from a ``mode_hooks_list`` frame. */
+export function setModeHooksWorkspaces(
+  workspaces: import("./types.js").ModeHookWorkspace[] | undefined,
+): void {
+  update({ modeHooksWorkspaces: Array.isArray(workspaces) ? workspaces : [] });
 }
 
 /** Sets the global rule currently being viewed. */
@@ -2813,7 +2963,7 @@ export function markExternalChannelSession(sessionId: string): void {
   if (!sessionId) return;
   _externalChannelSessionIds.add(sessionId);
   // Drop it from the sidebar lists immediately (it may have leaked in
-  // via a broadcast that predates the channel fix).
+  // via a broadcast that arrived before the channel was flagged).
   removeSessionById(sessionId);
 }
 

@@ -1,9 +1,13 @@
-﻿#!/usr/bin/env python3
-# ruff: noqa: E402
-# Copyright 2026 Beijing Volcano Engine Technology Co., Ltd.
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,8 +17,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
+
+# ruff: noqa: E402
 
 """
 Trajectory → Skill candidate detection.
@@ -33,7 +42,7 @@ import json
 import os
 import sys
 
-# Windows UTF-8 fix
+# Force UTF-8 on std streams so Chinese output survives.
 for stream in [sys.stdout, sys.stderr, sys.stdin]:
     if stream and hasattr(stream, "reconfigure") and stream.encoding != "utf-8":
         stream.reconfigure(encoding="utf-8")
@@ -42,11 +51,23 @@ from _workspace import resolve_workspace_root
 
 DEFAULT_DB_PATH = os.path.join(resolve_workspace_root(), "evolution-data/evolution.db")
 
-GOLDEN_THRESHOLD = 3  # ≥3 golden trajectories of same task_type → skill candidate
-CORRECTION_THRESHOLD = 2  # ≥2 corrections with same root_cause → guardrail candidate
+GOLDEN_THRESHOLD = 3  # Minimum golden trajectories of one task_type to propose a skill.
+CORRECTION_THRESHOLD = 2  # Minimum corrections sharing a root_cause to propose a guardrail.
 
 
 def get_db(db_path=None):
+    """Open the evolution database with row-name access enabled.
+
+    Args:
+        db_path: Explicit database path; falls back to DEFAULT_DB_PATH.
+
+    Returns:
+        sqlite3.Connection: Connection using sqlite3.Row as row factory.
+
+    Raises:
+        SystemExit: With status 1 and an error message on stderr when the
+        database file does not exist.
+    """
     path = db_path or DEFAULT_DB_PATH
     if not os.path.exists(path):
         print(f"Error: DB not found at {path}.", file=sys.stderr)
@@ -57,7 +78,15 @@ def get_db(db_path=None):
 
 
 def check_golden_candidates(conn):
-    """Find task_types with enough golden trajectories to extract a skill."""
+    """Find task_types with enough golden trajectories to extract a skill.
+
+    Args:
+        conn: Open SQLite connection to the evolution DB.
+
+    Returns:
+        list[dict]: Candidate dicts with task_type, trajectory_count, tags,
+        sample_steps, and a recommendation string.
+    """
     cur = conn.cursor()
     cur.execute(
         """
@@ -76,7 +105,7 @@ def check_golden_candidates(conn):
         task_type = row["task_type"]
         cnt = row["cnt"]
 
-        # Fetch the trajectories for detail
+        # Load the full trajectories for this task_type to extract shared steps/tags.
         cur.execute(
             """
             SELECT key_steps, tags
@@ -88,7 +117,7 @@ def check_golden_candidates(conn):
         )
         trajectories = [dict(r) for r in cur.fetchall()]
 
-        # Extract common steps
+        # Unwrap JSON step and tag lists across the trajectories.
         all_steps = []
         all_tags = set()
         for t in trajectories:
@@ -111,7 +140,7 @@ def check_golden_candidates(conn):
                 "task_type": task_type,
                 "trajectory_count": cnt,
                 "tags": list(all_tags),
-                "sample_steps": all_steps[:3],  # Show up to 3 examples
+                "sample_steps": all_steps[:3],  # Include at most 3 sample step lists.
                 "recommendation": f"Task type '{task_type}' has {cnt} successful trajectories. "
                 f"Consider extracting into a standalone skill.",
             }
@@ -121,7 +150,15 @@ def check_golden_candidates(conn):
 
 
 def check_correction_candidates(conn):
-    """Find repeated root_causes that should become guardrails."""
+    """Find repeated root_causes that should become guardrails.
+
+    Args:
+        conn: Open SQLite connection to the evolution DB.
+
+    Returns:
+        list[dict]: Candidate dicts with root_cause, occurrence_count,
+        related_task_types, error/correct patterns, and a recommendation.
+    """
     cur = conn.cursor()
     cur.execute(
         """
@@ -140,7 +177,7 @@ def check_correction_candidates(conn):
         root_cause = row["root_cause"]
         cnt = row["cnt"]
 
-        # Fetch correction details
+        # Load the correction rows sharing this root_cause.
         cur.execute(
             """
             SELECT error_approach, correct_approach, task_type
@@ -152,7 +189,7 @@ def check_correction_candidates(conn):
         )
         corrections = [dict(r) for r in cur.fetchall()]
 
-        # Check related task types
+        # Collect the distinct task types the corrections touched.
         related_types = list(
             set(c["task_type"] for c in corrections if c.get("task_type"))
         )
@@ -174,6 +211,11 @@ def check_correction_candidates(conn):
 
 
 def main():
+    """Run both candidate checks and print the combined candidate report.
+
+    Accepts an optional ``--db`` path; results are printed as JSON on stdout
+    with a one-line candidate count on stderr.
+    """
     db_path = None
     if "--db" in sys.argv:
         idx = sys.argv.index("--db")

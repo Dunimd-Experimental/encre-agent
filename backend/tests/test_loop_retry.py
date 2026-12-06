@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -28,9 +28,8 @@ from __future__ import annotations
 The model phase owns backend-error recovery. Its ladder reserves exactly one
 attempt for an *unknown* failure (``UNKNOWN_ERROR_RETRY_LIMIT``) and classifies
 the rest (compact / fallback / network retry / server retry / auth). This
-module pins behaviour that used to be documented but never implemented: the
-reserved attempt has to be **spent on a real retry**, and a failure that
-survives it has to be **surfaced**.
+module pins the two halves of that contract: the reserved attempt has to be
+spent on a real retry, and a failure that survives it has to be surfaced.
 
 Covered invariants:
 
@@ -58,11 +57,11 @@ from typing import Any
 
 import pytest
 
-from encre.loop_error import (
+from encre.recovery import (
     MAX_TOTAL_RECOVERIES_PER_TURN,
     UNKNOWN_ERROR_RETRY_LIMIT,
-    ErrorOrchestrator,
     RecoveryAction,
+    RecoveryEngine,
 )
 from encre.utils.types import BackendError, BackendFinish, BackendText, Finish
 
@@ -232,7 +231,7 @@ async def test_the_turn_ends_quietly_once_the_recovery_budget_is_spent(
     monkeypatch: pytest.MonkeyPatch,
 ):
     """A spent recovery budget withholds the error and ends the turn quietly."""
-    monkeypatch.setattr("encre.loop_error.MAX_TOTAL_RECOVERIES_PER_TURN", 1)
+    monkeypatch.setattr("encre.recovery.engine.MAX_TOTAL_RECOVERIES_PER_TURN", 1)
     backend = _FailingBackend(RuntimeError(_UNKNOWN_FAILURE), failures=99)
     sdk, _ = _sdk(data_root, backend)
 
@@ -254,28 +253,22 @@ async def test_the_turn_ends_quietly_once_the_recovery_budget_is_spent(
 
 def test_orchestrator_reserves_one_unknown_retry_then_releases():
     """The orchestrator retries an unknown failure once, then releases it."""
-    orchestrator = ErrorOrchestrator()
+    orchestrator = RecoveryEngine()
 
-    first = orchestrator.handle_backend_exception(
-        RuntimeError(_UNKNOWN_FAILURE), error_code="unknown", error_category="unknown"
-    )
+    first = orchestrator.decide_model(RuntimeError(_UNKNOWN_FAILURE))
     assert first.action is RecoveryAction.CONTINUE
     assert first.detail == f"unknown retry 1/{UNKNOWN_ERROR_RETRY_LIMIT}"
 
-    second = orchestrator.handle_backend_exception(
-        RuntimeError(_UNKNOWN_FAILURE), error_code="unknown", error_category="unknown"
-    )
+    second = orchestrator.decide_model(RuntimeError(_UNKNOWN_FAILURE))
     assert second.action is RecoveryAction.RELEASE
 
 
 def test_orchestrator_withholds_once_the_turn_budget_is_spent():
     """The budget check runs first and yields the withhold action."""
-    orchestrator = ErrorOrchestrator()
+    orchestrator = RecoveryEngine()
     orchestrator._recoveries_this_turn = MAX_TOTAL_RECOVERIES_PER_TURN
 
-    decision = orchestrator.handle_backend_exception(
-        RuntimeError(_UNKNOWN_FAILURE), error_code="unknown", error_category="unknown"
-    )
+    decision = orchestrator.decide_model(RuntimeError(_UNKNOWN_FAILURE))
 
     assert decision.action is RecoveryAction.CONSUMED
     assert decision.detail == "recovery budget exhausted"
@@ -283,13 +276,9 @@ def test_orchestrator_withholds_once_the_turn_budget_is_spent():
 
 def test_orchestrator_keeps_auth_errors_terminal():
     """An auth failure is released immediately -- never retried, never withheld."""
-    orchestrator = ErrorOrchestrator()
+    orchestrator = RecoveryEngine()
 
-    decision = orchestrator.handle_backend_exception(
-        RuntimeError("invalid api key"),
-        error_code="auth_invalid_key",
-        error_category="auth",
-    )
+    decision = orchestrator.decide_model(RuntimeError("invalid api key"))
 
     assert decision.action is RecoveryAction.RELEASE
     assert decision.detail == "auth error"
@@ -298,7 +287,7 @@ def test_orchestrator_keeps_auth_errors_terminal():
 async def test_a_clean_turn_is_committed_once_and_not_marked_interrupted():
     """No retry happened, so nothing may be written twice or flagged as cut off.
 
-    Regression: the streamed tail stayed in ``_pending_stream_text`` after the
+    Guard: the streamed tail stayed in ``_pending_stream_text`` after the
     turn committed it, and the cancel-finalisation pass -- which also runs on
     turns that finish normally -- appended that second copy onto the message it
     had just written and stamped ``interrupted: true`` on a healthy turn.

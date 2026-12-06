@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,26 +23,24 @@
 
 from __future__ import annotations
 
-"""Markdown-to-Signal inline styling translator.
+"""Markdown-to-Signal inline styling translator for the outbound Signal path.
 
-Encre's Signal adapter (:class:`encre.gateway.platforms.signal.SignalAdapter`) is
-one of the IM platform adapters driven by :class:`encre.gateway.run.GatewayRunner`.
-Agent output reaches that adapter's ``send()`` path via
-:class:`encre.gateway.stream_consumer.GatewayStreamConsumer`, so this module sits
-on the outbound edge of Encre's Signal surface.
+This module sits on the outbound edge of the Signal surface: agent output is
+consumed by the stream consumer and reaches `SignalAdapter.send`, and the
+adapter calls `markdown_to_signal` to prepare the body it hands to signal-cli.
 
-Signal clients do not render Markdown. Inline styling is carried out of band as a
-``bodyRanges`` annotation, which signal-cli exposes as the ``textStyle`` /
-``textStyles`` request parameters. Keeping the Markdown-to-``bodyRanges`` lowering
-in one module means every outbound Signal message, whichever Encre call path
-produced it, emits the same ``bodyRanges`` shape and therefore renders identically
-in the recipient's client.
+Signal clients do not render Markdown, so emphasis must leave the body and be
+carried out of band as a `bodyRanges` annotation, which signal-cli exposes as
+the `textStyle` / `textStyles` request parameters. Centralising the Markdown
+lowering here means every outbound Signal message, whatever produced it, emits
+the same `bodyRanges` shape and therefore renders the same way on the
+recipient's client.
 
-Data flow: agent Markdown text -> :func:`markdown_to_signal` ->
-``(plain_text, style_strings)`` -> signal-cli ``send`` RPC payload.
+Data flow: agent Markdown text -> `markdown_to_signal` ->
+`(plain_text, style_strings)` -> signal-cli `send` RPC payload.
 
 Public API:
-    * :func:`markdown_to_signal` -- the only public entry point.
+    * `markdown_to_signal` -- the only public entry point.
 """
 
 import re
@@ -53,12 +51,12 @@ def markdown_to_signal(text: str) -> tuple[str, list[str]]:
 
     Signal has no Markdown renderer, so visible Markdown syntax must be removed
     from the body and re-expressed as a list of style ranges that signal-cli
-    accepts as ``textStyles``. Each entry uses the textual form
-    ``start:length:STYLE``, and positions are measured in UTF-16 code units, the
-    unit the Signal wire protocol uses for string offsets. Plain ``len`` counts
-    code points, so any text with astral-plane characters (emoji, CJK
-    ideographs) would yield silently wrong ranges if measured that way; the UTF-16
-    helper below is used instead.
+    accepts as `textStyles`. Each entry uses the textual form
+    `start:length:STYLE`, and positions are measured in UTF-16 code units, the
+    unit the Signal wire protocol uses for string offsets. `len` counts code
+    points, so any text with astral-plane characters (emoji, CJK ideographs)
+    would yield silently wrong ranges if measured that way; the UTF-16 helper
+    below is used instead.
 
     Conversion order is fixed and load-bearing:
         1. Whitespace runs and edge padding are normalised so every offset later
@@ -74,28 +72,28 @@ def markdown_to_signal(text: str) -> tuple[str, list[str]]:
         6. Markdown delimiter characters are deleted and every surviving
            pre-removal range is rebased onto the shortened text.
         7. Code-point ranges are converted to UTF-16 code-unit ranges and rendered
-           as ``start:length:STYLE`` strings.
+           as `start:length:STYLE` strings.
 
-    Supported styles: ``BOLD``, ``ITALIC``, ``STRIKETHROUGH``, ``MONOSPACE``.
+    Supported styles: `BOLD`, `ITALIC`, `STRIKETHROUGH`, `MONOSPACE`.
 
     Args:
         text: Markdown-flavoured source string produced by the agent.
 
     Returns:
-        Tuple of ``(plain_text, style_strings)`` where ``plain_text`` is the body
-        with Markdown syntax removed and ``style_strings`` is the list of
-        ``start:length:STYLE`` entries signal-cli applies to it.
+        Tuple of `(plain_text, style_strings)` where `plain_text` is the body
+        with Markdown syntax removed and `style_strings` is the list of
+        `start:length:STYLE` entries signal-cli applies to it.
 
     Note:
-        The returned ``style_strings`` are consumed by
-        :meth:`encre.gateway.platforms.signal.SignalAdapter.send`, which puts a
-        single entry under ``textStyle`` and multiple entries under ``textStyles``.
+        The returned `style_strings` are consumed by
+        `SignalAdapter.send`, which puts a single entry under `textStyle` and
+        multiple entries under `textStyles`.
     """
 
     def _utf16_len(s: str) -> int:
         """Return the length of *s* measured in UTF-16 code units.
 
-        ``bodyRanges`` offsets are UTF-16 code units, so the string is encoded as
+        `bodyRanges` offsets are UTF-16 code units, so the string is encoded as
         UTF-16 little-endian and the byte length is halved rather than counting
         Unicode code points directly. This is what keeps astral-plane characters,
         which occupy two UTF-16 units each, at the correct offsets.
@@ -111,7 +109,7 @@ def markdown_to_signal(text: str) -> tuple[str, list[str]]:
     def _normalize_bullet_markers(source: str) -> str:
         """Replace Markdown bullet markers with the Unicode bullet character.
 
-        Signal has no list renderer, so ``- item`` and ``* item`` would otherwise
+        Signal has no list renderer, so `- item` and `* item` would otherwise
         arrive as literal Markdown markers and read as noise. They are rewritten
         to a real bullet (U+2022) so the list stays legible in any client. Fenced
         code blocks are preserved byte-for-byte: a list-looking line inside a fence
@@ -133,7 +131,7 @@ def markdown_to_signal(text: str) -> tuple[str, list[str]]:
                 continue
             # Up to three leading spaces/tabs are tolerated and echoed back via
             # the capture group so existing indentation is preserved.
-            parts[idx] = re.sub(r"(?m)^([ \t]{0,3})[-*+]\s+", r"\1鈥?", part)
+            parts[idx] = re.sub(r"(?m)^([ \t]{0,3})[-*+]\s+", r"\1•", part)
         return "".join(parts)
 
     # Three or more blank lines collapse so blank-line runs do not inflate the

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -41,7 +41,12 @@ class TestBrowserState:
     """Tests for the BrowserState dataclass contract and its empty-string defaults."""
 
     def test_verify_default_creation_produces_empty_strings(self):
-        """BrowserState() initializes every field to an empty string."""
+        """BrowserState() initializes every field to an empty string.
+
+        Raises:
+            AssertionError: If any field of a default-constructed BrowserState is
+            not the empty string.
+        """
         from encre.computer.browser import BrowserState
         state = BrowserState()
         assert state.url == ""
@@ -50,7 +55,11 @@ class TestBrowserState:
         assert state.text == ""
 
     def test_verify_construction_with_explicit_values(self):
-        """BrowserState stores each provided field value without mutation."""
+        """BrowserState stores each provided field value without mutation.
+
+        Raises:
+            AssertionError: If a provided field value is not returned verbatim.
+        """
         from encre.computer.browser import BrowserState
         state = BrowserState(
             url="https://example.com",
@@ -64,13 +73,21 @@ class TestBrowserState:
         assert state.text == "Example"
 
     def test_verify_browserstate_is_dataclass(self):
-        """BrowserState is recognized as a dataclass by dataclasses.is_dataclass."""
+        """BrowserState is recognized as a dataclass by dataclasses.is_dataclass.
+
+        Raises:
+            AssertionError: If BrowserState is not a dataclass.
+        """
         from dataclasses import is_dataclass
         from encre.computer.browser import BrowserState
         assert is_dataclass(BrowserState)
 
     def test_verify_all_fields_have_empty_string_defaults(self):
-        """Every known field returns "" on a default-constructed BrowserState."""
+        """Every known field returns "" on a default-constructed BrowserState.
+
+        Raises:
+            AssertionError: If any known field is not empty on a default instance.
+        """
         from encre.computer.browser import BrowserState
         state = BrowserState()
         for field_name in ["url", "title", "html", "text"]:
@@ -85,7 +102,12 @@ class TestEncreBrowserSessionConstruction:
     """Tests for EncreBrowserSession constructor defaults and initial internal state."""
 
     def test_verify_default_construction_applies_builtin_defaults(self):
-        """EncreBrowserSession() applies the production-safe automation defaults."""
+        """EncreBrowserSession() applies the production-safe automation defaults.
+
+        Raises:
+            AssertionError: If the default headless, viewport, or timeout values
+            are not applied.
+        """
         from encre.computer.browser import EncreBrowserSession
         session = EncreBrowserSession()
         assert session is not None
@@ -95,7 +117,11 @@ class TestEncreBrowserSessionConstruction:
         assert session.timeout == 30000
 
     def test_verify_custom_construction_stores_all_parameters(self):
-        """EncreBrowserSession stores every custom constructor argument as given."""
+        """EncreBrowserSession stores every custom constructor argument as given.
+
+        Raises:
+            AssertionError: If a custom constructor argument is not stored verbatim.
+        """
         from encre.computer.browser import EncreBrowserSession
         session = EncreBrowserSession(
             headless=False,
@@ -109,7 +135,12 @@ class TestEncreBrowserSessionConstruction:
         assert session.timeout == 60000
 
     def test_verify_initial_internal_browser_handles_are_none(self):
-        """All internal CDP handles start unconnected before any browser is launched."""
+        """All internal CDP handles start unconnected before any browser is launched.
+
+        Raises:
+            AssertionError: If any internal transport/session handle is not None
+            or the connected flag is not False on a fresh session.
+        """
         from encre.computer.browser import EncreBrowserSession
         session = EncreBrowserSession()
         assert session._transport is None
@@ -118,7 +149,11 @@ class TestEncreBrowserSessionConstruction:
         assert session._connected is False
 
     def test_verify_initial_browser_state_is_empty(self):
-        """The internal BrowserState starts with every field empty."""
+        """The internal BrowserState starts with every field empty.
+
+        Raises:
+            AssertionError: If any internal BrowserState field is not empty.
+        """
         from encre.computer.browser import EncreBrowserSession
         session = EncreBrowserSession()
         assert session._state.url == ""
@@ -127,7 +162,12 @@ class TestEncreBrowserSessionConstruction:
         assert session._state.text == ""
 
     def test_verify_last_used_timestamp_is_set_on_construction(self):
-        """_last_used is stamped with the current time during construction."""
+        """_last_used is stamped with the current time during construction.
+
+        Raises:
+            AssertionError: If the stored timestamp falls outside the window
+            captured around construction.
+        """
         from encre.computer.browser import EncreBrowserSession
         before = time.time()
         session = EncreBrowserSession()
@@ -143,7 +183,11 @@ class TestEncreBrowserSessionState:
     """Tests for state-only methods that work on a session that never launched a browser."""
 
     def test_verify_get_state_before_navigate_returns_browserstate(self):
-        """get_state() returns a BrowserState snapshot before any navigation."""
+        """get_state() returns a BrowserState snapshot before any navigation.
+
+        Raises:
+            AssertionError: If get_state() does not return a BrowserState.
+        """
         from encre.computer.browser import EncreBrowserSession
 
         async def _test():
@@ -158,19 +202,31 @@ class TestEncreBrowserSessionState:
         asyncio.run(_test())
 
     def test_verify_fresh_session_is_not_idle_within_tolerance(self):
-        """A just-created session is not idle under a generous idle threshold."""
+        """A just-created session is not idle under a generous idle threshold.
+
+        Raises:
+            AssertionError: If a fresh session reports idle within the tolerance.
+        """
         from encre.computer.browser import EncreBrowserSession
         session = EncreBrowserSession()
         assert session.is_idle(max_idle_seconds=600) is False
 
     def test_verify_zero_threshold_immediately_idles_fresh_session(self):
-        """is_idle(max_idle_seconds=0) treats a fresh session as idle immediately."""
+        """is_idle(max_idle_seconds=0) treats a fresh session as idle immediately.
+
+        Raises:
+            AssertionError: If a zero threshold does not mark a fresh session idle.
+        """
         from encre.computer.browser import EncreBrowserSession
         session = EncreBrowserSession()
         assert session.is_idle(max_idle_seconds=0) is True
 
     def test_verify_save_cookies_before_launch_returns_empty_list(self):
-        """save_cookies() returns an empty list before any browser context exists."""
+        """save_cookies() returns an empty list before any browser context exists.
+
+        Raises:
+            AssertionError: If save_cookies() returns a non-empty list pre-launch.
+        """
         from encre.computer.browser import EncreBrowserSession
 
         async def _test():
@@ -183,7 +239,11 @@ class TestEncreBrowserSessionState:
         asyncio.run(_test())
 
     def test_verify_close_before_launch_is_safe(self):
-        """close() on a pre-launch session is a no-op that leaves handles as None."""
+        """close() on a pre-launch session is a no-op that leaves handles as None.
+
+        Raises:
+            AssertionError: If close() raises or allocates browser handles.
+        """
         from encre.computer.browser import EncreBrowserSession
 
         async def _test():
@@ -198,7 +258,11 @@ class TestEncreBrowserSessionState:
         asyncio.run(_test())
 
     def test_verify_close_is_idempotent(self):
-        """Calling close() twice does not raise an exception."""
+        """Calling close() twice does not raise an exception.
+
+        Raises:
+            AssertionError: If a second close() call raises.
+        """
         from encre.computer.browser import EncreBrowserSession
 
         async def _test():
@@ -220,13 +284,22 @@ class TestBrowserPublicAPI:
     """Tests that the public API surface of encre.computer.browser is complete."""
 
     def test_verify_public_exports_are_resolvable(self):
-        """BrowserState and EncreBrowserSession are importable from encre.computer."""
+        """BrowserState and EncreBrowserSession are importable from encre.computer.
+
+        Raises:
+            AssertionError: If either public symbol is not importable.
+        """
         from encre.computer import BrowserState, EncreBrowserSession
         assert EncreBrowserSession is not None
         assert BrowserState is not None
 
     def test_verify_all_expected_async_methods_exist_on_session(self):
-        """Every documented browser-interaction method exists on a session instance."""
+        """Every documented browser-interaction method exists on a session instance.
+
+        Raises:
+            AssertionError: If any documented browser method is missing from the
+            session instance.
+        """
         from encre.computer.browser import EncreBrowserSession
         session = EncreBrowserSession()
         assert hasattr(session, "navigate")

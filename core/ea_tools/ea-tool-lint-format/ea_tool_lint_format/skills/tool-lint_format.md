@@ -45,7 +45,7 @@ context: inline
 
 ```json
 {
-  "workspace": "D:/encre/harness",
+  "workspace": "/home/user/project/harness",
   "mode": "check",
   "paths": ["encre/loop", "encre/loop_skills.py"],
   "max_duration": 90

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -26,7 +26,7 @@ from __future__ import annotations
 """Gateway streaming consumer -- bridges agent events to platform delivery.
 
 The agent runtime emits a stream of events (``TextDelta``, ``ToolResult``,
-``Finish``) through ``EventRouter.submit_stream()``. ``GatewayStreamConsumer``
+``Finish``) through ``EventRouter.submit_stream()``.  ``GatewayStreamConsumer``
 is the per-conversation object that turns that event stream into a smooth,
 rate-limited delivery to a chat platform:
 
@@ -39,10 +39,10 @@ rate-limited delivery to a chat platform:
      typing cursor, or a fresh send in buffer-only mode) and returns the full
      text.
 
-This is the tail of the gateway's inbound pipeline.  The adapter that
-received the user's message passes its own instance to the consumer, so the
-reply is written back through the same vendor connection, thread, and reply
-anchor that the request arrived on.
+This is the tail of the gateway's inbound pipeline.  The adapter that received
+the user's message passes its own instance to the consumer, so the reply is
+written back through the same vendor connection, thread, and reply anchor that
+the request arrived on.
 
 The consumer owns exactly one agent turn for exactly one chat.  It is created
 per turn, fed, finalized, and discarded; it must not be reused, because
@@ -55,7 +55,6 @@ Public API:
     * :class:`StreamConsumerConfig` -- per-conversation tuning knobs.
 """
 
-import asyncio
 import logging
 import time
 from dataclasses import dataclass
@@ -66,17 +65,16 @@ from encre.gateway.config import (
     DEFAULT_STREAMING_CURSOR,
     DEFAULT_STREAMING_EDIT_INTERVAL,
 )
-from encre.gateway.platforms.base import BasePlatformAdapter, SendResult
+from encre.gateway.platforms.base import BasePlatformAdapter
 from encre.gateway.stream_events import (
     Commentary,
-    GatewayNotice,
     MessageChunk,
     MessageStop,
     StreamEvent,
     ToolCallChunk,
-    ToolCallFinished,
 )
-from encre.utils.types import AgentEvent, Finish, PermissionRequest, TextDelta, ToolResult
+from encre import AgentEvent, PermissionRequest, TextDelta, ToolResult
+from encre import Finish
 
 logger = logging.getLogger("encre.gateway.stream_consumer")
 
@@ -86,37 +84,37 @@ class StreamConsumerConfig:
     """Runtime configuration for a single stream consumer instance.
 
     These values tune how aggressively the consumer pushes incremental edits to
-    the platform. They are sourced from the gateway config defaults but can be
+    the platform.  They are sourced from the gateway config defaults but can be
     overridden per conversation.
 
     Attributes:
         edit_interval: Minimum seconds between two consecutive progressive
-            edits to the same preview message. Prevents flooding the platform
+            edits to the same preview message.  Prevents flooding the platform
             with an edit on every keystroke.
         buffer_threshold: Minimum number of accumulated characters before an
-            edit is pushed, unless a preview message already exists. Keeps very
-            short replies from triggering chatty edits.
+            edit is pushed, unless a preview message already exists.  Keeps
+            very short replies from triggering chatty edits.
         cursor: A short marker (e.g. a typed-text glyph) appended to the
-            preview text to signal "still streaming". Removed on finalize.
+            preview text to signal "still streaming".  Removed on finalize.
         buffer_only: When True, the consumer only buffers text and never
-            performs progressive editing. Used for platforms that do not
+            performs progressive editing.  Used for platforms that do not
             support editing an already-sent message.
     """
 
     edit_interval: float = DEFAULT_STREAMING_EDIT_INTERVAL
     buffer_threshold: int = DEFAULT_STREAMING_BUFFER_THRESHOLD
     cursor: str = DEFAULT_STREAMING_CURSOR
-    # When True, only buffer text without progressive editing (used for
-    # platforms that don't support message editing).
+    # When True, buffer text only and skip progressive editing (for platforms
+    # that cannot edit an already-sent message).
     buffer_only: bool = False
 
 
 class GatewayStreamConsumer:
     """Bridges agent stream events to platform-specific progressive delivery.
 
-    One instance handles one agent turn for one chat. It owns a text buffer and
+    One instance handles one agent turn for one chat.  It owns a text buffer and
     a "preview" message on the platform that is repeatedly edited as text
-    arrives, giving the appearance of live typing. When the turn ends it
+    arrives, giving the appearance of live typing.  When the turn ends it
     finalizes the message and returns the complete text.
 
     Typical usage::
@@ -142,11 +140,11 @@ class GatewayStreamConsumer:
         reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None,
     ) -> None:
-        """Bind one consumer to one chat and initialise the streaming state to "not started".
+        """Bind one consumer to one chat and initialise the streaming state.
 
         The adapter and chat id are captured rather than re-derived because the
         consumer is constructed fresh for a single turn and never shares its
-        output across conversations. Configuration falls back to a default
+        output across conversations.  Configuration falls back to a default
         :class:`StreamConsumerConfig` when omitted, which is what keeps callers
         that want the platform defaults from having to spell them out.
 
@@ -154,9 +152,9 @@ class GatewayStreamConsumer:
         ``None``, ``_last_edit_time`` is ``0.0``, ``_finalized`` is ``False``,
         and ``_final_text`` is ``""`` -- i.e. no edit has been sent, no
         throttling window has started, and neither :meth:`feed` nor
-        :meth:`finalize` has completed. The zero timestamp in particular is what
-        lets the first edit bypass the ``edit_interval`` cooldown instead of
-        waiting one full interval after a value that was never set.
+        :meth:`finalize` has completed.  The zero timestamp in particular is
+        what lets the first edit bypass the ``edit_interval`` cooldown instead
+        of waiting one full interval after a value that was never set.
 
         Args:
             adapter: Platform adapter used to send and edit the preview
@@ -174,28 +172,28 @@ class GatewayStreamConsumer:
         self._reply_to = reply_to
         self._metadata = metadata
 
-        # Accumulated full response text, kept as a list of string fragments
-        # for cheap appends before a final join at read time.
+        # Full response text accumulated as a list of string fragments for
+        # cheap appends before a final join at read time.
         self._buffer: list[str] = []
-        # The message_id of the "preview" message being progressively edited.
+        # Message id of the "preview" message being progressively edited.
         self._preview_message_id: Optional[str] = None
-        # Wall-clock timestamp of the last edit pushed to the platform.
+        # Wall-clock time of the last edit pushed to the platform.
         self._last_edit_time: float = 0.0
-        # Whether the stream has been finalized (guards double finalize).
+        # Set once finalized, so a second finalize() is a no-op.
         self._finalized = False
-        # Complete response text, populated only after finalize().
+        # Full response text, filled in only once finalize() runs.
         self._final_text: str = ""
-        # Agent error captured from a Finish event, if any.
+        # Agent error captured from a Finish event, if one was emitted.
         self._finish_error: str | None = None
 
     @property
     def accumulated_text(self) -> str:
-        """Return the full text accumulated in the buffer so far.
+        """Return the complete text buffered so far.
 
         Returns:
             All buffered fragments joined.  Called frequently by the throttle
-            check, so this is a join of a list of small strings rather than a
-            growing concatenation.
+            check, so this joins a list of small strings rather than growing a
+            single concatenation.
         """
         return "".join(self._buffer)
 
@@ -206,7 +204,7 @@ class GatewayStreamConsumer:
         ``TextDelta`` (incremental reply text), ``ToolResult`` (tool output,
         informational only), ``PermissionRequest`` (pushed to the chat as an
         actionable approval prompt), and ``Finish`` (turn complete, possibly
-        with an error). Buffering and progressive edits are driven here.
+        with an error).  Buffering and progressive edits are driven here.
 
         Args:
             event: The agent event produced by the runtime stream.
@@ -215,7 +213,7 @@ class GatewayStreamConsumer:
             None.
 
         Raises:
-            None. Errors from platform edits are logged by the adapter layer.
+            None.  Errors from platform edits are logged by the adapter layer.
         """
         if self._finalized:
             return
@@ -225,14 +223,14 @@ class GatewayStreamConsumer:
             await self._maybe_progressive_edit()
 
         elif isinstance(event, ToolResult):
-            # Tool results are informational; we don't display them in the
-            # streaming preview (they're part of the agent's internal state).
+            # Tool results are informational; they are not shown in the
+            # streaming preview because they are internal agent state.
             pass
 
         elif isinstance(event, PermissionRequest):
-            # The desktop renders a permission card for this event; IM users
-            # would otherwise stare at a silent chat until the 300s timeout.
-            # Push an actionable line so /approve and /deny can reach it.
+            # Desktop clients render a permission card for this event, but IM
+            # users would otherwise stare at a silent chat until the timeout.
+            # Surface an actionable line so /approve and /deny can reach it.
             reason = f": {event.reason}" if event.reason else ""
             try:
                 await self._adapter.send(
@@ -268,8 +266,8 @@ class GatewayStreamConsumer:
 
         Note:
             ``Commentary`` is delivered immediately as its own platform message
-            instead of being merged into the preview buffer, so an
-            intermediate note cannot be silently folded into the final reply.
+            instead of being merged into the preview buffer, so an intermediate
+            note cannot be silently folded into the final reply.
         """
         if self._finalized:
             return
@@ -279,13 +277,13 @@ class GatewayStreamConsumer:
             await self._maybe_progressive_edit()
 
         elif isinstance(event, Commentary):
-            # Commentary is a complete intermediate message -- send it as-is
-            # rather than merging it into the streaming preview buffer.
+            # A commentary is a complete intermediate message, so send it as-is
+            # instead of folding it into the streaming preview buffer.
             await self._adapter.send(self._chat_id, event.text, metadata=self._metadata)
 
         elif isinstance(event, ToolCallChunk):
-            # Optionally show tool progress (platform-dependent). Currently a
-            # no-op; platforms can later render tool activity here.
+            # Optionally show tool progress (platform-dependent).  Currently a
+            # no-op; platforms can render tool activity here if desired.
             pass
 
         elif isinstance(event, MessageStop):
@@ -298,7 +296,7 @@ class GatewayStreamConsumer:
         Performs the terminal delivery: if progressive editing was used it does
         a final edit that strips the typing cursor and shows the complete text;
         otherwise (buffer-only mode or no preview message) it sends the full
-        message fresh. If the turn produced no real text but ended with an
+        message fresh.  If the turn produced no real text but ended with an
         agent error, a warning message is delivered instead.
 
         Args:
@@ -308,7 +306,7 @@ class GatewayStreamConsumer:
             The complete response text (or the error notice) as a string.
 
         Raises:
-            None. Platform send/edit failures are handled by the adapter.
+            None.  Platform send/edit failures are handled by the adapter.
 
         Note:
             ``_finalized`` is set before any await, so a second ``finalize()``
@@ -334,7 +332,7 @@ class GatewayStreamConsumer:
             return self._final_text
 
         if self._config.buffer_only or self._preview_message_id is None:
-            # No progressive editing was done; send the complete message.
+            # No preview exists; send the whole message in one go.
             await self._adapter.send(
                 self._chat_id,
                 self._final_text,
@@ -342,7 +340,7 @@ class GatewayStreamConsumer:
                 metadata=self._metadata,
             )
         else:
-            # Final edit to remove the cursor and show the complete text.
+            # Final edit: strip the cursor and display the complete text.
             await self._adapter.edit_message(
                 self._chat_id, self._preview_message_id, self._final_text
             )
@@ -353,9 +351,9 @@ class GatewayStreamConsumer:
         """Push a throttled progressive edit of the preview message if due.
 
         Decides whether enough time has elapsed and enough new text has
-        accumulated to justify another edit. On the first qualifying edit it
+        accumulated to justify another edit.  On the first qualifying edit it
         sends a brand-new message and records its id; afterwards it edits the
-        existing preview message. Cancels silently when in buffer-only mode.
+        existing preview message.  Cancels silently when in buffer-only mode.
 
         Args:
             None.
@@ -377,7 +375,7 @@ class GatewayStreamConsumer:
         elapsed = now - self._last_edit_time
         text_so_far = self.accumulated_text
 
-        # Only edit if enough time has passed AND enough new text accumulated.
+        # Edit only when enough time has passed AND enough new text accumulated.
         if elapsed < self._config.edit_interval:
             return
         if len(text_so_far) < self._config.buffer_threshold and self._preview_message_id is not None:
@@ -387,8 +385,8 @@ class GatewayStreamConsumer:
         self._last_edit_time = now
 
         if self._preview_message_id is None:
-            # First progressive message: send a new message and remember its id
-            # so subsequent edits target the same platform message.
+            # First progressive message: send it and remember its id so later
+            # edits target the same platform message.
             result = await self._adapter.send(
                 self._chat_id,
                 preview_text,
@@ -398,7 +396,7 @@ class GatewayStreamConsumer:
             if result.success and result.message_id:
                 self._preview_message_id = result.message_id
         else:
-            # Subsequent edits: mutate the existing preview message in place.
+            # Later edits: update the existing preview message in place.
             await self._adapter.edit_message(
                 self._chat_id, self._preview_message_id, preview_text
             )

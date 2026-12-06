@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -33,7 +33,7 @@ a single conversation:
 
 The bridge may flip between them for the same contact, so any two pieces of
 code that compare WhatsApp identifiers have to collapse the aliases first or
-they will disagree. Two call sites need this:
+they will disagree.  Two call sites need this:
 
 - the authorisation path, which matches an inbound sender against an
   allow-list configured by the operator;
@@ -41,10 +41,10 @@ they will disagree. Two call sites need this:
   agent session key from a chat id or a group participant id.
 
 If each kept its own resolution logic the two would drift and the same person
-would end up authorised under one shape and unauthorised under another. This
+would end up authorised under one shape and unauthorised under another.  This
 module is the single source of truth, so both paths import from here.
 
-Layer position: this sits at the bottom of the gateway stack. It has no
+Layer position: this sits at the bottom of the gateway stack.  It has no
 adapter dependency, opens only the bridge's own mapping files, and returns
 plain strings, so it is safe to call from authorisation checks, session-key
 construction, and gateway hooks alike.
@@ -75,20 +75,20 @@ from typing import Set
 
 logger = logging.getLogger(__name__)
 
-# Identifier character whitelist used as a path-safety gate in
-# :func:`expand_whatsapp_aliases`. A real WhatsApp JID only ever contains
-# digits, ``@``, ``.``, ``+``, and ``-`` once the device suffix has been
-# stripped by :func:`normalize_whatsapp_identifier`, which is why the
-# explicit ASCII range is used here instead of ``\w`` -- in Unicode mode
-# ``\w`` would also match full-width digits, defeating the traversal
-# protection. ``:`` is excluded too: a colon can never appear in a
-# ``lid-mapping-`` filename anyway.
+# Character whitelist gating path construction in
+# :func:`expand_whatsapp_aliases`.  A real WhatsApp JID carries only digits,
+# ``@``, ``.``, ``+``, and ``-`` once :func:`normalize_whatsapp_identifier`
+# has stripped the device suffix, so the explicit ASCII range is used instead
+# of ``\w`` -- in Unicode mode ``\w`` would also match full-width digits and
+# defeat the traversal protection.  ``:`` is excluded because a colon can
+# never appear in a ``lid-mapping-`` filename.
 _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9@.+\-]+$")
 
-from encre.config import get_data_dir
-# Aliased so callers that expect ``encre_dir`` do not need to know the
-# underlying accessor lives in :mod:`encre.paths` and is merely
-# re-exported by :mod:`encre.config`.
+from encre import get_data_dir
+
+# Alias so callers expecting ``encre_dir`` do not need to know the underlying
+# accessor lives in :mod:`encre.paths` and is re-exported by
+# :mod:`encre.config`.
 get_encre_dir = get_data_dir
 
 
@@ -101,24 +101,24 @@ def normalize_whatsapp_identifier(value: str) -> str:
     Returns just the numeric identifier (``"60123456789"``) suitable for
     equality comparisons.
 
-    The removal order is significant: the leading ``+`` is dropped first so
-    a stripped string can never be misread as starting with punctuation, then
-    the ``:device`` suffix and the ``@domain`` part are cut off by splitting
-    on the first occurrence of each separator. Splitting rather than
-    deleting the substrings keeps multi-separator input well formed.
+    The removal order is significant: the leading ``+`` is dropped first so a
+    stripped string can never be misread as starting with punctuation, then
+    the ``:device`` suffix and the ``@domain`` part are cut off by splitting on
+    the first occurrence of each separator.  Splitting rather than deleting the
+    substrings keeps multi-separator input well formed.
 
     Useful for plugins that want to match sender IDs against user-supplied
     config (phone numbers in ``config.yaml``) without worrying about which
     variant the bridge happens to deliver.
 
     Note:
-        This is the inverse direction of :func:`to_whatsapp_jid`: this
-        function destroys the JID suffix to make identifiers comparable,
-        that one rebuilds the suffix to make a target sendable.
+        This is the inverse direction of :func:`to_whatsapp_jid`: this function
+        destroys the JID suffix to make identifiers comparable, that one
+        rebuilds the suffix to make a target sendable.
 
     Args:
-        value: The raw identifier string as emitted by the bridge. ``None``
-            is tolerated and treated as empty.
+        value: The raw identifier string as emitted by the bridge.  ``None`` is
+            tolerated and treated as empty.
 
     Returns:
         The bare numeric identifier, or an empty string when ``value`` is
@@ -133,12 +133,12 @@ def normalize_whatsapp_identifier(value: str) -> str:
     )
 
 
-# A target that is "just a phone number": optional leading ``+`` then digits
-# and the usual human separators (spaces, dots, dashes, parens). Anything that
-# already carries an ``@`` is a fully-qualified JID and must pass through
-# untouched (group ``@g.us``, LID ``@lid``, ``status@broadcast`` etc.). The
-# separator class is deliberately permissive so an operator can paste
-# ``"555 123-4567"`` straight out of a contact list.
+# A target that is "just a phone number": an optional leading ``+`` then digits
+# plus the usual human separators (spaces, dots, dashes, parens).  Anything
+# that already carries an ``@`` is a fully-qualified JID and must pass through
+# untouched (group ``@g.us``, LID ``@lid``, ``status@broadcast`` etc.).  The
+# separator class is permissive on purpose so an operator can paste
+# ``"555 123-4567"`` straight from a contact list.
 _BARE_PHONE_RE = re.compile(r"^\+?[\d\s().\-]+$")
 
 
@@ -146,7 +146,7 @@ def to_whatsapp_jid(value: str) -> str:
     """Normalize an *outbound* WhatsApp target to a bridge-safe JID.
 
     Baileys' ``jidDecode`` crashes on a bare phone number -- it expects a
-    fully-qualified JID such as ``50766715226@s.whatsapp.net``. This helper is
+    fully-qualified JID such as ``50766715226@s.whatsapp.net``.  This helper is
     the inverse of :func:`normalize_whatsapp_identifier`: instead of stripping a
     JID down to its numeric core for comparison, it *builds* the JID a send must
     use.
@@ -162,7 +162,7 @@ def to_whatsapp_jid(value: str) -> str:
 
     Returns ``""`` for an empty/whitespace input.
 
-    Invariant: this function never raises for odd input. A broken outbound
+    Invariant: this function never raises for odd input.  A broken outbound
     target should produce a bridge error at send time, not an exception inside
     the caller's delivery path.
 
@@ -176,22 +176,21 @@ def to_whatsapp_jid(value: str) -> str:
         return ""
 
     normalized = str(value).strip()
-    # Drop a device suffix before the domain: ``user:device@domain`` is a
-    # legacy Baileys shape whose ``:device`` part is not addressable --
-    # collapse it to ``user@domain``. (Mirrors
-    # normalize_whatsapp_identifier, which splits the bare id on ``:`` for the
-    # same reason.)
+    # Collapse a device suffix before the domain: ``user:device@domain`` is a
+    # Baileys shape whose ``:device`` part is not addressable -- reduce it to
+    # ``user@domain``.  (Mirrors normalize_whatsapp_identifier, which splits the
+    # bare id on ``:`` for the same reason.)
     if ":" in normalized and "@" in normalized:
         prefix, _, domain = normalized.partition("@")
         normalized = f"{prefix.split(':', 1)[0]}@{domain}"
 
-    # Already a fully-qualified JID -- leave it alone.
+    # Already a fully-qualified JID; leave it unchanged.
     if "@" in normalized:
         return normalized
 
-    # Only after the ``@`` check do we treat the input as a bare phone, so a
-    # group id like ``130631430344750@g.us`` can never be re-derived into a
-    # wrong phone-form JID.
+    # Only after the ``@`` check is the input treated as a bare phone, so a
+    # group id like ``130631430344750@g.us`` is never re-derived into a wrong
+    # phone-form JID.
     if _BARE_PHONE_RE.fullmatch(normalized):
         digits = re.sub(r"\D+", "", normalized)
         if digits:
@@ -205,21 +204,21 @@ def expand_whatsapp_aliases(identifier: str) -> Set[str]:
 
     Returns the set of all identifiers transitively reachable through the
     bridge's ``whatsapp/session/lid-mapping-*.json`` files under the Encre
-    data dir, starting from ``identifier``. The result always includes the
+    data dir, starting from ``identifier``.  The result always includes the
     normalized input itself, so callers can safely ``in`` check against the
     return value without a separate fallback branch.
 
-    Walk algorithm: a plain BFS. Each dequeued identifier is added to the
+    Walk algorithm: a plain BFS.  Each dequeued identifier is added to the
     resolved set, then both its forward mapping (``lid-mapping-<id>.json``)
     and its reverse mapping (``lid-mapping-<id>_reverse.json``) are read.
     The ``_reverse`` variant exists because a bridge connection learns the
     alias from the opposite direction -- it sees an LID first and records
     the phone under ``_reverse`` -- so both files are needed for the graph
-    to be complete. Reachable-but-not-yet-enqueued aliases are appended to
+    to be complete.  Reachable-but-not-yet-enqueued aliases are appended to
     the queue, and the ``current in resolved`` guard is what terminates the
     walk, since a mapping cycle must not loop forever.
 
-    File-read failures are swallowed at debug level. The mapping files are a
+    File-read failures are swallowed at debug level.  The mapping files are a
     best-effort accelerator, not authoritative state: a partially written
     file during a bridge restart must degrade to "single identity" rather
     than fail authorisation.
@@ -228,18 +227,17 @@ def expand_whatsapp_aliases(identifier: str) -> Set[str]:
         identifier: The starting WhatsApp identifier (any variant).
 
     Returns:
-        The full set of reachable alias identifiers, including the
-        normalized input. Empty set when ``identifier`` normalizes to
-        empty.
+        The full set of reachable alias identifiers, including the normalized
+        input.  Empty set when ``identifier`` normalizes to empty.
     """
     normalized = normalize_whatsapp_identifier(identifier)
     if not normalized:
         return set()
 
-    # Note both fragments are joined, so the resolved directory is
-    # ``<data_dir>/platforms/whatsapp/session/whatsapp/session``. That is the
-    # layout the bridge itself writes to; changing it here would silently
-    # disconnect this resolver from the real mapping files.
+    # Both fragments are joined, so the resolved directory is
+    # ``<data_dir>/platforms/whatsapp/session/whatsapp/session``.  That is the
+    # layout the bridge itself writes to; altering it here would silently
+    # cut this resolver off from the real mapping files.
     session_dir = get_encre_dir("platforms/whatsapp/session", "whatsapp/session")
     resolved: Set[str] = set()
     queue = [normalized]
@@ -248,14 +246,13 @@ def expand_whatsapp_aliases(identifier: str) -> Set[str]:
         current = queue.pop(0)
         if not current or current in resolved:
             continue
-        # Defense-in-depth: reject identifiers that could sneak path
-        # separators / traversal segments into the ``lid-mapping-{current}``
-        # filename below. The hardcoded ``lid-mapping-`` prefix already
-        # prevents escape via pathlib's component split (an attacker can't
-        # create ``lid-mapping-..`` as a real directory in session_dir), but
-        # this keeps the identifier space to the characters WhatsApp JIDs
-        # actually use and avoids depending on that filesystem-layout
-        # invariant.
+        # Defense-in-depth: reject identifiers that could sneak path separators
+        # or traversal segments into the ``lid-mapping-{current}`` filename
+        # below.  The hardcoded ``lid-mapping-`` prefix already prevents escape
+        # via pathlib's component split (an attacker cannot create
+        # ``lid-mapping-..`` as a real directory in session_dir), but this keeps
+        # the identifier space to the characters WhatsApp JIDs actually use and
+        # avoids depending on that filesystem-layout invariant.
         if not _SAFE_IDENTIFIER_RE.match(current):
             continue
 
@@ -281,7 +278,7 @@ def canonical_whatsapp_identifier(identifier: str) -> str:
     """Return a stable WhatsApp sender identity across phone-JID/LID variants.
 
     WhatsApp may surface the same person under either a phone-format JID
-    (``60123456789@s.whatsapp.net``) or a LID (``1234567890@lid``). This
+    (``60123456789@s.whatsapp.net``) or a LID (``1234567890@lid``).  This
     applies to a DM ``chat_id`` *and* to the ``participant_id`` of a member
     inside a group chat -- both represent a user identity, and the bridge may
     flip between the two for the same human.
@@ -294,23 +291,23 @@ def canonical_whatsapp_identifier(identifier: str) -> str:
     the same session-key identity.
 
     Plugins that need per-sender behaviour (role-based routing,
-    authorisation, per-contact policy) should use this so their
-    bookkeeping stays consistent even when the bridge reshuffles aliases.
+    authorisation, per-contact policy) should use this so their bookkeeping
+    stays consistent even when the bridge reshuffles aliases.
 
     The ordering key is ``(len, value)``, not length alone: ties must be
     broken by value so the function is deterministic across processes and
-    restarts. ``min`` returns the same alias every time for the same alias
+    restarts.  ``min`` returns the same alias every time for the same alias
     set, which is the whole point of calling it canonical.
 
-    Returns an empty string if ``identifier`` normalizes to empty. If no
-    mapping files exist yet (fresh bridge install), returns the
-    normalized input unchanged.
+    Returns an empty string if ``identifier`` normalizes to empty.  If no
+    mapping files exist yet (fresh bridge install), returns the normalized
+    input unchanged.
 
     Note:
-        This function performs filesystem reads, one per reachable alias, so
-        it is safe to call at session-key construction time but should not be
-        run on every message of a long conversation. Callers normally resolve
-        once per inbound message and reuse the result.
+        This function performs filesystem reads, one per reachable alias, so it
+        is safe to call at session-key construction time but should not be run
+        on every message of a long conversation.  Callers normally resolve once
+        per inbound message and reuse the result.
 
     Args:
         identifier: The raw WhatsApp identifier (phone JID, LID, or bare
@@ -323,8 +320,8 @@ def canonical_whatsapp_identifier(identifier: str) -> str:
     if not normalized:
         return ""
 
-    # expand_whatsapp_aliases always includes `normalized` itself in the
-    # returned set, so the min() below degrades gracefully to `normalized`
-    # when no lid-mapping files are present.
+    # expand_whatsapp_aliases always includes ``normalized`` itself in the
+    # returned set, so the min() below degrades gracefully to ``normalized``
+    # when no lid-mapping files exist.
     aliases = expand_whatsapp_aliases(normalized)
     return min(aliases, key=lambda candidate: (len(candidate), candidate))

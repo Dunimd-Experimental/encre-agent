@@ -1,25 +1,25 @@
-# ea-skill-product-launch-video
+# Product Launch Video
 
-EA (Encre Agent) system-default skill package.
+Turns a URL, script, or brief into a launch/promo video.
 
-| Field | Value |
-| --- | --- |
-| Skill | `product-launch-video` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A video-production skill for promotional launch content: SaaS promos, feature reveals, product demos, app/company launches, and site tours. It captures the product surface (Step 1), then builds the launch video frame by frame.
 
-```
-ea-skill-product-launch-video/
-  pyproject.toml
-  ea_skill_product_launch_video/
-    __init__.py
-    plugin.py
-    skills/
-      product-launch-video/   # SKILL.md + references/assets
-```
+- **Step 1 (capture):** captures the source material for the promo.
+- **Steps 0/3/6 are user-gated** — setup, fill plan, and verify+render require the user's explicit go-ahead.
+- **Step 5** runs one sub-agent per frame.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+The output is a launch/promo video assembled from the captured material and the script/brief.
+
+## How to use
+
+Trigger it when the user wants a launch or promo video from a URL, script, or brief. Follow the pipeline in order and pause at each user gate.
+
+## Configuration
+
+None required beyond the source URL/script/brief.
+
+## Requirements
+
+Bundled with Encre Agent; requires the capture and render toolchain (HyperFrames + FFmpeg).

@@ -1,7 +1,7 @@
-//! Copyright (c) 2025-2026 Wenze Wei. All Rights Reserved.
+//! Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
 //!
-//! This file is part of Encre.
-//! The Encre project belongs to the Dunimd Team.
+//! This file is part of Encre Agent.
+//! The Encre Agent project belongs to the Dunimd Team.
 //!
 //! Licensed under the Apache License, Version 2.0 (the "License");
 //! You may not use this file except in compliance with the License.
@@ -18,32 +18,42 @@
 //! DISCLAIMER: Users must comply with applicable AI regulations.
 //! Non-compliance may result in service termination or legal liability.
 
-//! Shell execution — cross-platform with automatic encoding detection.
+//! Cross-platform shell execution with automatic output-encoding detection.
 //!
-//! On Windows, ``cmd /U /C`` produces UTF-16LE output which preserves
-//! Chinese, Japanese, Korean, emoji, and all Unicode characters.
-//!
-//! On Unix, ``sh -c`` always produces UTF-8.
+//! On Windows the command runs through `cmd /U /C`. The `/U` flag makes
+//! `cmd`'s own built-in commands emit UTF-16LE; external programs ignore it and
+//! write their native encoding, so the output is decoded by probing for UTF-16LE
+//! and falling back to UTF-8 (see [`decode_win`]). On Unix the command runs
+//! through `sh -c`, whose output is decoded as UTF-8.
 
 use serde::{Deserialize, Serialize};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-/// Result of running a shell command: captured streams and exit code.
+/// Outcome of a shell command: both captured streams and the exit code.
 #[derive(Serialize, Deserialize, Debug)]
-    /// Captured standard output (decoded to UTF-8 / UTF-16 as needed).
 pub struct ShellResult {
-    /// Captured standard error.
+    /// Captured standard output, decoded to UTF-8 (or from UTF-16LE on Windows).
     pub stdout: String,
-    /// Process exit code (or -1 if the process could not be waited on).
+    /// Captured standard error, decoded the same way as `stdout`.
     pub stderr: String,
+    /// Process exit code, or `-1` when the process could not be waited on.
     pub exit_code: i32,
 }
 
-/// Run `command` in a shell with an optional working directory and
-/// timeout, returning captured output. Cross-platform with automatic
-/// Unicode decoding.
+/// Run `command` in the platform shell, capturing both output streams and the
+/// exit code.
+///
+/// `cwd` optionally sets the working directory; `timeout_secs` bounds how long
+/// the call waits for the process to finish. Output is decoded to Unicode
+/// automatically (see [`decode_win`] on Windows).
+///
+/// # Errors
+///
+/// Returns an error if the process cannot be spawned or if it exceeds
+/// `timeout_secs`. A non-zero exit code is *not* an error — it is reported in
+/// [`ShellResult::exit_code`].
 pub fn execute_shell(
     command: &str,
     cwd: Option<&str>,
@@ -103,8 +113,13 @@ pub fn execute_shell(
     }
 }
 
-/// Decode raw command output on Windows, detecting UTF-16LE produced
-/// by `cmd /U` and falling back to UTF-8.
+/// Decode raw Windows command output, detecting UTF-16LE and falling back to UTF-8.
+///
+/// `cmd /U` emits UTF-16LE for its built-in commands (`echo`, `dir`, …), but
+/// external programs (`git`, `python`, `node`) ignore `/U` and write their own
+/// encoding, typically ASCII or UTF-8. UTF-16LE is detected by the hallmark of
+/// ASCII-in-UTF-16LE: an even byte length with a zero high byte on every code
+/// unit across the sampled prefix.
 #[cfg(target_os = "windows")]
 fn decode_win(raw: &[u8]) -> String {
     // ``cmd /U`` produces UTF-16LE for built-in commands (echo, dir, etc.)

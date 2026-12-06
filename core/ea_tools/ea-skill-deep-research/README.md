@@ -1,25 +1,26 @@
-# ea-skill-deep-research
+# Deep Research
 
-EA (Encre Agent) system-default skill package.
+Provides a systematic, multi-angle web-research methodology to replace single superficial searches. Use it for any question that needs online information.
 
-| Field | Value |
-| --- | --- |
-| Skill | `deep-research` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+The skill runs a four-phase research methodology instead of one-off `WebSearch` calls:
 
-```
-ea-skill-deep-research/
-  pyproject.toml
-  ea_skill_deep_research/
-    __init__.py
-    plugin.py
-    skills/
-      deep-research/   # SKILL.md + references/assets
-```
+1. **Broad exploration** — survey the main topic, identify key subtopics/themes/angles, and map the territory (perspectives, stakeholders).
+2. **Deep dive** — targeted queries per dimension, multiple keyword phrasings, `web_fetch` important sources in full, and follow cited references.
+3. **Diversity & validation** — seek facts/data, real examples/cases, expert opinions, trends, comparisons, and challenges/criticisms for a balanced view.
+4. **Synthesis check** — confirm 3–5 angles were searched, full sources read, concrete data gathered, both pros and limitations explored, and information is current.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+It also enforces cross-validation rules: a claim is credible only when confirmed by ≥3 independent sources (re-syndicated stories count as one), prefer primary over secondary sources, guard against single-source and confirmation bias, check the publication date before reading, and state confidence + backing sources for every key conclusion.
+
+## How to use
+
+Trigger it on "what is X", "explain X", "compare X and Y", "research X", or "investigate X" queries, and load it **before** any content-generation task (presentations, frontend design, articles/reports, videos). Always check `<current_date>` before forming queries, and never generate content from general knowledge alone — a single search is never enough.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; uses the agent's web search and `web_fetch` tools.

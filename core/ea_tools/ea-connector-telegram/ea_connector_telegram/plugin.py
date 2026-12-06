@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,32 +21,35 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-"""Plugin registration for the ea-connector-telegram connector.
-
-This module defines the ``_TelegramConnectorPlugin`` class, which extends
-``EncrePlugin`` to declare its manifest metadata and register the Telegram
-adapter spec through the S8 gateway-adapter surface
-(``context.gateway_adapters.register``) at activation time.
-
-The ``create_plugin`` factory is the entry point called by the plugin
-loader. It returns a fully configured plugin instance without requiring
-the caller to know about the internal ``_TelegramConnectorPlugin`` class.
-"""
-
 from __future__ import annotations
 
-from encre.gateway.config import Platform
-from encre.gateway.platform_registry import GatewayAdapterSpec
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+"""Plugin registration for the ea-connector-telegram connector.
+
+This module wires the Telegram platform adapter into Encre's plugin system.
+It declares the ``_TelegramConnectorPlugin`` plugin (a subclass of
+``EncrePlugin``) whose manifest carries the connector's identity, the
+``provides_gateways=["telegram"]`` declaration, and the
+``gateways:register`` permission required for activation. On activation the
+plugin's ``on_activate`` hook publishes ``TELEGRAM_ADAPTER_SPEC`` through
+``context.gateway_adapters.register`` so the gateway runner can bridge it
+into the platform registry.
+
+The ``create_plugin`` factory is the entry point the plugin loader calls. It
+returns a configured plugin instance without the caller needing to know about
+the internal ``_TelegramConnectorPlugin`` class.
+"""
+
+from encre.pluginapi import EncrePlugin, GatewayAdapterSpec, Platform, PluginManifest, PluginSource
 
 from .adapter import (
     _build_adapter,
     check_telegram_requirements,
 )
 
-#: Adapter spec bridged into the platform registry at activation.  Carries
-#: ``plugin_name`` for ownership display and teardown filtering; the runner's
-#: ``sync_plugin_adapters`` turns it into a first-class ``PlatformEntry``.
+#: Adapter spec published to the platform registry when the plugin activates.
+#: ``plugin_name`` drives the ownership display and teardown filtering, and the
+#: runner's ``sync_plugin_adapters`` promotes this spec into a first-class
+#: ``PlatformEntry``.
 TELEGRAM_ADAPTER_SPEC = GatewayAdapterSpec(
     name="telegram",
     label="Telegram",
@@ -62,6 +65,20 @@ TELEGRAM_ADAPTER_SPEC = GatewayAdapterSpec(
         "desc": "Connect to the Telegram Bot API to automatically handle commands and conversations in channels and direct messages",
         "docs": "https://core.telegram.org/bots#how-do-i-create-a-bot",
         "qr": False,
+        "auth": {
+            "permissions": [
+                {
+                    "icon": "message-circle",
+                    "labelKey": "connector.permMsg",
+                    "descKey": "connector.permMsgDesc",
+                },
+                {
+                    "icon": "key-round",
+                    "labelKey": "connector.permCfg",
+                    "descKey": "connector.permCfgDesc",
+                },
+            ],
+        },
         "fields": [
             {"key": "token", "labelKey": "fieldBotToken", "type": "password", "placeholderKey": "placeholderBotToken"},
         ],
@@ -72,11 +89,10 @@ TELEGRAM_ADAPTER_SPEC = GatewayAdapterSpec(
 def create_plugin() -> EncrePlugin:
     """Instantiate and return the Telegram connector plugin.
 
-    The plugin loader calls this factory to obtain a configured
-    ``EncrePlugin`` instance. Wrapping the class in a factory isolates
-    the constructor from import-time side effects and gives the loader
-    a single, stable entry point regardless of how the internal class
-    is structured.
+    Factory used by the plugin loader as the single entry point for this
+    connector. Construction stays inside the factory (rather than exposing the
+    class directly) so import-time side effects are isolated and every
+    connector can be loaded through the same uniform entry point.
 
     Returns:
         A configured ``_TelegramConnectorPlugin`` instance ready for
@@ -88,22 +104,25 @@ def create_plugin() -> EncrePlugin:
 class _TelegramConnectorPlugin(EncrePlugin):
     """Encre plugin that provides the Telegram gateway connector.
 
-    This class is the implementation counterpart to ``create_plugin``.
-    It inherits from ``EncrePlugin`` and supplies:
+    Implementation counterpart to ``create_plugin``. Inherits from
+    ``EncrePlugin`` and supplies two pieces of metadata:
 
-    * A ``manifest`` (class-level ``PluginManifest``) that describes the
-      plugin's identity, capabilities, dependency graph, and safety
-      classification, including the ``provides_gateways`` declaration and
-      the ``gateways:register`` permission the S8 surface gates on.
-    * An ``on_activate`` hook that registers :data:`TELEGRAM_ADAPTER_SPEC`
-      so the gateway runner bridges it into the platform registry.
+    * ``manifest``: a class-level ``PluginManifest`` describing the plugin's
+      identity, capabilities, dependency graph, and safety classification,
+      including the ``provides_gateways`` declaration and the
+      ``gateways:register`` permission the S8 surface gates on.
+    * ``on_activate``: registers ``TELEGRAM_ADAPTER_SPEC`` so the gateway
+      runner bridges it into the platform registry.
+
+    The version and source fields mirror the plugin package metadata so the
+    manifest shown in the market matches the installed distribution.
     """
 
     manifest = PluginManifest(
         name="ea-connector-telegram",
         display_name="Telegram",
         icon="send",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default connector: Telegram.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",
@@ -119,13 +138,15 @@ class _TelegramConnectorPlugin(EncrePlugin):
     )
 
     def on_activate(self, context) -> None:
-        """Register the adapter spec through the S8 gateway-adapter surface.
+        """Register the Telegram adapter spec through the S8 gateway-adapter surface.
 
-        The gateway runner's ``sync_plugin_adapters`` reads the host
-        accumulator this populates and bridges the spec into the platform
-        registry as a first-class ``PlatformEntry`` (``source="plugin"``).
+        Publishes ``TELEGRAM_ADAPTER_SPEC`` into the host accumulator the
+        runner's ``sync_plugin_adapters`` reads, so the spec becomes a
+        first-class ``PlatformEntry`` (``source="plugin"``) in the platform
+        registry.
 
         Args:
-            context: The ``PluginContext`` handed over by the registry.
+            context: The ``PluginContext`` handed over by the registry, which
+                exposes the ``gateway_adapters.register`` sink.
         """
         context.gateway_adapters.register(TELEGRAM_ADAPTER_SPEC)

@@ -52,35 +52,34 @@ from encre.backends.adaptive import (
 )
 from encre.backends.base import format_backend_error
 from encre.backends.model_profiles import ModelProfile, resolve_model_profile
+from encre.backends.multimodal import hydrate_image_paths
 from encre.backends.registry import ModelInfo, resolve_model_info
-from encre.compact.loop_state.transition import TurnTransition
 from encre.logging_config import get_logger
 from encre.loop.phase_api import (
     LoopPhase,
     PhaseContext,
     PhaseResult,
 )
-from encre.loop.turn_ctx import TurnContext, TurnExit
-from encre.loop_error import RecoveryAction, RecoveryDecision
-from encre.loop_stability import (
-    PRE_API_COMPACT_THRESHOLD_RATIO,
+from encre.recovery import RecoveryAction, RecoveryDecision
+from encre.loop.stability import (
     append_to_last_user_message,
     build_checkpoint_message,
     build_steer_injection,
     build_thinking_prefill,
     build_tombstone_messages,
     check_interrupt,
-    check_token_pressure,
     checkpoint_gate_relaxed,
     checkpoint_threshold_for,
     count_consecutive_tool_steps,
     recent_user_texts,
     repair_messages,
 )
+from encre.loop.turn_ctx import TurnContext, TurnExit
+from encre.loop.turn_state.transition import TurnTransition
 from encre.session import compact_notice_anchor
 from encre.tracing import trace_llm_call
 from encre.utils.loop_helpers import _EVOLUTION_ENABLED
-from encre.utils.tokens import count_message_tokens, estimate_request_overhead
+from encre.utils.tokens import count_message_tokens
 from encre.utils.types import (
     BackendError,
     BackendFinish,
@@ -92,12 +91,12 @@ from encre.utils.types import (
     CompactNotification,
     CompactStarting,
     ModelSwitch,
+    RetryNotice,
     create_assistant_boundary,
     create_finish,
     create_text_delta,
     create_thinking_delta,
     create_tool_call_delta,
-    RetryNotice,
 )
 
 logger = get_logger(__name__)
@@ -233,7 +232,9 @@ class PhaseModelMixin:
             None.
         """
         try:
-            from encre.kernel.services import shared_plugin_registry_raw as _get_shared_plugin_registry_raw
+            from encre.kernel.services import (
+                shared_plugin_registry_raw as _get_shared_plugin_registry_raw,
+            )
 
             _plugin_registry = _get_shared_plugin_registry_raw()
         except Exception:
@@ -269,7 +270,7 @@ class PhaseModelMixin:
         if _extra_msgs:
             t.backend_messages = [*t.backend_messages, *_extra_msgs]
 
-    async def _phase_model(self, t: TurnContext) -> AsyncGenerator[Any, None]:
+    async def _phase_model(self, t: TurnContext) -> AsyncGenerator[Any]:
         """Call the model backend and stream its events.
 
         Refreshes the active tool payload, emits ``pre_model_request`` through
@@ -298,8 +299,8 @@ class PhaseModelMixin:
         # tools 始终取一次活跃清单: 即便原生工具调用被降级, 也需要用它的
         # 名称/描述生成纯文本工具意图指令。注册即激活: 清单恒等于注册表
         # 全集, 无需再按模式切换 toolset。弱模型按 profile 只收窄可见性
-        # (执行侧仍全量可调用), 与 prompt 里烘焙的 tool_catalog 同源;
-        # use_tools 已降级时不过滤 -- 文本兜底需要完整清单。
+        # (执行侧仍全量可调用); use_tools 已降级时不过滤 -- 文本兜底需要
+        # 完整清单。
         _raw_tools = self.discovery.get_active_tools_payload(
             self.session.id,
             fmt="openai",
@@ -391,6 +392,11 @@ class PhaseModelMixin:
         # 替换为文本描述。
         t.backend_messages = expand_tool_images(t.backend_messages)
         t.backend_messages = relocate_tool_images(t.backend_messages)
+        # Re-expand persisted ``file://`` image references: the transcript
+        # keeps only the path so session JSON stays small, while every
+        # request needs the inline payload.  No-op for live messages that
+        # still carry their data URL.
+        t.backend_messages = hydrate_image_paths(t.backend_messages)
 
         # 无 vision 的模型不再收到图片引用: 剥离并替换为文本描述。
         if not plan.use_vision:
@@ -406,23 +412,24 @@ class PhaseModelMixin:
         # at the text-only-exit points below, terminating the entire agent loop.
         if _EVOLUTION_ENABLED and self.session.turn_count > 0:
             guidance_parts: list[str] = []
-            learner_hint = self.learner.get_guidance("__any__", t.prompt[:300])
-            if not learner_hint:
-                learner_hint = ""  # no guidance yet
+            _evo_port = getattr(self, "evolution_port", None)
+            if _evo_port is not None:
+                # One merged recall: tool experience and user corrections
+                # arrive through the same seam, so they are injected once.
+                guidance_parts.extend(_evo_port.recall(t.prompt[:300], limit=5))
             reflex_hint = self.reflex.get_improvement_context()
-            meta_hint = self.meta.get_self_awareness_context()
-            for hint in [learner_hint, reflex_hint, meta_hint]:
-                if hint:
-                    guidance_parts.append(hint)
+            # NOTE: meta self-awareness context is deliberately NOT injected
+            # here.  The prompt phase (phases/prompt.py) surfaces it in the
+            # system prompt as the authoritative path; adding it here as well
+            # duplicated the block in every model call (system prompt AND
+            # last user message).  Only query-conditioned per-turn hints
+            # (experience/reflex) belong in this turn-scoped merge.
+            if reflex_hint:
+                guidance_parts.append(reflex_hint)
 
             if guidance_parts:
                 guidance_msg = "\n\n".join(guidance_parts)
                 append_to_last_user_message(t.backend_messages, f"[SYSTEM GUIDANCE]\n{guidance_msg}")
-
-            if self.feedback is not None:
-                fb = self.feedback.get_relevant_feedback("__any__", t.prompt[:300])
-                if fb:
-                    append_to_last_user_message(t.backend_messages, f"[PAST CORRECTIONS]\n{fb}")
 
         advisor_note = ""
         if _EVOLUTION_ENABLED:
@@ -535,129 +542,9 @@ class PhaseModelMixin:
                         self.session.turn_count,
                     )
 
-        # 4. Pre-API token pressure check
+        # 4. Per-turn context window / output slot
         t.context_window = self.backend.context_window_size()
-        # Compute the output slot budget once per turn (used both for the
-        # pre-API pressure check and for the chat call below), instead of
-        # probing an in-scope local via the fragile `dir()` hack.
         t.slot_budget = self._resolve_slot_budget()
-        # Fixed per-request overhead (system prompt + tool schemas) that the
-        # message-only estimate misses.  Without it the pressure check
-        # under-reports by tens of thousands of tokens on memory-heavy
-        # agents and compaction fires too late -- the model then degrades
-        # into long repetitive reasoning on an overfull context.
-        t.request_overhead_tokens = estimate_request_overhead(
-            t.system_prompt,
-            t.backend_tools,
-        )
-        _pressure = check_token_pressure(
-            t.backend_messages,
-            t.context_window,
-            t.slot_budget,
-            extra_tokens=t.request_overhead_tokens,
-        )
-        if _pressure > PRE_API_COMPACT_THRESHOLD_RATIO:
-            logger.warning(
-                "[run] token pressure %.1f%% before API call turn=%d (overhead=%dk tokens) -- compacting",
-                _pressure * 100,
-                self.session.turn_count,
-                t.request_overhead_tokens // 1000,
-            )
-            _notice_id = ""
-            try:
-                # This synchronous pass is authoritative: bump the epoch so
-                # any in-flight background compaction discards its result
-                # instead of clobbering this one.
-                self._compact_epoch += 1
-                _context_msgs = self.session.get_context_messages()
-                _pre_tokens = count_message_tokens(_context_msgs)
-                # Notice identity + anchor shared by the live indicator and
-                # the persisted notice (same line, two states).
-                _notice_id, _anchor_id = compact_notice_anchor(_context_msgs)
-                # Signal the frontend: output is paused while the history
-                # is being compressed (shows the "compressing" indicator).
-                yield CompactStarting(notice_id=_notice_id, anchor_id=_anchor_id)
-                _compacted = await self.compact_engine.compact(
-                    copy.deepcopy(_context_msgs),
-                    backend=self.backend,
-                    turn_count=self.session.turn_count,
-                    system_prompt=t.system_prompt or "",
-                    enable_caching=self.config.enable_prompt_caching,
-                    session_id=self.session.id or "",
-                    force=True,
-                )
-                if _compacted is not None:
-                    # View overlay, not branch replacement: the persisted
-                    # history stays append-only and intact; only the model's
-                    # context shrinks.
-                    _upto = max(
-                        (m.get("seq_in_branch", -1) for m in _context_msgs),
-                        default=-1,
-                    )
-                    self.session.apply_compacted_view(
-                        self.session.active_branch_id,
-                        _compacted,
-                        _upto,
-                    )
-                    self._compacted_this_turn = True
-                    # Persist the compaction as a UI notice BEFORE the
-                    # notification, so the refreshed message list the client
-                    # loads on receipt already carries the divider.
-                    self.session.record_ui_notice(
-                        "compact",
-                        {
-                            "old_tokens": _pre_tokens,
-                            "new_tokens": count_message_tokens(_compacted),
-                            "old_count": len(_context_msgs),
-                            "new_count": len(_compacted),
-                        },
-                        notice_id=_notice_id,
-                        anchor_id=_anchor_id,
-                    )
-                    yield CompactNotification(
-                        old_count=len(_context_msgs),
-                        new_count=len(_compacted),
-                        old_tokens=_pre_tokens,
-                        new_tokens=count_message_tokens(_compacted),
-                        notice_id=_notice_id,
-                        anchor_id=_anchor_id,
-                    )
-                    t.backend_messages = self.session.get_context_messages()
-                    # Re-inject system messages that were lost during session refresh
-                    if t.injected_system_entries:
-                        _reinsert_at = 0
-                        for _i, _m in enumerate(t.backend_messages):
-                            if _m.get("role") == "system":
-                                _reinsert_at = _i + 1
-                            else:
-                                break
-                        for _offset, _entry in enumerate(t.injected_system_entries):
-                            t.backend_messages.insert(_reinsert_at + _offset, dict(_entry))
-                    # Re-inject steer messages that were lost during session refresh
-                    if t.steer_text:
-                        t.backend_messages.append({"role": "user", "content": t.steer_text})
-                    # Re-inject the standing-orders reminder lost during session refresh
-                    if t.standing_orders_injected and t.standing_orders_text:
-                        append_to_last_user_message(t.backend_messages, t.standing_orders_text)
-                    # Re-inject the checkpoint gate message lost during session refresh
-                    if t.checkpoint_injected_this_run and t.checkpoint_text:
-                        t.backend_messages.append({"role": "user", "content": t.checkpoint_text})
-                    logger.info("[run] pre-API compact succeeded turn=%d", self.session.turn_count)
-                    # Re-run pairing repairs: get_context_messages() splices
-                    # the compaction view with the persisted tail, and
-                    # messages written while the compact LLM call was in
-                    # flight can leave the tail starting mid tool-group
-                    # (orphan tool results).  DeepSeek/OpenAI reject those
-                    # with HTTP 400 ("role 'tool' must follow tool_calls").
-                    t.backend_messages = repair_messages(t.backend_messages)
-                    t.backend_messages = self.compact_engine.sanitize(t.backend_messages)
-                else:
-                    # Compaction was a no-op: dismiss the "compressing"
-                    # indicator so it cannot get stuck on screen.
-                    yield CompactFailed(reason="no compaction applied", notice_id=_notice_id)
-            except Exception as _pc_err:
-                logger.warning("[run] pre-API compact failed: %s", _pc_err)
-                yield CompactFailed(reason=str(_pc_err), notice_id=_notice_id)
 
         # 5. Thinking prefill (if enabled)
         t.thinking_prefill = build_thinking_prefill(
@@ -669,7 +556,9 @@ class PhaseModelMixin:
         # backend on both plugin hosts (idempotent; rebinds when a
         # different loop takes over so backend swaps are honoured).
         try:
-            from encre.kernel.services import shared_plugin_registry_raw as _get_shared_plugin_registry_raw
+            from encre.kernel.services import (
+                shared_plugin_registry_raw as _get_shared_plugin_registry_raw,
+            )
 
             _llm_reg = _get_shared_plugin_registry_raw()
             for _llm_host in (
@@ -688,33 +577,18 @@ class PhaseModelMixin:
         t.backend_usage = None
         _t_chat = time.time()
 
-        # Cached microcompact: register tool_results and queue deletions
-        # for the Anthropic cache_edits API layer.  Only runs when the
-        # backend is Anthropic (other backends ignore the block) and the
-        # capability plan allows prompt caching this turn.
-        _cache_edits_state = self._cache_edits_state if plan.use_caching else None
-        if _cache_edits_state is None and self.config.enable_prompt_caching and plan.use_caching:
-            try:
-                from encre.cache_edits import create_state
-
-                self._cache_edits_state = create_state()
-                _cache_edits_state = self._cache_edits_state
-            except Exception:
-                logger.debug("exception suppressed", exc_info=True)
-        if _cache_edits_state is not None:
-            try:
-                from encre.cache_edits import (
-                    create_cache_edits_block,
-                    get_tool_results_to_delete,
-                    register_tool_results,
-                )
-
-                register_tool_results(_cache_edits_state, t.backend_messages)
-                to_delete = get_tool_results_to_delete(_cache_edits_state)
-                if to_delete:
-                    create_cache_edits_block(_cache_edits_state, to_delete)
-            except Exception:
-                logger.debug("[cache_edits] loop registration failed", exc_info=True)
+        # Cached microcompact is a pipeline strategy: it registers tool
+        # results and queues Anthropic cache_edits deletions.  Other
+        # backends ignore the block, so only pay the cost when caching is
+        # active this turn.
+        try:
+            _cache_edits_state = self._compaction_pipeline.cache_edits_stage(
+                t.backend_messages,
+                enabled=bool(self.config.enable_prompt_caching and plan.use_caching),
+            )
+        except Exception:
+            _cache_edits_state = None
+            logger.debug("[cache_edits] pipeline stage failed", exc_info=True)
 
         logger.info(
             "[run] calling backend.chat() turn=%s msgs=%s tools=%s", self.session.turn_count, len(t.backend_messages), bool(t.backend_tools)
@@ -726,7 +600,7 @@ class PhaseModelMixin:
             str(t.backend_messages[0])[:200] if t.backend_messages else "",
         )
         t.llm_span.set_attribute("llm.turn", self.session.turn_count)
-        self._error_orch.reset_for_new_turn()
+        self.recovery_engine.reset_for_new_turn()
         # Slot reservation: start with a small output budget and
         # escalate to the full budget only when the model hits the
         # limit ("max_tokens" or "length" finish reason).  This
@@ -756,6 +630,13 @@ class PhaseModelMixin:
                     enable_caching=_enable_caching,
                     cache_edits_state=_cache_edits_state,
                 )
+                # Journal the attempt BEFORE the first event so a crash
+                # mid-stream leaves a persisted in-flight marker (the
+                # idempotency ledger cannot see model calls).
+                self.session.record_llm_attempt(
+                    getattr(self.backend, "model", "") or getattr(self.config, "model", ""),
+                    "in_flight",
+                )
                 async for event in self._chat_with_retry_notices(_chat_gen, timeout=120.0):
                     # A retry announcement is not model output: it must not mark
                     # the stream as started, and it has to reach the client
@@ -781,6 +662,12 @@ class PhaseModelMixin:
                                 if t.think_buf:
                                     if t.tool_seen:
                                         t.extra_thinking.append(t.think_buf)
+                                        # Mirror into the cancel-rescue buffer
+                                        # too: this thinking was streamed to
+                                        # the client, so a cancel before the
+                                        # intra-turn merge commits it must not
+                                        # lose it.
+                                        self._pending_stream_thinking.append(t.think_buf)
                                     else:
                                         t.thinking_parts.append(t.think_buf)
                                         self._pending_stream_thinking.append(t.think_buf)
@@ -801,6 +688,7 @@ class PhaseModelMixin:
                                             t.in_extra = True
                                             yield create_assistant_boundary()
                                         t.extra_text.append(before)
+                                        self._pending_stream_text.append(before)
                                     else:
                                         t.text_parts.append(before)
                                         self._pending_stream_text.append(before)
@@ -814,6 +702,7 @@ class PhaseModelMixin:
                                     if think:
                                         if t.tool_seen:
                                             t.extra_thinking.append(think)
+                                            self._pending_stream_thinking.append(think)
                                         else:
                                             t.thinking_parts.append(think)
                                             self._pending_stream_thinking.append(think)
@@ -830,6 +719,7 @@ class PhaseModelMixin:
                                             t.in_extra = True
                                             yield create_assistant_boundary()
                                         t.extra_text.append(text)
+                                        self._pending_stream_text.append(text)
                                     else:
                                         t.text_parts.append(text)
                                         self._pending_stream_text.append(text)
@@ -851,6 +741,7 @@ class PhaseModelMixin:
                                 t.in_extra = True
                                 yield create_assistant_boundary()
                             t.extra_thinking.append(event.text)
+                            self._pending_stream_thinking.append(event.text)
                             yield create_thinking_delta(event.text)
                         else:
                             t.thinking_parts.append(event.text)
@@ -955,7 +846,7 @@ class PhaseModelMixin:
                             # post-streaming phase instead.
                             if (
                                 self.config.enable_streaming_tool_execution
-                                and not self.plan_mode_active
+                                and not self.goal_mode_active
                                 and event.name
                                 not in (
                                     "question",
@@ -982,6 +873,12 @@ class PhaseModelMixin:
                             t.backend_usage = event.usage
                             t.last_backend_usage = event.usage
                         t.slot_finish_reason = event.reason
+                        # Settle the attempt journal: the model call reached
+                        # a finish frame, so its output is on record.
+                        self.session.record_llm_attempt(
+                            getattr(self.backend, "model", "") or getattr(self.config, "model", ""),
+                            "ok",
+                        )
 
                     elif isinstance(event, BackendError):
                         await self.hook_system.emit_error(Exception(event.error), "backend_error")
@@ -994,29 +891,24 @@ class PhaseModelMixin:
                 from encre.errors import AgentError
 
                 # build_tombstone_messages is imported at module top
-                # level from encre.loop_stability (the module that
+                # level from encre.loop.stability (the module that
                 # actually defines it).  Do NOT re-import it from
                 # recovery_loop -- that module does not define it and
                 # the import would raise ImportError whenever this
                 # fallback path runs.
-                from encre.loop_stability import classify_error as _legacy_classify
-                from encre.recovery_loop import (
-                    is_context_overflow,
-                    is_rate_limit_or_overload,
-                )
-
                 # Build structured error from the exception
                 _agent_err = AgentError.from_exception(exc, finish_reason=None)
-                _error_kind = _legacy_classify(exc)
-                _is_ctx_overflow = is_context_overflow(exc)
-                _is_rate_limit = is_rate_limit_or_overload(exc)
-
-                decision = self._error_orch.handle_backend_exception(
+                # Settle the attempt journal as failed so a crash right here
+                # (or a retry loop cut short by a process death) is visible
+                # to the startup reconciliation.
+                self.session.record_llm_attempt(
+                    getattr(self.backend, "model", "") or getattr(self.config, "model", ""),
+                    "failed",
+                    error=format_backend_error(exc),
+                )
+                decision = self.recovery_engine.decide_model(
                     exc,
-                    error_code=_agent_err.code.value,
-                    error_category=_agent_err.category.value,
-                    is_context_overflow=_is_ctx_overflow,
-                    is_rate_limit=_is_rate_limit,
+                    error_code=_agent_err.code,
                     config=self.config,
                     compact_engine=self.compact_engine,
                     session=self.session,
@@ -1044,6 +936,22 @@ class PhaseModelMixin:
                         )
                         logger.info("[recovery] plugin override -> %s turn=%s", _act_name, self.session.turn_count)
 
+                if self._cancelled():
+                    # Cancel short-circuit: a cancelled turn must not run any
+                    # retry-family branch below (reactive compact, model
+                    # fallback with its pool-recycle wait, server/network
+                    # backoff, unknown-error retry).  If partial output
+                    # already streamed, keep it and let the normal post-stream
+                    # path commit it; otherwise end the turn as cancelled.
+                    if t.text_parts or t.thinking_parts or t.tool_call_buffers:
+                        logger.info(
+                            "[run] cancel keeps partial output, skips retry turn=%d",
+                            self.session.turn_count,
+                        )
+                        continue
+                    yield create_finish("cancelled")
+                    raise TurnExit() from None
+
                 if decision.action == RecoveryAction.COMPACT_CONTINUE:
                     # Reactive compact: compress session and retry
                     _notice_id = ""
@@ -1051,7 +959,7 @@ class PhaseModelMixin:
                         # Compact retry budget: a denied spend aborts the
                         # compaction attempt (mirrors a compaction failure)
                         # instead of looping.
-                        if not self._error_orch.budget.try_spend("compact"):
+                        if not self.recovery_engine.budget.try_spend("compact"):
                             raise RuntimeError("compact retry budget exhausted")
                         # Authoritative pass: bump the epoch so any in-flight
                         # background compaction discards its result.
@@ -1074,32 +982,21 @@ class PhaseModelMixin:
                             force=True,
                         )
                         if compacted is not None:
-                            # View overlay, not branch replacement: the
-                            # persisted history stays append-only and intact.
+                            # Apply the compacted view, persist the divider,
+                            # refresh usage, and REBUILD the live messages so
+                            # this retry sends the compressed context instead
+                            # of the overflowing one it just failed on.
                             _upto = max(
                                 (m.get("seq_in_branch", -1) for m in context_msgs),
                                 default=-1,
                             )
-                            self.session.apply_compacted_view(
-                                self.session.active_branch_id,
-                                compacted,
-                                _upto,
-                            )
-                            self._compacted_this_turn = True
-                            self._update_user_requirements(compacted)
-                            # Persist the compaction as a UI notice BEFORE
-                            # the notification so the client's refreshed
-                            # message list already carries the divider.
-                            self.session.record_ui_notice(
-                                "compact",
-                                {
-                                    "old_tokens": est,
-                                    "new_tokens": count_message_tokens(compacted),
-                                    "old_count": len(context_msgs),
-                                    "new_count": len(compacted),
-                                },
+                            self._apply_compaction_result(
+                                t, context_msgs, compacted,
+                                upto=_upto,
                                 notice_id=_notice_id,
                                 anchor_id=_anchor_id,
+                                old_tokens=est,
+                                rebuild_live=True,
                             )
                             yield CompactNotification(
                                 old_count=len(context_msgs),
@@ -1139,18 +1036,30 @@ class PhaseModelMixin:
                     # adapter / automation job) and skipping rate-limited
                     # models that are still cooling down.
                     original_model = self.config.model
-                    if original_model:
-                        self._fallback_tried.add(original_model)
+                    # Cycle state is keyed by the provider-qualified identity:
+                    # the same model_id can be served by several providers, and
+                    # excluding the bare id would drop the healthy namesake
+                    # too (or cool down an endpoint that was never hit).
+                    from encre.config import model_pool_key
+
+                    _active_cfg = self.config.get_active_model()
+                    original_key = (
+                        model_pool_key(_active_cfg)
+                        if _active_cfg is not None and _active_cfg.model_id == original_model
+                        else original_model
+                    )
+                    if original_key:
+                        self._fallback_tried.add(original_key)
                     # Rate-limited models cool down before the pool may
                     # touch them again: -1 = unlimited (out until the cycle
                     # is reset), 0 = no cooldown, N = N milliseconds.
                     _cooldown_ms = int(getattr(self.config, "model_pool_cooldown_ms", -1))
-                    if decision.error_category == "rate_limit" and original_model:
+                    if decision.error_category == "rate_limit" and original_key:
                         if _cooldown_ms < 0:
-                            self._pool_cooldowns[original_model] = float("inf")
+                            self._pool_cooldowns[original_key] = float("inf")
                             logger.info("[fallback] cooldown %s unlimited (rate limit)", original_model)
                         elif _cooldown_ms > 0:
-                            self._pool_cooldowns[original_model] = time.time() + _cooldown_ms / 1000.0
+                            self._pool_cooldowns[original_key] = time.time() + _cooldown_ms / 1000.0
                             logger.info("[fallback] cooldown %s for %dms (rate limit)", original_model, _cooldown_ms)
                     candidates = self.config.resolve_model_candidates(
                         self._fallback_tried, cooldowns=self._pool_cooldowns,
@@ -1177,8 +1086,8 @@ class PhaseModelMixin:
                             logger.info("[fallback] pool exhausted -- immediate recycle turn=%d", self.session.turn_count)
                         self._fallback_tried.clear()
                         self._pool_cooldowns.clear()
-                        if original_model:
-                            self._fallback_tried.add(original_model)
+                        if original_key:
+                            self._fallback_tried.add(original_key)
                         candidates = self.config.resolve_model_candidates(
                             self._fallback_tried, cooldowns=self._pool_cooldowns,
                         )
@@ -1267,12 +1176,29 @@ class PhaseModelMixin:
                         # window (e.g. 1M primary -> 256K fallback); the
                         # compaction thresholds must follow immediately.
                         context_window=getattr(_next, "context_window", 0) or 0,
+                        protocol=getattr(_next, "protocol", "") or "",
                     )
                     self.backend = fallback_backend
                     # Update active_model_index so the frontend selector reflects the switch
+                    # Match on the qualified identity first: several providers
+                    # can expose the same model_id, and matching by id alone
+                    # would point the indicator at a namesake on another
+                    # provider (wrong endpoint/credentials next turn).
+                    _next_key = model_pool_key(_next)
                     _fallback_idx = next(
-                        (i for i, _m in enumerate(self.config.models) if _m.model_id == fallback_model),
-                        self.config.active_model_index,
+                        (
+                            i
+                            for i, _m in enumerate(self.config.models)
+                            if model_pool_key(_m) == _next_key
+                        ),
+                        next(
+                            (
+                                i
+                                for i, _m in enumerate(self.config.models)
+                                if _m.model_id == fallback_model
+                            ),
+                            self.config.active_model_index,
+                        ),
                     )
                     self.config.active_model_index = _fallback_idx
                     # Refresh the flat config fields (self.model /
@@ -1317,7 +1243,7 @@ class PhaseModelMixin:
                     # be left guessing about.
                     yield RetryNotice(
                         scope=_retry_kind,
-                        attempt=int(getattr(self._error_orch, _retry_count_attr, 0)) + 1,
+                        attempt=int(getattr(self.recovery_engine, _retry_count_attr, 0)) + 1,
                         delay_ms=int(decision.delay * 1000),
                         message=str(decision.detail or ""),
                     )
@@ -1550,6 +1476,7 @@ class PhaseModelMixin:
                 api_key=_next.api_key or self.config.api_key,
                 thinking_config=self._thinking_config,
                 context_window=getattr(_next, "context_window", 0) or 0,
+                protocol=getattr(_next, "protocol", "") or "",
             )
         except Exception:
             logger.warning("[tier] escalation backend creation failed", exc_info=True)

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -31,17 +31,28 @@ codebase goes through this module so platform-specific window suppression
 applied exactly once, in one place.
 
 Confinement-capable spawns (model-driven tool shells) do NOT go through
-this module: they use :func:`encre.capabilities.process.sandbox.spawn_confined`,
-which applies the OS-level isolation inside the Rust core.  This module
-stays a pure window-suppression seam for internal, short-lived helper
-processes (rg, file watchers, ...).
+this module for isolation: they use
+:func:`encre.capabilities.process.sandbox.spawn_confined`, which applies
+the OS-level isolation inside the Rust core.  This module provides:
+
+1. Window-suppression seams for internal helper processes
+   (``create_subprocess_exec`` / ``create_subprocess_run``).
+2. The **long-task contract** for one-shot command execution
+   (``run_oneshot``): cooperative cancellation via ``stop_event``,
+   hard timeout, whole-process-tree teardown via ``kill_tree``, and
+   truthful ``interrupted`` / ``timed_out`` reporting.  Every module
+   that used to call ``asyncio.create_subprocess_shell`` or
+   ``run_in_executor`` for commands MUST go through ``run_oneshot`` so
+   cancellation actually reaches the child process tree.
 
 Usage::
 
-    from encre.capabilities.process import create_subprocess_exec
+    from encre.capabilities.process import create_subprocess_exec, run_oneshot
 
     proc = await create_subprocess_exec("rg", "pattern")
     stdout, stderr = await proc.communicate()
+
+    result = await run_oneshot("cargo build", stop_event=stop, timeout=600)
 """
 
 from __future__ import annotations
@@ -49,12 +60,32 @@ from __future__ import annotations
 import asyncio
 import os
 import subprocess
+import time
+from dataclasses import dataclass
 from typing import Any
 
-
-
 from encre.logging_config import get_logger
+
 logger = get_logger(__name__)
+
+
+@dataclass
+class OneshotResult:
+    """Outcome of a ``run_oneshot`` execution.
+
+    Attributes mirror the terminal tool envelope so callers can report
+    truthfully: ``interrupted`` is set when ``stop_event`` (or an external
+    ``CancelledError``) tore the process tree down, ``timed_out`` when the
+    deadline expired.  ``exit_code`` is the OS exit status, or ``-1`` when
+    the tree was killed before the child could report one.
+    """
+
+    stdout: bytes = b""
+    stderr: bytes = b""
+    exit_code: int = 0
+    elapsed_ms: int = 0
+    interrupted: bool = False
+    timed_out: bool = False
 
 
 def hidden_subprocess_kwargs() -> dict[str, Any]:
@@ -115,6 +146,177 @@ def create_subprocess_run(
     """
     _inject_creationflags(kwargs)
     return subprocess.run(cmd_parts, timeout=timeout, **kwargs)
+
+
+async def create_subprocess_shell(
+    command: str, **kwargs: Any
+) -> asyncio.subprocess.Process:
+    """Spawn a shell command line with window suppression applied.
+
+    Direct-handle variant of :func:`run_oneshot` for callers that need to
+    manage the process themselves (streaming readers, PTY bridges).  Callers
+    of this helper own the cancellation contract: they must kill the whole
+    tree (see :func:`kill_tree`) when their stop signal fires -- never rely
+    on ``proc.terminate()`` alone, which leaves grandchildren orphaned.
+    """
+    _inject_creationflags(kwargs)
+    return await asyncio.create_subprocess_shell(command, **kwargs)
+
+
+async def run_oneshot(
+    command: str,
+    *,
+    cwd: str | None = None,
+    timeout: float | None = None,
+    stop_event: asyncio.Event | None = None,
+    env: dict[str, str] | None = None,
+    max_output: int | None = None,
+) -> OneshotResult:
+    """Execute *command* in a one-shot shell with the long-task contract.
+
+    This is the ONLY sanctioned way to run an arbitrary command string to
+    completion anywhere in the harness.  Guarantees:
+
+    - ``stop_event`` set (or the awaiting task cancelled) kills the whole
+      process tree immediately via ``kill_tree`` -- never a thread pool,
+      never an unreachable child.
+    - ``timeout`` expires → tree killed, ``timed_out=True``.
+    - Output is captured in memory (``max_output`` caps bytes per stream,
+      protecting the event loop from multi-GB dumps).
+    - ``interrupted`` / ``timed_out`` / ``exit_code`` are reported truthfully.
+
+    Isolation note: this path runs WITHOUT OS confinement.  Callers that
+    require confinement must use ``sandbox.spawn_confined`` instead and
+    report ``isolation`` accordingly.
+    """
+    kwargs: dict[str, Any] = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "stdin": subprocess.DEVNULL,
+    }
+    if cwd:
+        kwargs["cwd"] = cwd
+    if env is not None:
+        kwargs["env"] = env
+    _inject_creationflags(kwargs)
+
+    started = time.monotonic()
+    try:
+        proc = await asyncio.create_subprocess_shell(command, **kwargs)
+    except Exception as exc:
+        logger.warning("run_oneshot spawn failed for %r: %s", command[:120], exc)
+        return OneshotResult(exit_code=-1, elapsed_ms=0)
+
+    communicate_task = asyncio.ensure_future(proc.communicate())
+    stop_waiter: asyncio.Future | None = None
+    timeout_handle: asyncio.TimerHandle | None = None
+    interrupted = False
+    timed_out = False
+    loop = asyncio.get_running_loop()
+
+    if stop_event is not None:
+        stop_waiter = loop.create_future()
+
+        def _on_stop() -> None:
+            if not stop_waiter.done():
+                stop_waiter.set_result(None)
+
+        stop_event_callback = stop_event
+        # Poll the event cheaply: Event has no awaitable callback hook, so
+        # bridge it with a tiny watcher task rather than busy-waiting here.
+        async def _stop_bridge() -> None:
+            await stop_event_callback.wait()
+            _on_stop()
+
+        bridge_task = asyncio.ensure_future(_stop_bridge())
+    else:
+        bridge_task = None
+
+    if timeout is not None:
+        def _on_timeout() -> None:
+            nonlocal timed_out
+            timed_out = True
+            _teardown()
+        timeout_handle = loop.call_later(timeout, _on_timeout)
+
+    def _teardown() -> None:
+        nonlocal interrupted
+        if proc.returncode is None:
+            interrupted = True
+            kill_tree(proc.pid, force=True)
+
+    try:
+        done, _ = await asyncio.wait(
+            {communicate_task, *( [stop_waiter] if stop_waiter else [] )},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if stop_waiter is not None and stop_waiter in done and not stop_waiter.cancelled():
+            interrupted = True
+            _teardown()
+        try:
+            stdout, stderr = await communicate_task
+        except Exception as exc:
+            logger.warning("run_oneshot communicate failed for %r: %s", command[:120], exc)
+            stdout, stderr = b"", b""
+    except asyncio.CancelledError:
+        # Caller cancelled: honour the same contract as stop_event.
+        interrupted = True
+        _teardown()
+        try:
+            stdout, stderr = await asyncio.wait_for(communicate_task, timeout=5)
+        except Exception:
+            communicate_task.cancel()
+            stdout, stderr = b"", b""
+        raise
+    finally:
+        if timeout_handle is not None:
+            timeout_handle.cancel()
+        if bridge_task is not None:
+            bridge_task.cancel()
+
+    if timed_out and proc.returncode is None:
+        kill_tree(proc.pid, force=True)
+        try:
+            stdout, stderr = await asyncio.wait_for(communicate_task, timeout=5)
+        except Exception:
+            communicate_task.cancel()
+            stdout, stderr = b"", b""
+
+    if max_output is not None:
+        stdout = stdout[:max_output]
+        stderr = stderr[:max_output]
+
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    if proc.returncode is not None:
+        exit_code = proc.returncode
+    else:
+        exit_code = -1 if (interrupted or timed_out) else 0
+    return OneshotResult(
+        stdout=stdout,
+        stderr=stderr,
+        exit_code=exit_code,
+        elapsed_ms=elapsed_ms,
+        interrupted=interrupted,
+        timed_out=timed_out,
+    )
+
+
+def create_popen(cmd_parts: list[str], **kwargs: Any) -> subprocess.Popen:
+    """Spawn a long-lived child process with window suppression applied.
+
+    Direct ``Popen`` variant for callers that own the child's whole
+    lifecycle (LSP servers, browser instances, notebook kernels, plugin
+    hosts).  Every module that used to call ``subprocess.Popen`` directly
+    goes through here so the Windows ``CREATE_NO_WINDOW`` flash-guard is
+    applied exactly once.
+    """
+    _inject_creationflags(kwargs)
+    return subprocess.Popen(cmd_parts, **kwargs)
+
+
+def kill_tree(pid: int, force: bool = True) -> None:
+    """Alias of :func:`kill_process_tree` for the long-task contract."""
+    kill_process_tree(pid, force=force)
 
 
 def kill_process_tree(pid: int, force: bool = False) -> None:

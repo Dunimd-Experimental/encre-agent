@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -65,8 +65,8 @@ from encre.gateway.relay.ws_transport import _ws_dial_url
 def _descriptor(**overrides):
     """Build a fully-populated descriptor, optionally overriding fields.
 
-    The defaults mirror a realistic Discord connector contract so each test
-    can focus on a single field instead of re-declaring the whole payload.
+    The defaults mirror a realistic Discord connector contract so each test can
+    focus on a single field instead of re-declaring the whole payload.
     """
     base = dict(
         contract_version=CONTRACT_VERSION,
@@ -135,8 +135,8 @@ def test_verify_descriptor_is_frozen():
 def test_verify_upgrade_token_round_trip():
     """make_upgrade_token produces a token that verify_token accepts.
 
-    The upgrade path requires the GW to prove its identity to the
-    connector, so the subject must round-trip through verification.
+    The upgrade path requires the GW to prove its identity to the connector, so
+    the subject must round-trip through verification.
     """
     tok = make_upgrade_token("gw-1", "secret", ttl_seconds=60)
     assert verify_token(tok, ["secret"]) == "gw-1"
@@ -145,8 +145,8 @@ def test_verify_upgrade_token_round_trip():
 def test_verify_upgrade_token_wrong_secret_rejected():
     """A token signed with one secret is rejected by a different secret.
 
-    HMAC verification must reject tokens signed with an unrelated key, so
-    the verifier has to return None rather than the subject.
+    HMAC verification must reject tokens signed with an unrelated key, so the
+    verifier has to return None rather than the subject.
     """
     tok = make_upgrade_token("gw-1", "secret")
     assert verify_token(tok, ["wrong"]) is None
@@ -155,9 +155,8 @@ def test_verify_upgrade_token_wrong_secret_rejected():
 def test_verify_token_multi_secret_rotation():
     """A token signed with an old secret validates against a rotated secret list.
 
-    Secret rotation requires the verifier to try each candidate in order
-    until one matches, so an old token must still verify during the
-    overlap window.
+    Secret rotation requires the verifier to try each candidate in order until
+    one matches, so an old token must still verify during the overlap window.
     """
     tok = make_token("gw-1", "old-secret", ttl_seconds=60)
     assert verify_token(tok, ["new-secret", "old-secret"]) == "gw-1"
@@ -166,8 +165,8 @@ def test_verify_token_multi_secret_rotation():
 def test_verify_token_payload_may_contain_colons():
     """verify_token handles payloads containing colon characters.
 
-    The token decoder splits from the right edge rather than the left, so
-    colons embedded in the subject must not confuse parsing.
+    The token decoder splits from the right edge rather than the left, so colons
+    embedded in the subject must not confuse parsing.
     """
     tok = make_token("gw:with:colons", "secret", ttl_seconds=60)
     assert verify_token(tok, ["secret"]) == "gw:with:colons"
@@ -177,8 +176,7 @@ def test_verify_token_expired_rejected(monkeypatch):
     """Expired tokens are rejected by verify_token.
 
     The token's exp claim must be checked against the current clock, so a
-    1-second token is signed and then the clock is advanced past its
-    expiry.
+    1-second token is signed and then the clock is advanced past its expiry.
     """
     base = int(time.time())
     monkeypatch.setattr("encre.gateway.relay.auth.time.time", lambda: base)
@@ -191,8 +189,8 @@ def test_verify_token_expired_rejected(monkeypatch):
 def test_verify_token_no_ttl_never_expires():
     """A token with ttl_seconds=0 has no expiry and always verifies.
 
-    Zero-ttl tokens are deliberately designed to live forever, so the
-    expiry check must be skipped entirely.
+    Zero-ttl tokens are deliberately designed to live forever, so the expiry
+    check must be skipped entirely.
     """
     tok = make_token("gw-1", "secret", ttl_seconds=0)
     assert verify_token(tok, ["secret"]) == "gw-1"
@@ -201,8 +199,8 @@ def test_verify_token_no_ttl_never_expires():
 def test_verify_delivery_signature_round_trip():
     """sign/verify_delivery_signature form a correct HMAC pair.
 
-    The delivery-signature path is the authenticated outbound channel, so
-    a freshly signed timestamp and body must verify.
+    The delivery-signature path is the authenticated outbound channel, so a
+    freshly signed timestamp and body must verify.
     """
     ts = int(time.time())
     body = '{"event":"inbound"}'
@@ -213,8 +211,8 @@ def test_verify_delivery_signature_round_trip():
 def test_verify_delivery_signature_wrong_key_rejected():
     """verify_delivery_signature rejects signatures made with a different key.
 
-    HMAC verification must fail when the candidate key set does not
-    contain the signing key.
+    HMAC verification must fail when the candidate key set does not contain the
+    signing key.
     """
     ts = int(time.time())
     body = '{"event":"inbound"}'
@@ -225,9 +223,8 @@ def test_verify_delivery_signature_wrong_key_rejected():
 def test_verify_delivery_signature_replay_window():
     """verify_delivery_signature rejects signatures outside the 300s replay window.
 
-    The replay-window check prevents reuse of old delivery signatures, so
-    a timestamp from 9999 seconds ago must be refused even with a valid
-    key.
+    The replay-window check prevents reuse of old delivery signatures, so a
+    timestamp from 9999 seconds ago must be refused even with a valid key.
     """
     ts = int(time.time()) - 9999  # outside the 300s window
     body = '{"event":"inbound"}'
@@ -238,8 +235,8 @@ def test_verify_delivery_signature_replay_window():
 def test_verify_delivery_signature_missing_headers_rejected():
     """verify_delivery_signature rejects requests with missing headers.
 
-    Both the timestamp and the signature are mandatory for HMAC
-    verification, so either being absent must fail closed.
+    Both the timestamp and the signature are mandatory for HMAC verification, so
+    either being absent must fail closed.
     """
     assert verify_delivery_signature("{}", None, None, ["k"]) is False
 
@@ -250,8 +247,8 @@ def test_verify_delivery_signature_missing_headers_rejected():
 def test_verify_ws_dial_url_https_to_wss():
     """_ws_dial_url converts HTTPS URLs to WSS endpoints.
 
-    The relay endpoint is conventionally exposed at /relay, so the dialer
-    must upgrade the scheme and append that path.
+    The relay endpoint is conventionally exposed at /relay, so the dialer must
+    upgrade the scheme and append that path.
     """
     assert _ws_dial_url("https://connector.example.com") == "wss://connector.example.com/relay"
 
@@ -259,8 +256,8 @@ def test_verify_ws_dial_url_https_to_wss():
 def test_verify_ws_dial_url_http_to_ws_with_path():
     """_ws_dial_url converts HTTP URLs to WS endpoints preserving the base path.
 
-    The dialer must not clobber an existing path component; the /relay
-    suffix goes after it.
+    The dialer must not clobber an existing path component; the /relay suffix
+    goes after it.
     """
     assert _ws_dial_url("http://localhost:8080/api") == "ws://localhost:8080/api/relay"
 
@@ -318,8 +315,8 @@ class _FakeTransport:
     async def send_outbound(self, action, *, platform=None):
         """Record an outbound action and return a canned success payload.
 
-        The get_chat_info operation is answered from the seeded
-        ``chat_info`` map; everything else yields a generic message id.
+        The get_chat_info operation is answered from the seeded ``chat_info``
+        map; everything else yields a generic message id.
         """
         self.sent.append({"kind": "outbound", "action": action, "platform": platform})
         if action.get("op") == "get_chat_info":
@@ -356,8 +353,8 @@ class _FakeTransport:
 async def test_verify_relay_adapter_connect_and_send():
     """RelayAdapter.send transmits an outbound action to the transport.
 
-    The adapter must translate a high-level send call into a transport
-    action carrying op="send" plus the message content.
+    The adapter must translate a high-level send call into a transport action
+    carrying op="send" plus the message content.
     """
     desc = _descriptor()
     transport = _FakeTransport(desc)
@@ -416,10 +413,10 @@ async def test_verify_relay_adapter_send_follow_up_tokenless():
 async def test_verify_relay_adapter_inbound_bridge_routes_to_handler():
     """An inbound frame is rebuilt into a MessageEvent and routed to the injected handler.
 
-    The bridge layer is responsible for normalising connector frames into
-    the gateway schema, so the delivered event must carry the original
-    text, platform and scope id, and the chat-to-platform mapping must be
-    recorded for outbound replies.
+    The bridge layer is responsible for normalising connector frames into the
+    gateway schema, so the delivered event must carry the original text,
+    platform and scope id, and the chat-to-platform mapping must be recorded for
+    outbound replies.
     """
     desc = _descriptor()
     transport = _FakeTransport(desc)
@@ -467,8 +464,8 @@ async def test_verify_relay_adapter_inbound_bridge_routes_to_handler():
 async def test_verify_relay_adapter_authorization_is_upstream():
     """RelayAdapter reports authorization_is_upstream=True.
 
-    The relay adapter defers auth checks to the upstream connector rather
-    than performing its own 5-layer check.
+    The relay adapter defers auth checks to the upstream connector rather than
+    performing its own 5-layer check.
     """
     adapter = RelayAdapter.__new__(RelayAdapter)
     assert adapter.authorization_is_upstream is True
@@ -492,8 +489,8 @@ async def test_verify_relay_adapter_no_transport_fatals():
 async def test_verify_relay_adapter_send_when_disconnected_returns_transient():
     """Send without an active connection returns a transient failure.
 
-    A missing connection is recoverable by reconnecting and retrying, so
-    the result must be marked retryable with the transient error kind.
+    A missing connection is recoverable by reconnecting and retrying, so the
+    result must be marked retryable with the transient error kind.
     """
     desc = _descriptor()
     transport = _FakeTransport(desc)
@@ -511,9 +508,9 @@ async def test_verify_relay_adapter_send_when_disconnected_returns_transient():
 def test_verify_relay_not_configured_without_env(monkeypatch):
     """relay_is_configured is False when GATEWAY_RELAY_URL is absent.
 
-    Configuration requires an explicit URL, so with the env var stripped
-    the relay must report as unconfigured.  The guard also tolerates a
-    leaked settings-sourced URL by requiring the two to agree.
+    Configuration requires an explicit URL, so with the env var stripped the
+    relay must report as unconfigured. The guard also tolerates a leaked
+    settings-sourced URL by requiring the two to agree.
     """
     monkeypatch.delenv("GATEWAY_RELAY_URL", raising=False)
     from encre.gateway.relay import relay_is_configured, relay_url
@@ -527,8 +524,8 @@ def test_verify_relay_not_configured_without_env(monkeypatch):
 def test_verify_relay_configured_with_env(monkeypatch):
     """Setting GATEWAY_RELAY_URL enables relay_is_configured.
 
-    The config reader must surface the env var value verbatim, so the
-    enabled flag and the returned URL are both asserted.
+    The config reader must surface the env var value verbatim, so the enabled
+    flag and the returned URL are both asserted.
     """
     monkeypatch.setenv("GATEWAY_RELAY_URL", "https://connector.example.com")
     from encre.gateway.relay import relay_is_configured, relay_url
@@ -539,9 +536,9 @@ def test_verify_relay_configured_with_env(monkeypatch):
 def test_verify_relay_relevance_policy_default_none(monkeypatch):
     """relay_relevance_policy returns None when no relevance knobs are set.
 
-    The default relevance policy is unconstrained unless the user
-    explicitly sets a relevance filter, so the result must be either None
-    or a policy that still contains the platform key.
+    The default relevance policy is unconstrained unless the user explicitly
+    sets a relevance filter, so the result must be either None or a policy that
+    still contains the platform key.
     """
     monkeypatch.delenv("GATEWAY_RELAY_URL", raising=False)
     from encre.gateway.relay import relay_relevance_policy

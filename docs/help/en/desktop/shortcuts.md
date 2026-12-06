@@ -36,7 +36,7 @@ Almost every action can be bound to a keyboard shortcut, and **all of them are c
 ### Modes & views
 | Command | Description |
 | --- | --- |
-| Toggle plan mode / spec mode | Turn `/plan`, `/spec` on/off |
+| Toggle goal mode / spec mode | Turn `/goal`, `/spec` on/off |
 | Switch to chat / automation | Switch the top mode |
 | Toggle sidebar | Collapse/expand the sidebar |
 

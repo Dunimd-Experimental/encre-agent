@@ -1,25 +1,24 @@
-# ea-skill-cloud
+# Cloud
 
-EA (Encre Agent) system-default skill package.
+Helps with consumer cloud storage (iCloud, Google Drive, Dropbox, OneDrive) — storage-full problems, backup strategy, sharing, and security basics.
 
-| Field | Value |
-| --- | --- |
-| Skill | `cloud` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+This skill answers consumer cloud-storage questions: "iCloud is full", "cloud storage", "backup photos", "sync", "share a folder", "where are my files", and "compare plans". It covers the practical decisions:
 
-```
-ea-skill-cloud/
-  pyproject.toml
-  ea_skill_cloud/
-    __init__.py
-    plugin.py
-    skills/
-      cloud/   # SKILL.md + references/assets
-```
+- **Storage-full** — what to do when a plan fills up (offload, resize, upgrade).
+- **Backup strategy** — what to back up, on what schedule, and which service.
+- **Sharing files** — safe ways to share a folder or file with the right permissions.
+- **Security basics** — 2FA, app-specific passwords, and what not to put in the cloud.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger on any consumer cloud-storage question. The skill walks through the relevant decision (storage, backup, sharing, or security) and gives the concrete steps for the service the user names.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

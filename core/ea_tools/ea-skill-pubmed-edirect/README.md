@@ -1,25 +1,21 @@
-# ea-skill-pubmed-edirect
+# PubMed EDirect
 
-EA (Encre Agent) system-default skill package.
+Searches and retrieves NCBI literature and molecular data using EDirect.
 
-| Field | Value |
-| --- | --- |
-| Skill | `pubmed-edirect` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A skill that wraps NCBI **EDirect** (`esearch` / `efetch` / `elink`) to search and retrieve across publication, sequence, structure, gene, variation, and expression databases. It is the entry point for querying PubMed, dbSNP, GEO, and related NCBI databases from the agent.
 
-```
-ea-skill-pubmed-edirect/
-  pyproject.toml
-  ea_skill_pubmed_edirect/
-    __init__.py
-    plugin.py
-    skills/
-      pubmed-edirect/   # SKILL.md + references/assets
-```
+> **Security advisory:** EDirect's install script is downloaded from the NCBI FTP and executed, and it modifies `PATH` and installs Perl modules. Review the script content before running it; installation is manual and must be approved by the operator.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it when the user needs to search or retrieve from PubMed or another NCBI database. Review the install script first, install EDirect manually, then run the search/retrieve commands.
+
+## Configuration
+
+None required beyond the EDirect installation.
+
+## Requirements
+
+Bundled with Encre Agent; requires EDirect installed (with Perl and its modules), reviewed before execution.

@@ -1,7 +1,8 @@
 {
   "name": "encre",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Encre Agent Desktop",
+  "productName": "Encre Agent",
   "author": {
     "name": "Dunimd Team",
     "email": "dunimd@outlook.com"
@@ -11,6 +12,7 @@
   "scripts": {
     "build": "node build.js",
     "start": "npm run build && electron .",
+    "sync:python": "node scripts/sync-python-packages.js",
     "dist": "npm run build && electron-builder",
     "typecheck": "tsc -p tsconfig.json && tsc -p renderer/tsconfig.json",
     "i18n-audit": "node scripts/i18n-audit.mjs"

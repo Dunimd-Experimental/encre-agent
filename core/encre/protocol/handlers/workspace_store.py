@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -26,34 +26,32 @@ from __future__ import annotations
 """Workspace persistence: registry, per-workspace config, icons, indices.
 
 Module-level helpers backing the iwork workspace system used by
-:meth:`encre.protocol.handlers.workspaces.WorkspacesHandlers` and the
-session manager.  Everything here is plain filesystem state under
-``<data_dir>/iwork`` plus a ``.encre`` directory inside each project
-folder; there is no database.
+``WorkspacesHandlers`` and the session manager.  Everything here is plain
+filesystem state under ``<data_dir>/iwork`` plus a ``.encre`` directory inside
+each project folder; there is no database.
 
 Four storage areas are managed:
 
-* **Workspace registry** -- ``<data_dir>/iwork/index.json``, an encrypted
-  JSON list of ``{id, path, name, opened_at, created_at}`` records.  The
-  id is a stable 12-char sha256 prefix of the folder path, so moving a
-  workspace back to the same path resumes the same identity.
-* **Per-workspace config** -- ``<workspace>/.encre/config.json``, a
-  plaintext JSON overlay applied on top of the global config when the
-  workspace is opened.
-* **Icons** -- ``<data_dir>/iwork/<id>/icon.svg`` (generated letter
-  avatar) or ``icon.png`` (custom upload); only one is ever considered,
-  with uploads taking precedence.
+* **Workspace registry** -- ``<data_dir>/iwork/index.json``, an encrypted JSON
+  list of ``{id, path, name, opened_at, created_at}`` records.  The id is a
+  stable 12-char sha256 prefix of the folder path, so a workspace moved away
+  and back to the same path resumes the same identity.
+* **Per-workspace config** -- ``<workspace>/.encre/config.json``, a plaintext
+  JSON overlay applied on top of the global config when the workspace is opened.
+* **Icons** -- ``<data_dir>/iwork/<id>/icon.svg`` (generated letter avatar) or
+  ``icon.png`` (custom upload); only one is ever considered, with uploads
+  taking precedence.
 * **Session index** -- the workspace-scoped session index at
   ``sessions/index.json``.
 
 Public API:
-  - :func:`_load_workspaces` / :func:`_save_workspaces` -- registry I/O.
-  - :func:`_apply_workspace_config` -- overlay a workspace config onto a
-    live ``AgentConfig``.
-  - :func:`_workspaces_with_session_counts` -- frontend-facing view with
-    session counts and icon data URLs attached.
-  - :func:`_remove_session_from_workspace_indices` -- drop a session from
-    every workspace index.
+  - ``_load_workspaces`` / ``_save_workspaces`` -- registry I/O.
+  - ``_apply_workspace_config`` -- overlay a workspace config onto a live
+    ``AgentConfig``.
+  - ``_workspaces_with_session_counts`` -- frontend-facing view with session
+    counts and icon data URLs attached.
+  - ``_remove_session_from_workspace_indices`` -- drop a session from every
+    workspace index.
 """
 
 import base64
@@ -64,17 +62,20 @@ import os
 import time
 from typing import Any
 
-from encre.config import get_data_dir
+from encre import get_data_dir
 
 logger = logging.getLogger("encre.transport.ws")
 
 
 # ------------------------------------------------------------------
-# Workspace persistence
+# Workspace registry and per-workspace config persistence
 # ------------------------------------------------------------------
+# These helpers own the two JSON documents that make a workspace sticky:
+# the encrypted list of registered projects and each project's local
+# ``.encre/config.json`` overlay.
 
 def _workspace_config_path(workspace_path: str) -> str:
-    """Path to the per-workspace config file.
+    """Compute the path of a project's per-workspace config file.
 
     Args:
         workspace_path: Absolute path of the project folder.
@@ -85,35 +86,13 @@ def _workspace_config_path(workspace_path: str) -> str:
     return os.path.join(workspace_path, ".encre", "config.json")
 
 
-def _workspace_context_files(workspace_path: str) -> dict[str, bool]:
-    """Report which workspace context files exist.
-
-    The agent prompt is assembled from whichever of ``AGENTS.md`` and
-    ``CLAUDE.md`` are present, so the settings panel needs to know ahead
-    of time which ones it can toggle.
-
-    Args:
-        workspace_path: Absolute path of the project folder; an empty or
-            non-existent path reports both as absent rather than raising.
-
-    Returns:
-        A mapping of filename to whether it exists.
-    """
-    if not workspace_path or not os.path.isdir(workspace_path):
-        return {"AGENTS.md": False, "CLAUDE.md": False}
-    return {
-        name: os.path.isfile(os.path.join(workspace_path, name))
-        for name in ("AGENTS.md", "CLAUDE.md")
-    }
-
-
 def _load_workspace_config(workspace_path: str) -> dict[str, Any]:
-    """Read the per-workspace config document.
+    """Load the per-workspace config document.
 
-    Every failure mode degrades to an empty dict: a missing file, an
-    empty file and a malformed or non-object JSON payload are all
-    indistinguishable to the caller, because an absent workspace config
-    simply means "inherit everything from the global config".
+    Every failure mode degrades to an empty dict: a missing file, an empty
+    file and a malformed or non-object JSON payload are all indistinguishable
+    to the caller, because an absent workspace config simply means "inherit
+    everything from the global config".
 
     Args:
         workspace_path: Absolute path of the project folder.
@@ -137,25 +116,25 @@ def _load_workspace_config(workspace_path: str) -> dict[str, Any]:
 
 
 def _save_workspace_config(workspace_path: str, partial: dict[str, Any]) -> dict[str, Any]:
-    """Merge a partial per-workspace config into ``.encre/config.json``.
+    """Overlay a partial per-workspace config onto ``.encre/config.json``.
 
-    The write is an overlay rather than a replacement: unknown keys are
-    dropped so a stray field from a newer client cannot poison the file,
-    and a ``None`` value deletes the key, which is how the caller clears
-    an override and returns to inheriting from the global config.
+    The write is an overlay rather than a replacement: unknown keys are dropped
+    so a stray field from a newer client cannot poison the file, and a ``None``
+    value deletes the key, which is how the caller clears an override and
+    returns to inheriting from the global config.
 
     Args:
         workspace_path: Absolute path of the project folder.
         partial: The keys to add or replace.
 
     Returns:
-        The merged config dict that was actually written, so the caller
-        can echo the canonicalised view back to the client.
+        The merged config dict that was actually written, so the caller can
+        echo the canonicalized view back to the client.
     """
     known_keys = {
         "system_prompt", "permission_mode", "specialty", "max_turns",
         "language", "models", "models_enabled", "active_model", "permissions",
-        "mcp", "context_files",
+        "mcp",
     }
     os.makedirs(os.path.join(workspace_path, ".encre"), exist_ok=True)
     current = _load_workspace_config(workspace_path)
@@ -174,39 +153,68 @@ def _save_workspace_config(workspace_path: str, partial: dict[str, Any]) -> dict
     return current
 
 
+def _register_workspace_if_missing(folder_path: str, name: str = "") -> list[dict[str, Any]] | None:
+    """Register a folder on the first save of its workspace editor.
+
+    The desktop opens the editor right after the folder pick, so this is the
+    only place a brand-new record is created: cancelling the editor never
+    reaches it.  Repeat saves (and every save of an existing workspace) are a
+    no-op, so the record is never duplicated or re-dated.
+
+    Args:
+        folder_path: Absolute path of the picked project folder.
+        name: Name typed in the editor, used only for a new record.
+
+    Returns:
+        The refreshed record list when a record was added, or ``None`` when
+        the folder was already registered.
+    """
+    path = os.path.abspath(os.path.expanduser(folder_path))
+    workspaces = _load_workspaces()
+    if any(w.get("path") == path for w in workspaces):
+        return None
+    os.makedirs(os.path.join(path, ".encre"), exist_ok=True)
+    ws_id = _make_workspace_id(path)
+    _ensure_workspace_dirs(ws_id)
+    workspaces.append({
+        "id": ws_id,
+        "path": path,
+        "name": (name or "").strip() or os.path.basename(path),
+        "opened_at": time.time(),
+        "created_at": time.time(),
+    })
+    workspaces = workspaces[-20:]
+    _save_workspaces(workspaces)
+    return workspaces
+
+
 def _apply_workspace_config(config: Any, workspace_path: str) -> None:
-    """Overlay the workspace config onto a live agent config.
+    """Apply the workspace config overrides to a live agent config.
 
-    Called when a workspace is opened, before its first session is
-    created, so every session under that project inherits the same
-    overrides.  Only fields present in the file are touched; anything
-    omitted keeps the global value.
+    Called when a workspace is opened, before its first session is created, so
+    every session under that project inherits the same overrides.  Only fields
+    present in the file are touched; anything omitted keeps the global value.
 
-    The model pool is the most stateful part: ``models_enabled`` is the
-    master switch, so an explicit ``false`` disables selection outright
-    (the stored ids are kept so the user can re-enable later), an enabled
-    pool with ids restricts the session to those ids, and an enabled pool
-    with no ids is an empty pool that must refuse runs entirely.  When
-    ids are present the active model is pinned onto the first eligible
-    pool member so the very first request does not accidentally use a
-    global active model that lives outside the pool.
+    The model pool is the most stateful part: ``models_enabled`` is the master
+    switch, so an explicit ``false`` disables selection outright (the stored
+    ids are kept so the user can re-enable later), an enabled pool with ids
+    restricts the session to those ids, and an enabled pool with no ids is an
+    empty pool that must refuse runs entirely.  When ids are present the active
+    model is pinned onto the first eligible pool member so the very first
+    request does not accidentally use a global active model that lives outside
+    the pool.
 
-    ``active_model`` is the workspace's own last selection, stored as a
-    model identity rather than an index.  It wins over the pool's first
-    member when it is still enabled and inside the pool, which is what
-    makes every conversation in a project share one model across restarts.
-
-    ``context_files`` is an allowlist in inverted form: a file listed as
-    disabled never reaches the model, which is how a project opts out of
-    one of its two prompt sources without deleting it.
+    ``active_model`` is the workspace's own last selection, stored as a model
+    identity rather than an index.  It wins over the pool's first member when
+    it is still enabled and inside the pool, which is what makes every
+    conversation in a project share one model across restarts.
 
     Args:
         config: The mutable agent config to patch in place.
         workspace_path: Absolute path of the project folder.
 
     Raises:
-        Nothing; a malformed file is logged and the config is left
-        untouched.
+        Nothing; a malformed file is logged and the config is left untouched.
     """
     ws_config = _load_workspace_config(workspace_path)
     if not ws_config:
@@ -222,12 +230,12 @@ def _apply_workspace_config(config: Any, workspace_path: str) -> None:
             config.max_turns = ws_config["max_turns"]
         if "language" in ws_config:
             config.language = ws_config["language"]
-        # Restrict which models may serve this workspace's sessions.  The
-        # models_enabled flag is the master switch: when explicitly false,
-        # any stored model ids are ignored (selection is off, though the ids
-        # may still be kept in the file so the user can re-enable later).
-        # When enabled but no model ids are configured, the pool is empty and
-        # runs must be refused (workspace_pool_state == "empty").
+        # Constrain which models may serve this workspace's sessions.  The
+        # models_enabled flag is the master switch: when explicitly false, any
+        # stored model ids are ignored (selection is off, though the ids may
+        # still be kept in the file so the user can re-enable later).  When
+        # enabled but no model ids are configured, the pool is empty and runs
+        # must be refused (workspace_pool_state == "empty").
         pool_flag = ws_config.get("models_enabled")
         raw_models = ws_config.get("models")
         pool_ids: list[str] = []
@@ -242,19 +250,19 @@ def _apply_workspace_config(config: Any, workspace_path: str) -> None:
             if ids:
                 config.workspace_pool_state = "on"
                 # Pin the active model onto the first eligible pool member so
-                # the very first request uses a pool model, not the global
-                # active model that may live outside the pool.
+                # the first request uses a pool model, not the global active
+                # model that may live outside the pool.
                 for _i, _m in enumerate(config.models):
                     if _m.model_id in ids and getattr(_m, "enabled", True):
                         config.active_model_index = _i
                         config.apply_active_model()
                         break
             else:
-                # Pool enabled but nothing selected -> no usable model at all.
+                # Pool is enabled but nothing is selected, so no model is usable.
                 config.workspace_pool_state = "empty"
         else:
             config.workspace_pool_state = "off"
-        # The workspace remembers which model its conversations last used.
+        # The workspace keeps the model that its conversations last used.
         # Applied after the pool pin so the explicit choice wins, but only
         # when that model is still enabled and inside the pool -- otherwise
         # the pool pin (or the inherited default) stays in charge.
@@ -266,17 +274,6 @@ def _apply_workspace_config(config: Any, workspace_path: str) -> None:
             if in_pool and getattr(active_model, "enabled", True):
                 config.active_model_index = active_index
                 config.apply_active_model()
-        # Per-file toggles for workspace context files (AGENTS.md / CLAUDE.md).
-        # A file listed here as disabled is excluded, so its contents never
-        # reach the model.
-        if "context_files" in ws_config:
-            cf = ws_config["context_files"]
-            if isinstance(cf, dict):
-                config.disabled_context_files = [
-                    str(name) for name, enabled in cf.items() if not enabled
-                ]
-            else:
-                config.disabled_context_files = []
 
         logger.info("Applied workspace config from %s", _workspace_config_path(workspace_path))
     except Exception:
@@ -290,26 +287,25 @@ def _get_workspaces_path() -> str:
     directory.  The default ``ensure=True`` calls ``mkdir()`` on it, which
     raises ``FileExistsError`` (WinError 183) as soon as the file exists --
     and since this call happens before the loader's own try block, the
-    exception escaped and silently killed the WebSocket connection on every
+    exception would escape and kill the WebSocket connection on every
     ``open_workspace``.
 
     Returns:
-        The registry path as a string.  A stale directory left behind by
-        the old bug is removed before returning so the next save can write
-        through it.
+        The registry path as a string.  A stale directory left at this path
+        is removed before returning so the next save can write through it.
     """
     path = get_data_dir("iwork", "index.json", ensure=False)
     if path.is_dir():
-        # Self-heal a directory left behind by the old mkdir bug.
+        # Self-heal a directory left behind at this path by an mkdir call.
         with contextlib.suppress(OSError):
             path.rmdir()
     return str(path)
 
 
 def _make_workspace_id(folder_path: str) -> str:
-    """Generate a stable workspace id from the folder path.
+    """Derive a stable workspace id from the folder path.
 
-    A sha256 prefix of the normalised path means the same folder always
+    A sha256 prefix of the normalized path means the same folder always
     maps to the same identity across restarts and machines, which is what
     makes sessions, index caches and icons survive a workspace close.
 
@@ -324,7 +320,7 @@ def _make_workspace_id(folder_path: str) -> str:
 
 
 def _get_workspace_dir(ws_id: str) -> str:
-    """Data directory for a workspace.
+    """Resolve the data directory for a workspace.
 
     Args:
         ws_id: Workspace id from :func:`_make_workspace_id`.
@@ -336,7 +332,7 @@ def _get_workspace_dir(ws_id: str) -> str:
 
 
 def _find_workspace_path(ws_id: str) -> str | None:
-    """Return the absolute filesystem path for a workspace id.
+    """Look up the absolute filesystem path for a workspace id.
 
     Args:
         ws_id: Workspace id to look up.
@@ -361,8 +357,8 @@ def _remove_session_from_workspace_indices(session_id: str) -> None:
     The session's on-disk folder is purged in the same pass, routed through
     the unified :func:`encre.lifecycle.purge_session` entry point so its
     telemetry, rollback points, sub-agent stores and spillover files are
-    all cleaned together.  Clearing the index entry on its own is exactly
-    what left empty ``<session_id>/`` directories behind.
+    all cleaned together.  Clearing the index entry on its own would leave
+    an empty ``<session_id>/`` directory behind.
 
     Args:
         session_id: Session id to drop from every workspace index.
@@ -394,12 +390,12 @@ def _remove_session_from_workspace_indices(session_id: str) -> None:
                 with open(idx_file, "w", encoding="utf-8") as f:
                     f.write(new_raw)
                 # The index entry is gone, so take the session folder with
-                # it.  Clearing the index alone is what left empty
-                # ``<session_id>/`` directories behind.  Routed through the
+                # it.  Clearing the index alone would leave an empty
+                # ``<session_id>/`` directory behind.  Routed through the
                 # unified lifecycle entry point so the session's telemetry,
                 # rollback points, sub-agent stores and spillover files are
                 # cleaned in the same pass.
-                from encre.lifecycle import purge_session
+                from encre import purge_session
 
                 purge_session(session_id, sessions_dir=os.path.join(ws_dir, "sessions"))
         except Exception:
@@ -407,7 +403,7 @@ def _remove_session_from_workspace_indices(session_id: str) -> None:
 
 
 def _ensure_workspace_dirs(ws_id: str) -> str:
-    """Create the workspace data directories.
+    """Ensure the workspace data directories exist.
 
     Args:
         ws_id: Workspace id.
@@ -422,7 +418,7 @@ def _ensure_workspace_dirs(ws_id: str) -> str:
 
 
 def _load_workspaces() -> list[dict[str, Any]]:
-    """Load the encrypted workspace registry, migrating legacy records.
+    """Load the encrypted workspace registry, migrating stored records.
 
     Three migrations run in place on every read and are saved back only if
     something actually changed:
@@ -452,7 +448,7 @@ def _load_workspaces() -> list[dict[str, Any]]:
             return []
         raw = decrypt(encrypted)
         workspaces: list[dict[str, Any]] = json.loads(raw)
-        # Migrate records that predate these fields, in place.
+        # Migrate records that are missing these fields, in place.
         migrated = False
         for w in workspaces:
             if "id" not in w:
@@ -460,12 +456,12 @@ def _load_workspaces() -> list[dict[str, Any]]:
                 migrated = True
             if "created_at" not in w:
                 # Backfill from the oldest timestamp on record; never
-                # recompute, so creation time stays honest across upgrades.
+                # recompute, so the creation time stays honest across upgrades.
                 w["created_at"] = float(w.get("opened_at") or 0) or time.time()
                 migrated = True
             if "icon_data" in w:
                 # The on-disk icon file is the source of truth, so any
-                # embedded copy is flushed out and dropped from the record.
+                # embedded copy is written out to disk and dropped from the record.
                 try:
                     ws_id = w["id"]
                     payload = w["icon_data"]
@@ -491,7 +487,7 @@ def _load_workspaces() -> list[dict[str, Any]]:
 
 
 def _save_workspaces(workspaces: list[dict[str, Any]]) -> None:
-    """Persist the workspace registry as an encrypted JSON document.
+    """Write the workspace registry as an encrypted JSON document.
 
     The whole list is rewritten on every call (no append), which keeps the
     file consistent after the caller has capped, migrated or removed
@@ -516,17 +512,17 @@ def _save_workspaces(workspaces: list[dict[str, Any]]) -> None:
 # ------------------------------------------------------------------
 # Workspace icons
 # ------------------------------------------------------------------
-# Each workspace's icon lives as a real file inside its data folder:
+# A workspace's icon is stored as a real file inside its data folder:
 # ``icon.svg`` (generated default) or ``icon.png`` (a custom upload). Outgoing
 # workspace payloads get the icon attached as a ``data:`` URL by
 # ``_workspaces_with_session_counts`` so the frontend never touches the
 # filesystem. The default icon is generated as SVG -- a hashed random
-# background colour plus the capitalised first character of the workspace name.
+# background color plus the capitalized first character of the workspace name.
 _ICON_SIZE = 128
 
 
 def _get_workspace_icon_file(ws_id: str, ext: str) -> str:
-    """Path of the workspace's on-disk icon file.
+    """Resolve the path of the workspace's on-disk icon file.
 
     Args:
         ws_id: Workspace id.
@@ -540,7 +536,7 @@ def _get_workspace_icon_file(ws_id: str, ext: str) -> str:
 
 
 def _write_workspace_icon_file(ws_id: str, ext: str, data: bytes) -> None:
-    """Persist icon bytes to ``<ws_dir>/icon.<ext>`` with an atomic replace.
+    """Write icon bytes to ``<ws_dir>/icon.<ext>`` with an atomic replace.
 
     Writes to a ``.tmp`` sibling first and then ``os.replace``s it into
     place, so a crash mid-write cannot leave a half-written icon that the
@@ -560,7 +556,7 @@ def _write_workspace_icon_file(ws_id: str, ext: str, data: bytes) -> None:
 
 
 def _remove_workspace_icon_file(ws_id: str, ext: str) -> None:
-    """Delete a workspace icon file, ignoring a missing file.
+    """Remove a workspace icon file, ignoring a missing file.
 
     Used when a custom PNG upload supersedes the generated SVG default.
 
@@ -573,7 +569,7 @@ def _remove_workspace_icon_file(ws_id: str, ext: str) -> None:
 
 
 def _read_workspace_icon_data_url(ws_id: str) -> str | None:
-    """Load the workspace icon and return it as a ``data:`` URL.
+    """Read the workspace icon and return it as a ``data:`` URL.
 
     Custom uploads (``icon.png``) take precedence over the generated
     default (``icon.svg``), so uploads are checked first.
@@ -597,12 +593,12 @@ _ICON_FONT_STACK = "'Microsoft YaHei','PingFang SC','Noto Sans SC',Arial,sans-se
 
 
 def _generate_default_workspace_icon(name: str) -> bytes:
-    """Render the fallback icon for a workspace name as SVG bytes.
+    """Generate the fallback icon for a workspace name as SVG bytes.
 
     The name is hashed into an HSL hue so every workspace gets a distinct
-    colour that is arbitrary-looking but stable across restarts -- a
-    re-rolled colour on every launch would read as a bug.  The glyph is
-    the capitalised first character of the name, escaped so a name
+    color that is arbitrary-looking but stable across restarts -- a
+    re-rolled color on every launch would read as a bug.  The glyph is
+    the capitalized first character of the name, escaped so a name
     containing XML metacharacters cannot break the document.
 
     Args:
@@ -614,8 +610,8 @@ def _generate_default_workspace_icon(name: str) -> bytes:
     import colorsys
     from xml.sax.saxutils import escape as _escape
 
-    # Hash the name into a hue so the colour is arbitrary-looking but stable
-    # across restarts (a re-rolled colour on every launch would read as a bug).
+    # Hash the name into a hue so the color is arbitrary-looking but stable
+    # across restarts; a re-rolled color on every launch would read as a bug.
     h = 0
     for ch in name:
         h = (h * 31 + ord(ch)) & 0xFFFFFFFF
@@ -635,9 +631,9 @@ def _generate_default_workspace_icon(name: str) -> bytes:
 
 
 def _normalize_workspace_icon(raw: bytes) -> bytes | None:
-    """Decode uploaded image bytes into square 128px PNG bytes.
+    """Normalize uploaded image bytes into square 128px PNG bytes.
 
-    Centre-crops non-square images, composites alpha over white so the
+    Center-crops non-square images, composites alpha over white so the
     icon does not render as transparent, and returns ``None`` when the
     bytes cannot be decoded as an image at all.
 
@@ -667,7 +663,7 @@ def _normalize_workspace_icon(raw: bytes) -> bytes | None:
 
 
 def _workspaces_with_session_counts(workspaces: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return workspace records enriched with live counts and icons.
+    """Annotate workspace records with live counts and icons.
 
     Each record gets a ``session_count`` derived from the workspace's own
     session index, excluding automation and sub-agent entries so the number
@@ -688,7 +684,7 @@ def _workspaces_with_session_counts(workspaces: list[dict[str, Any]]) -> list[di
     for ws in workspaces:
         entry = dict(ws)
         ws_id = entry.get("id") or _make_workspace_id(entry["path"])
-        # Icons live on disk; ignore any legacy in-record copies here (they
+        # Icons live on disk; ignore any in-record copies here (they
         # are flushed to files by the _load_workspaces migration).
         entry.pop("icon_data", None)
         icon_data_url = _read_workspace_icon_data_url(ws_id)

@@ -1,25 +1,21 @@
-# ea-skill-byted-mediakit-editing
+# Byted MediaKit Editing
 
-EA (Encre Agent) system-default skill package.
+Audio/video editing through Volcengine AI MediaKit's `mediakit-cli` — 18 editing tools covering concatenation, trimming, compositing, and more.
 
-| Field | Value |
-| --- | --- |
-| Skill | `byted-mediakit-editing` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Exposes the `editing` domain of `mediakit-cli`. The tools are: `add-image-to-video`, `add-subtitle-to-video`, `adjust-audio-speed`, `adjust-video-speed`, `adjust-video-volume`, `apply-video-filter`, `concat-audio`, `concat-video`, `extract-audio`, `fade-audio`, `fade-video-audio`, `flip-video`, `image-to-video`, `mix-audio`, `mux-audio-video`, `trim-audio`, `trim-video`.
 
-```
-ea-skill-byted-mediakit-editing/
-  pyproject.toml
-  ea_skill_byted_mediakit_editing/
-    __init__.py
-    plugin.py
-    skills/
-      byted-mediakit-editing/   # SKILL.md + references/assets
-```
+Before starting, the skill requires reading `./reference/shared.md`, which covers prerequisite checks, the async task mechanism, result queries, and shared rules (e.g. `client_token` ≤ 64 chars, `query-task` polling for cloud operations).
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it when the user needs MediaKit CLI capabilities in the editing domain — concat clips, trim, mux audio+video, add subtitles, adjust speed/volume, apply filters, or flip. Read `reference/shared.md` first, then call the appropriate `mediakit-cli editing <tool>`.
+
+## Configuration
+
+Requires `mediakit-cli` installed and authenticated (see `byted-mediakit-shared`).
+
+## Requirements
+
+Bundled with Encre Agent; requires `mediakit-cli` and Volcengine credentials.

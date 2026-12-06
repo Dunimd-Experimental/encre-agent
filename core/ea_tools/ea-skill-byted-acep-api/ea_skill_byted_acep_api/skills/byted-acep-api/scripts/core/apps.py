@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 # Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,19 +23,19 @@
 
 from __future__ import annotations
 
-"""Application (app lifecycle) command module for the ACEP cloud-phone API.
+"""App-lifecycle command module for the ACEP cloud-phone API.
 
-This module exposes one ``cmd_<action>`` function per app-lifecycle
-operation (install, launch, close, uninstall, upload, delete, etc.) and
-a single ``register()`` that wires each command into the CLI's argparse
-sub-parser tree.  It deliberately keeps the thin-CLI / thin-handler
-shape: each ``cmd_*`` function resolves its client through
-``cli.get_client()``, forwards the call, and lets
-``cli.print_result()`` handle JSON serialisation and error reporting.
+Each app-lifecycle operation (install, launch, close, uninstall, auto-install,
+upload, delete, ...) has its own ``cmd_<action>`` function, and a single
+``register()`` wires every one of them into the CLI's argparse sub-parser
+tree.
 
-Because the underlying REST API is stateless per request, there is no
-caching or retry logic at this layer — the transport layer
-(``vephone_client``) owns retries and auth-refresh behaviour.
+The module intentionally stays a thin CLI/handler layer: every ``cmd_*``
+function resolves its client through ``cli.get_client()``, forwards the call,
+and leaves JSON serialisation plus error reporting to ``cli.print_result()``.
+Because each REST request is stateless, no caching or retry handling lives
+here — the transport layer (``vephone_client``) owns retries and token
+refresh.
 """
 from . import cli_common as cli
 
@@ -43,10 +43,10 @@ from . import cli_common as cli
 def parse_app_list(value: str) -> list[dict]:
     """Parse a comma-separated ``AppId:VersionId`` list into request dicts.
 
-    Each item is expected in the form ``AppId:VersionId``; anything
-    missing a colon or an empty side raises ``ValueError`` early so the
-    caller sees a clean argparse-style error rather than a 400 from the
-    API.  The returned list is passed directly to ``install_apps``.
+    Every item must be written as ``AppId:VersionId``. An item without a colon
+    or with an empty side fails immediately, so the user gets a clear local
+    validation error instead of an opaque 400 response from the API. The
+    returned list is handed straight to ``install_apps``.
 
     Args:
         value: Raw CLI value, e.g. ``"a1:v1,a2:v2"``.
@@ -67,7 +67,12 @@ def parse_app_list(value: str) -> list[dict]:
 
 
 def cmd_install_app(args):
-    """Install a single app version onto one instance."""
+    """Install one app version onto a single instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` selects the instance while
+            ``app_id`` and ``version_id`` select the app version to install.
+    """
     cli.print_result(cli.get_client().install_app(
         pod_id=args.pod_id,
         app_id=args.app_id,
@@ -77,7 +82,12 @@ def cmd_install_app(args):
 
 
 def cmd_launch_app(args):
-    """Launch an app identified by its package name on one instance."""
+    """Launch the app identified by a package name on one instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance and
+            ``package_name`` names the app to start.
+    """
     cli.print_result(cli.get_client().launch_app(
         pod_id=args.pod_id,
         package_name=args.package_name,
@@ -86,7 +96,12 @@ def cmd_launch_app(args):
 
 
 def cmd_close_app(args):
-    """Force-close a running app on one instance."""
+    """Force-terminate a running app on one instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance and
+            ``package_name`` names the app to terminate.
+    """
     cli.print_result(cli.get_client().close_app(
         pod_id=args.pod_id,
         package_name=args.package_name,
@@ -95,7 +110,12 @@ def cmd_close_app(args):
 
 
 def cmd_uninstall_app(args):
-    """Uninstall a previously installed app from one instance."""
+    """Remove an already installed app from one instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance and
+            ``app_id`` identifies the app to remove.
+    """
     cli.print_result(cli.get_client().uninstall_app(
         pod_id=args.pod_id,
         app_id=args.app_id,
@@ -104,15 +124,17 @@ def cmd_uninstall_app(args):
 
 
 def cmd_auto_install_app(args):
-    """Install apps automatically onto multiple instances in one shot.
+    """Install apps automatically onto a set of instances in a single call.
 
-    Optional fields are collected from the CLI and forwarded to the API;
-    the ``install_type`` / ``download_url`` / ``package_name`` /
-    ``version_code`` / ``image_id`` / ``absolute_path`` fields are only
-    included when the user actually supplies them, so the API can decide
-    which installation mode to use.  ``is_preinstall`` is a tri-state
-    flag: ``None`` (unspecified), ``True`` (explicitly set), and it is
-    passed as ``IsPreinstall`` to the API when present.
+    Optional fields are forwarded to the API only when the user actually
+    supplies them, so the API can choose the installation mode itself based on
+    which of ``install_type`` / ``download_url`` / ``package_name`` /
+    ``version_code`` / ``image_id`` / ``absolute_path`` is present.
+    ``is_preinstall`` is tri-state: ``None`` when the flag is absent, ``True``
+    when it is set, and it reaches the API as ``IsPreinstall`` in that case.
+
+    Args:
+        args: Parsed CLI namespace carrying the auto-install options.
     """
     kwargs = cli.request_kwargs(args)
     for field in ['install_type', 'download_url', 'package_name', 'version_code', 'image_id', 'absolute_path']:
@@ -128,17 +150,30 @@ def cmd_auto_install_app(args):
 
 
 def cmd_get_pod_app_list(args):
-    """List all apps currently installed on a single instance."""
+    """List every app currently installed on a single instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance.
+    """
     cli.print_result(cli.get_client().get_pod_app_list(args.pod_id, **cli.request_kwargs(args)))
 
 
 def cmd_detail_app(args):
-    """Fetch detailed metadata for a single app."""
+    """Fetch detailed metadata for one app.
+
+    Args:
+        args: Parsed CLI namespace; ``app_id`` and ``product_id`` identify
+            the app to inspect.
+    """
     cli.print_result(cli.get_client().detail_app(app_id=args.app_id, product_id=args.product_id))
 
 
 def cmd_list_apps(args):
-    """List apps with pagination and optional filters."""
+    """List apps using pagination plus optional server-side filters.
+
+    Args:
+        args: Parsed CLI namespace holding pagination and filter options.
+    """
     cli.print_result(cli.get_client().list_apps(
         max_results=args.max_results,
         next_token=args.next_token,
@@ -151,7 +186,12 @@ def cmd_list_apps(args):
 
 
 def cmd_list_app_version_deploys(args):
-    """List deploy records for every version of a given app."""
+    """List deploy records across the versions of one app.
+
+    Args:
+        args: Parsed CLI namespace; ``app_id`` scopes the query to an app and
+            the optional ``version_id`` narrows it to one version.
+    """
     cli.print_result(cli.get_client().list_app_version_deploys(
         app_id=args.app_id,
         product_id=args.product_id,
@@ -160,10 +200,15 @@ def cmd_list_app_version_deploys(args):
 
 
 def cmd_get_app_crash_log(args):
-    """Retrieve crash logs for the given instances within a time window.
+    """Retrieve crash logs for the given instances inside a time window.
 
-    Both start and end times are Unix-epoch seconds; the API requires
-    both to be present, so the CLI makes them ``required=True``.
+    Both bounds are Unix-epoch seconds and the API requires each of them, so
+    the CLI declares both flags ``required=True``.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id_list`` is a comma-separated
+            string of instance IDs and ``start_time``/``end_time`` bound the
+            collection window.
     """
     cli.print_result(cli.get_client().get_app_crash_log(
         pod_id_list=args.pod_id_list,
@@ -174,11 +219,14 @@ def cmd_get_app_crash_log(args):
 
 
 def cmd_install_apps(args):
-    """Batch-install multiple app versions onto a single instance.
+    """Batch-install several app versions onto one instance.
 
-    ``app_list`` is a comma-separated string of ``AppId:VersionId``
-    pairs parsed by ``parse_app_list``; malformed items raise
-    ``ValueError`` before any API call is made.
+    ``app_list`` is a comma-separated string of ``AppId:VersionId`` pairs
+    converted by ``parse_app_list``; malformed pairs raise ``ValueError``
+    before any API call is attempted.
+
+    Args:
+        args: Parsed CLI namespace; ``app_list`` holds the app/version pairs.
     """
     cli.print_result(cli.get_client().install_apps(
         pod_id=args.pod_id,
@@ -190,7 +238,12 @@ def cmd_install_apps(args):
 
 
 def cmd_upload_app(args):
-    """Upload a new app artifact to the ACEP app registry."""
+    """Upload a new app artifact to the ACEP app registry.
+
+    Args:
+        args: Parsed CLI namespace carrying the upload metadata and the
+            artifact download URL.
+    """
     cli.print_result(cli.get_client().upload_app(
         app_type=args.app_type,
         download_url=args.download_url,
@@ -205,7 +258,12 @@ def cmd_upload_app(args):
 
 
 def cmd_update_app(args):
-    """Update metadata on an existing app (name, icon, description, etc.)."""
+    """Change metadata on an existing app (name, icon, description, ...).
+
+    Args:
+        args: Parsed CLI namespace; ``app_id`` identifies the app and the
+            remaining options are the fields to modify.
+    """
     cli.print_result(cli.get_client().update_app(
         app_id=args.app_id,
         product_id=args.product_id,
@@ -218,17 +276,31 @@ def cmd_update_app(args):
 
 
 def cmd_delete_app(args):
-    """Delete an app and all of its versions from the registry."""
+    """Delete an app together with all of its versions from the registry.
+
+    Args:
+        args: Parsed CLI namespace; ``app_id`` identifies the app to delete.
+    """
     cli.print_result(cli.get_client().delete_app(app_id=args.app_id, product_id=args.product_id))
 
 
 def cmd_delete_app_version(args):
-    """Delete a single version of an app; the parent app remains intact."""
+    """Delete one version of an app, leaving the parent app untouched.
+
+    Args:
+        args: Parsed CLI namespace; ``version_id`` identifies the version
+            to remove.
+    """
     cli.print_result(cli.get_client().delete_app_version(version_id=args.version_id, product_id=args.product_id))
 
 
 def cmd_launch_apps(args):
-    """Launch multiple apps (by package name) on a single instance."""
+    """Launch several apps, given by package name, on one instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance and
+            ``package_name_list`` is a comma-separated list of package names.
+    """
     cli.print_result(cli.get_client().launch_apps(
         pod_id=args.pod_id,
         package_name_list=cli.parse_csv_values(args.package_name_list),
@@ -237,11 +309,14 @@ def cmd_launch_apps(args):
 
 
 def register(subparsers):
-    """Register all app-lifecycle sub-commands with the top-level parser.
+    """Register every app-lifecycle sub-command on the top-level parser.
 
-    Each ``add_parser`` call binds a command name to its ``cmd_*``
-    handler via ``set_defaults(func=...)``.  Help strings are kept short
-    so they stay readable in the CLI's ``--help`` output.
+    Each ``add_parser`` call binds a command name to its ``cmd_*`` handler
+    through ``set_defaults(func=...)``. Help strings stay deliberately short
+    so the CLI's ``--help`` output remains readable.
+
+    Args:
+        subparsers: The argparse sub-parser collection to populate.
     """
 
     install_app_parser = subparsers.add_parser('install-app', help='Install an application')

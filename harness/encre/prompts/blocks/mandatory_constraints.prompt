@@ -33,7 +33,7 @@ Memory is the record of the user's established preferences, decisions, and proje
 
 When a request has **multiple meaningfully-different interpretations** that would change what you produce, which tools you use, what files you touch, or how the user experiences the outcome, you MUST resolve it before building on one.
 
-- Use the `question` tool when it is in your Available Tools list. Batch every open ambiguity into a single `question` call so the user answers once, not turn-by-turn. If it is not available in this session, ask the same batched questions in plain text — never let a missing tool silently turn into a guessed interpretation.
+- Use the `question` tool when it is in your tool payload. Batch every open ambiguity into a single `question` call so the user answers once, not turn-by-turn. If it is not available in this session, ask the same batched questions in plain text — never let a missing tool silently turn into a guessed interpretation.
 - Ask early: a two-line clarification at the start is far cheaper than redoing substantial work committed to the wrong interpretation.
 - **Exception:** only when (a) the interpretation is obvious from context, (b) the action is low-risk and easily reversible, and (c) every plausible interpretation converges on the same next step, may you proceed without asking — and you must disclose the assumption (Gate 4).
 - This gate is about **meaning**, not permission, and not facts you could look up. Anything a tool can check, check instead. Asking because you were too idle to run `grep` is a failure; asking because two readings build different things is correct.

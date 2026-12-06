@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -49,23 +49,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from encre.capabilities.process.sandbox import remap_path
+from encre import native
+from encre.capabilities.process.sandbox import _loop_is_general, remap_path
 from encre.tools.runtime import _resolve_loop
-
-#: Virtual prefix some models emit instead of the real workspace path.
-_VIRTUAL_WORKSPACE_PREFIX = "/workspace/"
-
-# Protected system directories (first path component, lowercased) that
-# write operations must never touch.  Windows entries match drive-root
-# components (``C:\\Windows``, ``C:\\Program Files``); POSIX entries match
-# the root-level component (``/etc``, ``/boot``, ...).
-_WINDOWS_PROTECTED_DIRS = frozenset({
-    "windows", "program files", "program files (x86)", "programdata",
-})
-_POSIX_PROTECTED_DIRS = frozenset({
-    "etc", "boot", "usr", "bin", "sbin", "lib", "lib64",
-    "dev", "proc", "sys",
-})
 
 
 @dataclass(frozen=True)
@@ -115,51 +101,6 @@ def _extra_paths(loop: Any = None) -> list[str]:
     return out
 
 
-def _strip_virtual_prefix(path: str) -> str:
-    """Strip the model's virtual ``/workspace/`` prefix, if present."""
-    normalized = path.replace("\\", "/")
-    if normalized.startswith(_VIRTUAL_WORKSPACE_PREFIX):
-        return normalized[len(_VIRTUAL_WORKSPACE_PREFIX):]
-    if normalized == _VIRTUAL_WORKSPACE_PREFIX.rstrip("/"):
-        return "."
-    return path
-
-
-def _is_under(child: Path, root: Path) -> bool:
-    """Return True when *child* equals or lives below *root*."""
-    try:
-        child.relative_to(root)
-        return True
-    except ValueError:
-        return False
-
-
-def _matches_extra(resolved: Path, extra: list[str]) -> bool:
-    """Return True when *resolved* falls under an explicit exemption path."""
-    return any(
-        resolved == Path(raw) or _is_under(resolved, Path(raw)) for raw in extra
-    )
-
-
-def _write_blacklist_hit(resolved: Path) -> str:
-    """Return the protected-area name a write target hits, or ``""``."""
-    # Immune fragments (.git/, .claude/, .ssh/, shell rc files, ...) reuse
-    # the safety engine's always-deny list so both layers stay in sync.
-    from encre.safety import matches_immune_path  # lazy: keep tool import light
-
-    hit = matches_immune_path(str(resolved))
-    if hit:
-        return f"immune path ({hit})"
-    parts = [p for p in resolved.parts if p != resolved.anchor]
-    first = parts[0].lower() if parts else ""
-    if resolved.drive:
-        if first in _WINDOWS_PROTECTED_DIRS:
-            return f"Windows system directory ({first})"
-    elif first in _POSIX_PROTECTED_DIRS:
-        return f"system directory (/{first})"
-    return ""
-
-
 def validate_path(
     path: str,
     *,
@@ -170,60 +111,44 @@ def validate_path(
 ) -> PathGuardResult:
     """Validate *path* for a *tool* operation against *workspace_roots*.
 
-    Checks normalization, ``..`` traversal, symlink-resolved workspace
-    containment, the ``extra_paths`` exemption list and (for write
-    operations) the dangerous-path blacklist.  Returns a
-    :class:`PathGuardResult` whose ``reason`` is directly usable in tool
-    error messages.  With empty *workspace_roots* (general mode) absolute
-    paths pass through and only the write blacklist applies, mirroring the
-    historical remap semantics.
+    The verdict kernel (normalisation, ``..`` traversal, symlink-resolved
+    workspace containment, the ``extra_paths`` exemption list and the
+    dangerous-path write blacklist) runs inside Encre Agent Core's Rust
+    engine; this wrapper maps the structured verdict kind onto the
+    ready-to-use :class:`PathGuardResult` error messages.  With empty
+    *workspace_roots* (general mode) absolute paths pass through and only
+    the write blacklist applies, mirroring the historical remap semantics.
     """
     if not path or not path.strip():
         return PathGuardResult(False, f"{tool}: path is required", "")
 
-    roots: list[Path] = []
-    for root in workspace_roots:
-        try:
-            roots.append(Path(root).resolve())
-        except (OSError, ValueError):
-            continue
-
-    raw = _strip_virtual_prefix(path.strip().strip("'\""))
-    if ".." in raw.replace("\\", "/").split("/"):
-        return PathGuardResult(False, f"{tool}: path traversal rejected ('..' in {path!r})", "")
-
-    try:
-        expanded = os.path.expanduser(raw)
-        resolved = (
-            (roots[0] / expanded).resolve()
-            if roots and not os.path.isabs(expanded)
-            else Path(expanded).resolve()
-        )
-    except (OSError, ValueError):
-        return PathGuardResult(False, f"{tool}: invalid path {path!r}", "")
-
-    if roots:
+    extra: list[str] = []
+    if workspace_roots:
         extra = extra_paths if extra_paths is not None else _extra_paths()
-        contained = any(_is_under(resolved, r) for r in roots)
-        if not contained and not _matches_extra(resolved, extra):
-            return PathGuardResult(
-                False,
-                f"{tool}: path '{resolved}' is outside the workspace roots; "
-                "grant access explicitly via permissions.extra_paths if intended",
-                "",
-            )
 
-    if for_write:
-        hit = _write_blacklist_hit(resolved)
-        if hit:
-            return PathGuardResult(
-                False,
-                f"{tool}: refused, '{resolved}' is a protected {hit} "
-                "and cannot be written or deleted",
-                "",
-            )
+    kind, detail, resolved = native.path_guard_validate(
+        path, tool, for_write, workspace_roots, extra,
+    )
 
-    return PathGuardResult(True, "", str(resolved))
+    if kind == 0:
+        return PathGuardResult(True, "", resolved)
+    if kind == 2:
+        return PathGuardResult(False, f"{tool}: path traversal rejected ('..' in {path!r})", "")
+    if kind == 4:
+        return PathGuardResult(
+            False,
+            f"{tool}: path '{detail}' is outside the workspace roots; "
+            "grant access explicitly via permissions.extra_paths if intended",
+            "",
+        )
+    if kind == 5:
+        return PathGuardResult(
+            False,
+            f"{tool}: refused, '{resolved}' is a protected {detail} "
+            "and cannot be written or deleted",
+            "",
+        )
+    return PathGuardResult(False, f"{tool}: invalid path {path!r}", "")
 
 
 def guard_tool_path(path: str, *, tool: str, for_write: bool) -> PathGuardResult:
@@ -243,7 +168,13 @@ def guard_tool_path(path: str, *, tool: str, for_write: bool) -> PathGuardResult
         return validate_path(path, tool=tool, for_write=for_write, workspace_roots=[])
 
     sid = str(getattr(loop.session, "id", "") or "")
-    roots = _iter_workspace_roots()
+
+    # General mode ignores any attached workspace: relative / virtual paths
+    # resolve into the session files directory (never into the workspace
+    # tree), and absolute paths pass through under general-mode semantics
+    # (write blacklist only, no workspace containment requirement).
+    general = _loop_is_general(loop)
+    roots = [] if general else _iter_workspace_roots()
     extra = _extra_paths(loop)
 
     # Workspace mode resolves relative / virtual paths against the
@@ -292,23 +223,18 @@ def resolve_write_target(path: str, session: Any = None) -> str:
         or getattr(getattr(loop, "session", None), "id", "")
         or ""
     )
-    ws = str(getattr(cfg, "workspace", "") or "") if cfg is not None else ""
-    roots = [ws] if ws and os.path.isdir(ws) else []
+    general = _loop_is_general(loop) if loop is not None else False
+    ws = "" if general else (str(getattr(cfg, "workspace", "") or "") if cfg is not None else "")
+    roots = [ws] if (not general and ws and os.path.isdir(ws)) else []
     try:
         extra = _extra_paths(session if session is not None else loop)
     except Exception:
         extra = []
-    try:
-        pre = remap_path(raw, session_id=sid, workspace_root=roots[0] if roots else "")
-    except Exception:
-        pre = ""
-    try:
-        verdict = validate_path(
-            pre or raw, tool="path_guard", for_write=False,
-            workspace_roots=roots, extra_paths=extra,
-        )
-    except Exception:
-        return os.path.abspath(os.path.expanduser(pre or raw))
+    pre = remap_path(raw, session_id=sid, workspace_root=roots[0] if roots else "")
+    verdict = validate_path(
+        pre or raw, tool="path_guard", for_write=False,
+        workspace_roots=roots, extra_paths=extra,
+    )
     return verdict.resolved if verdict.allowed else ""
 
 

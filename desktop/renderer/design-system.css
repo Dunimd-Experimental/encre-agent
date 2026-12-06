@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -21,6 +21,11 @@
  */
 
 :root {
+  /* ══ Window chrome — hairline that separates the frameless window from the
+     desktop on OSes where the system gives no rounded corners / shadow.
+     Only .platform-win / .platform-linux read this (see styles.css). */
+  --window-border: rgba(128, 128, 128, 0.28);
+
   /* ══ Motion System — single source of truth ═════════════════════
      Four speed steps. Everything animated in the app must pick one of
      these; never hard-code a duration or an easing curve.
@@ -49,13 +54,7 @@
   /* Control transitions enumerate exactly the properties a control animates
      (colour / shadow / opacity / press scale), so a hover or press can never
      accidentally animate a layout property. Use these instead of
-     `transition: all` anywhere a control changes state. */
-  --transition-control: background-color var(--transition-fast),
-                        border-color var(--transition-fast),
-                        color var(--transition-fast),
-                        box-shadow var(--transition-fast),
-                        opacity var(--transition-fast),
-                        transform var(--transition-fast);
+     `transition: var(--transition-control)` (kept in sync below). */
   --transition-control-base: background-color var(--transition-base),
                              border-color var(--transition-base),
                              color var(--transition-base),
@@ -63,22 +62,49 @@
                              opacity var(--transition-base),
                              transform var(--transition-base);
 
+  /* Shorthand alias == the enumerated base list, so the many
+     `transition: var(--transition-control)` call sites stay valid. */
+  --transition-control: var(--transition-control-base);
+
   /* ══ Scene → step aliases ══════════════════════════════════════
      Pick by *what is happening*, not by how long you feel like.
 
-       micro  hovering, pressing, switching a toggle           (fast)
-       enter  content appearing: panels, sub-views, dropdowns  (base, decelerating)
-       exit   content leaving: dismissible surfaces            (fast, accelerating)
-       slide  a full-area view travelling over another         (slow)
+       micro   hovering, pressing                          (fast)
+       toggle  a switch thumb travelling to its new state  (base, decelerating)
+       enter   content appearing: panels, sub-views, dropdowns  (base, decelerating)
+       exit    content leaving: dismissible surfaces       (fast, accelerating)
+       slide   a full-area view travelling over another    (slow)
      ══════════════════════════════════════════════════════════════ */
   --motion-micro: var(--duration-fast) var(--easing-standard);
+  /* A switch thumb used to ride the micro (fast/standard) curve, which read as
+     the knob *snapping* into place next to the decelerating fold/expand glide
+     every other control uses. Give the travel its own step on the emphasized
+     (decelerating) curve so the knob glides and settles like the rest of the
+     app's motion. Colours on the slider keep the micro timing (see styles.css)
+     so hover/press feedback stays snappy. */
+  --motion-toggle: var(--duration-base) var(--easing-emphasized);
   --motion-enter: var(--duration-base) var(--easing-emphasized);
   --motion-exit: var(--duration-fast) var(--easing-exit);
   --motion-slide: var(--duration-slow) var(--easing-standard);
+  /* collapse — ANY expandable surface changing height or revealing its body:
+     tool strips, terminal output, agent/artifact/review bodies, tree
+     chevrons. One step so every collapsible in the app moves identically. */
+  --motion-collapse: var(--duration-slow) var(--easing-standard);
 
   /* Travel distance for entering content. Small on purpose: enough to
      read as motion, not enough to feel like a layout shift. */
-  --motion-travel: 8px;
+  --motion-travel: 6px;
+
+  /* ── Loop durations (functional infinite animations) ═══════════
+     Every spinner spins at one speed, every pulse breathes at one rate,
+     every shimmer sweeps at one rate. Instance classes pick the KEYFRAMES,
+     never their own speed — that is what makes loading states across the
+     app feel like one system instead of five unrelated widgets. Timing
+     functions stay in each animation shorthand; reduced-motion opt-outs
+     remain per-rule `animation: none` (zeroing these would busy-loop). */
+  --loop-spin: 0.8s;
+  --loop-pulse: 1.2s;
+  --loop-shimmer: 2s;
 
   /* Application-wide layout tokens. Components that need these dimensions
      must read them here rather than hard-coding px values. */
@@ -86,6 +112,69 @@
 
   --radius-xs: 4px;
   --radius-2xs: 3px;
+
+  /* ══ Spacing scale — single source of truth ══════════════════════
+     A 4px rhythm. Every padding / margin / gap in the app must pick one
+     of these instead of a magic px value. Steps:
+       1  4px   hairline gaps, icon↔label
+       2  8px   control inner gap, tight card padding
+       3  12px  default card/control padding, stacked-row gap
+       4  16px  section body padding, form row spacing
+       5  20px  panel padding
+       6  24px  dialog / large-surface padding
+     Use the gap utility classes (.gap-4..12) for flex/grid gaps; use these
+     tokens directly for padding/margin so a value can never drift off-rhythm. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
+  /* ══ Z-index scale — one ladder for the whole app ════════════════
+     Every stacking value must come from here so floating surfaces layer
+     predictably instead of fighting via magic constants. Tiers, lowest→highest:
+       base        0     normal flow
+       raised      10    sticky headers, in-panel raised chips
+       header      100   app header / tab strip
+       overlay     200   scrim behind a floating surface
+       dropdown    300   anchored dropdown / select panel
+       context     400   context menu (above dropdowns)
+       popover     500   popovers / non-modal floating panels
+       toast       9000  transient toasts
+       notification 10000 notification panel / badge
+       dialog      100000 modal dialogs (Dialog system owns this range)
+       tooltip     max    topmost tooltip
+     The Dialog system increments a global counter from a base above dialogs;
+     that counter stays authoritative for stacked modals — these tokens are
+     the floor each surface type must clear. */
+  --z-base: 0;
+  --z-raised: 10;
+  --z-header: 100;
+  --z-overlay: 200;
+  --z-dropdown: 300;
+  --z-context: 400;
+  --z-popover: 500;
+  --z-toast: 9000;
+  --z-notification: 10000;
+  --z-dialog: 100000;
+  --z-tooltip: 2147483647;
+
+  /* ══ Icon size scale ═════════════════════════════════════════════
+     One set of icon boxes. Inline width/height on an icon (or the lucide
+     `lucide-sm` class) must map to one of these; no ad-hoc 11/13/22px.
+       xs  12px  dense inline (chips, breadcrumbs)
+       sm  14px  default UI icon (buttons, menu rows, toolbar)
+       md  16px  prominent icon (mode cards, section headers)
+       lg  20px  large control icon
+       xl  24px  empty-state / hero icon
+     Pair with the matching font-size step so an icon and its label share
+     an optical centre. */
+  --icon-xs: 12px;
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --icon-xl: 24px;
 }
 
 /* Accessibility: collapse every step in the system at once. Because each
@@ -104,6 +193,7 @@
     --motion-enter: 0.01ms linear;
     --motion-exit: 0.01ms linear;
     --motion-slide: 0.01ms linear;
+    --motion-collapse: 0.01ms linear;
     --motion-travel: 0px;
   }
 
@@ -159,6 +249,11 @@
 .gap-10 { gap: 10px; }
 .gap-12 { gap: 12px; }
 
+/* Push a header action to the far end of a flex row. THE replacement for the
+   scattered `margin-left:auto` / `margin-inline-start:auto` inline hacks — one
+   class, so right-aligned toolbar actions stay consistent and easy to find. */
+.flex-spacer { margin-inline-start: auto; }
+
 .btn {
   display: inline-flex;
   align-items: center;
@@ -173,7 +268,7 @@
   color: var(--text-secondary);
   background: var(--bg-tertiary);
   padding: 5px 14px;
-  transition: var(--transition-base);
+  transition: var(--transition-control-base);
   outline: none;
   text-decoration: none;
   white-space: nowrap;
@@ -186,7 +281,7 @@
 }
 
 .btn:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(var(--control-press-scale));
 }
 
 .btn:disabled {
@@ -232,7 +327,7 @@
 }
 
 .btn-primary:active {
-  transform: scale(0.98);
+  transform: scale(var(--control-press-scale));
 }
 
 .btn-secondary {
@@ -329,7 +424,7 @@
 .card-collapsible-chevron {
   flex-shrink: 0;
   color: var(--text-muted);
-  transition: transform var(--transition-slow);
+  transition: var(--transition-control-base);
 }
 
 .card-collapsible.expanded .card-collapsible-chevron {
@@ -351,7 +446,7 @@
   font-weight: 500;
   padding: 1px 7px;
   border-radius: var(--radius-xs);
-  background: var(--bg-hover);
+  background: var(--bg-tertiary);
   color: var(--text-muted);
   flex-shrink: 0;
   line-height: 1.4;
@@ -383,6 +478,11 @@
   color: var(--warning);
 }
 
+.badge-info {
+  background: color-mix(in srgb, var(--info) 12%, transparent);
+  color: var(--info);
+}
+
 .badge-accent {
   background: var(--accent-light);
   color: var(--text-primary);
@@ -398,16 +498,16 @@
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(4px);
+  backdrop-filter: blur(var(--glass-blur-overlay));
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 1000;
-  animation: fade-in var(--duration-base) ease-out;
+  animation: ea-motion-in var(--motion-enter) both;
 }
 
 .dialog-overlay.closing {
-  animation: fade-out var(--transition-fast) ease-out forwards;
+  animation: ea-motion-out var(--motion-exit) both;
 }
 
 .dialog {
@@ -417,8 +517,8 @@
   padding: 24px;
   min-width: 380px;
   max-width: 90vw;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.4);
-  animation: slide-up var(--duration-slow) var(--easing-emphasized);
+  box-shadow: var(--control-shadow);
+  animation: ea-motion-in var(--motion-enter) both;
 }
 
 .dialog-sm {
@@ -485,7 +585,7 @@
   cursor: pointer;
   user-select: none;
   white-space: nowrap;
-  transition: color var(--transition-base), border-color var(--transition-base), background var(--transition-base);
+  transition: var(--transition-control-base);
   position: relative;
   font-family: inherit;
 }
@@ -516,7 +616,7 @@
   color: var(--text-muted);
   cursor: pointer;
   flex-shrink: 0;
-  transition: color var(--transition-fast), background var(--transition-fast);
+  transition: var(--transition-control);
 }
 
 .tab-close:hover {
@@ -544,16 +644,16 @@
   border: 1px solid var(--border-control);
   border-radius: var(--radius-sm);
   outline: none;
-  transition: border-color var(--transition-base), box-shadow var(--transition-base);
+  transition: var(--transition-control-base);
   box-sizing: border-box;
 }
 
 .input:focus {
-  border-color: var(--accent);
+  border-color: var(--focus-ring);
 }
 
 .input:focus-visible {
-  box-shadow: 0 0 0 3px var(--accent-light);
+  box-shadow: 0 0 0 3px var(--focus-ring-halo);
 }
 
 .input::placeholder {
@@ -585,12 +685,17 @@
 }
 
 /* ── Keyboard focus ring ───────────────────────────────────────────
-   One ring for every interactive control. The skin accent passes 4.5:1
-   against the mode paper by contract (see themes/*.css), so the ring is
-   visible in every skin/mode without per-control overrides. Elements
-   whose own `outline: none` would win on specificity rely on this rule
-   appearing later in the cascade (design-system.css loads after
-   styles.css). */
+   One ring for every interactive control, coloured by the active skin:
+   --focus-ring is defined per skin in themes/<skin>.css (light and dark
+   variants), with --accent as the no-skin fallback.  It is a shade of
+   the skin's own accent rather than the raw accent, because every skin's
+   --warning is amber (hue 36-42°) and zhu's vermilion accent sits close
+   to its own warning: a raw accent ring read as a stuck alert frame in
+   the warm skin.  Each skin's value clears 4.5:1 against that skin's
+   paper (light 4.61-6.32:1, dark 6.60-12.39:1), so the ring is visible
+   in every skin/mode without per-control overrides. Elements whose own
+   `outline: none` would win on specificity rely on this rule appearing
+   later in the cascade (design-system.css loads after styles.css). */
 .btn:focus-visible,
 .btn--primary:focus-visible,
 .btn-primary:focus-visible,
@@ -613,7 +718,7 @@
 .msg-action:focus-visible,
 .window-btn:focus-visible,
 .code-copy:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -639,15 +744,9 @@
    duplicate of its own. Component-specific motions — a dropdown growing
    from its anchor, a shimmer sweep — stay next to the component that
    owns them, since their shape is part of that component's identity. */
-@keyframes fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
 
-@keyframes fade-out {
-  from { opacity: 1; }
-  to { opacity: 0; }
-}
+
+
 
 /* ── Unified enter/exit motion for all floating surfaces ─────
    One motion language for every floating panel, menu, and dialog:
@@ -655,44 +754,255 @@
    summary panel's expand so the whole app reads as one surface.
    Entrance: --motion-enter (0.18s easing-emphasized).
    Exit:    --motion-exit  (0.12s easing-exit). */
-@keyframes encre-enter {
-  from { opacity: 0; transform: translateY(-6px) scale(0.97); }
-  to   { opacity: 1; transform: translateY(0)   scale(1);    }
-}
-@keyframes encre-exit {
-  from { opacity: 1; transform: translateY(0)   scale(1);    }
-  to   { opacity: 0; transform: translateY(-6px) scale(0.97); }
-}
+
+
 
 /* Content-area variant of the same language: session open / session switch
    swaps a whole transcript in place, so it keeps the fade + the small settle
    but drops the scale — a full-height tape must not visibly shrink — and
    resolves to `transform: none` so the finished state creates no containing
    block for sticky/fixed descendants. */
-@keyframes encre-content-enter {
-  from { opacity: 0; }
-  to   { opacity: 1; }
-}
+
 
 /* Exact reverse of the above: a full-height surface leaves by
    fading out — no scale, no translate, so it never dips or sinks
    into its new position. */
-@keyframes encre-content-exit {
-  from { opacity: 1; }
-  to   { opacity: 0; }
-}
 
-@keyframes slide-up {
-  from { opacity: 0; transform: translateY(12px) scale(0.98); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
-}
+
+
 
 @keyframes spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
 
-@keyframes pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
+/* ═══════════════════════════════════════════════════════════════════════
+   Unified motion scenes — the class-side counterpart of `ui/motion.ts`.
+
+   Every scene reads the scale above; nothing here declares its own duration
+   or easing curve.  Enter/exit/slide animate opacity + transform only, so
+   they stay on the compositor and never trigger layout.  Collapse uses
+   `grid-template-rows: 1fr → 0fr` (no guessed max-height, no JS measurement,
+   no snap-open), with `contain` isolating the subtree's layout work.
+
+   JS never writes an inline transition: it only adds/removes these classes.
+   ═══════════════════════════════════════════════════════════════════════ */
+.ea-motion-micro { transition: var(--transition-control); }
+
+.ea-motion-enter,
+.ea-motion-exit,
+.ea-motion-slide {
+  will-change: opacity, transform;
+  backface-visibility: hidden;
+}
+.ea-motion-enter { animation: ea-motion-in var(--motion-enter) both; }
+.ea-motion-exit  { animation: ea-motion-out var(--motion-exit) both; }
+.ea-motion-slide { animation: ea-motion-travel var(--motion-slide) both; }
+
+/* Every floating surface (context menu, dropdown, popover, dialog, tooltip)
+   uses this ONE scene. No transform-origin, no scale, no per-surface corner. */
+.ea-pop       { animation: ea-motion-in var(--motion-enter) both; }
+.ea-pop-exit  { animation: ea-motion-out var(--motion-exit) both; }
+
+/* ══ New transition language ══════════════════════════════════════════
+   No scale, no transform-origin, no corner-anchored pop. Every surface —
+   a view, a control, a menu or a plugin fragment — enters and leaves with
+   the SAME short translate + fade, on the compositor only. The old
+   "grow from the middle / fly out of one corner" look came from scale()
+   plus per-surface transform-origin; both are gone. */
+@keyframes ea-motion-in {
+  from { opacity: 0; transform: translate3d(0, var(--motion-travel), 0); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes ea-motion-out {
+  from { opacity: 1; transform: translate3d(0, 0, 0); }
+  to   { opacity: 0; transform: translate3d(0, calc(var(--motion-travel) * -0.5), 0); }
+}
+@keyframes ea-motion-travel {
+  from { opacity: 0; transform: translate3d(var(--motion-travel), 0, 0); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+/* Floating surfaces (context menu / dropdown / popover / dialog) use the
+   identical language with a shorter travel and the fast step. */
+
+/* ══ THE one fold animation source ═══════════════════════════════════
+   There is exactly ONE fold transition declaration in the whole app. Every
+   folding surface — grid-axis or inline-dimension — carries `.ea-fold-anim`
+   (grid surfaces get it from their own rule below) and inherits this timing
+   rather than restating it. State values (0fr, height:0, width:0, …) stay on
+   the surfaces themselves; only the MOTION lives here.
+
+   Two grid axes share the same rule:
+     `.ea-collapse`          folds ROWS    (top ↔ bottom)
+     `.ea-collapse--inline`  folds COLUMNS (left ↔ right)
+   `1fr ↔ 0fr` interpolates natively — no JS measurement, no guessed
+   max-height, no snap-open. `contain` isolates each frame to the subtree. */
+.ea-collapse,
+.ea-collapse--inline,
+.si-panel-body,
+.sp-ref-body,
+.sp-todo-done-body,
+/* Inline-dimension folds: same ONE motion, state values stay on each rule. */
+.prompt-input,
+.input-wrapper--dialog textarea.setting-rich-text,
+.dock-panel-body,
+.dock-source-row,
+.prov-fetch-search,
+#sidebar,
+#detail-panel,
+.dc-trace-code,
+.dc-trace-pre,
+.selection-action-bar .sab-btn.sab-grow,
+.selection-action-bar .sab-btn.sab-out {
+  transition: grid-template-rows var(--motion-collapse),
+              grid-template-columns var(--motion-collapse),
+              height var(--motion-collapse),
+              width var(--motion-collapse),
+              min-width var(--motion-collapse),
+              max-width var(--motion-collapse),
+              max-height var(--motion-collapse),
+              padding var(--transition-slow),
+              /* Content fade rides the SAME motion token as the slide: on
+                 the old base timing (0.18s) every sliding panel's content
+                 vanished ~100ms before the box finished moving — the
+                 "content gone, box still sliding" desync. The app sidebar's
+                 behaviour is THE reference: fade and slide in lockstep. */
+              opacity var(--motion-collapse);
+}
+/* Grid-axis surfaces only: the structural (non-motion) part of the fold. */
+.ea-collapse,
+.ea-collapse--inline,
+.si-panel-body,
+.sp-ref-body,
+.sp-todo-done-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  contain: layout paint;
+}
+/* Content fade for grid folds — same reference behaviour as the app
+   sidebar: as the row collapses, the inner fades out on the SAME motion
+   token instead of being clipped abruptly; on expand it fades back in
+   while the row is still growing. */
+.ea-collapse > .ea-collapse-inner,
+.ea-collapse--inline > .ea-collapse-inner,
+.si-panel-body > .si-panel-inner,
+.sp-ref-body > .ea-collapse-inner,
+.sp-todo-done-body > .ea-collapse-inner {
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  transition: opacity var(--motion-collapse);
+}
+.ea-collapse.is-collapsed > .ea-collapse-inner,
+.si-panel-body.hidden > .si-panel-inner,
+.collapsed .sp-ref-body > .ea-collapse-inner,
+.sp-todo-done-section.collapsed .sp-todo-done-body > .ea-collapse-inner {
+  opacity: 0;
+}
+.ea-collapse.is-collapsed,
+.si-panel-body.hidden,
+.collapsed .sp-ref-body,
+.sp-todo-done-section.collapsed .sp-todo-done-body { grid-template-rows: 0fr; }
+/* Inline axis: same source, columns instead of rows. */
+.ea-collapse--inline { grid-template-columns: 1fr; }
+.ea-collapse--inline.is-collapsed { grid-template-columns: 0fr; }
+/* Mute switch for the ONE source above — not a second animation. Used for
+   frames that must land instantly (auto-grow measurement, state handoff), so
+   they never stack a stray second glide on top of a user-driven fold. */
+.ea-fold-no-anim { transition: none !important; }
+/* The two summary folds also dim out while collapsing. The transition
+   property set is inherited from the shared fold rule above — declaring a
+   different one here would make padding snap on the state swap. */
+.collapsed .sp-ref-body,
+.sp-todo-done-section.collapsed .sp-todo-done-body {
+  opacity: 0;
+}
+
+/* Controls all share one hover/press vocabulary.  Applying this class to a
+   first-party or plugin control is enough — no per-component transition. */
+.ea-control-motion { transition: var(--transition-control); }
+.ea-control-motion:active { transform: scale(var(--control-press-scale)); }
+
+@media (prefers-reduced-motion: reduce) {
+  .ea-motion-enter,
+  .ea-motion-exit,
+  .ea-motion-slide { animation: none; }
+  .ea-collapse,
+  .ea-control-motion { transition: none; }
+}
+
+/* Choreographed sequences keep their deliberate pacing, but the values live
+   in this one scale so no component owns a private timeline. */
+:root {
+  --duration-choreo: 0.5s;
+  --duration-sequence: 1s;
+  --easing-choreo: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Loop / one-shot durations that used to be scattered across components.
+     Values are unchanged; owning them here means every animation reads the
+     same scale instead of a private timeline. */
+  --loop-tick: 420ms;
+  --loop-beat: 650ms;
+  --loop-quick: 0.25s;
+  --loop-progress: 1.1s;
+  --loop-hold: 1100ms;
+  --loop-indeterminate: 1.4s;
+  --loop-breathe: 1.6s;
+  --loop-drift: 9s;
+  --loop-ambient: 14s;
+}
+
+/* Plugin fragments enter through the same scene. Their wrapper is
+   display:contents (no box of its own), so the scene lands on its children. */
+.ea-plugin-location > * { animation: ea-motion-in var(--motion-enter) both; }
+@media (prefers-reduced-motion: reduce) {
+  .ea-plugin-location > * { animation: none; }
+}
+
+/* Legacy collapsibles still animate max-height. Isolating their layout keeps
+   each frame from reflowing the whole panel — that is what made identical
+   fold-outs feel sluggish next to the connector surface. New surfaces use
+   `.ea-collapse` (grid-template-rows) instead and get the same isolation. */
+.si-panel-body,
+.sp-ref-body,
+.sp-todo-done-body {
+  contain: layout;
+}
+
+
+/* All legacy fold transitions now live in the ONE source block above.
+   Their state values (height:0 / auto, hover reveal, …) stay untouched. */
+
+.agent-card .arrow,
+.artifacts-card .arrow, .agent-toggle, .review-file-arrow, .si-tree-chevron, .si-tree-chevron svg,
+.si-tree-chevron i, .strip-item .arrow, .terminal-card .arrow {
+  transition: var(--transition-control);
+}
+
+
+/* Layout-animated regions are isolated: their width/height changes still
+   relayout, but only inside their own subtree. Everything else stays on the
+   compositor (opacity/transform) or the grid fold. */
+#sidebar,
+#detail-panel,
+#session-inner-sidebar,
+#main-content,
+#main-content-clip,
+#chat-container,
+.si-canvas-progress-fill,
+.media-progress,
+.workflow-progress-fill,
+.browser-dl-bar-fill {
+  contain: layout;
+}
+
+/* One scale table: every press, hover and fold transform reads these. */
+:root {
+  --control-press-scale: 0.985;
+  --control-hover-scale: 1.05;
+  --control-hover-scale-lg: 1.2;
+  --control-hover-scale-xl: 1.6;
+  --control-fold-scale: 0.85;
+  --control-hidden-scale: 0.6;
+  --control-hover-scale-peak: 1.08;
 }

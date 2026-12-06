@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,18 +23,18 @@
 
 from __future__ import annotations
 
-"""Regression tests for closing a plan/spec mode with a pending review.
+"""Regression tests for closing a goal/spec mode with a pending review.
 
 ``HandlerBase._apply_mode`` must dismiss a pending ``submit_review`` record
-whenever the session LEAVES plan/spec.  The authoritative "what mode is the
+whenever the session LEAVES goal/spec. The authoritative "what mode is the
 session actually in" answer after a disk reload lives in the
 ``session.metadata["slash_command_mode"]`` mirror (the same slot
 ``session_ready`` and ``mode_changed`` replay from), while
-``agent.config.slash_command_mode`` starts at the clone default and only
-catches up after the next run echo.  A close that happens before that echo
-previously read the stale empty config, skipped ``_dismiss_pending_review``,
-and left the pending record on disk -- so switching sessions rebuilt the
-review card that the user had just closed.
+``agent.config.slash_command_mode`` starts at the clone default and only catches
+up after the next run echo. A close that happens before that echo reads the
+stale empty config, skips ``_dismiss_pending_review``, and leaves the pending
+record on disk -- so switching sessions would rebuild the review card the user
+had just closed.
 """
 
 import asyncio
@@ -104,34 +104,34 @@ def _make_info(loop: EncreLoop) -> SimpleNamespace:
     return SimpleNamespace(session_id="regression-close-session", agent=agent)
 
 
-def _pending_review(mode: str = "plan") -> dict:
+def _pending_review(mode: str = "goal") -> dict:
     return {
         "review_id": "abc123",
         "content": "draft plan",
-        "file_path": "/tmp/plan.md",
+        "file_path": "/tmp/review.md",
         "dir_path": "/tmp/reviews/abc123",
         "mode": mode,
         "status": "review",
-        "files": [{"path": "/tmp/plan.md", "label": "plan.md"}],
+        "files": [{"path": "/tmp/review.md", "label": "review.md"}],
         "feedback": "",
     }
 
 
 def test_verify_close_after_reload_dismisses_pending_review():
     """A close on a freshly reloaded session (config drifted to "" while the
-    metadata mirror still says "plan") must still reject the pending review.
+    metadata mirror still says "goal") must still reject the pending review.
 
     This is the exact user flow: reopen a session that had a pending
     submit_review, click the mode close button without sending any message,
-    then switch sessions.  If the record is not resolved in metadata,
+    then switch sessions. If the record is not resolved in metadata,
     ``session_ready`` rebuilds the card and it "comes back".
     """
     loop = _make_loop()
     info = _make_info(loop)
     handler = _StubHandler()
 
-    loop.set_mode("plan")
-    loop.session.metadata["reviews"] = [_pending_review("plan")]
+    loop.set_mode("goal")
+    loop.session.metadata["reviews"] = [_pending_review("goal")]
     # Simulate the disk reload: session_ready resumed the session with a
     # fresh clone of the default config, so the in-memory config string is
     # empty again -- only metadata carries the truth.
@@ -144,20 +144,20 @@ def test_verify_close_after_reload_dismisses_pending_review():
         "closing the mode left the review pending in metadata; the card "
         "will be rebuilt on the next session_ready"
     )
-    dismissals = [f for f in handler.frames if f[0] == "plan_review" and f[1].get("review") is None]
+    dismissals = [f for f in handler.frames if f[0] == "review" and f[1].get("review") is None]
     assert dismissals, "client was never told to drop the review card"
 
 
 def test_verify_close_dismisses_pending_review_with_synced_config():
-    """The already-working case: config and metadata agree on "plan", so the
+    """The already-working case: config and metadata agree on "goal", so the
     close must dismiss the pending review through the same code path.
     """
     loop = _make_loop()
     info = _make_info(loop)
     handler = _StubHandler()
 
-    loop.set_mode("plan")
-    loop.session.metadata["reviews"] = [_pending_review("plan")]
+    loop.set_mode("goal")
+    loop.session.metadata["reviews"] = [_pending_review("goal")]
 
     asyncio.run(handler._apply_mode(None, info, ""))
 
@@ -173,10 +173,10 @@ def test_verify_close_without_pending_review_leaves_history_intact():
     info = _make_info(loop)
     handler = _StubHandler()
 
-    loop.set_mode("plan")
+    loop.set_mode("goal")
     loop.config.slash_command_mode = ""  # reload drift, like the first test
     loop.session.metadata["reviews"] = [
-        {**_pending_review("plan"), "status": "approved"},
+        {**_pending_review("goal"), "status": "approved"},
     ]
 
     asyncio.run(handler._apply_mode(None, info, ""))

@@ -1,25 +1,27 @@
-# ea-skill-data-analysis
+# Data Analysis
 
-EA (Encre Agent) system-default skill package.
+Runs in-process analytical queries on local data using DuckDB via `scripts/analyze.py`.
 
-| Field | Value |
-| --- | --- |
-| Skill | `data-analysis` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+DuckDB is embedded in-process, so no database server is needed. The skill's `analyze.py` script gives a fast path to:
 
-```
-ea-skill-data-analysis/
-  pyproject.toml
-  ea_skill_data_analysis/
-    __init__.py
-    plugin.py
-    skills/
-      data-analysis/   # SKILL.md + references/assets
-```
+- **Schema inspection** — see the tables and columns of a dataset.
+- **SQL queries** — run arbitrary aggregation and filtering SQL.
+- **Aggregates** — group-by, counts, sums, averages.
+- **Cross-file joins** — join data across multiple CSV/JSON files.
+- **Export** — write results to CSV, JSON, or Markdown.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+It auto-installs `duckdb` and `openpyxl` on first use.
+
+## How to use
+
+Trigger when the user wants to explore, aggregate, or join data files. Run `python scripts/analyze.py` with the file path and query, or inspect the schema first to design the query.
+
+## Configuration
+
+None required; `duckdb` and `openpyxl` are installed automatically.
+
+## Requirements
+
+Bundled with Encre Agent; Python with `duckdb` available.

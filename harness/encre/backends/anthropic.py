@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -55,6 +55,7 @@ The protocol differs significantly from OpenAI: it uses named events
 OpenAI's ``choices[0].delta`` structure.
 """
 
+import base64
 import json
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -63,17 +64,23 @@ import httpx
 
 from encre.backends.auth import AuthManager
 from encre.backends.base import BaseBackend, normalize_usage
-from encre.backends.catalog import get_context_window
 from encre.backends.connection import (
     ConnectionHealthMonitor,
     format_connection_error,
+)
+from encre.backends.multimodal import (
+    extract_image_source,
+    extract_image_url,
+    extract_media_source,
 )
 from encre.backends.retry import (
     DEFAULT_RETRY_CONFIG,
     RetryConfig,
     retry_with_backoff,
 )
+from encre.backends.stream_adapter import SSEStreamAdapter  # noqa: E402
 from encre.logging_config import get_logger
+from encre.utils.tokens import estimate_tokens
 from encre.utils.types import (
     BackendEvent,
     create_backend_error,
@@ -88,11 +95,11 @@ logger = get_logger("encre.backends.anthropic")
 
 
 class AnthropicBackend(BaseBackend):
-    """Anthropic backend for the 2026 Claude model lineup.
+    """Anthropic backend implementing the native Messages API.
 
-    Supports Claude Opus 4.6/4.7, Sonnet 4.5/4.6, and Haiku 4.5 via
-    Anthropic's native Messages API.  The default model is
-    ``claude-sonnet-5`` (Sonnet 5).
+    The backend is model-agnostic: ``model`` defaults to an empty string and
+    is always supplied by the caller's configuration.  No model catalog or
+    model-name heuristics are embedded here.
 
     This backend implements the Anthropic SSE protocol directly, handling:
     - ``content_block_start`` events for text, thinking, and tool_use blocks
@@ -110,7 +117,7 @@ class AnthropicBackend(BaseBackend):
     def __init__(
         self,
         api_key: str = "",
-        model: str = "claude-sonnet-5",
+        model: str = "",
         thinking_budget_tokens: int = 16000,
         thinking_mode: str = "enabled",
         thinking_effort: str = "",
@@ -125,19 +132,18 @@ class AnthropicBackend(BaseBackend):
         Args:
             api_key: Anthropic API key.  Required for authentication via the
                 ``x-api-key`` header.
-            model: Claude model name.  Defaults to ``claude-sonnet-5``
-                (Sonnet 5).  Other valid values: ``claude-fable-5``
-                (Fable 5), ``claude-opus-4-8`` (Opus 4.8).
+            model: Model name supplied by the caller.  Empty by default; no
+                built-in model is assumed.
             thinking_budget_tokens: Token budget for extended thinking when
                 ``thinking_mode == "enabled"``.  Must be smaller than
                 ``max_tokens``.  Default 16,000.  Anthropic's documented
                 maximum is 63,999 tokens (``MAX_THINKING_TOKENS``); the
                 default 31,999 can be doubled by passing a larger value.
             thinking_mode: One of ``"enabled"`` (default, explicit budget),
-                ``"adaptive"`` (Opus 4.6+ / Sonnet 4.6+ only; the model
-                decides how much to think), or ``"disabled"``.  Haiku 4.5
-                does not support extended thinking and the parameter is
-                skipped regardless of ``thinking_mode``.
+                ``"adaptive"`` (the model decides how much to think), or
+                ``"disabled"``.  The native API rejects the parameter on
+                models that do not support extended thinking, so the caller
+                should select a mode that matches the configured model.
             thinking_effort: Optional effort level for ``"adaptive"`` mode.
                 One of ``"low"``, ``"medium"``, ``"high"``.  Empty string
                 leaves the choice to the model.  Ignored in ``"enabled"``
@@ -208,7 +214,7 @@ class AnthropicBackend(BaseBackend):
         stream: bool = True,
         enable_caching: bool = False,
         cache_edits_state: Any = None,
-    ) -> AsyncGenerator[BackendEvent, None]:
+    ) -> AsyncGenerator[BackendEvent]:
         """Send a chat completion request and stream back events.
 
         Implements Anthropic's Messages API with SSE streaming.  The method
@@ -248,12 +254,11 @@ class AnthropicBackend(BaseBackend):
         _cache_edits_beta: bool = False
         if cache_edits_state is not None and enable_caching:
             try:
-                from encre.cache_edits import (
+                from encre.backends.cache_edits import (
                     CACHE_EDITING_BETA_HEADER,
                     attach_cache_edits,
                     consume_pending,
                     get_pinned,
-                    mark_sent_to_api,
                 )
 
                 _pending = consume_pending(cache_edits_state)
@@ -288,7 +293,7 @@ class AnthropicBackend(BaseBackend):
         # projected into native blocks before it can be sent.
         body: dict[str, Any] = {
             "model": self.model,
-            "messages": self._normalize_image_blocks(
+            "messages": self._normalize_media_blocks(
                 self._project_messages(non_system_messages)
             ),
             "max_tokens": max_tokens,
@@ -389,16 +394,12 @@ class AnthropicBackend(BaseBackend):
                 _cache_read: int = 0
                 _cache_creation: int = 0
 
-                # Anthropic SSE emits paired lines: "event: <type>" followed
-                # by "data: <json>". Parse them into BackendEvent objects.
-                async for line in resp.aiter_lines():
-                    if not line.startswith("event: "):
-                        continue
-                    event_type = line[7:].strip()
-                    data_line = await resp.__anext__()
-                    if not data_line.startswith("data: "):
-                        continue
-                    data = json.loads(data_line[6:].strip())
+                def _map_frame(event_type: str, data: dict[str, Any]) -> list[BackendEvent]:
+                    """Map one Anthropic SSE frame (event type + JSON data)."""
+                    nonlocal current_tool_use, current_tool_index, finish_reason
+                    nonlocal _input_tokens, _output_tokens, _cache_deleted
+                    nonlocal _cache_read, _cache_creation
+                    events: list[BackendEvent] = []
 
                     if event_type == "message_start":
                         msg = data.get("message", {})
@@ -416,7 +417,7 @@ class AnthropicBackend(BaseBackend):
                         # exactly once per request, after the API accepted it.
                         if cache_edits_state is not None:
                             try:
-                                from encre.cache_edits import mark_sent_to_api
+                                from encre.backends.cache_edits import mark_sent_to_api
 
                                 mark_sent_to_api(cache_edits_state)
                             except Exception:
@@ -427,13 +428,13 @@ class AnthropicBackend(BaseBackend):
                         if block.get("type") == "text":
                             text = block.get("text", "")
                             if text:
-                                yield create_backend_text(text)
+                                events.append(create_backend_text(text))
                         elif block.get("type") == "thinking":
                             thinking_text = block.get("thinking", "")
                             if thinking_text:
-                                yield create_backend_thinking(thinking_text)
+                                events.append(create_backend_thinking(thinking_text))
                         elif block.get("type") == "redacted_thinking":
-                            yield create_backend_thinking("[Thinking redacted]")
+                            events.append(create_backend_thinking("[Thinking redacted]"))
                         elif block.get("type") == "tool_use":
                             current_tool_use = {
                                 "id": block.get("id", ""),
@@ -441,7 +442,11 @@ class AnthropicBackend(BaseBackend):
                                 "arguments": "",
                             }
                             current_tool_index = data.get("index", 0)
-                            yield create_backend_tool_call_delta(current_tool_index, "name", block.get("name", ""))
+                            events.append(
+                                create_backend_tool_call_delta(
+                                    current_tool_index, "name", block.get("name", "")
+                                )
+                            )
 
                     elif event_type == "content_block_delta":
                         # Incremental update to the current block.
@@ -449,28 +454,36 @@ class AnthropicBackend(BaseBackend):
                         if delta.get("type") == "text_delta":
                             text = delta.get("text", "")
                             if text:
-                                yield create_backend_text(text)
+                                events.append(create_backend_text(text))
                         elif delta.get("type") == "thinking_delta":
                             thinking_text = delta.get("thinking", "")
                             if thinking_text:
-                                yield create_backend_thinking(thinking_text)
+                                events.append(create_backend_thinking(thinking_text))
                         elif delta.get("type") == "signature_delta":
                             sig = delta.get("signature", "")
                             if sig:
-                                yield create_backend_thinking("", signature_delta=sig)
+                                events.append(
+                                    create_backend_thinking("", signature_delta=sig)
+                                )
                         elif delta.get("type") == "input_json_delta":
                             partial = delta.get("partial_json", "")
                             if current_tool_use is not None:
                                 current_tool_use["arguments"] += partial
-                            yield create_backend_tool_call_delta(data.get("index", 0), "arguments", partial)
+                            events.append(
+                                create_backend_tool_call_delta(
+                                    data.get("index", 0), "arguments", partial
+                                )
+                            )
 
                     elif event_type == "content_block_stop":
                         # Block finished; flush any pending tool call.
                         if current_tool_use is not None:
-                            yield create_backend_tool_call(
-                                id=current_tool_use["id"],
-                                name=current_tool_use["name"],
-                                arguments=current_tool_use["arguments"],
+                            events.append(
+                                create_backend_tool_call(
+                                    id=current_tool_use["id"],
+                                    name=current_tool_use["name"],
+                                    arguments=current_tool_use["arguments"],
+                                )
                             )
                             current_tool_use = None
 
@@ -492,25 +505,45 @@ class AnthropicBackend(BaseBackend):
                         _cache_deleted = msg_usage.get("cache_deleted_input_tokens", 0)
 
                     elif event_type == "error":
+                        # In-band error frames do not end the stream: surface
+                        # the error and keep consuming until it ends.
                         error_data = data.get("error", {})
                         err_msg = error_data.get("message", str(data))
                         logger.error(f"Anthropic stream error: {err_msg}")
-                        yield create_backend_error(err_msg)
+                        events.append(create_backend_error(err_msg))
+                    return events
 
-                _usage = None
-                if _input_tokens or _output_tokens or _cache_read or _cache_creation:
-                    _raw_usage: dict[str, Any] = {
-                        "input_tokens": _input_tokens,
-                        "output_tokens": _output_tokens,
-                    }
-                    if _cache_read:
-                        _raw_usage["cache_read_input_tokens"] = _cache_read
-                    if _cache_creation:
-                        _raw_usage["cache_creation_input_tokens"] = _cache_creation
-                    if _cache_deleted:
-                        _raw_usage["cache_deleted_input_tokens"] = _cache_deleted
-                    _usage = normalize_usage(_raw_usage)
-                yield create_backend_finish(finish_reason, usage=_usage)
+                def _on_stream_end() -> list[BackendEvent]:
+                    """Emit Finish with the usage accumulated across frames."""
+                    _usage = None
+                    if _input_tokens or _output_tokens or _cache_read or _cache_creation:
+                        _raw_usage: dict[str, Any] = {
+                            "input_tokens": _input_tokens,
+                            "output_tokens": _output_tokens,
+                        }
+                        if _cache_read:
+                            _raw_usage["cache_read_input_tokens"] = _cache_read
+                        if _cache_creation:
+                            _raw_usage["cache_creation_input_tokens"] = _cache_creation
+                        if _cache_deleted:
+                            _raw_usage["cache_deleted_input_tokens"] = _cache_deleted
+                        _usage = normalize_usage(_raw_usage)
+                    return [create_backend_finish(finish_reason, usage=_usage)]
+
+                # Consume via the shared SSE driver: the paired "event:"/
+                # "data:" line protocol, strict JSON, no [DONE] sentinel, and
+                # the response lifecycle live in the adapter; the frame
+                # mapping above stays provider-specific.
+                adapter = SSEStreamAdapter(
+                    resp,
+                    _map_frame,
+                    _on_stream_end,
+                    paired_events=True,
+                    strict_json=True,
+                    done_sentinel=None,
+                )
+                async for event in adapter.events():
+                    yield event
 
         except Exception as e:
             logger.error(f"Anthropic backend request failed: {e}", extra={"model": self.model})
@@ -525,8 +558,7 @@ class AnthropicBackend(BaseBackend):
 
         Anthropic's Messages API supports three extended-thinking modes:
 
-        * ``"adaptive"``: the model decides how much to think.  Only
-          available on Opus 4.6+ / Sonnet 4.6+ / Claude 5.  Returns
+        * ``"adaptive"``: the model decides how much to think.  Returns
           ``{"type": "adaptive"}`` or ``{"type": "adaptive",
           "effort": "low|medium|high"}`` when an effort level is set.
         * ``"enabled"``: explicit token budget.  Returns
@@ -534,8 +566,8 @@ class AnthropicBackend(BaseBackend):
           clamped to fit under ``max_tokens - 1``.
         * ``"disabled"``: returns ``None`` (omit the parameter).
 
-        Haiku 4.5 does not support extended thinking and the parameter
-        is always skipped for that model family.
+        No model-name checks are performed: the caller selects a mode that
+        matches the configured model.
 
         Anthropic's documented budget range is 1,024..31,999 tokens,
         with a doubled maximum (63,999) available via the
@@ -543,14 +575,9 @@ class AnthropicBackend(BaseBackend):
         1024`` to ensure there is always enough room for the final
         answer.
         """
-        m = (self.model or "").lower()
-        # Haiku does not support extended thinking at all.
-        if "haiku" in m:
-            return None
         if self.thinking_mode == "disabled":
             return None
-        # Adaptive mode is only valid for Opus 4.6+ / Sonnet 4.6+ / Claude 5.
-        if self.thinking_mode == "adaptive" and ("opus-4-6" in m or "opus-4-7" in m or "sonnet-4-6" in m or "claude-5" in m):
+        if self.thinking_mode == "adaptive":
             effort = (self.thinking_effort or "").lower()
             if effort in {"low", "medium", "high"}:
                 return {"type": "adaptive", "effort": effort}
@@ -562,29 +589,21 @@ class AnthropicBackend(BaseBackend):
         return {"type": "enabled", "budget_tokens": budget}
 
     def context_window_size(self) -> int:
-        """Return the context window size for Claude models.
+        """Return the context window from the user's model registry.
 
-        The model catalog (:func:`encre.backends.catalog.get_context_window`)
-        is the single source of truth; the family heuristics below only run
-        for names the catalog does not know.
-
-        2026 reference:
-            - Claude Opus 5 / Fable 5 / Sonnet 5: 1,000,000 tokens
-            - Claude Opus 4.8 / Sonnet 4.6: 1,000,000 tokens
-            - Claude Opus 4.6 / Sonnet 4.5: 200,000 tokens
-            - Claude Haiku 4.5 / 4.0: 200,000 tokens
+        No built-in model table or model-name heuristic is consulted.  When
+        the registry has no entry the protocol default is used; an explicit
+        per-model ``context_window`` is applied by the factory afterwards.
         """
-        catalog_window = get_context_window(self.model)
-        if catalog_window is not None:
-            return catalog_window
-        model_lower = self.model.lower()
-        # 5th generation -- 1M context.
-        if "opus-5" in model_lower or "fable-5" in model_lower or "sonnet-5" in model_lower:
-            return 1_000_000
-        # 4.8 / 4.7 / 4.6 (Sonnet) -- 1M context.
-        if "opus-4-8" in model_lower or "opus-4-7" in model_lower or "sonnet-4-6" in model_lower:
-            return 1_000_000
-        return 200_000
+        try:
+            from encre.backends.registry import resolve_model_info
+
+            info = resolve_model_info(self.model, provider="anthropic")
+            if info is not None and getattr(info, "context_window", 0):
+                return int(info.context_window)
+        except Exception:
+            pass
+        return super().context_window_size()
 
     async def aclose(self) -> None:
         """Close the HTTP client session."""
@@ -607,12 +626,7 @@ class AnthropicBackend(BaseBackend):
         """
         if not text:
             return 0
-        try:
-            from encre.utils.tokens import estimate_tokens
-
-            return estimate_tokens(text, model="claude-sonnet-5")
-        except Exception:
-            return len(text) // 4
+        return estimate_tokens(text, model=self.model)
 
     async def list_models(self) -> list[str]:
         """Fetch available models from Anthropic's models endpoint.
@@ -665,7 +679,7 @@ class AnthropicBackend(BaseBackend):
         Consecutive ``tool`` results are merged into one ``user`` turn and
         flushed before any following message, matching the API's strict
         block ordering.  ``image_url`` blocks pass through untouched for
-        :meth:`_normalize_image_blocks` to convert afterwards.
+        :meth:`_normalize_media_blocks` to convert afterwards.
         """
         out: list[dict[str, Any]] = []
         pending_tool_results: list[dict[str, Any]] = []
@@ -770,47 +784,89 @@ class AnthropicBackend(BaseBackend):
         _flush_tool_results()
         return out
 
-    @staticmethod
-    def _normalize_image_blocks(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Convert OpenAI-style ``image_url`` blocks into native image blocks.
+    def _normalize_media_blocks(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Convert harness media blocks into native Anthropic blocks.
 
-        The Messages API expects ``{"type": "image", "source": {"type":
-        "base64", ...}}`` while the harness's lingua franca (and what the
-        computer tool's screenshot projection emits) is the OpenAI-style
-        ``{"type": "image_url", "image_url": {"url": "data:..."}}`` block.
-        Data URLs are rewritten to native source blocks; http(s) URLs are
-        rewritten to URL sources; any other block passes through untouched.
-        Non-mutating: messages without image blocks are returned as-is.
+        The Messages API expects ``{"type": "image", "source": {...}}`` for
+        images and ``{"type": "document", "source": {...}}`` for PDFs, while
+        the harness lingua franca is the OpenAI-style ``image_url`` block plus
+        a provider-agnostic ``media`` block.  Kinds missing from
+        :attr:`multimodal_input_kinds` (audio/video for Claude) degrade to a
+        text note instead of a 400.
+
+        Non-mutating: messages without media blocks are returned as-is.
         """
         changed = False
         out: list[dict[str, Any]] = []
         for msg in messages:
             content = msg.get("content")
-            if not (isinstance(content, list) and any(
-                isinstance(b, dict) and b.get("type") == "image_url" for b in content
-            )):
+            if not (
+                isinstance(content, list)
+                and any(
+                    isinstance(b, dict)
+                    and b.get("type") in ("image_url", "media")
+                    for b in content
+                )
+            ):
                 out.append(msg)
                 continue
             blocks: list[dict[str, Any]] = []
             for block in content:
+                if isinstance(block, dict) and block.get("type") == "media":
+                    media = extract_media_source(block)
+                    if media is None:
+                        blocks.append(
+                            {"type": "text", "text": "[Attached media could not be decoded]"}
+                        )
+                        continue
+                    media_type, payload = media
+                    if (
+                        media_type == "application/pdf"
+                        and "pdf" in self.multimodal_input_kinds
+                    ):
+                        blocks.append({
+                            "type": "document",
+                            "source": {
+                                "type": "base64",
+                                "media_type": media_type,
+                                "data": base64.b64encode(payload).decode("ascii"),
+                            },
+                        })
+                    else:
+                        name = str(block.get("name") or "attachment")
+                        blocks.append({
+                            "type": "text",
+                            "text": (
+                                f"[Attached {name} ({media_type}) — this Claude model "
+                                "accepts images and PDF documents, not audio or video. "
+                                "If you need to inspect the file, use the available "
+                                "file tools.]"
+                            ),
+                        })
+                    continue
                 if not (isinstance(block, dict) and block.get("type") == "image_url"):
                     blocks.append(block)
                     continue
-                url = (block.get("image_url") or {}).get("url", "")
-                if isinstance(url, str) and url.startswith("data:"):
-                    header, _, data = url.partition(",")
-                    media_type = header[5:].split(";", 1)[0] or "image/png"
+                inline = extract_image_source(block)
+                if inline is not None:
+                    media_type, payload = inline
                     blocks.append({
                         "type": "image",
-                        "source": {"type": "base64", "media_type": media_type, "data": data},
+                        "source": {
+                            "type": "base64",
+                            "media_type": media_type,
+                            "data": base64.b64encode(payload).decode("ascii"),
+                        },
                     })
-                elif isinstance(url, str) and url.startswith(("http://", "https://")):
+                    continue
+                remote = extract_image_url(block)
+                if remote is not None:
                     blocks.append({
                         "type": "image",
-                        "source": {"type": "url", "url": url},
+                        "source": {"type": "url", "url": remote},
                     })
-                else:
-                    blocks.append(block)
+                    continue
+                blocks.append(block)
             new_msg = dict(msg)
             new_msg["content"] = blocks
             out.append(new_msg)
@@ -891,6 +947,10 @@ class AnthropicBackend(BaseBackend):
     def supports_vision_input(self) -> bool:
         return True
 
+    # The Messages API accepts images and PDF documents inline; audio and
+    # video are not part of the wire format and degrade to a text note.
+    multimodal_input_kinds = frozenset({"image", "pdf"})
+
     # ── Files ────────────────────────────────────────────────────────────
 
     async def upload_file(
@@ -908,8 +968,6 @@ class AnthropicBackend(BaseBackend):
         document/image inputs to the Messages API when the content is
         too large to inline as base64.
         """
-        import base64
-
         from encre.utils.types import FileObject
 
         content = base64.b64decode(content_b64)
@@ -1044,8 +1102,6 @@ class AnthropicBackend(BaseBackend):
         file_id: str,
     ):
         """Download the raw content of an Anthropic file."""
-        import base64
-
         from encre.utils.types import ProviderFileContent
 
         response = await self._client.get(f"/files/{file_id}/content")
@@ -1075,7 +1131,6 @@ class AnthropicBackend(BaseBackend):
         and uploaded via the Files API; the resulting file id is then
         submitted to ``/v1/messages/batches``.
         """
-        import base64
         import json as _json
 
         if not requests:

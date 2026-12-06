@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -77,6 +77,13 @@ class TestPluginAssetRoute:
         assert status == 200
         assert body == b"<html></html>"
         assert headers["Content-Type"] == "text/html"
+
+    def test_verify_documented_ui_prefixed_entry_point(self, tmp_path):
+        """``entry_point: ui/panel.html`` must not resolve to ui/ui/panel.html."""
+        served, _ = _fixture(tmp_path)
+        status, body, _headers = served._serve_plugin_asset("/plugin-assets/ea-skill-demo/ui/index.html")
+        assert status == 200
+        assert body == b"<html></html>"
 
     def test_verify_shipped_icon_image_is_served(self, tmp_path):
         """A plugin's own icon file resolves through the package root."""

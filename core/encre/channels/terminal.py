@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -31,17 +31,17 @@ headless server deployments where no browser is available, and CI smoke
 tests that need to prove a run produces output end to end.
 
 This is not a user-facing surface. Encre's presentation layer is the
-Electron Encre Agent Desktop, so :class:`TerminalChannel` is gated behind the
-``ENCRE_DESKTOP_ONLY`` environment variable: when it is set,
+Electron Encre Agent Desktop, so :class:`TerminalChannel` is gated behind
+the ``ENCRE_DESKTOP_ONLY`` environment variable: when it is set,
 :meth:`TerminalChannel.start` prints a notice and returns without entering
 the read loop, so a deployment cannot accidentally present two different
 UIs for the same agent.
 
 The channel is the one transport in the project that blocks. It reads lines
 synchronously from ``sys.stdin`` and therefore has to run that read through
-:func:`asyncio.loop.run_in_executor` so the event loop keeps servicing the
-other channels. Everything else -- the router, the session manager, the
-Encre Agent Core behind it -- is ordinary asyncio.
+``loop.run_in_executor`` so the event loop keeps servicing the other
+channels. Everything else -- the router, the session manager, the Encre
+Agent Core behind it -- is ordinary asyncio.
 
 Slash commands are parsed by
 :func:`encre.slash_commands.parse_terminal_slash_command`, the shared parser
@@ -57,8 +57,9 @@ import sys
 
 from encre.channels.base import Channel
 from encre.protocol.session_router import EventRouter
-from encre.slash_commands import parse_terminal_slash_command
-from encre.utils.types import Finish, TextDelta, ToolResult
+from encre import parse_terminal_slash_command
+from encre import TextDelta, ToolResult
+from encre import Finish
 
 
 class TerminalChannel(Channel):
@@ -68,23 +69,21 @@ class TerminalChannel(Channel):
         Encre ships a desktop-only presentation layer (Electron + React), so
         this REPL is retained for headless server deployments and CI smoke
         tests rather than as a user-facing surface. When the
-        ``ENCRE_DESKTOP_ONLY`` environment variable is set,
-        :meth:`start` prints a notice and exits without entering the REPL
-        loop.
+        ``ENCRE_DESKTOP_ONLY`` environment variable is set, :meth:`start`
+        prints a notice and exits without entering the REPL loop.
 
     One :class:`TerminalChannel` instance corresponds to one process and one
     persistent agent session, so a conversation keeps its context across
     prompts. The session is created in :meth:`start` and removed at the end
-    of the loop, whether the loop ended by command, EOF, or
-    :meth:`stop`.
+    of the loop, whether the loop ended by command, EOF, or :meth:`stop`.
 
     Recognised commands:
 
     - ``/new`` -- drop the current session and open a fresh one.
     - ``/exit`` and ``/quit`` -- leave the REPL. Both are registered by
       :func:`encre.slash_commands.parse_terminal_slash_command`; the handler
-      tests only for ``exit``, and ``/quit`` falls through the
-      command block and is treated as a no-op line.
+      tests only for ``exit``, and ``/quit`` falls through the command block
+      and is treated as a no-op line.
     - ``/clear`` -- registered by the same table but not branched on here, so
       it likewise consumes the line without doing anything.
 
@@ -107,16 +106,17 @@ class TerminalChannel(Channel):
         """Initialise the loop flag and the reserved task handle.
 
         Wiring is intentionally light: this channel has no constructor
-        arguments because the :class:`encre.protocol.session_router.EventRouter`
-        it needs is only known at :meth:`start` time, so it is passed in there
-        instead. Both fields are stored as inert defaults -- the flag is
-        cleared and the handle left unset -- and the first real assignment to
-        either happens inside :meth:`start`.
+        arguments because the
+        :class:`encre.protocol.session_router.EventRouter` it needs is only
+        known at :meth:`start` time, so it is passed in there instead. Both
+        fields are stored as inert defaults -- the flag is cleared and the
+        handle left unset -- and the first real assignment to either happens
+        inside :meth:`start`.
 
         Invariant: ``self._running`` is ``False`` on return, so an instance
         cannot be mistaken for a live REPL before ``start()`` runs, and
-        ``self._task`` stays ``None`` because the loop body executes inline in
-        :meth:`start` rather than in a detached coroutine.
+        ``self._task`` stays ``None`` because the loop body executes inline
+        in :meth:`start` rather than in a detached coroutine.
 
         Args:
             None.
@@ -135,8 +135,8 @@ class TerminalChannel(Channel):
 
         Args:
             router: Shared router. Used for session creation/removal via
-                ``router.session_manager`` and for dispatching each prompt
-                via :meth:`encre.protocol.session_router.EventRouter.submit_stream`.
+                ``router.session_manager`` and for dispatching each prompt via
+                :meth:`encre.protocol.session_router.EventRouter.submit_stream`.
 
         Returns:
             ``None``, always -- including the desktop-only short circuit and
@@ -166,11 +166,11 @@ class TerminalChannel(Channel):
 
         while self._running:
             try:
-                # Blocking readline pushed off the event loop so the other
-                # channels keep being serviced while the user thinks.
+                # Offload the blocking stdin read so the other channels keep
+                # being serviced while the user types.
                 prompt = await loop.run_in_executor(None, sys.stdin.readline)
-                # readline returns "" on EOF rather than raising; treat it as
-                # a closed stdin so the loop exits cleanly.
+                # readline signals EOF with "" rather than raising; treat it
+                # as a closed stdin and exit the loop cleanly.
                 if not prompt:
                     self._running = False
                     break
@@ -214,7 +214,7 @@ class TerminalChannel(Channel):
                 # prompt gets a clean slate.
                 continue
 
-        # Release the session slot so the shared session manager does not
+        # Return the session slot so the shared session manager does not
         # accumulate one entry per REPL invocation.
         await router.session_manager.remove_session(session_id)
 
@@ -223,8 +223,8 @@ class TerminalChannel(Channel):
 
         Only flips the flag; it does not cancel anything. The in-flight
         ``run_in_executor`` readline finishes on its own, the loop condition
-        fails, and the session is cleaned up by :meth:`start`. This keeps
-        the shutdown path free of cancellations into a blocking C call.
+        then fails, and :meth:`start` cleans up the session. This keeps the
+        shutdown path free of cancellations into a blocking C call.
 
         Idempotent: calling it twice, or before :meth:`start`, is a no-op.
 

@@ -1,6 +1,40 @@
-﻿from __future__ import annotations
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 
-"""Apply an accepted proposal group, commit snapshot, and write back result."""
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
+from __future__ import annotations
+
+"""Apply one accepted evolution proposal group to the workspace files.
+
+Reads every mutation belonging to the proposal group from the ``mutations``
+table, applies each edit (add / modify / remove) to the target file under the
+workspace root, commits the touched files in a single git commit, and stores
+the outcome as ``pending_summary_json`` on the group's review row so the
+evolution worker can pick it up.
+
+Usage:
+    python apply-proposal.py --group <proposal_group_id> [--db <path>]
+        [--workspace-root <path>]
+"""
 
 import argparse
 import json
@@ -18,18 +52,40 @@ WORKSPACE_ROOT = _WS
 SNAPSHOT_SCRIPT = str(Path(__file__).with_name("snapshot.py"))
 DASHBOARD_SCRIPT = str(Path(__file__).with_name("dashboard-render.py"))
 
+# Force UTF-8 on every standard stream so mixed-locale hosts never raise
+# UnicodeEncodeError when printing Chinese labels or HTML payloads.
 for stream in [sys.stdout, sys.stderr, sys.stdin]:
     if stream and hasattr(stream, "reconfigure") and stream.encoding != "utf-8":
         stream.reconfigure(encoding="utf-8")
 
 
 def conn(db_path):
+    """Open the evolution database with dict-like row access.
+
+    Args:
+        db_path: Filesystem path to ``evolution.db``.
+
+    Returns:
+        An sqlite3 connection whose rows behave like read-only dicts.
+    """
     c = sqlite3.connect(db_path)
     c.row_factory = sqlite3.Row
     return c
 
 
 def ensure_git_repo(workspace_root):
+    """Make sure the workspace is a git repository ready to accept commits.
+
+    A missing ``.git`` directory triggers ``git init`` plus the local identity
+    settings that commit_group requires. An existing repository is returned
+    untouched.
+
+    Args:
+        workspace_root: Directory that holds the editable skill files.
+
+    Returns:
+        True when the workspace can be committed into.
+    """
     git_dir = Path(workspace_root) / ".git"
     if git_dir.exists():
         return True
@@ -50,6 +106,15 @@ def ensure_git_repo(workspace_root):
 
 
 def group_rows(c, group_id):
+    """Fetch every mutation row that belongs to a proposal group.
+
+    Args:
+        c: Open evolution database connection.
+        group_id: Identifier of the proposal group to load.
+
+    Returns:
+        One dict per mutation, ordered by row id for stable apply order.
+    """
     cur = c.cursor()
     cur.execute(
         "SELECT * FROM mutations WHERE proposal_group_id = ? ORDER BY id", (group_id,)
@@ -58,6 +123,25 @@ def group_rows(c, group_id):
 
 
 def apply_mutation(workspace_root, m):
+    """Apply a single mutation row to its target file on disk.
+
+    Mutations are applied against the current file content: ``add`` appends
+    ``after_text``, ``modify`` swaps the first occurrence of ``before_text``
+    for ``after_text``, and ``remove`` deletes that occurrence. Parent
+    directories are created as needed.
+
+    Args:
+        workspace_root: Directory the relative ``target_file`` is resolved in.
+        m: Mutation row dict with mutation_type, target_file, before_text and
+            after_text fields.
+
+    Returns:
+        Absolute path of the file that was written.
+
+    Raises:
+        RuntimeError: When before_text is missing for a modify/remove
+            mutation, or when mutation_type is not recognised.
+    """
     target = Path(workspace_root) / m["target_file"]
     target.parent.mkdir(parents=True, exist_ok=True)
     before = target.read_text(encoding="utf-8") if target.exists() else ""
@@ -87,7 +171,22 @@ def apply_mutation(workspace_root, m):
 
 
 def check_positive_conflict(c, target_file):
-    """检查待修改的文件是否有被 positive 信号验证过的行为。"""
+    """Detect that the target file carries verified positive behavior.
+
+    A mutation with source ``positive-anchor`` and status ``verified`` proves
+    the file currently behaves in a desirable, tested way. Editing such a file
+    can regress that verified behavior, so the caller surfaces the warning
+    instead of silently proceeding.
+
+    Args:
+        c: Open sqlite3 connection to the evolution database.
+        target_file: Relative path of the file about to be modified.
+
+    Returns:
+        A dict with has_conflict True, the verified_behaviors list and a warning
+        message when such anchors exist; otherwise a dict with has_conflict
+        False and nothing else.
+    """
     cur = c.cursor()
     cur.execute(
         """
@@ -107,6 +206,16 @@ def check_positive_conflict(c, target_file):
 
 
 def commit_group(workspace_root, group_id, files):
+    """Stage and commit the changed files as one evolution commit.
+
+    Args:
+        workspace_root: Directory containing the git repository.
+        group_id: Proposal group id, embedded in the commit message.
+        files: Paths, relative to the workspace root, to stage.
+
+    Returns:
+        The HEAD commit hash after the commit.
+    """
     ensure_git_repo(workspace_root)
     subprocess.run(["git", "add", "--", *files], cwd=workspace_root, check=True)
     msg = f"evolution: apply proposal {group_id}"
@@ -128,6 +237,14 @@ def commit_group(workspace_root, group_id, files):
 
 
 def save_snapshot(db_path):
+    """Ask snapshot.py to persist a database snapshot after the commit.
+
+    Failures are tolerated so a snapshot problem never aborts an applied
+    change.
+
+    Args:
+        db_path: Evolution database to snapshot.
+    """
     subprocess.run(
         [sys.executable, SNAPSHOT_SCRIPT, "save", "--db", db_path],
         check=False,
@@ -137,6 +254,14 @@ def save_snapshot(db_path):
 
 
 def render_dashboard(db_path, data_dir):
+    """Regenerate the HTML dashboard so it reflects the new workspace state.
+
+    Rendering is best-effort: any failure is reported to stderr and swallowed.
+
+    Args:
+        db_path: Evolution database the renderer reads from.
+        data_dir: Directory that holds the database and the HTML output.
+    """
     try:
         subprocess.run(
             [
@@ -156,6 +281,11 @@ def render_dashboard(db_path, data_dir):
 
 
 def main():
+    """CLI entry point: apply one proposal group and report the outcome.
+
+    Prints a JSON summary with the result status, commit hash, applied and
+    failed mutation ids, changed files, and positive-anchor warnings.
+    """
     parser = argparse.ArgumentParser(description="Apply accepted proposal group")
     parser.add_argument("--group", required=True)
     parser.add_argument("--db", default=DEFAULT_DB_PATH)
@@ -219,7 +349,8 @@ def main():
         )
     c.commit()
     c.close()
-    # Always render dashboard after applying
+    # Refresh the dashboard even when some mutations failed so the report
+    # reflects the partially applied state of the workspace.
     data_dir = str(Path(args.db).parent)
     render_dashboard(args.db, data_dir)
     print(

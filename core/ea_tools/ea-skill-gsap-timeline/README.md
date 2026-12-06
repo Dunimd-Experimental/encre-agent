@@ -1,25 +1,19 @@
-# ea-skill-gsap-timeline
+# GSAP Timeline
 
-EA (Encre Agent) system-default skill package.
+Official GSAP skill for timelines — `gsap.timeline()`, the position parameter, nesting, and playback.
 
-| Field | Value |
-| --- | --- |
-| Skill | `gsap-timeline` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+The skill covers sequencing animations with timelines. By default tweens are **appended** one after another; the **position parameter** (third argument, or the `position` property in vars) places tweens at specific times or relative to other tweens. It documents timeline defaults, constructor options, labels (named points in the timeline), nesting timelines, and playback control (pause/play/reverse/seek, time scale).
 
-```
-ea-skill-gsap-timeline/
-  pyproject.toml
-  ea_skill_gsap_timeline/
-    __init__.py
-    plugin.py
-    skills/
-      gsap-timeline/   # SKILL.md + references/assets
-```
+## How to use
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Trigger it when building multi-step animations, coordinating several tweens in sequence or parallel, or when the user asks about timelines, sequencing, or keyframe-style animation in GSAP. Use the position parameter to choreograph order and overlap.
+
+## Configuration
+
+None required; GSAP installed.
+
+## Requirements
+
+Bundled with Encre Agent; GSAP must be available.

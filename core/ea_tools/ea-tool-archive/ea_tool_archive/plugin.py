@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_archive.tool import archive_tool
 
 # Absolute path of this plugin's package directory. The harness resolves
@@ -74,7 +74,7 @@ class _ArchivePlugin(EncrePlugin):
         # Human-friendly label shown in UI plugin pickers.
         display_name="Archive",
         icon="archive",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default archive tool.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",
@@ -90,9 +90,11 @@ class _ArchivePlugin(EncrePlugin):
         provides_tools=["archive"],
         provides_skills=["tool-archive"],
         activation_events=[],
-        # Archive I/O touches the local filesystem so we request the
-        # filesystem:write capability for extract/create paths.
-        permissions=['filesystem:write'],
+        # Full filesystem grant set, matching what the tool actually does:
+        # ``create`` reads every source file it packs, ``extract`` writes
+        # the unpacked tree to dest_dir. Declaring both keeps the
+        # permission detail page honest instead of half the story.
+        permissions=['filesystem:read', 'filesystem:write'],
     )
 
     def get_tools(self) -> list:

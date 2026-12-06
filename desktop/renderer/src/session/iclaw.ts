@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -33,11 +33,7 @@
  * settings / search / agents use.
  *
  * This controller therefore animates nothing itself. It flips state, fires
- * its callbacks and lets the stylesheet move things. That is deliberate: the
- * old implementation drove the slide with inline transform/transition plus a
- * timer, and any interruption (a second click mid-flight, a minimised window
- * pausing rAF) could strand inline positioning on the shared main-area
- * elements — the layout residue this rewrite removes.
+ * its callbacks and lets the stylesheet move things.
  */
 
 import { showViewAnimated, hideViewAnimated } from "../ui/animate.js";
@@ -64,7 +60,7 @@ export class AutomationPanel {
 
   /** Shows the automation view. No-op when already open.
    *
-   *  Demoted view: automation no longer hides the sidebar — it renders as a
+   *  Demoted view: automation does not hide the sidebar — it renders as a
    *  plain content-area page (like settings), so the sidebar stays as-is.
    *  Entrance rides the shared sub-view fade-up (`@starting-style`). */
   show(): void {

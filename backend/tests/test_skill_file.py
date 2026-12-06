@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,14 +23,14 @@
 
 from __future__ import annotations
 
-"""Tests for reading a skill's own files (skill_detail.files / get_skill_file).
+"""Tests for the skill file listing and reading protocol handlers.
 
-A ``SKILL.md`` is the entry point of a tree: the documents it cites
-(``references/…``, templates, scripts) are the rest of the skill.  These tests
-pin that the market's read reaches the whole package — the detail frame lists
-the sibling files, and ``get_skill_file`` returns one of them while refusing
-anything that leaves the skill's own directory, is missing, is not text, or is
-too large to display.
+``SKILL.md`` is the entry point of a skill tree; the sibling documents it cites
+(``references/`` files, templates, scripts) make up the rest of the package.
+These tests lock in how the market serves that package over the wire: the
+``skill_detail`` frame enumerates the sibling files, and ``get_skill_file``
+returns one of them while refusing anything that escapes the skill's own
+directory, is missing, is not text, or exceeds ``_MAX_SKILL_FILE_BYTES``.
 """
 
 from pathlib import Path
@@ -47,7 +47,7 @@ from encre.server.protocol import ClientGetSkillDetail, ClientGetSkillFile
 
 
 class _Frames:
-    """A composed handler that only records what the reply would send."""
+    """Handler double that records every reply the handlers would emit."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, dict]] = []
@@ -57,14 +57,31 @@ class _Frames:
 
 
 def _registry(monkeypatch, skills: dict) -> None:
-    """Point the shared skill registry at *skills* for one test."""
+    """Point the shared skill registry lookup at ``skills`` for a single test.
+
+    Args:
+        monkeypatch: pytest fixture used to replace the registry accessor.
+        skills: Mapping of skill name to the object the registry should return.
+    """
     import encre.agent as agent
 
     monkeypatch.setattr(agent, "_get_shared_skill_registry", lambda: SimpleNamespace(_skills=skills))
 
 
 def _skill_dir(root: Path) -> Path:
-    """Build a skill directory with a SKILL.md, a nested doc and build noise."""
+    """Create a skill package on disk and return its directory.
+
+    Builds ``root/skills/demo`` containing a ``SKILL.md`` entry point, a nested
+    ``references/guide.md`` document, a plain ``notes.txt`` sibling, plus a
+    ``__pycache__`` bytecode file and a ``.hidden`` directory so tests can prove
+    that only real documents are listed.
+
+    Args:
+        root: Parent directory under which the skill tree is created.
+
+    Returns:
+        The path of the created skill directory.
+    """
     skill = root / "skills" / "demo"
     (skill / "references").mkdir(parents=True)
     (skill / "__pycache__").mkdir()
@@ -79,7 +96,12 @@ def _skill_dir(root: Path) -> Path:
 
 @pytest.mark.asyncio
 async def test_verify_skill_detail_lists_the_packages_own_files(monkeypatch, tmp_path):
-    """The detail frame says what else the skill carries besides SKILL.md."""
+    """The detail frame reports every document the skill carries besides SKILL.md.
+
+    Only text documents directly readable by a user are listed: the nested
+    ``references/guide.md`` and the ``notes.txt`` sibling appear, while the
+    ``__pycache__`` bytecode and ``.hidden`` contents do not.
+    """
     skill = _skill_dir(tmp_path)
     _registry(monkeypatch, {"demo": SimpleNamespace(
         description="", body="", file_path=str(skill / "SKILL.md"),
@@ -93,25 +115,25 @@ async def test_verify_skill_detail_lists_the_packages_own_files(monkeypatch, tmp
 
 
 def test_verify_list_skill_files_is_empty_without_a_directory():
-    """A skill held only in memory lists nothing rather than guessing."""
+    """A skill held only in memory lists nothing rather than guessing paths."""
     assert _list_skill_files(SimpleNamespace(file_path="")) == []
 
 
 def test_verify_skill_file_reader_returns_nested_content(tmp_path):
-    """A skill-relative path inside the skill reads back whole."""
+    """A skill-relative path pointing inside the skill reads back in full."""
     skill = _skill_dir(tmp_path)
     result = _read_skill_file(skill, "references/guide.md")
     assert result == {"content": "# Guide" + chr(10), "path": "references/guide.md"}
 
 
 def test_verify_skill_file_reader_normalizes_separators(tmp_path):
-    """A Windows-style path from a link still resolves inside the skill."""
+    """A Windows-style separator in a link still resolves inside the skill."""
     skill = _skill_dir(tmp_path)
     assert _read_skill_file(skill, "references\\guide.md")["content"] == "# Guide" + chr(10)
 
 
 def test_verify_skill_file_reader_blocks_traversal(tmp_path):
-    """A ``..`` path leaving the skill directory is denied, not read."""
+    """A ``..`` path that would leave the skill directory is denied, not read."""
     (tmp_path / "outside.md").write_text("secret", "utf-8")
     skill = _skill_dir(tmp_path / "pkg")
     result = _read_skill_file(skill, "../outside.md")
@@ -120,7 +142,7 @@ def test_verify_skill_file_reader_blocks_traversal(tmp_path):
 
 
 def test_verify_skill_file_reader_reports_missing_and_unreadable(tmp_path):
-    """Missing, binary and oversized files each answer with an error."""
+    """Missing, binary and oversized files each answer with a distinct error."""
     skill = _skill_dir(tmp_path)
     assert "not found" in _read_skill_file(skill, "references/nope.md")["error"]
     (skill / "blob.bin").write_bytes(b"\xff\xfe\x00\x01")
@@ -131,7 +153,7 @@ def test_verify_skill_file_reader_reports_missing_and_unreadable(tmp_path):
 
 @pytest.mark.asyncio
 async def test_verify_get_skill_file_replies_with_content(monkeypatch, tmp_path):
-    """The frame carries name, path and the file's own text."""
+    """The frame echoes name, path and the file's own text on success."""
     skill = _skill_dir(tmp_path)
     _registry(monkeypatch, {"demo": SimpleNamespace(file_path=str(skill / "SKILL.md"))})
     handler = _Frames()
@@ -145,7 +167,7 @@ async def test_verify_get_skill_file_replies_with_content(monkeypatch, tmp_path)
 
 @pytest.mark.asyncio
 async def test_verify_get_skill_file_answers_errors_on_the_same_channel(monkeypatch, tmp_path):
-    """Unknown skill, or no path, comes back as an error frame rather than silence."""
+    """Unknown skill, or an empty path, returns an error frame rather than silence."""
     skill = _skill_dir(tmp_path)
     _registry(monkeypatch, {"demo": SimpleNamespace(file_path=str(skill / "SKILL.md"))})
     handler = _Frames()
@@ -157,7 +179,7 @@ async def test_verify_get_skill_file_answers_errors_on_the_same_channel(monkeypa
 
 
 def test_verify_client_message_round_trips():
-    """``get_skill_file`` decodes from wire JSON with both fields."""
+    """``get_skill_file`` decodes from wire JSON carrying both name and path."""
     msg = ClientGetSkillFile.from_dict({"name": "demo", "path": "references/guide.md"})
     assert msg.type == "get_skill_file"
     assert msg.name == "demo"

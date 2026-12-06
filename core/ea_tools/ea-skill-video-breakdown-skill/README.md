@@ -1,25 +1,23 @@
-# ea-skill-video-breakdown-skill
+# Video Breakdown
 
-EA (Encre Agent) system-default skill package.
+Decomposes a video into frame-by-frame segments with keyframe images and timing.
 
-| Field | Value |
-| --- | --- |
-| Skill | `video-breakdown-skill` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A self-contained video analysis skill with no external backend: FFmpeg segments a video into scene/frame slices and outputs keyframe images plus their timings, which the agent can then reason about frame by frame.
 
-```
-ea-skill-video-breakdown-skill/
-  pyproject.toml
-  ea_skill_video_breakdown_skill/
-    __init__.py
-    plugin.py
-    skills/
-      video-breakdown-skill/   # SKILL.md + references/assets
-```
+- **Process a URL** directly with `scripts/process_video.py "<url>"`.
+- **Upload a local file** with `scripts/video_upload.py "<path>"` to get a TOS URL, then run `process_video.py` on that URL.
+- The keyframe images + timings feed downstream analysis (scene detection, hook analysis, creative review).
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it when you need to break a video into analyzable segments — visual keyframe review, scene-by-scene inspection, or feeding other analysis skills. Requires FFmpeg installed locally; for local uploads, TOS credentials must be configured.
+
+## Configuration
+
+Requires FFmpeg on PATH. For the local-upload path, configure the TOS bucket/credentials used by `video_upload.py`.
+
+## Requirements
+
+Bundled with Encre Agent; requires FFmpeg and (for local uploads) TOS credentials.

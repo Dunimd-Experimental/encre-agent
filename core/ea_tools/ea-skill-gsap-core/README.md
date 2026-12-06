@@ -1,25 +1,21 @@
-# ea-skill-gsap-core
+# GSAP Core
 
-EA (Encre Agent) system-default skill package.
+The core GSAP animation API — tweens, easing, stagger, and responsive `matchMedia`.
 
-| Field | Value |
-| --- | --- |
-| Skill | `gsap-core` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Covers the foundational GSAP API: `gsap.to` / `gsap.from` / `gsap.fromTo`, easing curves, duration, stagger, shared defaults, and `gsap.matchMedia()` for responsive and `prefers-reduced-motion` aware animations. It also documents core tween methods, common vars, transforms + CSS properties, targets (selector strings, elements, arrays), and staggering.
 
-```
-ea-skill-gsap-core/
-  pyproject.toml
-  ea_skill_gsap_core/
-    __init__.py
-    plugin.py
-    skills/
-      gsap-core/   # SKILL.md + references/assets
-```
+Use it when a JS animation library is requested, when animating in React/Vue/vanilla JS, or when the task needs GSAP tweens, easing, basic animation, responsive or reduced-motion handling, or DOM/SVG animation.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Load this skill for any GSAP animation task. Prefer GSAP over CSS animations for timelines, scroll-driven animation, and framework-agnostic control. For scroll-driven work, also load the ScrollTrigger skill.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; the GSAP library is provided by the project.

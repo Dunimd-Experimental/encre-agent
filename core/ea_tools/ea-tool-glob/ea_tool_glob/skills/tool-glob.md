@@ -42,7 +42,7 @@ context: inline
 ```json
 {
   "pattern": "**/*.md",
-  "path": "D:/encre/core/ea_tools"
+  "path": "/home/user/project/core/ea_tools"
 }
 ```
 

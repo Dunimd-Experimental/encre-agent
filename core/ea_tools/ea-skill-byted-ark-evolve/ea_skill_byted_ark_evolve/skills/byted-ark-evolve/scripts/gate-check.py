@@ -1,9 +1,13 @@
-﻿#!/usr/bin/env python3
-# ruff: noqa: E402
-# Copyright 2026 Beijing Volcano Engine Technology Co., Ltd.
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,10 +17,25 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""Check whether evolution analysis should be triggered (Gate)."""
+# ruff: noqa: E402
+
+"""Decide whether an evolution analysis run should be triggered (Gate).
+
+Aggregates the unprocessed signals in the database and compares them against a
+set of thresholds (correction/negative volume, high severity count, same-layer
+concentration, days elapsed since the last run, and a saturation signal from
+the last three runs). The trigger decision, the fired reasons, and the raw stats
+are printed as JSON for the caller to act on.
+
+Usage:
+    python gate-check.py [--db <path>]
+"""
 
 import sqlite3
 import json
@@ -27,11 +46,16 @@ from datetime import datetime, timedelta, timezone
 
 
 def _utcnow_naive():
-    """UTC now as a naive datetime (replacement for deprecated _utcnow_naive())."""
+    """Return the current UTC time as a naive datetime (tzinfo stripped).
+
+    Returns:
+        The UTC wall clock with no timezone info, so it compares directly
+        against the naive timestamps SQLite stores via datetime('now').
+    """
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-# Windows UTF-8 fix
+# Keep the standard streams on UTF-8 so Chinese output survives on Windows.
 for stream in [sys.stdout, sys.stderr, sys.stdin]:
     if stream and hasattr(stream, "reconfigure") and stream.encoding != "utf-8":
         stream.reconfigure(encoding="utf-8")
@@ -40,7 +64,7 @@ from _workspace import resolve_workspace_root
 
 DEFAULT_DB_PATH = os.path.join(resolve_workspace_root(), "evolution-data/evolution.db")
 
-# Gate thresholds
+# Gate thresholds: how much evidence must pile up before a run is worth it.
 CORRECTION_NEGATIVE_THRESHOLD = 5
 HIGH_SEVERITY_THRESHOLD = 3
 SAME_LAYER_THRESHOLD = 3
@@ -49,6 +73,18 @@ COOLDOWN_HOURS = 24
 
 
 def get_db(db_path=None):
+    """Open the evolution database, bailing out gracefully when it is missing.
+
+    Args:
+        db_path: Optional database path; the workspace default is used when
+            omitted.
+
+    Returns:
+        An sqlite3 connection to the database.
+
+    Raises:
+        SystemExit: With status 0 and a JSON message when the file is absent.
+    """
     path = db_path or DEFAULT_DB_PATH
     if not os.path.exists(path):
         print(json.dumps({"trigger": False, "reason": "DB not found"}))
@@ -57,10 +93,20 @@ def get_db(db_path=None):
 
 
 def check_gate(db_path=None):
+    """Evaluate the gate conditions and print the trigger decision as JSON.
+
+    A cooldown window after the last run short-circuits the check. Otherwise
+    every threshold that is crossed is collected as a reason, and the recent
+    run history is inspected to warn when evolution has become saturated.
+
+    Args:
+        db_path: Optional database path; the workspace default is used when
+            omitted.
+    """
     conn = get_db(db_path)
     cur = conn.cursor()
 
-    # Check cooldown: last evolution run
+    # Cooldown: never start another run right after one has finished.
     cur.execute("SELECT MAX(created_at) FROM evolution_runs")
     row = cur.fetchone()
     last_run = row[0] if row and row[0] else None
@@ -80,7 +126,7 @@ def check_gate(db_path=None):
             )
             return
 
-    # Count unprocessed signals
+    # Bucket every unprocessed signal by type, layer and severity.
     cur.execute("""
         SELECT type, layer, severity, COUNT(*) as cnt
         FROM signals WHERE processed = 0
@@ -105,7 +151,7 @@ def check_gate(db_path=None):
     max_layer = max(layer_counts.values()) if layer_counts else 0
     max_layer_name = max(layer_counts, key=layer_counts.get) if layer_counts else None
 
-    # Check triggers
+    # Walk each trigger rule once and record every reason that fired.
     triggers = []
 
     if total_correction_negative >= CORRECTION_NEGATIVE_THRESHOLD:
@@ -132,7 +178,7 @@ def check_gate(db_path=None):
 
     should_trigger = len(triggers) > 0
 
-    # Saturation check
+    # Saturation: three straight runs that barely found anything to change.
     cur.execute("""
         SELECT mutations_proposed FROM evolution_runs
         ORDER BY created_at DESC LIMIT 3

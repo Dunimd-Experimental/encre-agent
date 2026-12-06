@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from encre.logging_config import get_logger
+    from encre import get_logger
 
     logger = get_logger(__name__)
 except Exception:  # pragma: no cover - logging is best-effort
@@ -62,7 +62,7 @@ __all__ = [
     "clear_sticker_cache",
 ]
 
-# Instructions handed to the vision model when describing a sticker.
+# Prompt handed to the vision model when describing a single sticker.
 STICKER_VISION_PROMPT = (
     "You are looking at a single chat sticker. Reply with one short sentence "
     "(at most 20 words) describing the emotion, action, or object it shows. "
@@ -70,32 +70,36 @@ STICKER_VISION_PROMPT = (
     "greet the user."
 )
 
-# Descriptions are cosmetic context, not durable data: 30 days is generous.
+# Descriptions are cosmetic, not durable data: a 30-day lifetime is generous.
 DEFAULT_TTL_SECONDS = 30 * 24 * 60 * 60
 
-# Bound the on-disk cache so a busy chat cannot grow it without limit.  When
-# the cap is exceeded the oldest entries are evicted.
+# Cap the on-disk cache so a busy chat cannot grow it without limit; when the
+# cap is exceeded the least-recently-stored entries are evicted.
 _MAX_ENTRIES = 4096
 
 _CACHE_FILENAME = "sticker_cache.json"
 
 _lock = threading.RLock()
-# Loaded lazily on first use so importing this module never touches the disk
-# (adapters import it at module import time).
+# Loaded lazily on first use so importing this module never touches disk
+# (platform adapters pull it in at import time).
 _memory: dict[str, dict[str, Any]] | None = None
 
 
 def _cache_path() -> Path:
-    """Return the JSON cache path, creating the parent directory on demand."""
-    from encre.paths import get_data_dir
+    """Return the on-disk cache path, ensuring its parent directory exists."""
+    from encre import get_data_dir
 
     return get_data_dir("gateway") / _CACHE_FILENAME
 
 
 def _load_locked() -> dict[str, dict[str, Any]]:
-    """Return the in-memory cache, loading (and pruning) it once from disk.
+    """Return the in-memory cache, loading it from disk once.
 
-    Caller must hold :data:`_lock`.
+    The first call reads (and prunes) the JSON file; later calls return the
+    cached mapping.  A missing or unreadable file yields an empty cache.
+
+    Returns:
+        The in-memory cache mapping ``file_unique_id`` to an entry dict.
     """
     global _memory
     if _memory is not None:
@@ -119,7 +123,16 @@ def _load_locked() -> dict[str, dict[str, Any]]:
 
 
 def _is_expired(entry: dict[str, Any], now: float | None = None) -> bool:
-    """Return whether a cache *entry* has outlived its TTL."""
+    """Return whether a cache *entry* has outlived its TTL.
+
+    Args:
+        entry: A cache entry dict with an optional ``expires_at`` key.
+        now: Current epoch time; defaults to ``time.time()``.
+
+    Returns:
+        ``True`` when ``expires_at`` is a number and not greater than *now*.
+        Entries without a numeric ``expires_at`` never expire.
+    """
     expires_at = entry.get("expires_at")
     if not isinstance(expires_at, (int, float)):
         return False
@@ -127,20 +140,31 @@ def _is_expired(entry: dict[str, Any], now: float | None = None) -> bool:
 
 
 def _prune_locked(cache: dict[str, dict[str, Any]]) -> None:
-    """Drop expired entries and enforce :data:`_MAX_ENTRIES`. Caller holds lock."""
+    """Drop expired entries and enforce :data:`_MAX_ENTRIES`.
+
+    Args:
+        cache: The in-memory cache to prune in place.
+    """
     now = time.time()
     for key in [k for k, v in cache.items() if _is_expired(v, now)]:
         cache.pop(key, None)
     if len(cache) <= _MAX_ENTRIES:
         return
-    # Evict the least-recently-stored entries first.
+    # Evict the least-recently-stored entries.
     ordered = sorted(cache.items(), key=lambda kv: kv[1].get("cached_at", 0))
     for key, _ in ordered[: len(cache) - _MAX_ENTRIES]:
         cache.pop(key, None)
 
 
 def _persist_locked(cache: dict[str, dict[str, Any]]) -> None:
-    """Atomically write *cache* to disk. Caller holds :data:`_lock`."""
+    """Atomically write *cache* to disk.
+
+    Writes to a temp file in the same directory then ``os.replace``s it into
+    place, so a crash cannot leave a truncated cache file.
+
+    Args:
+        cache: The cache mapping to persist.
+    """
     path = _cache_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -156,7 +180,7 @@ def _persist_locked(cache: dict[str, dict[str, Any]]) -> None:
                 except OSError:
                     pass
     except Exception as exc:
-        # A cache that cannot persist is still useful in-memory; never raise.
+        # A cache that cannot persist is still useful in memory; never raise.
         logger.warning("Failed to persist sticker cache to %s: %s", path, exc)
 
 
@@ -167,9 +191,9 @@ def get_cached_description(file_unique_id: str) -> dict[str, Any] | None:
         file_unique_id: The sticker's ``file_unique_id``.
 
     Returns:
-        A mapping with at least ``description``, and optionally ``emoji``,
-        ``set_name``, ``cached_at`` and ``expires_at``.  ``None`` when the
-        sticker was never described or its entry expired.
+        A copy of the entry dict (``description`` plus optional ``emoji``,
+        ``set_name``, ``cached_at``, ``expires_at``), or ``None`` when the
+        sticker was never described or its entry has expired.
     """
     if not file_unique_id:
         return None
@@ -192,7 +216,7 @@ def cache_sticker_description(
     set_name: str = "",
     ttl: int | None = None,
 ) -> None:
-    """Store a sticker's vision description and mirror the cache to disk.
+    """Record a sticker's vision description and mirror the cache to disk.
 
     Args:
         file_unique_id: The sticker's stable ``file_unique_id``.
@@ -222,7 +246,7 @@ def cache_sticker_description(
 def build_sticker_injection(
     description: str, emoji: str = "", set_name: str = ""
 ) -> str:
-    """Render a cached description into the text injected into the prompt.
+    """Render a cached description into the annotation injected into the prompt.
 
     Args:
         description: The sticker's description.
@@ -251,7 +275,8 @@ def build_animated_sticker_injection(emoji: str = "") -> str:
         emoji: The sticker's associated emoji, if any.
 
     Returns:
-        A single-line bracketed annotation.
+        A single-line bracketed annotation such as
+        ``[Animated sticker: emoji 👍]``.
     """
     emoji = str(emoji or "").strip()
     if emoji:
@@ -260,7 +285,7 @@ def build_animated_sticker_injection(emoji: str = "") -> str:
 
 
 def clear_sticker_cache() -> None:
-    """Drop every cached sticker description, in memory and on disk."""
+    """Drop every cached sticker description, both in memory and on disk."""
     global _memory
     with _lock:
         _memory = {}

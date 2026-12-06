@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -26,10 +26,9 @@ from __future__ import annotations
 """Relay transport interface.
 
 A :class:`RelayTransport` Protocol describing the contract between
-:class:`encre.gateway.relay.adapter.RelayAdapter` and a concrete transport
-(the production
-:class:`encre.gateway.relay.ws_transport.WebSocketRelayTransport`, or a test
-double).
+:class:`encre.gateway.relay.adapter.RelayAdapter` and a concrete transport (the
+production :class:`encre.gateway.relay.ws_transport.WebSocketRelayTransport`, or
+a test double).
 
 The Protocol carries **normalized event and action dicts**, never raw bytes.
 The connector has already verified the platform signature at the edge and
@@ -216,8 +215,7 @@ class RelayTransport(Protocol):
 
         Args:
             action: The follow-up action payload.
-            platform: The originating platform stamp, as in
-                :meth:`send_outbound`.
+            platform: The originating platform stamp, as in :meth:`send_outbound`.
 
         Returns:
             The connector's result dict.

@@ -1,25 +1,24 @@
-# ea-skill-douyin-interactive-content-publish
+# Douyin Interactive Content Publish
 
-EA (Encre Agent) system-default skill package.
+One-click publish tool for Interactive Space — uploads a zip + icon to create or update interactive space apps.
 
-| Field | Value |
-| --- | --- |
-| Skill | `douyin-interactive-content-publish` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Completes the full workflow from a local zip package to publishing and going live for Interactive Space works. The core principle is to **minimize user input** by automatically inferring information through zip-package analysis, requiring only user confirmation.
 
-```
-ea-skill-douyin-interactive-content-publish/
-  pyproject.toml
-  ea_skill_douyin_interactive_content_publish/
-    __init__.py
-    plugin.py
-    skills/
-      douyin-interactive-content-publish/   # SKILL.md + references/assets
-```
+- **Interaction principles** guide how the package is analyzed and what is inferred.
+- **MCP server information** provides the upload API (detailed specs in `references/api.md`).
+- **Execution flow** drives zip analysis → confirmation → upload → go live.
+- **Output format** reports the publish result clearly.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Invoke this skill to publish an Interactive Space work. When asking the user a question or requesting input, always clearly specify where and how to input — users may be in different IDE environments (Trae, Cursor, etc.) with different input methods.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; requires the Interactive Space MCP upload endpoint (see `references/api.md`).

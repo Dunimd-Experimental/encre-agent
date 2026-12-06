@@ -1,25 +1,19 @@
-# ea-skill-hyperframes-core
+# HyperFrames Core
 
-EA (Encre Agent) system-default skill package.
+The HyperFrames composition contract — how to build one renderable project.
 
-| Field | Value |
-| --- | --- |
-| Skill | `hyperframes-core` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+This is the technical contract for a composition: an HTML file whose DOM declares timing with `data-*` attributes, whose animation runtime is seekable, and whose media playback is owned by the framework. It covers composition structure, `class="clip"`, tracks, sub-compositions, variables, framework-owned media playback, deterministic-render rules, and validation. It documents the two root forms (not interchangeable), that the root must be sized (a silent layout bug otherwise), the single paused timeline, and the non-negotiable rules that automated gates may miss. It also covers Tailwind projects and the `STORYBOARD.md` / `SCRIPT.md` plan formats.
 
-```
-ea-skill-hyperframes-core/
-  pyproject.toml
-  ea_skill_hyperframes_core/
-    __init__.py
-    plugin.py
-    skills/
-      hyperframes-core/   # SKILL.md + references/assets
-```
+## How to use
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Read it **before** writing composition HTML. The body is the build guide; per-topic detail lives in `references/` (read on demand). For animation runtime specifics, go to `hyperframes-animation` → `adapters/<runtime>.md`; for creative direction, `hyperframes-creative`.
+
+## Configuration
+
+None required; a HyperFrames project.
+
+## Requirements
+
+Bundled with Encre Agent; a HyperFrames checkout.

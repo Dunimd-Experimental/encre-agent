@@ -1,25 +1,24 @@
-# ea-skill-webapp-testing
+# Webapp Testing
 
-EA (Encre Agent) system-default skill package.
+Tests a local web app with Python Playwright — verify frontend behavior, debug UI bugs, capture screenshots, and read console logs.
 
-| Field | Value |
-| --- | --- |
-| Skill | `webapp-testing` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A black-box frontend testing skill. It drives a local web app in headless Chromium and inspects the rendered result.
 
-```
-ea-skill-webapp-testing/
-  pyproject.toml
-  ea_skill_webapp_testing/
-    __init__.py
-    plugin.py
-    skills/
-      webapp-testing/   # SKILL.md + references/assets
-```
+- **Server lifecycle** is managed by a helper script (both frontend and backend), so the app is running when tests execute.
+- **Selectors are discovered from the rendered page**, not guessed from source.
+- **Always runs Chromium headless.**
+- **Scripts are treated as black boxes:** run with `--help` first rather than reading the source.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it when you need to verify a web app's behavior, debug a UI bug, capture screenshots, or inspect console output. Run the helper scripts with `--help` to learn their interface, then run the relevant test.
+
+## Configuration
+
+None required; the helper script manages server startup.
+
+## Requirements
+
+Bundled with Encre Agent; requires Python Playwright with the Chromium browser installed.

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -35,9 +35,7 @@ the caller to know about the internal ``_RaftConnectorPlugin`` class.
 
 from __future__ import annotations
 
-from encre.gateway.config import Platform
-from encre.gateway.platform_registry import GatewayAdapterSpec
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, GatewayAdapterSpec, Platform, PluginManifest, PluginSource
 
 from .adapter import _build_adapter, check_raft_requirements
 
@@ -61,6 +59,20 @@ RAFT_ADAPTER_SPEC = GatewayAdapterSpec(
         "name": "Raft",
         "desc": "Connect to the Raft distributed communication network to handle inter-node messages",
         "qr": False,
+        "auth": {
+            "permissions": [
+                {
+                    "icon": "message-circle",
+                    "labelKey": "connector.permMsg",
+                    "descKey": "connector.permMsgDesc",
+                },
+                {
+                    "icon": "key-round",
+                    "labelKey": "connector.permCfg",
+                    "descKey": "connector.permCfgDesc",
+                },
+            ],
+        },
         "fields": [
             {
                 "key": "node_id",
@@ -113,7 +125,7 @@ class _RaftConnectorPlugin(EncrePlugin):
         name="ea-connector-raft",
         display_name="Raft",
         icon="network",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default connector: Raft.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

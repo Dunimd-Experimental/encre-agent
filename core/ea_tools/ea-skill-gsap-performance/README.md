@@ -1,25 +1,19 @@
-# ea-skill-gsap-performance
+# GSAP Performance
 
-EA (Encre Agent) system-default skill package.
+Official GSAP skill for performance — prefer transforms, avoid layout thrashing, `will-change`, and batching.
 
-| Field | Value |
-| --- | --- |
-| Skill | `gsap-performance` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+The skill gives the rules that keep GSAP animations at smooth 60fps. Animating **transform** (`x`, `y`, `scaleX`, `scaleY`, `rotation`, `rotationX`, `rotationY`, `skewX`, `skewY`) and **opacity** keeps work on the compositor and avoids layout and most paint; GSAP's `x`/`y` use transforms by default, so prefer them over `left`/`top`. It covers `will-change` hints, batching reads and writes to avoid layout thrash, staggering many elements/lists, frequently updated properties (e.g. mouse followers), ScrollTrigger performance, and reducing simultaneous work.
 
-```
-ea-skill-gsap-performance/
-  pyproject.toml
-  ea_skill_gsap_performance/
-    __init__.py
-    plugin.py
-    skills/
-      gsap-performance/   # SKILL.md + references/assets
-```
+## How to use
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Trigger it when optimizing GSAP animations, reducing jank, or when the user asks about animation performance, FPS, or smooth 60fps. Apply the best-practice rules rather than brute-force optimizations.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; GSAP must be available.

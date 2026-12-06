@@ -1,6 +1,28 @@
 /**
- * Data center — the Encre Agent Desktop Subwindow (ESD) page that shows and manages everything under the Encre
- * data root.
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
+/**
+ * Data center — the Encre Agent Desktop Subwindow (ESD) page that shows and
+ * manages everything under the Encre data root.
  *
  * Entry point: `mountDataCenter(container)` is called from `app.ts` when a tab
  * whose view id is `data-center` is rendered — the same tier as `logs` or a
@@ -28,6 +50,7 @@ import { CategoryPage } from "./category.js";
 import { HomeView } from "./home.js";
 import { ModulePage } from "./module.js";
 import { CoreProvider } from "./provider.js";
+import { TracePage } from "./trace.js";
 import type { DataProvider } from "./types.js";
 
 /** Returned by {@link mountDataCenter} so the tab can tear the page down. */
@@ -35,7 +58,7 @@ export interface DataCenterHandle {
   destroy(): void;
 }
 
-/** Statistics are served by core; the renderer never scans the disk itself. */
+/** Statistics come from core; the renderer never scans the disk itself. */
 function createProvider(): DataProvider {
   return new CoreProvider();
 }
@@ -46,7 +69,7 @@ function paintIcons(root: HTMLElement): void {
 }
 
 /**
- * Build the data center inside *container*.
+ * Builds the data center inside *container*.
  *
  * The container is the tab's `.tab-panel`; its previous content is discarded.
  */
@@ -58,10 +81,13 @@ export function mountDataCenter(container: HTMLElement): DataCenterHandle {
   const provider = createProvider();
 
   // --- navigation ---------------------------------------------------------
-  // Only one page exists at a time: home, a category page, or a module page.
+  // Only one page exists at a time: home, a category page, a module page, or
+  // a session trace. Each deeper level keeps its parents' ids so the breadcrumb
+  // can rebuild the whole path.
   let home: HomeView | null = null;
   let category: CategoryPage | null = null;
   let module: ModulePage | null = null;
+  let trace: TracePage | null = null;
 
   const teardown = (): void => {
     home?.destroy();
@@ -70,6 +96,8 @@ export function mountDataCenter(container: HTMLElement): DataCenterHandle {
     category = null;
     module?.destroy();
     module = null;
+    trace?.destroy();
+    trace = null;
   };
 
   const showHome = (): void => {
@@ -101,13 +129,31 @@ export function mountDataCenter(container: HTMLElement): DataCenterHandle {
       moduleId,
       onBack: () => showCategory(categoryId),
       onRoot: showHome,
+      onOpenSession: (sid: string) => showTrace(categoryId, moduleId, sid),
+      // A workspace's conversation opens INSIDE the workspace branch: the
+      // breadcrumb reads 数据中心/运行时/工作区/<会话>, never the sessions
+      // module — the entry path stays visible rather than the storage location.
+      onOpenWorkspaceSession: (sid: string) => showTrace(categoryId, "workspaces", sid),
+    });
+    paintIcons(root);
+  };
+
+  const showTrace = (categoryId: string, moduleId: string, sid: string): void => {
+    teardown();
+    trace = new TracePage(root, {
+      provider,
+      categoryId,
+      moduleId,
+      sid,
+      onBack: () => showModule(categoryId, moduleId),
+      onRoot: showHome,
     });
     paintIcons(root);
   };
 
   showHome();
 
-  // Statistics come from core asynchronously; repaint once they land (or
+  // Statistics arrive from core asynchronously; repaint once they land (or
   // fail — the page stays at zero instead of inventing numbers).
   void provider.load().then(() => {
     home?.refresh();
@@ -115,9 +161,11 @@ export function mountDataCenter(container: HTMLElement): DataCenterHandle {
   });
 
   const offLocale = onLocaleChange(() => {
-    // Rebuild whatever page is showing; ids come from the live instance.
+    // Rebuild whichever page is showing; ids come from the live instance.
     if (home) {
       home.refresh();
+    } else if (trace) {
+      showTrace(trace.categoryId, trace.moduleId, trace.sid);
     } else if (module) {
       showModule(module.categoryId, module.moduleId);
     } else if (category) {

@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
@@ -23,6 +23,7 @@
 import { Workspace } from "../session/workspace.js";
 import { AutomationPanel } from "../session/iclaw.js";
 import { getState } from "../core/state.js";
+import { TransitionGate } from "../core/transition_gate.js";
 
 export type AppMode = "normal" | "iwork";
 
@@ -30,7 +31,7 @@ export type AppMode = "normal" | "iwork";
  * ModeTransitionManager — single orchestrator for mode switching (normal ⇄
  * iwork) and for the automation PAGE (a demoted content-area view).
  *
- * Automation is NOT a mode anymore: it is an overlay page on the content
+ * Automation is not a mode: it is an overlay page on the content
  * area, orthogonal to the mode state.  It can be opened from normal AND from
  * iwork; in both cases the current mode (seg highlight, workspaceMode, the
  * workspace itself) stays exactly as it is.  Closing the page simply reveals
@@ -60,7 +61,7 @@ export class ModeTransitionManager {
    *  used by the app to close the task-overview view before the page covers
    *  the area. */
   private _onLeaveWorkspace: () => void;
-  private _transitioning = false;
+  private _gate = new TransitionGate();
 
   constructor(opts: {
     workspace: Workspace;
@@ -77,7 +78,7 @@ export class ModeTransitionManager {
   }
 
   get isTransitioning(): boolean {
-    return this._transitioning;
+    return this._gate.busy;
   }
 
   /** The active MODE — automation is a page, never a mode. */
@@ -92,37 +93,36 @@ export class ModeTransitionManager {
 
   async switchMode(target: AppMode): Promise<void> {
     const current = this.getCurrentMode();
-    if (target === current || this._transitioning) return;
-    this._transitioning = true;
+    if (target === current || this._gate.busy) return;
+    await this._gate.run(async () => {
+      // Suppress workspace's internal onModeChange — we call it ourselves
+      // at the right moment to avoid double-cleanup and to make sure the
+      // welcome animation fires exactly once per transition.
+      const origOnModeChange = this._workspace.onModeChange;
+      this._workspace.onModeChange = null;
 
-    // Suppress workspace's internal onModeChange — we call it ourselves
-    // at the right moment to avoid double-cleanup and to make sure the
-    // welcome animation fires exactly once per transition.
-    const origOnModeChange = this._workspace.onModeChange;
-    this._workspace.onModeChange = null;
-
-    try {
-      if (target === "iwork") {
-        // Slide the automation page away first (if open) — it must never
-        // cover the workspace that is about to come back.
-        if (this._automationPanel.isActive) {
-          this._onLeaveAutomation();
-          this._automationPanel.hide();
+      try {
+        if (target === "iwork") {
+          // Slide the automation page away first (if open) — it must never
+          // cover the workspace that is about to come back.
+          if (this._automationPanel.isActive) {
+            this._onLeaveAutomation();
+            this._automationPanel.hide();
+          }
+          await this._workspace.enter();
+          origOnModeChange?.();
+        } else { // normal
+          if (this._automationPanel.isActive) {
+            this._onLeaveAutomation();
+            this._automationPanel.hide();
+          }
+          await this._workspace.exit();
+          origOnModeChange?.();
         }
-        await this._workspace.enter();
-        origOnModeChange?.();
-      } else { // normal
-        if (this._automationPanel.isActive) {
-          this._onLeaveAutomation();
-          this._automationPanel.hide();
-        }
-        await this._workspace.exit();
-        origOnModeChange?.();
+      } finally {
+        this._workspace.onModeChange = origOnModeChange;
       }
-    } finally {
-      this._workspace.onModeChange = origOnModeChange;
-      this._transitioning = false;
-    }
+    });
   }
 
   /** Opens the automation PAGE. Never touches the mode: the workspace (if

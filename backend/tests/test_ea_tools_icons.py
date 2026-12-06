@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -51,7 +51,17 @@ pytestmark = pytest.mark.skipif(not packages, reason="no official EA packages in
 
 
 def _icon_value(pkg: Path) -> str:
-    """The single ``icon`` value declared under ``[tool.ea]``."""
+    """The single ``icon`` value declared under ``[tool.ea]``.
+
+    Args:
+        pkg: The package directory containing pyproject.toml.
+
+    Returns:
+        str: The declared icon value.
+
+    Raises:
+        AssertionError: If the package does not declare exactly one icon.
+    """
     text = (pkg / "pyproject.toml").read_text(encoding="utf-8")
     found = re.findall(r'^icon = "(.*)"$', text, re.MULTILINE)
     assert len(found) == 1, f"{pkg.name}: expected one [tool.ea] icon, got {found}"
@@ -60,7 +70,15 @@ def _icon_value(pkg: Path) -> str:
 
 @pytest.mark.parametrize("pkg", packages, ids=lambda p: p.name)
 def test_verify_package_declares_resolvable_icon(pkg):
-    """A declared icon is either a shipped image that exists or a lucide name."""
+    """A declared icon is either a shipped image that exists or a lucide name.
+
+    Args:
+        pkg: The package directory under test.
+
+    Raises:
+        AssertionError: If the icon is empty, the declared file is missing or not
+        an image, or the value is neither a path nor a lucide name.
+    """
     value = _icon_value(pkg)
     assert value, f"{pkg.name}: icon is empty"
     if "/" in value or Path(value).suffix.lower() in IMAGE_SUFFIXES:
@@ -72,7 +90,11 @@ def test_verify_package_declares_resolvable_icon(pkg):
 
 
 def test_verify_no_unreferenced_icon_files():
-    """No package ships an ``assets/icon.svg`` it does not declare."""
+    """No package ships an ``assets/icon.svg`` it does not declare.
+
+    Raises:
+        AssertionError: If a package ships an undeclared assets/icon.svg.
+    """
     declared = {pkg.name for pkg in packages if _icon_value(pkg) == "assets/icon.svg"}
     shipped = [pkg for pkg in packages if (pkg / "assets" / "icon.svg").is_file()]
     orphans = sorted(pkg.name for pkg in shipped if pkg.name not in declared)

@@ -281,7 +281,6 @@ _KNOWN_VARIABLE_PROVIDERS: dict[str, tuple[str, str]] = {
     "project_snapshot": ("prompts/system.py:255", "Project summary snapshot"),
     "rules_content": ("loop.py:1941", "User-defined rules content"),
     "shell_hint": ("prompts/system.py:397", "Shell-specific usage hints"),
-    "skill_summary": ("prompts/system.py:361", "Available skills catalogue"),
     "tools_list": ("prompts/base.py:147", "Tool names list for tool_instructions"),
     "workspace_name": ("prompts/system.py:253", "Workspace/project name"),
     "workspace_root": ("prompts/system.py:253", "Workspace root directory path"),
@@ -308,40 +307,13 @@ _KNOWN_VARIABLE_PROVIDERS: dict[str, tuple[str, str]] = {
     "user_pattern": ("autosafety/runtime", "Safety evaluation user pattern"),
 }
 
-# Model family names (from _MODEL_FAMILY_PATTERNS in system.py) that must NOT
-# appear in their own model prompt content.
-_MODEL_NAMES: dict[str, list[str]] = {
-    "arcee": ["arcee"],
-    "claude": ["claude", "anthropic"],
-    "deepseek": ["deepseek"],
-    "doubao": ["doubao"],
-    "gemini": ["gemini", "gemma"],
-    "glm": ["glm"],
-    "gpt": ["gpt", "grok", "codex", "openai"],
-    "hunyuan": ["hunyuan"],
-    "kimi": ["kimi"],
-    "llama": ["llama"],
-    "mimo": ["mimo"],
-    "minimax": ["minimax"],
-    "mistral": ["mistral", "mixtral"],
-    "nova": ["nova"],
-    "phi": ["phi"],
-}
-
 # Expected priority ordering invariants for critical blocks.
 # Format: (block_name, expected_priority) — exact match.
 # NOTE: memory_discipline sits deliberately at 0.6 -- right after identity (0)
 # but before task_completion (1) -- so the recall/precedence frame is
 # established before any delivery-focused guidance is read.
-# NOTE: the register layer (0.2 vocabulary, 0.3 live register) sits between
-# memory governance and the delivery standard, so the model learns WHICH kind
-# of turn this is before it reads what that kind of turn owes.
 _CRITICAL_BLOCK_PRIORITIES: dict[str, float] = {
     "identity": 0,
-    "register_policy": 0.2,
-    "register_chat": 0.3,
-    "register_answer": 0.31,
-    "register_work": 0.32,
     "mandatory_constraints": 0.5,
     "task_completion": 1,
     "tool_execution": 4,
@@ -353,9 +325,7 @@ _CRITICAL_BLOCK_PRIORITIES: dict[str, float] = {
     "permission": 20,
     "language": 25,
     "output_format": 30,
-    "skills": 47,
     "slash_commands": 48,
-    "model_family": 90,
     "specialty": 100,
     "command_instructions": 190,
     "custom": 200,
@@ -405,31 +375,6 @@ def _test_template_variables(loader: PromptLoader) -> bool:
     return True
 
 
-@_suite.register("model_family_blocks_hide_model_names", "model family prompts must not name their own model")
-def _test_model_family_no_names(loader: PromptLoader) -> bool:
-    import os
-
-    root = loader.root
-    models_dir = os.path.join(root, "models")
-    violations: list[str] = []
-    for fn in sorted(os.listdir(models_dir)):
-        if not fn.endswith(".prompt"):
-            continue
-        name = fn[:-7]  # strip .prompt
-        if name == "default":
-            continue
-        path = os.path.join(models_dir, fn)
-        with open(path, encoding="utf-8") as f:
-            content = f.read().lower()
-        forbidden = _MODEL_NAMES.get(name, [name])
-        for word in forbidden:
-            if word.lower() in content:
-                violations.append(f"models/{fn} contains model name: {word!r}")
-                break
-    assert not violations, "Model name leaks:\n" + "\n".join(violations)
-    return True
-
-
 @_suite.register("cache_boundary_block_exists", "cache_boundary.prompt must exist and be loadable")
 def _test_cache_boundary(loader: PromptLoader) -> bool:
     content = loader.load("cache_boundary")
@@ -446,8 +391,6 @@ def _test_priority_invariants(_loader: PromptLoader) -> bool:
         _memory_discipline_block,
         _output_format_block,
         _post_execution_validation_block,
-        _register_blocks,
-        _register_policy_block,
         _safety_block,
         _task_completion_block,
         _task_management_block,
@@ -458,8 +401,6 @@ def _test_priority_invariants(_loader: PromptLoader) -> bool:
     # Build a dict of actual blocks and check their priorities
     blocks = {
         "identity": _identity_block(),
-        "register_policy": _register_policy_block(),
-        **{block.name: block for block in _register_blocks()},
         "task_completion": _task_completion_block(),
         "tool_execution": _tool_execution_block(),
         "post_execution_validation": _post_execution_validation_block(),
@@ -488,7 +429,6 @@ def _test_conditions_valid(_loader: PromptLoader) -> bool:
         _environment_block,
         _identity_block,
         _memory_discipline_block,
-        _model_family_block,
         _output_format_block,
         _post_execution_validation_block,
         _safety_block,
@@ -513,7 +453,6 @@ def _test_conditions_valid(_loader: PromptLoader) -> bool:
         _task_management_block(),
         _memory_discipline_block(),
         _output_format_block(),
-        _model_family_block(),
         _specialty_coding_block(),
         _specialty_research_block(),
         _specialty_data_block(),
@@ -565,39 +504,82 @@ def _test_domain_gate_placement(_loader: PromptLoader) -> bool:
     return True
 
 
-@_suite.register("register_activation_is_coherent", "register metadata must partition sections and keep the prefix cache-stable")
-def _test_register_activation(_loader: PromptLoader) -> bool:
+@_suite.register("register_activation_is_coherent", "register metadata must partition sections and only the active register is injected")
+def _test_register_activation(loader: PromptLoader) -> bool:
     """Two guarantees the register axis has to hold.
 
     1. *Partition*: every labelled section names real registers, and the
        work-shaped ones are never in force during conversation -- otherwise a
        greeting inherits an implementation request's delivery standard.
-    2. *Cache stability*: the assembled system prompt carries all three
-       register sections at once and accepts no register argument, so the
-       session prefix is byte-identical however the turns alternate.
+    2. *Single injection*: the static prefix carries no register section at
+       all; the loop injects exactly the active register's body as a context
+       block, so the prefix stays byte-identical while the payload shrinks.
     """
     import inspect
+    import os
+    import re
 
-    from encre.prompts.system import REGISTER_ORDER, EncrePromptBuilder, register_activation_map
+    from encre.prompts.system import (
+        REGISTER_ORDER,
+        REGISTER_TITLES,
+        EncrePromptBuilder,
+        register_block_text,
+    )
 
-    activation = register_activation_map()
-    assert activation, "no section carries register metadata"
-    for title, registers in activation.items():
-        assert set(registers) <= set(REGISTER_ORDER), f"{title} labels unknown registers {registers}"
-        assert len(registers) == len(set(registers)), f"{title} repeats a register"
+    heading_re = re.compile(r"^##\s+(.+)$", re.M)
+    partitions: dict[str, list[str]] = {}
+    for fn in sorted(os.listdir(os.path.join(loader.root, "blocks"))):
+        if not fn.endswith(".prompt"):
+            continue
+        name = fn[: -len(".prompt")]
+        with open(os.path.join(loader.root, "blocks", fn), encoding="utf-8") as f:
+            head = f.read(4000)
+        match = re.match(r"^---\n(.*?)\n---", head, re.S)
+        if not match:
+            continue
+        reg = re.search(r"^registers:\s*\[(.*?)\]", match.group(1), re.M)
+        if not reg:
+            continue
+        registers = [x.strip().strip("'\"") for x in reg.group(1).split(",") if x.strip()]
+        body = loader.load(name, category="blocks")
+        heading = heading_re.search(body)
+        assert heading, f"{name} has no '## <title>' heading"
+        title = heading.group(1).split("—")[0].split(" -- ")[0].strip()
+        partitions[title] = registers
+        assert set(registers) <= set(REGISTER_ORDER), f"{name} labels unknown registers {registers}"
+        assert len(registers) == len(set(registers)), f"{name} repeats a register"
 
-    assert activation["Chat Register"] == ["chat"], activation["Chat Register"]
-    assert activation["Answer Register"] == ["answer"], activation["Answer Register"]
-    assert activation["Task Completion"] == ["work"], activation["Task Completion"]
-    assert activation["Post-Execution Validation"] == ["work"], activation["Post-Execution Validation"]
-    assert activation["MANDATORY Constraints"] == ["answer", "work"], activation["MANDATORY Constraints"]
-    assert "chat" not in activation["Tool Execution Discipline"], "conversation must not carry execution pressure"
+    assert partitions, "no section carries register metadata"
+    assert partitions["Chat Register"] == ["chat"], partitions["Chat Register"]
+    assert partitions["Answer Register"] == ["answer"], partitions["Answer Register"]
+    assert partitions["Task Completion"] == ["work"], partitions["Task Completion"]
+    assert partitions["Post-Execution Validation"] == ["work"], partitions["Post-Execution Validation"]
+    assert partitions["MANDATORY Constraints"] == ["answer", "work"], partitions["MANDATORY Constraints"]
+    assert "chat" not in partitions["Tool Execution Discipline"], "conversation must not carry execution pressure"
 
-    # Unlabelled sections are in force in every register by construction.
+    # The static prefix carries no register section and accepts no register arg.
     prompt = EncrePromptBuilder().build()
     assert "register" not in inspect.signature(EncrePromptBuilder.build).parameters
-    for title in ("Chat Register", "Answer Register", "Work Register"):
-        assert title in prompt, f"{title} missing from the always-on prefix"
+    for title in REGISTER_TITLES.values():
+        assert title not in prompt, f"{title} leaked into the static prefix"
+
+    # Skills are no longer catalogued in the prompt: discovery is via `manage`.
+    assert "skill_summary" not in inspect.signature(EncrePromptBuilder.build).parameters
+    from encre.prompts import system as _system
+
+    assert not hasattr(_system, "skills_block"), "skill catalogue block must be gone"
+    assert "Skill Catalogue" not in prompt, "skill catalogue leaked into the prompt"
+
+    # Each register renders only its own body.
+    for register in REGISTER_ORDER:
+        text = register_block_text(register)
+        assert text, f"register_block_text({register!r}) returned nothing"
+        for other in REGISTER_ORDER:
+            if other == register:
+                continue
+            assert REGISTER_TITLES[other] not in text, (
+                f"{register} body leaked the {other} register section"
+            )
     return True
 
 
@@ -657,94 +639,6 @@ def _test_frontmatter_version(loader: PromptLoader) -> bool:
 def run_builtin_tests() -> TestResults:
     """Run all built-in prompt validation tests."""
     return _suite.run_all()
-
-
-# ── Model Compliance Matrix ────────────────────────────────────────────────
-# Structural tests that validate every model family prompt file has the
-# guidance sections appropriate to its category (open-weight, compact, etc.).
-
-_OPEN_WEIGHT_MODELS = frozenset(
-    {
-        "llama",
-        "mistral",
-        "phi",
-        "arcee",
-        "minimax",
-        "mimo",
-        "nova",
-        "doubao",
-        "qwen",
-        "glm",
-        "hunyuan",
-        "kimi",
-    }
-)
-_COMPACT_MODELS = frozenset({"mimo", "phi"})
-
-
-@_suite.register("model_family_compliance", "all model .prompt files must have ## Operational Guidance header")
-def _test_model_family_compliance(loader: PromptLoader) -> bool:
-    import os
-
-    root = loader.root
-    models_dir = os.path.join(root, "models")
-    missing: list[str] = []
-    for fn in sorted(os.listdir(models_dir)):
-        if not fn.endswith(".prompt") or fn == "default.prompt":
-            continue
-        path = os.path.join(models_dir, fn)
-        with open(path, encoding="utf-8") as f:
-            content = f.read()
-        if "## Operational Guidance" not in content:
-            missing.append(fn)
-    assert not missing, f"Model files without '## Operational Guidance': {missing}"
-    return True
-
-
-@_suite.register("open_weight_models_have_tool_discipline", "open-weight models must reinforce tool-use discipline")
-def _test_open_weight_tool_discipline(loader: PromptLoader) -> bool:
-    import os
-
-    root = loader.root
-    models_dir = os.path.join(root, "models")
-    missing: list[str] = []
-    discipline_keywords = ("Tool Use Discipline", "Tool Persistence", "Step-by-Step")
-    for fn in sorted(os.listdir(models_dir)):
-        if not fn.endswith(".prompt"):
-            continue
-        name = fn[:-7]
-        if name not in _OPEN_WEIGHT_MODELS:
-            continue
-        path = os.path.join(models_dir, fn)
-        with open(path, encoding="utf-8") as f:
-            content = f.read()
-        if not any(kw in content for kw in discipline_keywords):
-            missing.append(fn)
-    assert not missing, f"Open-weight models without tool discipline section: {missing}"
-    return True
-
-
-@_suite.register("compact_models_have_sequential_guidance", "compact models (mimo, phi) must have step-by-step guidance")
-def _test_compact_sequential_guidance(loader: PromptLoader) -> bool:
-    import os
-
-    root = loader.root
-    models_dir = os.path.join(root, "models")
-    missing: list[str] = []
-    sequential_keywords = ("Sequential", "Step-by-Step", "Simple and Sequential")
-    for fn in sorted(os.listdir(models_dir)):
-        if not fn.endswith(".prompt"):
-            continue
-        name = fn[:-7]
-        if name not in _COMPACT_MODELS:
-            continue
-        path = os.path.join(models_dir, fn)
-        with open(path, encoding="utf-8") as f:
-            content = f.read()
-        if not any(kw in content for kw in sequential_keywords):
-            missing.append(fn)
-    assert not missing, f"Compact models without sequential guidance: {missing}"
-    return True
 
 
 def main() -> int:

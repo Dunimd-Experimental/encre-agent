@@ -1,7 +1,7 @@
 //! Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
 //!
-//! This file is part of Encre.
-//! The Encre project belongs to the Dunimd Team.
+//! This file is part of Encre Agent.
+//! The Encre Agent project belongs to the Dunimd Team.
 //!
 //! Licensed under the Apache License, Version 2.0 (the "License");
 //! You may not use this file except in compliance with the License.
@@ -78,6 +78,16 @@ fn single_punctuation_re() -> &'static Regex {
 
 /// Estimate the number of tokens a string would consume in an LLM
 /// context window, using per-category heuristics.
+///
+/// Each whitespace-delimited word is classified (numeric/hex literal, ASCII
+/// word, mixed code token, lone punctuation, or CJK-bearing) and charged at
+/// that category's rate; inter-word whitespace adds a small extra charge.
+///
+/// # Returns
+///
+/// The estimated token count, never less than 1 for non-empty input and 0 for
+/// empty (or whitespace-only) input. The estimate is approximate and is not
+/// guaranteed to match any specific model's tokenizer.
 pub fn count_tokens(text: &str) -> usize {
     let text = text.trim();
     if text.is_empty() {

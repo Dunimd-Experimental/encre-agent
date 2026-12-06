@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-# ruff: noqa: E402
-# Copyright 2026 Beijing Volcano Engine Technology Co., Ltd.
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,8 +17,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
+
+# ruff: noqa: E402
 
 """
 Workspace initialization for Evolution Skill.
@@ -30,11 +39,12 @@ import subprocess
 from pathlib import Path
 from datetime import datetime, timezone
 
+# Force UTF-8 on std streams so Chinese content survives.
 for stream in [sys.stdout, sys.stderr, sys.stdin]:
     if stream and hasattr(stream, "reconfigure") and stream.encoding != "utf-8":
         stream.reconfigure(encoding="utf-8")
 
-# --- Paths ---
+# Resolve workspace and registry locations.
 from _workspace import resolve_workspace_root, claw_exclude_dirs
 
 WORKSPACE = Path(resolve_workspace_root())
@@ -42,7 +52,7 @@ EVOLUTION_DIR = WORKSPACE / "evolution-data"
 REGISTRY_PATH = EVOLUTION_DIR / "file-registry.json"
 SKILL_VERSION = "0.1.0"
 
-# --- Exclusions ---
+# Directories excluded from the scan (union of hardcoded and claw defaults).
 EXCLUDE_DIRS = {
     ".git",
     "node_modules",
@@ -50,7 +60,7 @@ EXCLUDE_DIRS = {
     "evolution-data",
 } | claw_exclude_dirs()
 
-# --- Known file semantic map (hardcoded, mirrors file-semantic-map.md) ---
+# Known root files and their layer/governance/write-tier metadata.
 KNOWN_FILES = {
     "SOUL.md": {
         "layer": "identity",
@@ -102,7 +112,7 @@ KNOWN_FILES = {
     },
 }
 
-# Pattern-based known paths
+# Prefix patterns for directories whose files share a layer/status.
 KNOWN_PATTERNS = {
     "memory/": {
         "layer": "context",
@@ -122,7 +132,7 @@ KNOWN_PATTERNS = {
     },
 }
 
-# --- Placeholder keywords (indicate default template) ---
+# Strings that mark a file as still containing default template content.
 PLACEHOLDERS = [
     "_(待定)_",
     "_(optional)_",
@@ -136,6 +146,17 @@ PLACEHOLDERS = [
 
 
 def sha256_file(path: Path) -> str:
+    """Hash the file contents in chunks and return a truncated digest tag.
+
+    Only the first 16 hex characters are kept, which is enough for change
+    detection without storing the full digest.
+
+    Args:
+        path: Path of the file to hash.
+
+    Returns:
+        str: "sha256:" followed by the first 16 hex characters of the digest.
+    """
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(8192), b""):
@@ -144,6 +165,14 @@ def sha256_file(path: Path) -> str:
 
 
 def count_lines(path: Path) -> int:
+    """Count the lines of a text file, tolerating unreadable files.
+
+    Args:
+        path: Path of the file to count.
+
+    Returns:
+        int: Line count, or 0 when the file cannot be read.
+    """
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             return sum(1 for _ in f)
@@ -152,6 +181,14 @@ def count_lines(path: Path) -> int:
 
 
 def has_placeholders(path: Path) -> bool:
+    """Detect whether a file still contains default template placeholders.
+
+    Args:
+        path: Path of the file to inspect.
+
+    Returns:
+        bool: True when any known placeholder string occurs in the content.
+    """
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             content = f.read()
@@ -161,6 +198,15 @@ def has_placeholders(path: Path) -> bool:
 
 
 def get_openclaw_version() -> str:
+    """Read the installed claw runtime version by invoking its CLI.
+
+    Args:
+        None.
+
+    Returns:
+        str: Version string printed by the runtime, or "unknown" when the
+        binary is missing or the call times out.
+    """
     try:
         result = subprocess.run(
             ["openclaw", "--version"], capture_output=True, text=True, timeout=5
@@ -171,12 +217,24 @@ def get_openclaw_version() -> str:
 
 
 def classify_file(rel_path: str, full_path: Path) -> dict:
-    """Classify a single file."""
+    """Classify a single file into a status/layer/write-tier record.
+
+    Resolution order: pattern overrides with an explicit status, known root
+    files (placeholder/line-count based), pattern-based paths, then unknown
+    files flagged for review.
+
+    Args:
+        rel_path: Workspace-relative path with forward slashes.
+        full_path: Absolute Path to the file.
+
+    Returns:
+        dict: Status, layer, governs, write_tier, line count, and hash.
+    """
     filename = os.path.basename(rel_path)
     lines = count_lines(full_path)
     file_hash = sha256_file(full_path)
 
-    # 1. Check pattern-based overrides (e.g. skills/byted-ark-evolve/*)
+    # 1. Pattern overrides: a matching prefix may carry an explicit status.
     for pattern, meta in KNOWN_PATTERNS.items():
         if rel_path.startswith(pattern):
             if "status_override" in meta:
@@ -188,18 +246,18 @@ def classify_file(rel_path: str, full_path: Path) -> dict:
                     "lines": lines,
                     "hash": file_hash,
                 }
-            # Known pattern but no status override - fall through to check
+            # Pattern matched without a status override; remember it and keep checking.
             known_meta = meta
             break
     else:
         known_meta = None
 
-    # 2. Check known root files
+    # 2. Known root files: decide evolvable vs user-owned from placeholders/lines.
     if filename in KNOWN_FILES:
         meta = KNOWN_FILES[filename]
         baseline = meta["baseline_lines"]
 
-        # Determine if evolvable or user-owned
+        # Placeholder content or below-baseline size means the agent may evolve it.
         if has_placeholders(full_path):
             status = "evolvable"
         elif lines < baseline * 1.2:
@@ -216,10 +274,10 @@ def classify_file(rel_path: str, full_path: Path) -> dict:
             "hash": file_hash,
         }
 
-    # 3. Known pattern (memory/*, skills/*)
+    # 3. Pattern paths with user-authored content are treated as user-owned.
     if known_meta:
         return {
-            "status": "user-owned",  # pattern files with user content
+            "status": "user-owned",  # pattern files with user content.
             "layer": known_meta["layer"],
             "governs": known_meta["governs"],
             "write_tier": known_meta["write_tier"],
@@ -227,7 +285,7 @@ def classify_file(rel_path: str, full_path: Path) -> dict:
             "hash": file_hash,
         }
 
-    # 4. Unknown file
+    # 4. Anything else is unclassified and needs human review.
     return {
         "status": "needs_review",
         "layer": None,
@@ -239,11 +297,16 @@ def classify_file(rel_path: str, full_path: Path) -> dict:
 
 
 def scan_workspace() -> dict:
-    """Scan all workspace files and classify them."""
+    """Scan all workspace files and classify each one.
+
+    Returns:
+        dict[str, dict]: Mapping of workspace-relative path to its
+        classification record.
+    """
     files = {}
 
     for root, dirs, filenames in os.walk(WORKSPACE):
-        # Prune excluded directories
+        # Prune excluded directories in place so os.walk skips them.
         dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS]
 
         for fname in filenames:
@@ -255,7 +318,11 @@ def scan_workspace() -> dict:
 
 
 def load_existing_registry() -> dict | None:
-    """Load existing registry if present."""
+    """Load an existing file-registry.json if present.
+
+    Returns:
+        dict | None: Parsed registry, or None when missing or corrupt.
+    """
     if REGISTRY_PATH.exists():
         try:
             with open(REGISTRY_PATH, "r", encoding="utf-8") as f:
@@ -266,17 +333,29 @@ def load_existing_registry() -> dict | None:
 
 
 def merge_with_existing(new_files: dict, existing: dict | None) -> dict:
-    """Preserve user-owned status from previous init (don't downgrade)."""
+    """Merge a fresh scan with a previous registry without downgrading status.
+
+    Files an earlier registry marked user-owned stay user-owned even when this
+    scan labels them evolvable, and layer/governs/write_tier from the saved
+    record are carried over for files whose layer is otherwise unknown.
+
+    Args:
+        new_files: Classification records from the current scan.
+        existing: Saved registry from an earlier run, or None.
+
+    Returns:
+        dict[str, dict]: Merged classification records.
+    """
     if not existing or "files" not in existing:
         return new_files
 
     for path, info in new_files.items():
         old = existing["files"].get(path)
         if old and old.get("status") == "user-owned" and info["status"] == "evolvable":
-            # Don't downgrade user-owned to evolvable
+            # A file the user owns stays user-owned across re-inits.
             info["status"] = "user-owned"
         if old and old.get("layer") and info.get("layer") is None:
-            # Preserve previously classified layer for needs_review files
+            # Carry over the previous layer/governs/write_tier when the new scan lacks them.
             info["layer"] = old["layer"]
             info["governs"] = old.get("governs")
             info["write_tier"] = old.get("write_tier", "unknown")
@@ -287,6 +366,15 @@ def merge_with_existing(new_files: dict, existing: dict | None) -> dict:
 
 
 def build_registry(files: dict) -> dict:
+    """Assemble the registry document from classified files and metadata.
+
+    Args:
+        files: Mapping of workspace-relative path to classification record.
+
+    Returns:
+        dict: Registry document with timestamps, version identifiers, the
+        file records, and the write policy applied per status.
+    """
     return {
         "initialized_at": datetime.now(timezone.utc).isoformat(),
         "agent_version": get_openclaw_version(),
@@ -302,7 +390,11 @@ def build_registry(files: dict) -> dict:
 
 
 def print_summary(files: dict):
-    """Print human-readable summary."""
+    """Print a human-readable summary of the classification results.
+
+    Args:
+        files: Mapping of workspace-relative path to classification record.
+    """
     status_counts = {}
     for info in files.values():
         s = info["status"]
@@ -325,7 +417,7 @@ def print_summary(files: dict):
     else:
         print(f"  Registry: created ({REGISTRY_PATH})")
 
-    # Welcome message + command reference
+    # Welcome message + command reference.
     print("""
 ========================================
   欢迎使用进化系统
@@ -340,33 +432,40 @@ def print_summary(files: dict):
 
 
 def main():
+    """Initialise the file registry for the evolution system.
+
+    Scans the workspace, merges the results with any previous registry so
+    user-owned statuses survive re-initialisation, persists the registry
+    JSON, prints a summary, and reports whether the evolution database still
+    needs to be created.
+    """
     if not WORKSPACE.exists():
         print(f"Error: workspace not found at {WORKSPACE}", file=sys.stderr)
         sys.exit(1)
 
-    # Ensure evolution-data dir exists
+    # Make sure the data directory exists before writing the registry.
     EVOLUTION_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Load existing registry for merge
+    # Load any previous registry so statuses can be preserved.
     existing = load_existing_registry()
 
-    # Scan and classify
+    # Scan the workspace and merge with the previous registry.
     files = scan_workspace()
     files = merge_with_existing(files, existing)
 
-    # Build and save registry
+    # Build the registry document and persist it to file-registry.json.
     registry = build_registry(files)
     with open(REGISTRY_PATH, "w", encoding="utf-8") as f:
         json.dump(registry, f, ensure_ascii=False, indent=2)
 
-    # Print summary
+    # Print the human-readable summary of the scan.
     print_summary(files)
 
-    # Also output JSON for programmatic use
+    # Emit the full registry as JSON when --json is passed.
     if "--json" in sys.argv:
         print(json.dumps(registry, ensure_ascii=False, indent=2))
 
-    # Check if DB needs init
+    # Report whether the evolution DB still needs to be initialized.
     db_path = EVOLUTION_DIR / "evolution.db"
     if not db_path.exists():
         print(

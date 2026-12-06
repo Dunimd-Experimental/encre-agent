@@ -58,7 +58,7 @@ context: inline
 ```json
 {
   "pattern": "async def (_collect_tool_skill|_render_tool_skill_index)",
-  "path": "D:/encre/harness/encre",
+  "path": "/home/user/project/harness/encre",
   "type": "py",
   "-n": true,
   "-C": 2,

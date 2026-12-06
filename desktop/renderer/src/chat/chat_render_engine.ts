@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -34,33 +34,18 @@
 
 import type { Chat } from "./chat.js";
 import type { Message, ToolCallState } from "../core/types.js";
-import type { TimelineItem, BranchSwitcherGroup } from "./timeline.js";
-import { scheduleRender, cancelScheduledRender, runScheduledRenderNow, RENDER_PRIORITY } from "../core/render_scheduler.js";
-import { guardHtml, guardRender, reportUiFault } from "../core/ui_boundary.js";
-import { getState, setSubAgentView, isEnabled, toolCallMatchesId } from "../core/state.js";
+import type { TimelineItem, BranchSwitcherGroup, ToolTimelineMode } from "./timeline.js";
+import { scheduleRender, scheduleBranch, runRenderPhase, cancelScheduledRender, runScheduledRenderNow, RENDER_PRIORITY } from "../core/render_scheduler.js";
+import { guardHtml, reportUiFault } from "../core/ui_boundary.js";
+import { getState, setSubAgentView, isEnabled, toolCallMatchesId, getMutationRev } from "../core/state.js";
 import { t, getLocale } from "../features/i18n.js";
 import { EALoader } from "../features/ealoader.js";
+import { emptyState, emptyStateWithSub, lucideIcon } from "../ui/primitives.js";
 import { renderMarkdown, escapeHtml } from "./chat_markdown.js";
 import { getToolSummary, getToolInlineSummary, getToolBodyText, _toolStatusHtml, createLucideIcons, saveVideoPlayback, restoreVideoPlayback } from "./chat_tool_display.js";
 import { metaFor } from "./tool_meta.js";
-import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTaskMessages } from "./timeline.js";
-
-  /**
-   * Replays the unified content-enter motion on an element that is already
-   * visible.  A session switch swaps `#message-list`'s innerHTML in place —
-   * the node never passes through `display:none`, so the `:not(.hidden)` CSS
-   * rule never fires and the tape would snap straight to the new transcript.
-   * Dropping the class, forcing a reflow, then re-adding it restarts the
-   * keyframes.  (In the reverse direction — history arriving after the
-   * welcome screen — the element really does unhide, so CSS handles it and
-   * no JS call is needed.)
-   */
-  function playEnterAnim(el: HTMLElement | null | undefined): void {
-    if (!el) return;
-    el.classList.remove("session-enter");
-    void el.offsetWidth;
-    el.classList.add("session-enter");
-  }
+import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTaskMessages, normalizeToolTimelineMode } from "./timeline.js";
+import { playEnterAnim, setRunningMotion } from "../core/motion.js";
 
   // === Tail-following card bodies ==========================================
   //
@@ -108,6 +93,10 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
     const pending: Array<{ el: HTMLElement; top: number }> = [];
     root.querySelectorAll<HTMLElement>(TAIL_BODY_SELECTOR).forEach((el) => {
       if (_detachedBodies.has(el)) return;
+      // A collapsed card hides its body: it has nothing to scroll, and
+      // measuring it would force a full-transcript layout for no benefit.
+      // Only expanded cards need their body pinned to the newest line.
+      if (!el.closest(".expanded")) return;
       if (el.scrollHeight > el.clientHeight) pending.push({ el, top: el.scrollHeight });
     });
     for (const { el, top } of pending) el.scrollTop = top;
@@ -166,7 +155,20 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
   export function requestRenderImpl(this: Chat): void {
     // Keyed scheduler: any number of state writes in one tick produce a
     // single chat paint, ordered before the sidebar and side panels.
-    scheduleRender("chat", () => this.render(), RENDER_PRIORITY.chat);
+    // ≈30fps cap: streaming bursts (text deltas, tool progress, telemetry)
+    // can schedule a paint on every animation frame; repainting at the full
+    // display rate doubled the main-thread cost without any visible gain —
+    // 33ms between paints is beyond what the eye resolves for streaming
+    // text. `renderForce` bypasses this (user interactions must be instant).
+    scheduleRender("chat", () => {
+      const now = performance.now();
+      if (now - this._lastPaintAt < 32) {
+        scheduleRender("chat", () => this.render(), RENDER_PRIORITY.chat);
+        return;
+      }
+      this._lastPaintAt = now;
+      this.render();
+    }, RENDER_PRIORITY.chat);
   }
 
   export function renderForceImpl(this: Chat): void {
@@ -213,24 +215,30 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
       this.liveLoader = null;
     }
     const state = getState();
+    // One animation gate for the whole app: while a turn is streaming the
+    // `streaming` class on <html> pauses the chat's decorative loops (CSS
+    // side). Cheap: the class only flips on an actual running↔idle change.
+    setRunningMotion(state.running);
     // Breadcrumb restoration: if the user navigated back to an ancestor
     // session via the breadcrumb, the sub-agent view may have been cleared
     // while waiting for the parent session to load. Once the parent session
     // arrives, automatically reopen the sub-agent view that corresponds to
     // the last breadcrumb entry so the UI lands on the right level.
     if (!state.subAgentView && state.subAgentBreadcrumb.length > 0) {
-      const crumb = state.subAgentBreadcrumb[state.subAgentBreadcrumb.length - 1];
-      if (crumb.sessionId === state.sessionId) {
-        for (const msg of state.messages) {
-          for (const tc of msg.toolCalls) {
-            if (toolCallMatchesId(tc, crumb.toolCallId)) {
-              setSubAgentView(tc);
-              break;
+      runRenderPhase("chat", "breadcrumb-restore", () => {
+        const crumb = state.subAgentBreadcrumb[state.subAgentBreadcrumb.length - 1];
+        if (crumb.sessionId === state.sessionId) {
+          for (const msg of state.messages) {
+            for (const tc of msg.toolCalls) {
+              if (toolCallMatchesId(tc, crumb.toolCallId)) {
+                setSubAgentView(tc);
+                break;
+              }
             }
+            if (state.subAgentView) break;
           }
-          if (state.subAgentView) break;
         }
-      }
+      });
     }
     if (state.subAgentView) {
       this.toggleWelcome(false);
@@ -307,11 +315,7 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
         } else if (rawResult.startsWith("Error:") && rawResult.length > 6) {
           errorCode = rawResult.length > 500 ? rawResult.slice(0, 500) + "…" : rawResult;
         }
-        this.ml.innerHTML = `<div class="si-empty-center" style="flex:1;gap:14px;">
-          <i data-lucide="ban" class="lucide"></i>
-          <div class="si-empty-title">${t("automation.executionFailed") || "Automation execution error"}</div>
-          <div class="si-empty-sub" style="word-break:break-word;">${escapeHtml(errorCode)}</div>
-        </div>`;
+        this.ml.innerHTML = emptyStateWithSub("ban", t("automation.executionFailed") || "Automation execution error", escapeHtml(errorCode));
       } else {
         // No inline transcript survived (e.g. reopened after switching
         // sessions before the snapshot was persisted). Fall back to the
@@ -322,7 +326,7 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
           this.ml.innerHTML = `<div class="sub-agent-result-fallback">${renderMarkdown(resultText)}</div>`;
         } else {
           // Finished (or never started) without producing any output.
-          this.ml.innerHTML = `<div class="si-empty-center"><i data-lucide="bot" class="lucide"></i><span class="si-empty-title">${t("chat.noSubAgentOutput")}</span></div>`;
+          this.ml.innerHTML = emptyState("bot", t("chat.noSubAgentOutput"));
         }
       }
       createLucideIcons(this.ml);
@@ -330,23 +334,58 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
       this.autoScroll();
       return;
     }
-     this.toggleWelcome(state.messages.length === 0);
      const msgs = state.messages;
      if (msgs.length === 0) {
-       if (this.ml.children.length > 0) {
-         // Keep the previous session's content visible until the new
-         // session's content arrives via fullRender — avoids a
-         // welcome-screen flash between sessions.
+       // Keep the previous session's content visible only while the new
+       // session's transcript is still inbound (a mid-swap tick); avoids a
+       // welcome-screen flash between sessions. Once the swap is confirmed
+       // empty, clear for real — otherwise the outgoing transcript would stay
+       // painted forever on an empty session.
+       // Only an explicit "new chat" may clear the tape and raise the welcome
+       // screen. A session switch also reports zero messages until its
+       // transcript lands, and clearing there flashed the new-chat screen (and
+       // collapsed the composer) between two sessions.
+       if (this.ml.children.length > 0 && !this.expectNewChat) {
          this.syncScrollButton();
          return;
        }
+       this.expectNewChat = false;
+       // The welcome screen is toggled HERE, after the swap guard: showing it
+       // on the mid-swap tick collapsed the composer (and any width rule keyed
+       // on it) while the outgoing transcript was still painted.
+       this.toggleWelcome(true);
        this.ml.innerHTML = "";
        this.renderedKey = "";
        this.syncScrollButton();
        return;
+     } else {
+       this.toggleWelcome(false);
      }
-    const timeline = buildTimeline(msgs);
-    const key = buildRenderKey(timeline);
+     this._pendingSessionSwap = false;
+    // Timeline/key cache keyed on the state mutation stamp: a render tick
+    // scheduled by a NON-message event (config_data, sessions_list, workspaces
+    // refresh, telemetry, ...) reuses the previously built timeline instead of
+    // rebuilding every item and re-splicing the render key string. On long
+    // sessions the rebuild was several ms per tick, which compounded with the
+    // scheduler's high-frequency non-chat events into visible stream lag.
+    const rev = getMutationRev();
+    let timeline: TimelineItem[];
+    let key: string;
+    if (rev === this._tlRev && this._tlCache && this._tlKeyCache) {
+      timeline = this._tlCache;
+      key = this._tlKeyCache;
+    } else {
+      try {
+        timeline = buildTimeline(msgs);
+        key = buildRenderKey(timeline);
+      } catch (e) {
+        reportUiFault("render:chat", "build-timeline", e);
+        return;
+      }
+      this._tlCache = timeline;
+      this._tlKeyCache = key;
+      this._tlRev = rev;
+    }
     const wasRunning = this._lastRunning;
     this._lastRunning = state.running;
     // Force full render when streaming completes so auto-expand/collapse
@@ -357,30 +396,41 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
       // (a new tool card / text block appended mid-run), patch just the tail
       // in place. A full innerHTML swap here is what made streaming feel
       // like the whole page refreshing and restarted every CSS animation.
-      const tailOk = wasRunning && state.running
-        && this.renderedKey !== ""
-        && key.startsWith(this.renderedKey)
-        && this.appendTimelineTail(timeline, this.renderedItemCount);
-      if (tailOk) {
-        this.autoScroll();
-      } else {
-        this.fullRender(timeline, msgs);
-      }
+      runRenderPhase("chat", "structural-paint", () => {
+        // A step landing inside the live execution segment grows the segment
+        // without changing the item count, so the key is not a prefix of the
+        // last one; the append pass handles that shape by rebuilding the tail
+        // segment node.
+        const sameCount = timeline.length === this.renderedItemCount;
+        const tailOk = wasRunning && state.running
+          && this.renderedKey !== ""
+          && (sameCount || key.startsWith(this.renderedKey))
+          && this.appendTimelineTail(timeline, this.renderedItemCount);
+        if (tailOk) {
+          this.autoScroll();
+        } else {
+          this.fullRender(timeline, msgs);
+        }
+      });
       this.renderedKey = key;
       this.renderedItemCount = timeline.length;
     } else {
-      this.incrementalTextUpdate(timeline);
+      // Incremental streaming updates are their own branch: they run after
+      // the sidebar/panel branches, so one long markdown parse can never
+      // starve the rest of the UI. The scheduler coalesces repeated requests
+      // (latest timeline wins) and isolates a failure to this branch.
+      scheduleBranch("stream", () => this.incrementalTextUpdate(timeline));
     }
     // Keep the retry line's seconds ticking (or tear the ticker down once the
     // notice is gone).  Runs after the DOM update above so it sees the node
     // the current frame actually produced.
-    syncRetryCountdown(this.ml);
-    this._updateStatusBar(state.running);
+    runRenderPhase("chat", "retry-countdown", () => syncRetryCountdown(this.ml));
+    runRenderPhase("chat", "status-bar", () => this._updateStatusBar(state.running));
     // Auto-open HTML info cards only when the model just finished
     if (wasRunning && !state.running) {
       // Scoped to the main chat container so the pass never reaches into the
       // automation detail (which can hold the same tc-* card ids).
-      window.__openInfoHtmlCards?.(this.ml);
+      runRenderPhase("chat", "info-cards", () => window.__openInfoHtmlCards?.(this.ml));
     }
 
   }
@@ -480,30 +530,74 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
    */
   export function activeThinkingIdImpl(this: Chat, timeline: TimelineItem[], isRunning: boolean): string | null {
     if (!isRunning) return null;
-    for (let i = timeline.length - 1; i >= 0; i--) {
-      const it = timeline[i];
-      if (it.kind === "thinking") return it.id;
-      if (it.kind === "tool" || it.kind === "assistant_text") return null;
-    }
-    return null;
+    const scan = (list: TimelineItem[]): string | null => {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const it = list[i];
+        if (it.kind === "thinking") return it.id;
+        if (it.kind === "tool" || it.kind === "assistant_text") return null;
+        if (it.kind === "tool_timeline") return scan(it.items);
+      }
+      return null;
+    };
+    return scan(timeline);
   }
+
+  /**
+   * Default expanded state of one execution segment, from the density setting.
+   *
+   *  - concise:  one summary line, folded even while the turn runs.
+   *  - standard: one summary line while it runs, folded once it finishes.
+   *  - detailed: the step rows are listed (their bodies stay folded).
+   *  - full:     never reaches here -- `full` emits no segment at all.
+   */
+  const TIMELINE_SEGMENT_EXPANDED: Record<ToolTimelineMode, boolean> = {
+    concise: false,
+    standard: false,
+    detailed: true,
+    full: true,
+  };
 
   /**
    * Shared auto-expand pass used by both fullRender and renderSubAgentInto
    * so the two never drift. Auto-expands thinking strips and every expandable
    * tool card unless the user manually collapsed them.
+   *
+   * Tool/thinking items now live inside `tool_timeline` segments, so the pass
+   * walks the segment first (its own fold state) and then its children.
    */
   export function applyAutoExpandImpl(this: Chat, timeline: TimelineItem[], autoExpand: boolean, isRunning = false): void {
     const activeThinkingId = this.activeThinkingId(timeline, isRunning);
-    for (const item of timeline) {
-      if (item.kind !== "thinking" && item.kind !== "tool") continue;
+    const mode = normalizeToolTimelineMode(getState().settings?.tool_timeline_mode);
+    const applyChild = (item: TimelineItem, auto: boolean): void => {
+      if (item.kind !== "thinking" && item.kind !== "tool") return;
       const id = item.id;
       const thinkingActive = item.kind === "thinking" && id === activeThinkingId;
-      if (this.computeExpanded(item.kind, id, autoExpand, thinkingActive)) {
+      if (this.computeExpanded(item.kind, id, auto, thinkingActive)) {
         this.expandedItems.add(id);
       } else {
         this.expandedItems.delete(id);
       }
+    };
+    for (const item of timeline) {
+      if (item.kind === "tool_timeline") {
+        // A live segment is open so the user watches the steps the turn is
+        // running right now; it folds once it has finished. "Concise" is the
+        // exception: that density keeps the line folded at all times.
+        const def = mode === "concise" ? false : (item.finished ? TIMELINE_SEGMENT_EXPANDED[mode] : true);
+        if (this.computeExpanded("tool_timeline", item.id, def, false)) {
+          this.expandedItems.add(item.id);
+        } else {
+          this.expandedItems.delete(item.id);
+        }
+        // Inside a segment the steps start folded: the segment row is the
+        // summary, so auto-opening every step body here is exactly the wall of
+        // output the segment exists to hide (and, with a transparent collapsed
+        // body, the blank band it used to leave). A manual expand still wins
+        // through `computeExpanded`.
+        for (const child of item.items) applyChild(child, false);
+        continue;
+      }
+      applyChild(item, autoExpand);
     }
   }
 
@@ -520,6 +614,11 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
   export function buildTimelineHTMLImpl(this: Chat, timeline: TimelineItem[], allMsgs?: Message[], treatAsSubAgent = false): string {
     let html = "";
     let turnMid = ""; // buffered items inside current turn
+    /** False while a turn holds only empty assistant blocks (resurrected
+     *  rollback placeholders). Such a turn must not emit the always-laid-out
+     *  `.assistant-actions` row — that row is the blank band users see on
+     *  rolled-back sessions. */
+    let turnHasVisible = false;
     let turnActions = false;
     let turnRetry = false;
     let turnBranchSwitcher = false;
@@ -591,15 +690,27 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
 
     function closeTurn() {
       if (!turnMid) return;
+      // A rolled-back turn can come back from the backend with only an EMPTY
+      // assistant message (the resurrected streaming placeholder that the
+      // rollback never deleted). `renderAssistantTextImpl` hides that block
+      // with `data-empty`, but its markup still made turnMid non-empty — so
+      // the .turn wrapper and, worse, the always-laid-out `.assistant-actions`
+      // row were emitted anyway, leaving a blank band with a phantom button
+      // row. Suppress the actions for a turn with no visible content. The
+      // hidden anchor div is kept so an incoming first token still has a
+      // stable node to write into via the incremental path.
+      // `turnHasVisible` is maintained by the loop below from the ITEM data,
+      // not by scanning the emitted HTML — an empty assistant_text is the
+      // only item whose HTML is hidden, and the timeline already knows it.
       html += `<div class="turn">${turnMid}`;
-      if (turnActions) {
+      if (turnActions && turnHasVisible) {
         html += `<div class="assistant-actions turn-actions">`;
         html += `<button class="btn-icon btn-icon--msg assistant-copy-btn" data-tooltip="${t("chat.copy")}">
-          <i data-lucide="copy" class="lucide"></i>
+          ${lucideIcon("copy")}
         </button>`;
         if (turnRetry) {
           html += `<button class="btn-icon btn-icon--msg assistant-retry-btn" data-tooltip="${t("chat.retry")}">
-            <i data-lucide="refresh-cw" class="lucide"></i>
+            ${lucideIcon("refresh-cw")}
           </button>`;
         }
         if (turnBranchSwitcher) {
@@ -613,6 +724,7 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
       }
       html += `</div>`;
       turnMid = "";
+      turnHasVisible = false;
       turnActions = false;
       turnRetry = false;
       turnBranchSwitcher = false;
@@ -629,6 +741,7 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
         html += renderItemSafe(item);
       } else if (item.kind === "ai_header") {
         closeTurn.call(_this);
+        turnHasVisible = true; // timestamp header occupies layout
         turnMid += renderItemSafe(item);
       } else {
         // thinking / assistant_text / tool / status cards all belong to the current turn
@@ -654,6 +767,13 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
             }
           }
         }
+        // Mirror renderAssistantTextImpl's `empty` condition EXACTLY (it hides
+        // any block whose content trims empty, regardless of streaming/error
+        // flags — a crashed session restores with isStreaming still true, and
+        // that resurrected empty block must not arm the actions row).
+        const invisible = item.kind === "assistant_text"
+          && !item.content.trim();
+        if (!invisible) turnHasVisible = true;
         turnMid += renderItemSafe(item);
       }
     }
@@ -810,14 +930,14 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
     for (const extra of existing.slice(1)) extra.remove();
     for (const node of nodes) {
       createLucideIcons(node);
-      guardRender("media", "tool-patch", () => window.__initMediaCards?.(node));
-      guardRender("scroll", "tool-patch-pin", () => pinBodyTails(node));
+      runRenderPhase("media", "tool-patch", () => window.__initMediaCards?.(node));
+      runRenderPhase("scroll", "tool-patch-pin", () => pinBodyTails(node));
     }
     return true;
   }
 
   export function patchToolItemImpl(this: Chat, tcId: string): boolean {
-    const timeline = buildTimeline(getState().messages);
+    const timeline = flattenTimelineItems(buildTimeline(getState().messages));
     let item: Extract<TimelineItem, { kind: "tool" }> | undefined;
     for (const candidate of timeline) {
       if (candidate.kind === "tool" && candidate.tc.id === tcId) {
@@ -849,7 +969,7 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
    * text never visually refreshes.
    */
   export function refreshToolCardsImpl(this: Chat): void {
-    const timeline = buildTimeline(getState().messages);
+    const timeline = flattenTimelineItems(buildTimeline(getState().messages));
     const container = this.container;
     const prevTop = container.scrollTop;
     const prevHeight = container.scrollHeight;
@@ -877,6 +997,29 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
    * no viable insertion point) and the caller must fullRender instead.
    */
   export function appendTimelineTailImpl(this: Chat, timeline: TimelineItem[], prevCount: number): boolean {
+    // A growing execution segment keeps the same item count: the next step is
+    // absorbed by the tail segment instead of appending a new top-level item.
+    // Rebuild just that one node so the step shows up without a full swap.
+    if (prevCount === timeline.length && timeline.length > 0) {
+      const last = timeline[timeline.length - 1];
+      if (!last || last.kind !== "tool_timeline") return false;
+      const node = this.ml.querySelector(`.tool-timeline[data-id="${last.id}"]`) as HTMLElement | null;
+      const body = node ? (node.querySelector(":scope > .strip-body") as HTMLElement | null) : null;
+      if (!node || !body || body.children.length === last.items.length) return false;
+      // A live segment is open; the user is watching the step that just ran.
+      if (!last.finished) this.expandedItems.add(last.id);
+      const html = this.renderItemHTML(last).trim();
+      if (!html) return false;
+      const tmp = document.createElement("template");
+      tmp.innerHTML = html;
+      const fresh = tmp.content.firstElementChild as HTMLElement | null;
+      if (!fresh) return false;
+      node.replaceWith(fresh);
+      createLucideIcons(fresh);
+      runRenderPhase("media", "chat-append", () => window.__initMediaCards?.(fresh));
+      runRenderPhase("scroll", "chat-append-pin", () => pinBodyTails(fresh));
+      return true;
+    }
     // Only content items that stream mid-turn may be appended; turn
     // boundaries (user bubble, ai header) and session-level cards rebuild.
     const appendable = new Set(["thinking", "tool", "assistant_text", "error_card", "warning_card", "inline_success", "inline_cancelled"]);
@@ -924,13 +1067,106 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
     // appended card and can swap an icon out from under a click.
     for (const node of appended) {
       createLucideIcons(node);
-      guardRender("media", "chat-append", () => window.__initMediaCards?.(node));
-      guardRender("scroll", "chat-append-pin", () => pinBodyTails(node));
+      runRenderPhase("media", "chat-append", () => window.__initMediaCards?.(node));
+      runRenderPhase("scroll", "chat-append-pin", () => pinBodyTails(node));
     }
     return true;
   }
 
   let _fullRenderCount = 0;
+
+  /**
+   * Stable split boundary for a streaming markdown text: everything before
+   * it can no longer change how it renders, so it is parsed once and cached.
+   *
+   * An open fenced code block makes everything from its opening line unstable
+   * (every new line grows the block). Otherwise the last blank line separates
+   * the stable block sequence from the growing tail — blank lines end
+   * paragraphs/headings/quotes, so rendering the two sides independently
+   * produces the same blocks the final full parse produces. Tables are the
+   * one structure a blank line does not end, so the boundary walks back while
+   * both sides still look like rows of the same table.
+   */
+  function findStreamingSplit(text: string): number {
+    let openFenceStart = -1;
+    let fenceChar = "";
+    let fenceLen = 0;
+    let lineStart = 0;
+    const n = text.length;
+    while (lineStart < n) {
+      let lineEnd = text.indexOf("\n", lineStart);
+      if (lineEnd === -1) lineEnd = n;
+      const trimmed = text.slice(lineStart, lineEnd).trimStart();
+      const m = /^(`{3,}|~{3,})/.exec(trimmed);
+      if (m) {
+        const ch = m[1][0];
+        if (openFenceStart < 0) {
+          openFenceStart = lineStart;
+          fenceChar = ch;
+          fenceLen = m[1].length;
+        } else if (ch === fenceChar && m[1].length >= fenceLen) {
+          openFenceStart = -1;
+        }
+      }
+      lineStart = lineEnd + 1;
+    }
+    if (openFenceStart >= 0) return openFenceStart;
+    const blank = text.lastIndexOf("\n\n");
+    if (blank < 0) return 0;
+    let split = blank + 2;
+    for (let tries = 0; tries < 3; tries++) {
+      const tail = text.slice(split);
+      const nl = tail.indexOf("\n");
+      const firstLine = tail.slice(0, nl === -1 ? tail.length : nl);
+      const prefix = text.slice(0, split);
+      const prefixNl = prefix.lastIndexOf("\n", prefix.length - 3);
+      const lastLine = prefix.slice(prefixNl + 1, prefix.length - 2);
+      if (firstLine.trimStart().startsWith("|") && lastLine.includes("|")) {
+        const prev = text.lastIndexOf("\n\n", split - 3);
+        if (prev < 0) break;
+        split = prev + 2;
+      } else {
+        break;
+      }
+    }
+    return split;
+  }
+
+  /**
+   * Incremental streaming markdown: the stable prefix is cached block-by-block
+   * and each tick parses only the unstable tail.
+   *
+   * Re-parsing the whole growing answer every tick is what produced the
+   * long-task storms on long answers (tens of ms per tick at a 90ms cadence —
+   * a saturated main thread for the entire run). With the split cache a
+   * typical tick parses a paragraph or less; the expensive full parse happens
+   * exactly once, when the turn ends and the final render runs.
+   */
+  function renderStreamingMarkdownImpl(this: Chat, itemId: string, text: string): string {
+    const started = performance.now();
+    if (itemId !== this._streamMdItem || !text.startsWith(this._streamMdText)) {
+      // Different block, or the content was rewritten (rollback/edit).
+      this._streamMdItem = itemId;
+      this._streamMdText = "";
+      this._streamMdPrefixLen = 0;
+      this._streamMdPrefixHtml = "";
+    }
+    const split = findStreamingSplit(text);
+    if (split < this._streamMdPrefixLen) {
+      this._streamMdPrefixLen = 0;
+      this._streamMdPrefixHtml = "";
+    }
+    if (split > this._streamMdPrefixLen) {
+      const segment = text.slice(this._streamMdPrefixLen, split);
+      if (segment.trim()) this._streamMdPrefixHtml += renderMarkdown(segment);
+      this._streamMdPrefixLen = split;
+    }
+    const tail = text.slice(split);
+    const html = this._streamMdPrefixHtml + (tail.trim() ? renderMarkdown(tail) : "");
+    this._streamMdText = text;
+    this._streamMdParseMs = performance.now() - started;
+    return html;
+  }
 
   export function fullRenderImpl(this: Chat, timeline: TimelineItem[], allMsgs?: Message[]): void {
     const _renderStarted = performance.now();
@@ -948,7 +1184,15 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
 
     // Reuse the shared turn-builder so fullRender and renderSubAgentInto
     // (and the automation detail) produce byte-identical markup.
-    const html = buildTimelineHTMLImpl.call(this, timeline, allMsgs, false);
+    let html: string;
+    try {
+      html = buildTimelineHTMLImpl.call(this, timeline, allMsgs, false);
+    } catch (e) {
+      // Keep the previous frame on screen: a half-built transcript swap is
+      // worse than a one-frame-stale one, and the fault is attributed.
+      reportUiFault("render:chat", "build-html", e);
+      return;
+    }
 
     // Capture the scroll snapshot BEFORE innerHTML resets, then restore
     // the visual anchor AFTER. Without this, a full re-render during
@@ -957,8 +1201,8 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
     // scrolling up to inspect earlier turns.
     const container = this.container;
     // A session switch is a fresh navigation: the stale userScrolledUp flag
-    // from the previous session (or from scroll events fired while the old
-    // DOM was being swapped) must not preserve the old scroll offset — the
+    // from the outgoing session (or from scroll events fired while the
+    // DOM was being swapped) must not preserve a stale scroll offset — the
     // user expects to land on the last turn of the newly opened session.
     // The same applies to rollback / branch switches (one-shot flag): the
     // conversation just got truncated, so preserving the pre-rollback
@@ -967,49 +1211,78 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
     this._lastRenderedSessionId = st.sessionId;
     const forcePin = sessionChanged || this._forcePinNextRender;
     this._forcePinNextRender = false;
+    // Fresh navigation: clear real-user scroll intent so the streaming
+    // follow is armed again on the new transcript.
+    if (forcePin) { this.userScrolledUp = false; this.userScrolledAway = false; }
     const wasScrolledUp = this.userScrolledUp && !forcePin;
-    if (forcePin) this.userScrolledUp = false;
     const prevScrollTop = container.scrollTop;
     const prevScrollHeight = container.scrollHeight;
     const _vs = saveVideoPlayback(this.ml);
-    window.__stopAllMedia?.();
+    runRenderPhase("chat", "swap-media-stop", () => window.__stopAllMedia?.());
     this.ml.innerHTML = html;
-    // The rebuild produced fresh nodes and classes; force the next incremental
-    // pass to re-check every item once instead of trusting stale signatures.
-    this.incrementalSigs.clear();
+    // The rebuild already reflects current state, so seed the incremental
+    // signature cache from what we just painted instead of clearing it. A
+    // clear() made the next incremental pass treat every item as stale: it
+    // re-queried every card in the DOM and re-wrote every tool result body,
+    // which on a resumed 434-message transcript spent ~3s on the main thread
+    // right after paint (the "data filling is slow" freeze). Only items whose
+    // state actually changes after this point miss the cache and get patched.
+    runRenderPhase("chat", "seed-incremental-sigs", () => {
+      const seedThinkingActive = this.activeThinkingId(timeline, isRunning);
+      for (const it of flattenTimelineItems(timeline)) {
+        if (it.kind === "thinking") {
+          this.incrementalSigs.set(
+            it.id,
+            `${it.id}|${it.text.length}|${it.id === seedThinkingActive ? 1 : 0}|${this.expandedItems.has(it.id) ? 1 : 0}`,
+          );
+        } else if (it.kind === "tool") {
+          const tc = it.tc;
+          const subs = tc.subAgentMessages;
+          const subSig = subs && subs.length
+            ? `${subs.length}:${subs[subs.length - 1]?.content?.length ?? 0}`
+            : "0";
+          this.incrementalSigs.set(
+            it.id,
+            `${it.id}|${tc.status}|${(tc.result || "").length}|${tc.isError ? 1 : 0}|${this.expandedItems.has(it.id) ? 1 : 0}|${subSig}|${String(tc.params?.arguments || "").length}`,
+          );
+        }
+      }
+    });
     // Post-swap decoration is individually bounded: one broken image/video/
     // icon must not leave the transcript without scroll restoration.
-    createLucideIcons(this.ml);
-    guardRender("media", "chat-full", () => window.__initMediaCards?.(this.ml));
-    guardRender("media", "chat-video", () => restoreVideoPlayback(_vs, this.ml));
+    runRenderPhase("chat", "icons", () => createLucideIcons(this.ml));
+    runRenderPhase("chat", "media-init", () => window.__initMediaCards?.(this.ml));
+    runRenderPhase("chat", "video-restore", () => restoreVideoPlayback(_vs, this.ml));
     // The innerHTML rebuild dropped the status bar node — put it back so the
     // running turn's status line stays pinned under the latest output.
-    this.mountStatusBar();
+    runRenderPhase("chat", "status-bar-mount", () => this.mountStatusBar());
     // Rebuilt bodies come back at scrollTop 0; re-pin each one to its newest
     // line so an expanded card never flashes its first lines before tailing.
-    guardRender("scroll", "chat-pin", () => pinBodyTails(this.ml));
+    runRenderPhase("chat", "body-pin", () => pinBodyTails(this.ml));
 
-    if (wasScrolledUp) {
-      // Preserve the user's visual position: when new content is appended
-      // below, the previous bottom offset should still point at the same
-      // pixel anchor in the re-rendered DOM.
-      const newScrollHeight = container.scrollHeight;
-      const delta = newScrollHeight - prevScrollHeight;
-      container.scrollTop = prevScrollTop + delta;
-      // Refresh the "scrolled up" flag — if the delta restored the user
-      // to the bottom, treat them as pinned again.
-      const dist = newScrollHeight - container.scrollTop - container.clientHeight;
-      this.userScrolledUp = dist > 8;
-    } else {
-      // New render: always pin to the bottom so the latest message is
-      // visible. This covers both streaming and static sessions -- when
-      // the user opens a session, we want to land on the last turn,
-      // not the middle of the history. Session switches and rollbacks
-      // force the pin so the stale flag cannot block it.
-      this.scrollToBottomAfterMedia(forcePin);
-    }
-    updateScrollIndicatorImpl.call(this);
-    this.syncScrollButton();
+    runRenderPhase("chat", "scroll-restore", () => {
+      if (wasScrolledUp) {
+        // Preserve the user's visual position: when new content is appended
+        // below, the previous bottom offset should still point at the same
+        // pixel anchor in the re-rendered DOM.
+        const newScrollHeight = container.scrollHeight;
+        const delta = newScrollHeight - prevScrollHeight;
+        container.scrollTop = prevScrollTop + delta;
+        // Refresh the "scrolled up" flag — if the delta restored the user
+        // to the bottom, treat them as pinned again.
+        const dist = newScrollHeight - container.scrollTop - container.clientHeight;
+        this.userScrolledUp = dist > 8;
+      } else {
+        // New render: always pin to the bottom so the latest message is
+        // visible. This covers both streaming and static sessions -- when
+        // the user opens a session, we want to land on the last turn,
+        // not the middle of the history. Session switches and rollbacks
+        // force the pin so the stale flag cannot block it.
+        this.scrollToBottomAfterMedia(forcePin);
+      }
+    });
+    runRenderPhase("chat", "scroll-indicator", () => updateScrollIndicatorImpl.call(this));
+    runRenderPhase("chat", "scroll-button", () => this.syncScrollButton());
     // The scroll anchor above must measure layout before anything transforms
     // the tape, so the enter motion is replayed last: switching sessions
     // fades and settles onto the new transcript instead of snapping to it.
@@ -1055,7 +1328,26 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
     this.scrollIndicator.update(turns, texts);
   }
 
+  /**
+   * Flatten execution segments for the passes that address one card at a
+   * time. Segments are a display wrapper; their thinking/tool children are
+   * still individual cards with their own ids in the DOM.
+   */
+  function flattenTimelineItems(timeline: TimelineItem[]): TimelineItem[] {
+    const out: TimelineItem[] = [];
+    for (const item of timeline) {
+      if (item.kind === "tool_timeline") out.push(...item.items);
+      else out.push(item);
+    }
+    return out;
+  }
+
   export function incrementalTextUpdateImpl(this: Chat, timeline: TimelineItem[]): void {
+    // Execution steps live inside `tool_timeline` wrappers now. The incremental
+    // passes below address each card by its own `data-id`, so they walk the
+    // flattened list: a card must stream and patch whether or not its segment
+    // is expanded (a collapsed segment still has its nodes in the DOM).
+    const flat = flattenTimelineItems(timeline);
     // Find the last assistant message block in timeline.  This anchor is
     // only needed for the assistant-text delta updates below; the thinking,
     // tool, and workflow updates must still run during the pre-text thinking
@@ -1085,8 +1377,7 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
     // (including frames where only a thinking_delta arrived) so the thought
     // card streams in real time just like the assistant text card.
     const activeThinkingId = this.activeThinkingId(timeline, getState().running);
-    for (let i = 0; i < timeline.length; i++) {
-      const item = timeline[i];
+    for (const item of flat) {
       if (item.kind === "thinking") {
         // Unchanged reasoning blocks must not cost a DOM query per frame.
         const sig = `${item.id}|${item.text.length}|${item.id === activeThinkingId ? 1 : 0}|${this.expandedItems.has(item.id) ? 1 : 0}`;
@@ -1125,8 +1416,7 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
     // Update tool items incrementally. Covers: streaming params (summary
     // text), status transitions (spinner show/hide), result body, file
     // card diff badge / view button, and agent card preview.
-    for (let i = 0; i < timeline.length; i++) {
-      const toolItem = timeline[i];
+    for (const toolItem of flat) {
       if (toolItem.kind !== "tool") continue;
       // Cheap signature covering everything this pass writes: status, result
       // growth, error state, expansion, streamed arguments and sub-agent
@@ -1140,7 +1430,7 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
       if (this.incrementalSigs.get(toolItem.id) === sig) continue;
       this.incrementalSigs.set(toolItem.id, sig);
       // timeline item id is already `tc-${tc.id}`; do NOT prefix again
-      // (the old selector emitted `data-id="tc-tc-..."` and never matched).
+      // (a double prefix would emit `data-id="tc-tc-..."`, which never matches).
       const el = this.ml.querySelector(`[data-id="${toolItem.id}"]`) as HTMLElement | null;
       if (!el) continue;
 
@@ -1260,13 +1550,25 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
       // Update header badge
       const badge = card.querySelector(".workflow-card-badge") as HTMLElement | null;
       if (badge && !wf.active) {
-        const statusColor = wf.success ? "#22c55e" : "#ef4444";
+        // Semantic status vocabulary: success -> --success, failure -> --error.
+        // Tint via color-mix so it follows the token (no alpha-suffix hex).
+        const statusVar = wf.success ? "var(--success)" : "var(--error)";
         badge.textContent = wf.success ? (t("chat.workflowDone") || "Completed") : (t("chat.workflowFailed") || "Failed");
-        badge.style.background = statusColor + "20";
-        badge.style.color = statusColor;
+        badge.style.background = `color-mix(in srgb, ${statusVar} 12%, transparent)`;
+        badge.style.color = statusVar;
       }
       // Update task status dots
       const taskEls = card.querySelectorAll(".wf-task") as NodeListOf<HTMLElement>;
+      // Keep these in sync with the static renderer's mapping: the dot class
+      // collapses "completed" to "--done", and the visible status text is
+      // translated (never the raw backend enum).
+      const taskStatusLabel: Record<string, string> = {
+        pending: t("chat.taskPending") || "Pending",
+        running: t("chat.workflowRunning") || "Running",
+        completed: t("chat.workflowDone") || "Completed",
+        failed: t("chat.workflowFailed") || "Failed",
+        skipped: t("chat.taskSkipped") || "Skipped",
+      };
       taskEls.forEach((taskEl, idx) => {
         if (idx >= wf.tasks.length) return;
         const task = wf.tasks[idx];
@@ -1274,10 +1576,16 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
         const statusEl = taskEl.querySelector(".wf-task-status") as HTMLElement | null;
         if (dot && dot.getAttribute("data-status") !== task.status) {
           dot.setAttribute("data-status", task.status);
-          dot.className = `wf-dot wf-dot--${task.status}`;
+          const dotKey = task.status === "completed" ? "done"
+            : task.status === "running" ? "running"
+            : task.status === "failed" ? "failed"
+            : task.status === "skipped" ? "skipped"
+            : "pending";
+          dot.className = `wf-dot wf-dot--${dotKey}`;
         }
-        if (statusEl && statusEl.textContent !== task.status) {
-          statusEl.textContent = task.status;
+        if (statusEl) {
+          const label = taskStatusLabel[task.status] || task.status;
+          if (statusEl.textContent !== label) statusEl.textContent = label;
         }
       });
     }
@@ -1310,28 +1618,54 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
           if (!sameItem || newText !== this._streamMarkdownText) {
             const now = performance.now();
             // markdown-it re-parses the entire message and highlight.js
-            // re-highlights every fenced block, so running this on each frame
-            // costs tens of ms for a long answer and starves the WebSocket
-            // reader. Cap it while streaming; an open fence is slower still
-            // because partial code re-highlights yield no stable cache.
+            // re-highlights every fenced block, so an unchecked cadence
+            // starves the WebSocket reader. The interval adapts to what the
+            // last incremental parse actually cost (an open fence is slower
+            // still because partial code re-highlights yield no stable
+            // cache), targeting a ~25% duty cycle instead of a fixed 90ms
+            // that a 50ms parse turns into a saturated thread.
             const fenceCount = (newText.match(/```/g) || []).length;
-            const interval = fenceCount % 2 === 1 ? 160 : 90;
+            const base = fenceCount % 2 === 1 ? 160 : 90;
+            const interval = Math.min(400, Math.max(base, this._streamMdParseMs * 4));
             // While the user has scrolled up to read history, the streaming
             // block is offscreen: skip the parse so scrolling stays smooth.
             const offscreen = running && this.userScrolledUp;
             if (!offscreen && (!running || !sameItem || now - this._streamMarkdownAt >= interval)) {
-              const newHtml = renderMarkdown(newText);
+              let newHtml: string;
+              try {
+                newHtml = renderStreamingMarkdownImpl.call(this, assistantItem.id, newText);
+              } catch (e) {
+                // One malformed markdown block must not abort the frame: fall
+                // back to escaped text for this tick (the final full parse at
+                // turn end still produces the real markup) and keep streaming.
+                reportUiFault("render:stream", "markdown", e);
+                newHtml = escapeHtml(newText);
+                contentEl.classList.add("msg-text--raw");
+              }
               // Compare against the cached string, not innerHTML: reading
               // innerHTML serialises the whole subtree on every frame.
               if (!sameItem || newHtml !== this._streamMarkdownHtml) {
                 // A block that started as the boot plain-text fallback is
                 // now real markdown; drop the pre-wrap styling with it.
-                contentEl.classList.remove("msg-text--raw");
+                if (!contentEl.classList.contains("msg-text--raw")) {
+                  contentEl.classList.remove("msg-text--raw");
+                }
                 contentEl.innerHTML = newHtml;
+                // First real token for this block: it was painted hidden by
+                // renderAssistantTextImpl because the message existed before
+                // its content did. Put it back into layout only when this
+                // write actually carries content — an empty write (whitespace
+                // delta) must keep the hidden wrapper hidden.
+                if (newHtml.trim() && el.hasAttribute("data-empty")) {
+                  el.removeAttribute("data-empty");
+                  el.style.removeProperty("display");
+                }
                 // Re-hydrate the code-block copy icons this write replaced
                 // (scoped to this block only -- a document-wide pass would
                 // churn every icon in the app on every stream tick).
-                if (newHtml.includes("data-lucide=")) createLucideIcons(contentEl);
+                if (newHtml.includes("data-lucide=")) {
+                  runRenderPhase("stream", "icons", () => createLucideIcons(contentEl));
+                }
               }
               this._streamMarkdownId = assistantItem.id;
               this._streamMarkdownText = newText;
@@ -1343,8 +1677,10 @@ import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTas
       }
     }
 
-    this.autoScroll();
-    updateScrollIndicatorImpl.call(this);
-    this.syncScrollButton();
+    // Trailing scroll/UI phases always run, even if a markdown write above
+    // failed: each is its own isolated step inside the stream branch.
+    runRenderPhase("stream", "autoscroll", () => this.autoScroll());
+    runRenderPhase("stream", "scroll-indicator", () => updateScrollIndicatorImpl.call(this));
+    runRenderPhase("stream", "scroll-button", () => this.syncScrollButton());
   }
 

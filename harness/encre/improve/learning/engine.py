@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -63,7 +63,6 @@ import secrets
 import time
 
 from encre.agent import EncreAgent
-
 from encre.improve.verification import SkillVerifier
 
 logger = logging.getLogger("encre.learning")
@@ -130,6 +129,16 @@ class LearningEngine:
         """
         if self._verifier is None:
             self._verifier = SkillVerifier(self._agent)
+            # The Eok governor's verify duties execute through this gate;
+            # register it once so a control-plane request can re-verify.
+            try:
+                from encre.improve.eok.governor import get_shared_eok_governor
+
+                get_shared_eok_governor().register_skill_verifier(self._verifier)
+            except Exception:
+                logger.debug(
+                    "[learning] governor verifier registration failed", exc_info=True,
+                )
         self._bind_procedural_memory(self._verifier)
         return self._verifier
 

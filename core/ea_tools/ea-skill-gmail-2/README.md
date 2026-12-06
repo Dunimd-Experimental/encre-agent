@@ -1,25 +1,25 @@
-# ea-skill-gmail-2
+# Gmail
 
-EA (Encre Agent) system-default skill package.
+Accesses Gmail through the MorphixAI proxy (`mx_gmail` tool) to read, search, and send mail and manage labels.
 
-| Field | Value |
-| --- | --- |
-| Skill | `gmail-2` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A Gmail integration built on MorphixAI's managed API proxy. The `mx_gmail` tool gives a single interface over Gmail's API so the agent can:
 
-```
-ea-skill-gmail-2/
-  pyproject.toml
-  ea_skill_gmail_2/
-    __init__.py
-    plugin.py
-    skills/
-      gmail-2/   # SKILL.md + references/assets
-```
+- View user info and list emails.
+- View email details (body, attachments, metadata).
+- Search mail by query.
+- Send mail.
+- List and manage labels.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Install the `Encre-morphixai` plugin, set an API key (from `morphix.app/api-keys`) as `MORPHIXAI_API_KEY`, and link your Gmail account at `morphix.app/connections` (or via the `mx_link` tool with `app:gmail`). Then call `mx_gmail` for the needed operation.
+
+## Configuration
+
+Required environment variable: `MORPHIXAI_API_KEY`. Also requires the Encre-morphixai plugin and a linked Gmail connection. (A heading reading "Gmail (Currently Unavailable)" indicates the integration is currently unavailable.)
+
+## Requirements
+
+Bundled with Encre Agent; requires the MorphixAI plugin, an API key, and a linked Gmail account.

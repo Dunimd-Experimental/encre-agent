@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -15,6 +15,9 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
  */
 
 /**
@@ -28,11 +31,11 @@
  * Each provider is rendered inside a sandboxed ``<iframe>`` loaded from the
  * backend's ``/plugin-assets/<name>/<path>`` route, proxied through the
  * Electron main process's ``plugin-asset://`` scheme (the renderer keeps its
- * backend traffic on the encrypted WebSocket), served by the same HTTP server as the
- * admin endpoints).  For HTML entry points the document is fetched and
- * re-injected via ``srcdoc`` with a ``<base>`` tag so relative JS/CSS resolve
- * back to the plugin asset root; a lightweight ``encre`` bridge is exposed
- * inside the iframe so plugin code can talk to the renderer.
+ * backend traffic on the encrypted WebSocket) and served by the same HTTP
+ * server as the admin endpoints.  For HTML entry points the document is
+ * fetched and re-injected via ``srcdoc`` with a ``<base>`` tag so relative
+ * JS/CSS resolve back to the plugin asset root; a lightweight ``encre`` bridge
+ * is exposed inside the iframe so plugin code can talk to the renderer.
  */
 
 import { PluginUiProvider } from "../core/types.js";
@@ -41,7 +44,9 @@ import { guardAsync } from "../core/ui_boundary.js";
 import { createPluginSurface, disposePluginState, type PluginSurfaceHandle } from "../core/plugin_surface.js";
 import { compilePluginHtml } from "../core/plugin_html.js";
 import { setDynamicSlotOverride } from "../core/ui_slots.js";
-import { sendPluginUiAction, onPluginUiResult, CONTRIBUTIONS_CHANGED } from "./plugin_contributions.js";
+import { replaceDynamicLocation } from "../core/plugin_locations.js";
+import { sendPluginUiAction, onPluginUiResult } from "./plugin_contributions.js";
+import { CONTRIBUTIONS_CHANGED, notifyContributionsChanged } from "../core/plugin_events.js";
 import { EA_UI_IFRAME_RPC_ALLOWLIST } from "../plugin_sdk/contract.js";
 import { resolveEaUiCall } from "../ui/ea_ui.js";
 
@@ -126,12 +131,26 @@ if (typeof window !== "undefined") {
       const payload = (data.payload && typeof data.payload === "object" ? data.payload : {}) as {
         slot?: unknown;
         html?: unknown;
+        opts?: unknown;
       };
       if (typeof payload.slot !== "string" || !payload.slot || typeof payload.html !== "string" || !payload.html) return;
-      setDynamicSlotOverride(payload.slot, plugin, () =>
-        compilePluginHtml(payload.html as string, { stripIds: true }),
-      );
-      window.dispatchEvent(new CustomEvent(CONTRIBUTIONS_CHANGED));
+      const safe = () => compilePluginHtml(payload.html as string, { stripIds: true });
+      const opts = payload.opts && typeof payload.opts === "object"
+        ? payload.opts as Record<string, unknown>
+        : null;
+      // The iframe bridge mirrors the worker bridge: `mode: "append"` turns
+      // the same call into an additive location at any declared anchor.
+      if (opts && opts.mode === "append") {
+        replaceDynamicLocation(plugin, {
+          anchor: typeof opts.anchor === "string" && opts.anchor ? opts.anchor : payload.slot,
+          kind: (typeof opts.kind === "string" ? opts.kind : "inline") as "inline" | "section" | "tab" | "menu-item" | "panel",
+          order: Number.isFinite(Number(opts.order)) ? Number(opts.order) : 0,
+          render: safe,
+        });
+      } else {
+        setDynamicSlotOverride(payload.slot, plugin, safe);
+      }
+      notifyContributionsChanged();
       return;
     }
     if (type === "action") {
@@ -139,6 +158,7 @@ if (typeof window !== "undefined") {
         kind?: unknown;
         action?: unknown;
         payload?: unknown;
+        requestId?: unknown;
       };
       if (typeof payload.kind !== "string" || !payload.kind || typeof payload.action !== "string" || !payload.action) return;
       sendPluginUiAction(
@@ -146,6 +166,7 @@ if (typeof window !== "undefined") {
         plugin,
         payload.action,
         (payload.payload && typeof payload.payload === "object" ? payload.payload : {}) as Record<string, unknown>,
+        typeof payload.requestId === "string" && payload.requestId ? payload.requestId : undefined,
       );
       return;
     }

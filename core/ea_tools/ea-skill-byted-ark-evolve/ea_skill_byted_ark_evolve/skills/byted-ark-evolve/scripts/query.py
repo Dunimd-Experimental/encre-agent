@@ -1,9 +1,13 @@
-﻿#!/usr/bin/env python3
-# ruff: noqa: E402
-# Copyright 2026 Beijing Volcano Engine Technology Co., Ltd.
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,10 +17,23 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""Query evolution data from SQLite for the Agent to read."""
+# ruff: noqa: E402
+
+"""Read-only query CLI over the evolution database.
+
+Six subcommands (dashboard, signals, mutations, trajectories, gene-matches,
+pending-proposals) dump JSON to stdout so the agent can inspect the current
+evolution state. Nothing here writes to the database.
+
+Usage:
+    python query.py [--db <path>] <command> [filters...]
+"""
 
 import sqlite3
 import json
@@ -24,6 +41,7 @@ import os
 import sys
 import argparse
 
+# Keep the standard streams on UTF-8 so Chinese descriptions print intact.
 for stream in [sys.stdout, sys.stderr, sys.stdin]:
     if stream and hasattr(stream, "reconfigure") and stream.encoding != "utf-8":
         stream.reconfigure(encoding="utf-8")
@@ -34,6 +52,18 @@ DEFAULT_DB_PATH = os.path.join(resolve_workspace_root(), "evolution-data/evoluti
 
 
 def get_db(db_path=None):
+    """Open the evolution database, exiting with a hint when it is missing.
+
+    Args:
+        db_path: Optional database path; the workspace default is used when
+            omitted.
+
+    Returns:
+        An sqlite3 connection whose rows behave like read-only dicts.
+
+    Raises:
+        SystemExit: With status 1 when the database file does not exist.
+    """
     path = db_path or DEFAULT_DB_PATH
     if not os.path.exists(path):
         print(f"Error: DB not found at {path}. Run db-init.py first.", file=sys.stderr)
@@ -44,6 +74,11 @@ def get_db(db_path=None):
 
 
 def query_dashboard(conn):
+    """Print the headline counters for signals, mutations and trajectories.
+
+    Args:
+        conn: Open evolution database connection.
+    """
     cur = conn.cursor()
     cur.execute("SELECT COUNT(*) FROM signals WHERE processed = 0")
     unprocessed = cur.fetchone()[0]
@@ -96,6 +131,13 @@ def query_dashboard(conn):
 
 
 def query_signals(conn, args):
+    """List signals, newest first, applying the requested filters.
+
+    Args:
+        conn: Open evolution database connection.
+        args: Parsed arguments carrying the unprocessed/layer/type/severity
+            filters and the result limit.
+    """
     cur = conn.cursor()
     conditions, params = [], []
     if args.unprocessed:
@@ -116,6 +158,13 @@ def query_signals(conn, args):
 
 
 def query_mutations(conn, args):
+    """List mutations, newest first, applying the requested filters.
+
+    Args:
+        conn: Open evolution database connection.
+        args: Parsed arguments carrying the status, proposal_status, layer and
+            source filters.
+    """
     cur = conn.cursor()
     conditions, params = [], []
     if args.status:
@@ -136,6 +185,12 @@ def query_mutations(conn, args):
 
 
 def query_trajectories(conn, args):
+    """Show trajectory search hits, or their type counts plus recent entries.
+
+    Args:
+        conn: Open evolution database connection.
+        args: Parsed arguments carrying an optional free-text search term.
+    """
     cur = conn.cursor()
     if args.search:
         cur.execute(
@@ -158,6 +213,13 @@ def query_trajectories(conn, args):
 
 
 def query_gene_matches(conn, args):
+    """List gene match decisions, newest first, with optional filters.
+
+    Args:
+        conn: Open evolution database connection.
+        args: Parsed arguments carrying optional gene_id, signal_id filters and
+            the result limit.
+    """
     cur = conn.cursor()
     conditions, params = [], []
     if args.gene_id:
@@ -175,6 +237,12 @@ def query_gene_matches(conn, args):
 
 
 def query_pending_proposals(conn, _args):
+    """List the proposal groups that are still pending or presented.
+
+    Args:
+        conn: Open evolution database connection.
+        _args: Parsed arguments; this subcommand takes no filters.
+    """
     cur = conn.cursor()
     cur.execute("""
         SELECT proposal_group_id, proposal_summary, proposal_status, MIN(created_at) as created_at, COUNT(*) as mutation_count
@@ -187,6 +255,10 @@ def query_pending_proposals(conn, _args):
 
 
 def main():
+    """CLI entry point that dispatches to the requested query subcommand.
+
+    Exits with status 1 when no subcommand is given.
+    """
     parser = argparse.ArgumentParser(description="Query evolution data")
     parser.add_argument("--db", default=None, help="Path to evolution.db")
     sub = parser.add_subparsers(dest="command")

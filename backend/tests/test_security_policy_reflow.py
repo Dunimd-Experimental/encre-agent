@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,7 +23,7 @@
 
 from __future__ import annotations
 
-"""Tests for behaviour -> safety-policy reflow (``encre.safety_policy``).
+"""Tests for behaviour -> safety-policy reflow (``encre.safety.policy``).
 
 These tests exercise the learned-policy layer that compiles user corrections
 into enforceable permission entries, and they assert the three hard safety
@@ -45,7 +45,7 @@ import pytest
 from encre.config import EncreConfig
 from encre.improve.feedback.learner import CorrectionRecord, EncreFeedbackLearner
 from encre.safety import EncreSafetyEngine
-from encre.safety_policy import EncreSafetyPolicyReflow, PolicyEntry
+from encre.safety.policy import EncreSafetyPolicyReflow, PolicyEntry
 
 try:
     from encre import native as _native

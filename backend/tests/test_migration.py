@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,14 +23,14 @@
 
 from __future__ import annotations
 
-"""Tests for Encre backup migration.
+"""End-to-end tests for the Encre data-directory backup migration.
 
-Covers the export/import round-trip of the data directory: secrets are
-written as ciphertext on disk but materialised as plaintext inside the
-archive, and are re-encrypted with the target key on import. Also
-covers exclusion of log artifacts, the manifest that records which files
-were encrypted and in which mode (text vs raw bytes), and rejection of
-archives that do not carry the hidden Encre backup marker.
+Covers the export/import round-trip and the three restore modes. On export,
+encrypted secrets are written into the archive as plaintext alongside a
+manifest that records which members were encrypted and whether each was text
+or raw bytes; on import, secrets are re-encrypted with the target key while
+plaintext files are copied verbatim. Log artifacts are excluded from exports,
+and archives without the hidden Encre backup marker are rejected.
 """
 
 import json
@@ -43,10 +43,13 @@ from encre.crypto import decrypt, encrypt, encrypt_raw, ensure_keyfile
 
 @pytest.fixture
 def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Isolate the Encre data directory into a temp folder.
+    """Point ``ENCRE_DATA_DIR`` at a throwaway folder for the test.
 
-    Points ENCRE_DATA_DIR at a throwaway path so crypto and migration
-    calls never touch the real data store.
+    Redirecting the data root keeps crypto and migration calls from touching
+    the real data store, so the assertions below operate on isolated state.
+
+    Returns:
+        Path: the isolated data directory created inside ``tmp_path``.
     """
     d = tmp_path / "data"
     d.mkdir(parents=True, exist_ok=True)
@@ -55,15 +58,16 @@ def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_export_all_roundtrip(data_dir: Path, tmp_path: Path) -> None:
-    """Export a mixed data directory and import it back into a fresh one.
+    """Export a mixed data directory and restore it into a fresh one.
 
     The archive must contain decrypted (plaintext) settings plus a manifest
-    that records which files were encrypted and how. On import, secrets are
-    re-encrypted with the target key while plaintext files are copied as-is.
+    recording which members were encrypted and their mode. On import, secrets
+    are re-encrypted with the target key while plaintext files are copied
+    byte-for-byte, and log artifacts never appear in the export.
     """
     ensure_keyfile()
 
-    # Text-mode encrypted settings file: base64 ciphertext on disk.
+    # Text-mode encrypted settings file: the on-disk value is base64 ciphertext.
     secret = "api_key_that_must_not_leak"
     (data_dir / "settings.json").write_text(encrypt(secret), encoding="utf-8")
     # Raw-byte encrypted file: the payload is binary and must not be decoded.
@@ -91,7 +95,8 @@ def test_export_all_roundtrip(data_dir: Path, tmp_path: Path) -> None:
     assert "model/config.toml" in names
 
     with zipfile.ZipFile(zip_path) as zf:
-        # Inside the archive every file is stored as plaintext.
+        # Every member is stored decrypted, so raw archive bytes are asserted
+        # directly rather than against the on-disk ciphertext.
         assert zf.read("settings.json").decode("utf-8") == secret
         assert zf.read("browser_key") == raw_secret
         assert zf.read("keybinds.json").decode("utf-8") == '{"k": 1}'
@@ -116,11 +121,13 @@ def test_export_all_roundtrip(data_dir: Path, tmp_path: Path) -> None:
     assert result["overwritten"] == 0
     assert result["kept"] == 0
 
-    # Re-encrypted: the on-disk ciphertext differs from the plaintext secret.
+    # The text secret is re-encrypted: on-disk ciphertext differs from the
+    # original plaintext yet still decrypts back to it.
     on_disk = (fresh / "settings.json").read_text(encoding="utf-8").strip()
     assert on_disk != secret
     assert decrypt(on_disk) == secret
-    # The raw re-encrypted file must still decrypt back to the original bytes.
+    # Raw payloads are re-encrypted too; the bytes on disk differ from the
+    # original but still decrypt back to them.
     assert (fresh / "browser_key").read_bytes() != raw_secret
     from encre.crypto import decrypt_raw
 
@@ -137,7 +144,7 @@ def test_import_all_rejects_invalid_zip(data_dir: Path, tmp_path: Path) -> None:
 
     A real export carries a hidden marker and imports successfully. A
     hand-crafted zip without the marker must raise, and must not wipe the
-    target directory even when the caller asks for replace mode.
+    target directory even when the caller requests replace mode.
     """
     ensure_keyfile()
     (data_dir / "a.json").write_text(encrypt('{"v": "x"}'), encoding="utf-8")
@@ -146,7 +153,7 @@ def test_import_all_rejects_invalid_zip(data_dir: Path, tmp_path: Path) -> None:
 
     export_all(valid_zip)
 
-    # A zip carrying the hidden marker imports fine.
+    # A valid export (carrying the hidden marker) restores into a fresh dir.
     fresh = tmp_path / "fresh"
     fresh.mkdir()
     mp = pytest.MonkeyPatch()
@@ -154,8 +161,8 @@ def test_import_all_rejects_invalid_zip(data_dir: Path, tmp_path: Path) -> None:
     assert import_all(valid_zip)["restored"] == 1
     mp.undo()
 
-    # Hand-crafted zip WITHOUT the marker must be rejected (and, critically,
-    # must NOT wipe the target dir under "replace").
+    # A hand-crafted zip without the marker must be rejected, and must not
+    # wipe the target directory even when the caller asks for "replace".
     import zipfile
 
     bad_zip = Path(str(tmp_path / "bad.zip"))
@@ -191,15 +198,18 @@ def test_import_all_modes(data_dir: Path, tmp_path: Path) -> None:
     export_all(zip_path)
 
     def _setup(target: Path) -> None:
-        """Prepare a target dir with a conflicting backup entry and a local-only file.
+        """Populate a target dir with a conflicting backup entry and a local-only file.
 
         The conflicting entry mirrors the backup's ``a.json`` with different
-        contents so restore modes have something real to keep or overwrite.
+        contents so the restore modes have something real to keep or overwrite.
+
+        Args:
+            target: the directory to populate before an import.
         """
         target.mkdir(parents=True, exist_ok=True)
-        # Local "old" file that the backup would overwrite.
+        # A conflicting copy of the backup's ``a.json`` with different contents.
         (target / "a.json").write_text(encrypt('{"v": "local"}'), encoding="utf-8")
-        # Local-only file, absent from the backup.
+        # A local-only file absent from the backup.
         (target / "local.json").write_text("local", encoding="utf-8")
 
     # "skip" keeps the existing file and the local-only file.
@@ -208,9 +218,9 @@ def test_import_all_modes(data_dir: Path, tmp_path: Path) -> None:
     mp = pytest.MonkeyPatch()
     mp.setenv("ENCRE_DATA_DIR", str(skip_dir))
     r = import_all(zip_path, mode="skip")
-    assert r["kept"] == 1  # a.json existed
+    assert r["kept"] == 1  # the pre-existing a.json was kept
     assert decrypt((skip_dir / "a.json").read_text(encoding="utf-8").strip()) == '{"v": "local"}'
-    assert (skip_dir / "b.json").exists()  # new file added
+    assert (skip_dir / "b.json").exists()  # the new backup file was added
     assert (skip_dir / "local.json").exists()  # local-only kept
     mp.undo()
 

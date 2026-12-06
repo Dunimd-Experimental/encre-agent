@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -34,35 +34,34 @@ entries of that handler's ``_DISPATCH`` table.
 
 The control primitives come from the agent loop inside
 :class:`encre.server.session_manager.SessionInfo.agent`, which wraps the Rust
-core loop.  Three different interruption granularities are exposed here and it
-is worth keeping them straight:
+core loop.  Three interruption granularities are exposed here:
 
-- ``cancel`` stops the whole turn.  It cancels the asyncio task, tells the
-  loop to cancel, and force-closes the backend HTTP client so an in-flight
-  model request aborts at once rather than running to its timeout.
-- ``tool_stop`` aborts only the currently running tool.  The loop observes the
-  tool-stop request, surfaces a normal error result to the model, and the turn
-  keeps going with that result in context.
+- ``cancel`` stops the whole turn: it cancels the asyncio task, tells the loop
+  to cancel, and force-closes the backend HTTP client so an in-flight model
+  request aborts immediately instead of running to its timeout.
+- ``tool_stop`` aborts only the running tool: the loop observes the request,
+  surfaces a normal error result to the model, and the turn continues with
+  that result in context.
 - ``steer`` does not interrupt at all: it pushes a mid-turn instruction into
-  the loop's steering queue, which the loop drains between steps.
+  the loop's steering queue, drained between steps.
 
-Routing into :class:`encre.server.session_manager.SessionManager` is uniform:
-look up the session by the id carried by the frame, fall back to the
-connection's current session, ``touch`` it so idle cleanup keeps it alive, and
-reconcile its ``SessionState`` -- a cancelled or stale session must end up
-``IDLE`` and must release the concurrency slot it held, otherwise the slot
-leaks and eventually no session can run.
+Session lookup is uniform across the handlers: resolve the id carried by the
+frame, fall back to the connection's current session, ``touch`` it so idle
+cleanup keeps it alive, and reconcile its ``SessionState`` -- a cancelled or
+stale session must end up ``IDLE`` and release its concurrency slot, otherwise
+the slot leaks and eventually no session can run.
 
-Message editing goes deeper: it does not merely rewrite text but also commits
-a rollback checkpoint before mutating, restores the files that the truncated
-turns had touched, and truncates the branch. See
-:meth:`ChatHandlers._edit_message` and :meth:`ChatHandlers._delete_message`.
+Message editing goes deeper than text replacement: it commits a rollback
+checkpoint before mutating, restores the files the truncated turns had
+touched, and truncates the branch.  See :meth:`ChatHandlers._edit_message` and
+:meth:`ChatHandlers._delete_message`.
 
 Public API:
 
 - :class:`ChatHandlers`
 """
 
+import asyncio
 import contextlib
 import logging
 import time
@@ -77,7 +76,7 @@ from encre.server.protocol import (
     ClientToolStop,
 )
 from encre.server.session_manager import SessionState
-from encre.tools.runtime import get_bash_abort_event
+from encre import get_bash_abort_event
 
 logger = logging.getLogger("encre.transport.ws")
 
@@ -95,18 +94,18 @@ class ChatHandlers:
 
     Invariants:
 
-    - Every interruption of a running turn must leave
+    - Interrupting a running turn must leave
       :class:`encre.server.session_manager.SessionState` at ``IDLE`` and must
-      call ``release_slot()``. Forgetting either leaves the session reporting
+      call ``release_slot()``; forgetting either leaves the session reporting
       "running" forever or leaks a concurrency slot.
-    - ``_current_session_id`` / ``_info`` are only cleared here when the
-      session actually disappears from disk, so the connection never points at
-      a ghost session.
-    - Editing and deleting a message always record a rollback commit before
+    - ``_current_session_id`` / ``_info`` are cleared here only when the
+      session has disappeared from disk, so the connection never points at a
+      ghost session.
+    - Editing and deleting a message always records a rollback commit before
       mutating, so the user can undo the edit from the rollback tree.
 
     Args:
-        None. Inherits ``__init__`` from
+        None.  Inherits ``__init__`` from
         :class:`~encre.protocol.handlers.base.HandlerBase` through the composed
         handler.
     """
@@ -116,24 +115,24 @@ class ChatHandlers:
 
         The loop suspends itself while a question is outstanding and resumes
         only when :meth:`EncreLoop.resolve_question` is called with the user's
-        answers, so this handler is the unblocking step -- it does not send a
-        response frame, the next ``ask``/``finish`` event produced by the loop
+        answers, so this handler is the unblocking step: it sends no response
+        frame itself, and the next ``ask``/``finish`` event emitted by the loop
         is what the client sees.
 
         Args:
             ws: The connection that asked; unused beyond the dispatch contract.
             msg: ``ClientRespondQuestion`` carrying the ``answers`` value(s) the
-                loop is waiting on -- a single string, or a list with one
-                entry per question when the tool asked several at once.
+                loop is waiting on -- a single string, or a list with one entry
+                per question when the tool asked several at once.
 
         Returns:
             None.
 
         Note:
             If the session is not already live it is created on demand, so a
-            late-arriving answer cannot be dropped because the session was
-            cleaned up. Creating a session just to record the answer is safe:
-            the loop will reject answers that match no pending question.
+            late-arriving answer is not dropped because the session was cleaned
+            up.  Creating a session just to record the answer is safe: the loop
+            rejects answers that match no pending question.
         """
         session = (
             self._manager.get_session(self._current_session_id)
@@ -144,23 +143,90 @@ class ChatHandlers:
         self._manager.touch(session.session_id)
         session.agent.loop.resolve_question(msg.answers)
 
-    async def _cancel_local_session(self, ws: Any, session: Any) -> None:
+    def _mark_cancel_reported(self, session_id: str) -> None:
+        """Record that this stop was already reported to the client.
+
+        The run task reports a cancellation from its own handler; when a
+        socket-side cancel handler already sent the ``finish`` frame, that
+        later report would be a duplicate and could land after a new run
+        started.  The marker is one-shot: the run task consumes it once, so a
+        later cancel for the same session sends again.
+        """
+        reported = getattr(self, "_cancel_reported_sessions", None)
+        if reported is None:
+            reported = set()
+            self._cancel_reported_sessions = reported
+        reported.add(session_id)
+
+    def _session_bash_abort_event(self, session: Any) -> asyncio.Event | None:
+        """Return the abort event for *session*'s running bash command.
+
+        The terminal tool registers the event under the loop's internal session
+        UUID, not under the id SessionManager handed out, so the lookup tries
+        the loop's session id first and falls back to the manager-visible id.
+        """
+        loop = getattr(getattr(session, "agent", None), "loop", None)
+        if loop is None:
+            return None
+        inner_sid = getattr(getattr(loop, "session", None), "id", "") or ""
+        return (
+            get_bash_abort_event(inner_sid)
+            or get_bash_abort_event(getattr(session, "session_id", ""))
+        )
+
+    async def _pause_mode_for_cancel(self, ws: Any, session: Any) -> None:
+        """Hold a stopped session's goal/spec drive state machine.
+
+        The mode stays active (the dock bar persists) but its automatic rounds
+        are held until the user starts it again.  This is the session-state
+        machine to mode-state-machine edge: a Stop must not leave the mode
+        reporting itself as still running.
+        """
+        loop = getattr(getattr(session, "agent", None), "loop", None)
+        pm = getattr(loop, "_mode_mgr", None)
+        es = getattr(getattr(session, "agent", None), "session", None)
+        meta = getattr(es, "metadata", None) or {}
+        if pm is None or not str(meta.get("slash_command_mode") or "") or pm.mode_paused:
+            return
+        pm.set_run_state(True)
+        # The session state machine is ending; force-stop the mode machine,
+        # record that decision in the persisted MSM run state, and freeze its
+        # clock.  The record is written only on explicit transitions like this
+        # one, so every replay reads the same truth.
+        meta["slash_command_mode_paused"] = True
+        self._mode_elapsed_sync(meta, True)
+        with contextlib.suppress(Exception):
+            await self._send_session_mode(ws, session)
+        with contextlib.suppress(Exception):
+            await self._manager._save_session_async(session)
+
+    async def _cancel_local_session(
+        self, ws: Any, session: Any, *, drain_queue: bool = True,
+    ) -> None:
         """Cancel one local-manager session's run and kick its queue drain.
 
-        Shared body of every local cancel path, so an explicitly-named
-        session and the current-session fallback cannot drift apart.  The
-        queue drain is kicked on both branches: a cancelled run frees the
-        conversation, and its queued prompts must move up whether the run
-        was actually stopped or had already gone idle before the cancel
-        arrived.
+        Shared body of every local cancel path, so an explicitly-named session
+        and the current-session fallback cannot drift apart.  The queue drain
+        is kicked on both branches by default: a cancelled run frees the
+        conversation, and its queued prompts must move up whether the run was
+        actually stopped or had already gone idle before the cancel arrived.
+        A paused drive passes ``drain_queue=False`` and keeps its queue held.
+
+        Cancelling ends the session state machine, so the session's mode
+        machine is stopped first: the mode survives, but its drive must not
+        outlive the run.
 
         Args:
             ws: The connection to answer; receives the ``finish`` frame.
             session: The :class:`~encre.server.session_manager.SessionInfo`
                 to cancel.
+            drain_queue: Whether queued prompts may auto-run once the turn is
+                settled.  A paused drive passes ``False`` -- the queue is
+                held until the user resumes.
         """
+        await self._pause_mode_for_cancel(ws, session)
         self._manager.touch(session.session_id)
-        # The owning backlog, not always the desktop one: an iclaw-channel
+        # The owning backlog, which is not always the desktop one: an iclaw-channel
         # session keeps its queue in the router's backlog.
         backlog = self._queue_backlog_for(session.session_id) or self._submit_backlog
         if session.agent_task and not session.agent_task.done():
@@ -168,58 +234,98 @@ class ChatHandlers:
             self._manager.set_session_state(session.session_id, SessionState.IDLE)
             session.agent.loop.cancel()
             session.agent_task.cancel()
-            # Force-closing the backend client aborts any in-flight model
-            # request immediately instead of letting the run block until the
-            # backend's ~120 s request timeout. The client is rebuilt on the
-            # next run, so dropping it here is cheap.
-            with contextlib.suppress(Exception):
-                await session.agent.loop.backend.aclose()
-            self._manager.release_slot()
-            # Delegate the history close-out: the cancelled run's asyncgen
-            # finally (orphan tool_use tombstones + partial stream persist)
-            # only runs when the loop's asyncgen finalizer gets around to it,
-            # which can be deferred indefinitely.  The delegated task closes
-            # the history promptly and persists it, without touching the
-            # session state the cancel path already settled.
-            self._manager.schedule_cancel_finalization(session)
-            # Kick the queue drain explicitly.  The agent task's own
-            # ``finally`` also calls schedule_drain, but if its unwinding
-            # is slow (asyncgen finalizer defers until GC, backend HTTP
-            # mid-flight, etc.) the queued prompts would otherwise sit
-            # idle with the session state already IDLE.  The grace window
-            # gives the agent task time to unwind so _h_run's wait loop
-            # sees a clean start; duplicate schedule_drain calls are a
-            # no-op because _drain_waiters tracks the pending task.
-            with contextlib.suppress(Exception):
-                backlog.schedule_drain(session.session_id, grace=0.8)
+            # A running terminal command lives outside the agent task (it only
+            # watches its own abort event), so it must be signalled explicitly
+            # or the shell survives the cancelled turn.
+            evt = self._session_bash_abort_event(session)
+            if evt is not None:
+                evt.set()
+            # Report the stop BEFORE the teardown settles.  Awaiting the task
+            # here would delay this frame while the backend closes and the
+            # history finalises; the run task's own cancel handler skips its
+            # duplicate report through the one-shot marker.
+            self._mark_cancel_reported(session.session_id)
             await self._send(ws, "finish", reason="cancelled", session_id=session.session_id)
+            # Teardown continues detached so the socket loop stays free: a
+            # stop must never delay the next frame, whether it is another stop,
+            # a pause, or the user's next message.
+            teardown = asyncio.create_task(
+                self._finish_cancelled_session(session, backlog, drain_queue)
+            )
+            background = getattr(self, "_background_tasks", None)
+            if background is not None:
+                background.add(teardown)
+                teardown.add_done_callback(background.discard)
             return
         logger.info("[cancel] session=%s already idle; kicking queue drain", session.session_id)
         self._manager.set_session_state(session.session_id, SessionState.IDLE)
         self._manager.release_slot()
-        # Session was already IDLE when the cancel arrived (nothing to
-        # cancel), but a queued prompt may still be sitting there
-        # waiting on a run that never started.  Trigger the drain so
-        # the queue advances even without a prior live turn.
-        with contextlib.suppress(Exception):
-            backlog.schedule_drain(session.session_id, grace=0.0)
+        # The session was already IDLE when the cancel arrived (nothing to
+        # cancel), but a queued prompt may still be waiting on a run that never
+        # started.  Trigger the drain so the queue advances even without a
+        # prior live turn.
+        if drain_queue:
+            with contextlib.suppress(Exception):
+                backlog.schedule_drain(session.session_id, grace=0.0)
         await self._send(ws, "finish", reason="cancelled", session_id=session.session_id)
+
+    async def _finish_cancelled_session(
+        self, session: Any, backlog: Any, drain_queue: bool,
+    ) -> None:
+        """Settle a cancelled turn's bookkeeping off the socket loop.
+
+        Closes the backend (aborting any in-flight model request), waits a
+        bounded time for the run to unwind, releases the slot, schedules the
+        history close-out and lets the queue advance only when the caller
+        allows it.
+        """
+        with contextlib.suppress(Exception):
+            await session.agent.loop.backend.aclose()
+        try:
+            await asyncio.wait_for(asyncio.shield(session.agent_task), timeout=5.0)
+        except asyncio.TimeoutError:
+            logger.warning(
+                "[cancel] agent task still unwinding after 5s session=%s",
+                session.session_id,
+            )
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            logger.debug(
+                "[cancel] agent task unwind error session=%s",
+                session.session_id, exc_info=True,
+            )
+        self._manager.release_slot()
+        # Delegate the history close-out: the cancelled run's asyncgen finally
+        # (orphan tool_use tombstones plus partial stream persist) only runs
+        # when the loop's asyncgen finalizer reaches it, which can be deferred
+        # indefinitely.  The delegated task closes the history promptly and
+        # persists it without touching the session state the cancel path
+        # already settled.
+        with contextlib.suppress(Exception):
+            self._manager.schedule_cancel_finalization(session)
+        if drain_queue:
+            # The grace window gives the agent task time to unwind so the run
+            # handler's wait loop sees a clean start; duplicate
+            # schedule_drain calls are no-ops because the drain waiter tracks
+            # the pending task.
+            with contextlib.suppress(Exception):
+                backlog.schedule_drain(session.session_id, grace=0.4)
 
     async def _h_cancel(self, ws: Any, msg: ClientCancel) -> None:
         """Abort the currently running turn for a session.
 
-        Four entry points are tried in order, because a run can live in any
-        of several places and the client cannot know which one:
+        Four entry points are tried in order, because a run can live in several
+        places and the client cannot know which one:
 
         1. A session explicitly named by ``session_id`` that resolves in the
            local :class:`SessionManager` -- the authoritative desktop path.
-           The fallbacks below must never intercept it: a live (often stale)
-           iclaw task on the same connection used to swallow the cancel, so
-           the UI flipped to "stopped" while the desktop turn kept running
-           server-side and the queued prompts sat undrained behind it.
+           The fallbacks below must never intercept it, otherwise the UI flips
+           to "stopped" while the desktop turn keeps running server-side and
+           queued prompts sit undrained.
         2. An iClaw task on this connection -- the in-CLI client run, which
-           executes in its own asyncio task. Its agent loop is cancelled first
-           so the gateway EventRouter stops forwarding events promptly.
+           executes in its own asyncio task.  Its agent loop is cancelled
+           first so the gateway EventRouter stops forwarding events promptly.
         3. A gateway session known to the adapter manager's EventRouter -- the
            path used by IM platform traffic, which is not tracked in the local
            session store at all.
@@ -232,19 +338,17 @@ class ChatHandlers:
                 to the connection's current session.
 
         Returns:
-            None. Sends ``finish`` with ``reason="cancelled"`` on every path
+            None.  Sends ``finish`` with ``reason="cancelled"`` on every path
             that had something to cancel.
 
         Note:
-            When the local session's agent task is live, the backend HTTP
-            client is force-closed so an in-flight model request aborts
-            immediately instead of blocking until its ~120 s timeout. The
-            backend is rebuilt on the next run, so dropping it is cheap. The
-            concurrency slot is released on both branches -- the agent-task
-            branch and the already-idle branch -- since the slot is held for
-            the duration of a run, not for the duration of the task object.
+            The ``finish`` frame is sent as soon as the cancel is signalled;
+            the teardown (backend close, bounded unwind wait, slot release,
+            queue drain) continues in a detached task so the socket loop and
+            the client are never held up by it.  A running terminal command
+            is signalled through its abort event at the same moment.
         """
-        # Named local session first: the id resolving in this server's own
+        # Named local session first: an id resolving in this server's own
         # manager is the authoritative target (entry point 1).
         if msg.session_id:
             named = self._manager.get_session(msg.session_id)
@@ -252,9 +356,9 @@ class ChatHandlers:
                 await self._cancel_local_session(ws, named)
                 return
 
-        # iClaw task cancel (runs concurrently in its own task)
+        # iClaw task cancel: the CLI run executes concurrently in its own task (entry point 2).
         if self._iclaw_task and not self._iclaw_task.done():
-            # Also cancel the agent loop so the EventRouter stops promptly
+            # Cancel the agent loop too so the gateway EventRouter stops forwarding events promptly.
             sid = msg.session_id or self._current_session_id or ""
             if sid and self._adapter_manager and self._adapter_manager.router:
                 info = self._adapter_manager.router.session_manager.get_session(sid)
@@ -265,7 +369,7 @@ class ChatHandlers:
             return
 
         # Fallback for adapter/gateway flows, where the session is owned by
-        # the gateway EventRouter rather than this server's SessionManager.
+        # the gateway EventRouter rather than this server's SessionManager (entry point 3).
         if self._adapter_manager and self._adapter_manager.router:
             sid = msg.session_id or self._current_session_id or ""
             if sid and self._adapter_manager.router.cancel_session(sid):
@@ -282,12 +386,12 @@ class ChatHandlers:
         await self._cancel_local_session(ws, session)
 
     async def _h_tool_stop(self, ws: Any, msg: ClientToolStop) -> None:
-        """Abort the tool that is running right now, keeping the turn alive.
+        """Abort the tool running right now, keeping the turn alive.
 
-        Coarser than cancel and finer than nothing: the loop's tool-stop
-        request makes the execution sites cancel the tool task and hand the
-        model a normal error result, so the model can react ("that command
-        failed, let me try differently") instead of the whole turn ending.
+        The loop's tool-stop request makes the execution sites cancel the tool
+        task and hand the model a normal error result, so the model can react
+        ("that command failed, let me try differently") instead of the whole
+        turn ending.
 
         Args:
             ws: The connection to answer.
@@ -295,7 +399,7 @@ class ChatHandlers:
                 to the connection's current session.
 
         Returns:
-            None. Always sends ``tool_stopped``, even when no session or no
+            None.  Always sends ``tool_stopped``, even when no session or no
             tool is live, so the client's spinner can reset in every case.
 
         Note:
@@ -310,15 +414,8 @@ class ChatHandlers:
             loop = info.agent.loop
             loop.request_tool_stop()
             # The bash tool is a long-lived subprocess outside the loop's
-            # control, so it needs its own abort event. That event is keyed by
-            # the loop's internal session id (its own UUID), not by the id
-            # SessionManager handed out, so the lookup goes through the loop's
-            # session first and only then falls back to the manager id.
-            inner_sid = ""
-            loop_session = getattr(loop, "session", None)
-            if loop_session is not None:
-                inner_sid = getattr(loop_session, "id", "") or ""
-            evt = get_bash_abort_event(inner_sid) or get_bash_abort_event(sid)
+            # control, so it needs its own abort event too.
+            evt = self._session_bash_abort_event(info)
             if evt is not None:
                 evt.set()
         else:
@@ -340,7 +437,7 @@ class ChatHandlers:
             msg: ``ClientSteer`` with the instruction text in ``prompt``.
 
         Returns:
-            None. Sends ``steer_queued`` either way; when there is no live
+            None.  Sends ``steer_queued`` either way; when there is no live
             session the frame carries ``error="no_active_session"`` so the
             client can surface it rather than silently swallowing the input.
 
@@ -368,7 +465,7 @@ class ChatHandlers:
         Editing a mid-conversation message is a real branch operation, not a
         string swap: the truncated turns are dropped, the files those turns
         touched are restored from snapshots, and two rollback commits bracket
-        the change. See :meth:`_edit_message`.
+        the change.  See :meth:`_edit_message`.
 
         Args:
             ws: The connection to answer.
@@ -376,11 +473,11 @@ class ChatHandlers:
                 the server message id) and replacement text.
 
         Returns:
-            None. Sends ``messages_updated`` with the surviving messages, the
+            None.  Sends ``messages_updated`` with the surviving messages, the
             new rollback head, and the plan/artifact/reference sidebars.
 
         Raises:
-            Never. An unknown index or any other failure is reported as an
+            Never.  An unknown index or any other failure is reported as an
             ``error`` frame with code ``edit_error``.
 
         Note:
@@ -413,24 +510,23 @@ class ChatHandlers:
             msg: ``ClientDeleteMessage`` with the user-role index.
 
         Returns:
-            None. Sends ``session_deleted`` when the session becomes empty,
+            None.  Sends ``session_deleted`` when the session becomes empty,
             ``messages_updated`` otherwise, or an ``error`` frame with code
             ``busy`` / ``delete_error``.
 
         Note:
             Deletion is refused while the session is running (``code="busy"``)
-            because a live turn would keep appending to the very branch that is
-            being truncated. If the last message is removed the session is
-            deleted from disk and the connection's session binding is cleared,
-            so the empty conversation cannot resurface in the sidebar after a
-            restart.
+            because a live turn keeps appending to the branch being truncated.
+            If the last message is removed the session is deleted from disk and
+            the connection's session binding is cleared, so the empty
+            conversation cannot resurface in the sidebar after a restart.
         """
         session = self._get_or_create_session()
         self._manager.touch(session.session_id)
         if session.state != SessionState.IDLE:
             # Same reconciliation as the run handler: a force-cancel can leave
             # the flag set with the agent task already dead; without this the
-            # session refuses edits/deletes until a restart.
+            # session refuses edits and deletes until a restart.
             task_alive = session.agent_task is not None and not session.agent_task.done()
             if task_alive:
                 await self._send(ws, "error", message="Session is running, cannot delete messages", code="busy",
@@ -439,9 +535,9 @@ class ChatHandlers:
             self._manager.set_session_state(session.session_id, SessionState.IDLE)
         try:
             await self._delete_message(session, msg.message_index, msg.message_id)
-            # Deleting the final message leaves a session with no turns. It is
+            # Deleting the final message leaves a session with no turns.  It is
             # removed from disk and the connection is unbound, otherwise it
-            # would reappear as an empty "ghost" entry in the sidebar.
+            # reappears as an empty "ghost" entry in the sidebar.
             if not session.agent.session.messages:
                 sid = session.session_id
                 self._manager.delete_session_from_disk(sid)
@@ -466,12 +562,12 @@ class ChatHandlers:
         """Resolve a renderer-visible user-message locator to a raw position.
 
         ``message_id`` wins: server message ids are stable across compaction,
-        sibling branches and synthetic plumbing. Without it, ``index`` is
+        sibling branches and synthetic plumbing.  Without it, ``index`` is
         resolved against the RENDERER projection (the exact list the frontend
         numbers its ``data-user-idx`` on), never the raw stored list -- the
         raw list also holds sibling branches' user copies and compaction
         blocks, so counting it directly drifted the resolved target one turn
-        above the message the user actually clicked.
+        above the message the user clicked.
 
         Args:
             sess: The agent session exposing ``messages`` and the renderer
@@ -494,7 +590,7 @@ class ChatHandlers:
         user_idx = -1
         for m in renderer_session_messages(sess):
             role = m.get("role", "")
-            # The projection splices UI notices in as their own roles and
+            # The projection splices UI notices in under their own roles and
             # strips synthetic plumbing, so everything left with role "user"
             # is exactly what the frontend counts as a real user turn.
             if role != "user":
@@ -514,7 +610,7 @@ class ChatHandlers:
     async def _edit_message(self, session: Any, index: int, new_content: str, message_id: str = "") -> None:
         """Rewrite one user message and discard every turn after it.
 
-        This is a branch-level operation. The target is resolved by
+        This is a branch-level operation.  The target is resolved by
         ``message_id`` when present, otherwise ``index`` is matched against
         the renderer projection (0 is the first user message), which mirrors
         the frontend's ``data-user-idx``.
@@ -524,9 +620,9 @@ class ChatHandlers:
         1. Commit the pre-edit state as a rollback checkpoint, so the edit can
            be undone from the rollback tree.
         2. Restore the file snapshots for paths touched only by the turns that
-           are being thrown away. Files that the surviving messages still touch
-           are left exactly as they are -- restoring those would revert work
-           the user chose to keep.
+           are being thrown away.  Files that the surviving messages still
+           touch are left exactly as they are -- restoring those would revert
+           work the user chose to keep.
         3. Rewrite the message content, truncate ``messages`` to keep it and
            everything before it, and fix up ``turn_count`` and ``updated_at``.
         4. Rebuild the session's runtime caches, then commit the post-edit
@@ -557,14 +653,14 @@ class ChatHandlers:
         if i < 0:
             raise ValueError(f"Message index {index} not found")
         target = msgs[i]
-        from encre.session import _extract_file_paths_from_messages
+        from encre import extract_file_paths_from_messages
         session.agent.loop.rollback.commit(
             sess, f"before_edit_msg_{index}")
-        # Only paths that are exclusively owned by the truncated
-        # turns get restored. A file that an earlier surviving
-        # turn also wrote keeps its current on-disk content.
-        removed_files = _extract_file_paths_from_messages(msgs[i + 1:], sess)
-        kept_files = _extract_file_paths_from_messages(msgs[:i + 1], sess)
+        # Only paths exclusively owned by the truncated turns are restored.
+        # A file that an earlier surviving turn also wrote keeps its current
+        # on-disk content.
+        removed_files = extract_file_paths_from_messages(msgs[i + 1:], sess)
+        kept_files = extract_file_paths_from_messages(msgs[:i + 1], sess)
         files_to_restore = removed_files - kept_files
         restored = sess.restore_file_snapshots_for_paths(files_to_restore)
         if restored:
@@ -572,31 +668,30 @@ class ChatHandlers:
         target["content"] = new_content
         sess.messages = msgs[:i + 1]
         sess.turn_count = max(1, index + 1)
-        # The redone turn's own summary still holds the pre-edit
-        # prompt text; prune it together with everything after.
+        # The redone turn's own summary still holds the pre-edit prompt text;
+        # prune it together with everything after it.
         sess.prune_derived_state(sess.turn_count, inclusive=True)
-        # Manage-tool lifecycle ops performed after the edit point
-        # (plugin installs/uninstalls) are undone as part of the
-        # rollback so the conversation and the runtime agree.
+        # Manage-tool lifecycle operations performed after the edit point
+        # (plugin installs/uninstalls) are undone as part of the rollback so
+        # the conversation and the runtime agree.
         #
-        # The boundary is the number of surviving assistant turns:
-        # that is the numbering those records and the memory nodes
-        # are tagged in (one increment per loop iteration, not per
-        # user message). Using the user ordinal above instead left
-        # a multi-iteration turn's installs and memories behind.
+        # The boundary is the number of surviving assistant turns: that is the
+        # numbering those records and the memory nodes are tagged in (one
+        # increment per loop iteration, not per user message).  Using the user
+        # ordinal above instead leaves a multi-iteration turn's installs and
+        # memories behind.
         kept_turns = sum(
             1 for kept in msgs[:i + 1] if kept.get("role") == "assistant"
         )
         sess.revert_manage_ops_after_turn(kept_turns)
-        # Memory judged out of the edited turn (and later ones)
-        # must stop being recalled; the turn is about to be redone.
+        # Memory judged out of the edited turn and later ones must stop being
+        # recalled; the turn is about to be redone.
         sess.purge_memory_after_turn(
             kept_turns,
             created_after=(target.get("created_at", 0) / 1000.0) or None,
         )
-        # The compaction overlay was built from the pre-rewrite
-        # history; a message rewrite invalidates it (same rule
-        # as rollback_to / checkout).
+        # The compaction overlay was built from the pre-rewrite history; a
+        # message rewrite invalidates it (same rule as rollback_to and checkout).
         sess.compacted_view = None
         ws_loop = getattr(session, "agent", None)
         ws_loop = getattr(ws_loop, "loop", None) if ws_loop is not None else None
@@ -617,13 +712,13 @@ class ChatHandlers:
 
         Target resolution: ``message_id`` (the server message id) takes
         priority -- ids are stable across compaction and synthetic-message
-        injection. Without it, ``index`` is resolved as a *renderer-visible*
+        injection.  Without it, ``index`` is resolved as a renderer-visible
         user ordinal: compact markers count as user turns (the frontend
         renders them inside the user timeline) and synthetic loop plumbing
-        (``is_synthetic`` user messages) does not. Counting raw user roles
-        here instead desynchronises the two sides after compaction and
-        deletes the wrong turn, leaving the rolled-back message alive
-        server-side so the next send shows it twice.
+        (``is_synthetic`` user messages) does not.  Counting raw user roles
+        here instead desynchronises the two sides after compaction and deletes
+        the wrong turn, leaving the rolled-back message alive server-side so
+        the next send shows it twice.
 
         Steps:
 
@@ -647,7 +742,7 @@ class ChatHandlers:
             ValueError: When no user message at that index/id exists.
 
         Note:
-            ``turn_count`` is clamped to at least 1. Deletion of the last user
+            ``turn_count`` is clamped to at least 1.  Deletion of the last user
             message is allowed here; the caller is responsible for removing the
             now-empty session.
         """
@@ -657,13 +752,13 @@ class ChatHandlers:
         if target_i < 0:
             raise ValueError(f"Message index {index} not found")
         target = msgs[target_i]
-        from encre.session import _extract_file_paths_from_messages
+        from encre import extract_file_paths_from_messages
         session.agent.loop.rollback.commit(
             sess, f"before_delete_msg_{index}")
         # Restore only file snapshots from the deleted turns; leave files
-        # touched by kept messages untouched.
-        removed_files = _extract_file_paths_from_messages(msgs[target_i:], sess)
-        kept_files = _extract_file_paths_from_messages(msgs[:target_i], sess)
+        # touched by kept messages alone.
+        removed_files = extract_file_paths_from_messages(msgs[target_i:], sess)
+        kept_files = extract_file_paths_from_messages(msgs[:target_i], sess)
         files_to_restore = removed_files - kept_files
         restored = sess.restore_file_snapshots_for_paths(files_to_restore)
         if restored:
@@ -671,23 +766,23 @@ class ChatHandlers:
         sess.messages = msgs[:target_i]
         sess.turn_count = max(1, index)
         # Summaries of the deleted turns would keep feeding the removed
-        # prompts back to the model; drop them.
+        # prompts back to the model; drop them all.
         sess.prune_derived_state(sess.turn_count, inclusive=False)
-        # Manage-tool lifecycle ops performed after the delete point
+        # Manage-tool lifecycle operations performed after the delete point
         # (plugin installs/uninstalls) are undone as part of the rollback.
-        # Boundary = surviving assistant turns, the numbering those records
-        # and the memory nodes carry (see ``_edit_message``).
+        # Boundary = surviving assistant turns, the numbering those records and
+        # the memory nodes carry (see ``_edit_message``).
         kept_turns = sum(
             1 for kept in msgs[:target_i] if kept.get("role") == "assistant"
         )
         sess.revert_manage_ops_after_turn(kept_turns)
-        # Memory judged out of the deleted turns must stop being recalled.
+        # Memory judged out of the deleted turns must no longer be recalled.
         sess.purge_memory_after_turn(
             kept_turns,
             created_after=(target.get("created_at", 0) / 1000.0) or None,
         )
-        # The compaction overlay was built from the pre-rewrite history;
-        # a message deletion invalidates it (same rule as rollback_to).
+        # The compaction overlay was built from the pre-rewrite history; a
+        # message deletion invalidates it (same rule as rollback_to and checkout).
         sess.compacted_view = None
         ws_loop = getattr(session, "agent", None)
         ws_loop = getattr(ws_loop, "loop", None) if ws_loop is not None else None

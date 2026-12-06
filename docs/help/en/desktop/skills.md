@@ -35,7 +35,7 @@ Custom commands work well for shared team standards, e.g. a weekly-report templa
 
 ## Built-in commands recap
 
-Typing `/` brings up: `/plan`, `/spec`, `/new-session`, `/clear-session`, `/init` and more (see [Chat & Sessions](/en/desktop/chat)).
+Typing `/` brings up: `/goal`, `/spec`, `/new-session`, `/clear-session`, `/init` and more (see [Chat & Sessions](/en/desktop/chat)).
 
 ## FAQ
 

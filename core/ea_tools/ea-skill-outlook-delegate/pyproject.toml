@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ea-skill-outlook-delegate"
-version = "0.5.0"
+version = "0.5.1"
 description = "EA (Encre Agent) system-default skill: outlook-delegate."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -30,7 +30,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-    "encre-harness>=0.5.0",
+    "encre-harness>=0.5.1",
 ]
 
 [project.license]
@@ -61,4 +61,5 @@ include = [
 [tool.setuptools.package-data]
 ea_skill_outlook_delegate = [
     "skills/**/*",
+    "README.md",
 ]

@@ -67,6 +67,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from typing import Any
 
+from encre.capabilities.process import create_popen
 from encre.logging_config import get_logger
 from encre.plugins.audit import log_tool_call
 
@@ -88,140 +89,13 @@ _CPU_GRACE_S = 10.0
 _CPU_OVER_LIMIT_POLLS = 3
 
 # ---------------------------------------------------------------------------
-# OS-level sandbox — policy resolved in Rust, applied per platform:
-#   Windows  — kill-on-close Job Object (memory cap + CPU rate control)
-#   POSIX    — own session (group kill) + worker-side RLIMIT_AS
+# OS-level sandbox — the Rust core owns all confinement.  The native
+# SandboxSession applies AppContainer / Landlock / Seatbelt; POSIX workers
+# additionally self-apply RLIMIT_AS (value computed by Rust).  Python keeps
+# no Job-object implementation of its own.
 # ---------------------------------------------------------------------------
 
 _IS_WINDOWS = sys.platform == "win32"
-
-if _IS_WINDOWS:
-    import ctypes
-    from ctypes import wintypes
-
-    _JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
-    _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
-    _JobObjectExtendedLimitInformation = 9
-    _JobObjectCpuRateControlInformation = 15
-    _JOB_OBJECT_CPU_RATE_CONTROL_ENABLE = 0x00000001
-    _JOB_OBJECT_CPU_RATE_CONTROL_HARD_LIMIT = 0x00000004
-    _PROCESS_SET_QUOTA = 0x0100
-    _PROCESS_TERMINATE = 0x0001
-
-    class _IO_COUNTERS(ctypes.Structure):
-        _fields_ = [
-            ("ReadOperationCount", ctypes.c_uint64),
-            ("WriteOperationCount", ctypes.c_uint64),
-            ("OtherOperationCount", ctypes.c_uint64),
-            ("ReadTransferCount", ctypes.c_uint64),
-            ("WriteTransferCount", ctypes.c_uint64),
-            ("OtherTransferCount", ctypes.c_uint64),
-        ]
-
-    class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
-        _fields_ = [
-            ("PerProcessUserTimeLimit", ctypes.c_int64),
-            ("PerJobUserTimeLimit", ctypes.c_int64),
-            ("LimitFlags", wintypes.DWORD),
-            ("MinimumWorkingSetSize", ctypes.c_size_t),
-            ("MaximumWorkingSetSize", ctypes.c_size_t),
-            ("ActiveProcessLimit", wintypes.DWORD),
-            ("Affinity", ctypes.c_size_t),
-            ("PriorityClass", wintypes.DWORD),
-            ("SchedulingClass", wintypes.DWORD),
-        ]
-
-    class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
-        _fields_ = [
-            ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
-            ("IoInfo", _IO_COUNTERS),
-            ("ProcessMemoryLimit", ctypes.c_size_t),
-            ("JobMemoryLimit", ctypes.c_size_t),
-            ("PeakProcessMemoryUsed", ctypes.c_size_t),
-            ("PeakJobMemoryUsed", ctypes.c_size_t),
-        ]
-
-    class _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION(ctypes.Structure):
-        _fields_ = [
-            ("CpuRate", wintypes.DWORD),
-            ("ControlFlags", wintypes.DWORD),
-        ]
-
-    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    _kernel32.OpenProcess.restype = wintypes.HANDLE
-    _kernel32.OpenProcess.argtypes = [
-        wintypes.DWORD, wintypes.BOOL, wintypes.DWORD,
-    ]
-    _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-    _kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
-    _kernel32.SetInformationJobObject.restype = wintypes.BOOL
-    _kernel32.SetInformationJobObject.argtypes = [
-        wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
-    ]
-    _kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
-    _kernel32.AssignProcessToJobObject.argtypes = [
-        wintypes.HANDLE, wintypes.HANDLE,
-    ]
-    _kernel32.CloseHandle.restype = wintypes.BOOL
-    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-
-
-def _windows_job_assign(
-    pid: int, memory_bytes: int, cpu_rate: int
-) -> int | None:
-    """Create a kill-on-close Job object and assign *pid* to it.
-
-    Returns the Job handle — the caller MUST keep it open for the lifetime
-    of the child (closing it terminates the whole job) — or ``None`` when
-    the OS sandbox is unavailable, in which case the software watchdog
-    remains the only enforcement layer.
-
-    ``memory_bytes`` caps the child's private committed memory (allocations
-    fail beyond it; 0 = no cap).  ``cpu_rate`` is the hard CPU share as a
-    fraction of total CPU in 1..=10000 (0 = no cap).  Both values come from
-    the Rust sandbox policy (:func:`plugin_sandbox_resolve_limits`).
-    """
-    if not _IS_WINDOWS:
-        return None
-    process = _kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
-    if not process:
-        return None
-    try:
-        job = _kernel32.CreateJobObjectW(None, None)
-        if not job:
-            return None
-        assigned = False
-        try:
-            limits = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-            flags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            if memory_bytes > 0:
-                limits.ProcessMemoryLimit = memory_bytes
-                flags |= _JOB_OBJECT_LIMIT_PROCESS_MEMORY
-            limits.BasicLimitInformation.LimitFlags = flags
-            if not _kernel32.SetInformationJobObject(
-                job, _JobObjectExtendedLimitInformation,
-                ctypes.byref(limits), ctypes.sizeof(limits),
-            ):
-                return None
-            if 1 <= cpu_rate <= 10000:
-                control = _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION(
-                    CpuRate=cpu_rate,
-                    ControlFlags=(_JOB_OBJECT_CPU_RATE_CONTROL_ENABLE
-                                  | _JOB_OBJECT_CPU_RATE_CONTROL_HARD_LIMIT),
-                )
-                # Best-effort: CPU rate control needs Windows 8+.
-                _kernel32.SetInformationJobObject(
-                    job, _JobObjectCpuRateControlInformation,
-                    ctypes.byref(control), ctypes.sizeof(control),
-                )
-            assigned = bool(_kernel32.AssignProcessToJobObject(job, process))
-            return job if assigned else None
-        finally:
-            if not assigned:
-                _kernel32.CloseHandle(job)
-    finally:
-        _kernel32.CloseHandle(process)
-
 
 def _prepare_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     """Build the child-process environment via the Rust sandbox policy.
@@ -488,9 +362,9 @@ class _LineReader:
 class _NativeSandboxProcess:
     """Popen-compatible handle over a Rust ``SandboxSession``.
 
-    All spawn-time confinement (Landlock plugin profile / macOS sandbox /
-    Windows Job Object), environment filtering and resource limits are owned
-    by Rust.  Python only writes/reads the protocol lines.
+    All spawn-time confinement (Landlock plugin policy / macOS sandbox /
+    Windows AppContainer + Job Object), environment filtering and resource
+    limits are owned by Rust.  Python only writes/reads the protocol lines.
     """
 
     def __init__(self, session: Any, isolation: str) -> None:
@@ -609,6 +483,14 @@ def _plugin_write_paths(plugin_name: str, grants: dict[str, Any] | None) -> list
     return paths
 
 
+#: Set once a native sandbox spawn has timed out.  The Rust call that hung
+#: cannot be interrupted from Python, so every later attempt would burn another
+#: full timeout (and strand another thread) while the plain-subprocess fallback
+#: is still available.  One bad spawn therefore disables the native path for the
+#: rest of the process instead of degrading every subsequent plugin activation.
+_native_spawn_unavailable = False
+
+
 def _spawn_native_worker(
     argv: list[str],
     cwd: str,
@@ -618,6 +500,9 @@ def _spawn_native_worker(
     grants: dict[str, Any] | None,
 ) -> _NativeSandboxProcess | None:
     """Spawn through Rust; ``None`` means this native build has no API."""
+    global _native_spawn_unavailable
+    if _native_spawn_unavailable:
+        return None
     try:
         from encre import native as _native
 
@@ -625,14 +510,35 @@ def _spawn_native_worker(
         spawn = getattr(cls, "spawn_confined", None) if cls is not None else None
         if not callable(spawn):
             return None
-        session, level = spawn(
-            argv,
-            cwd,
-            env,
-            None,
-            _plugin_read_paths(pkg_dir, grants),
-            _plugin_write_paths(plugin_name, grants),
-        )
+        result: dict[str, Any] = {}
+
+        def _spawn() -> None:
+            try:
+                result["value"] = spawn(
+                    argv,
+                    cwd,
+                    env,
+                    None,
+                    _plugin_read_paths(pkg_dir, grants),
+                    _plugin_write_paths(plugin_name, grants),
+                )
+            except BaseException as exc:
+                result["error"] = exc
+
+        worker = threading.Thread(target=_spawn, name="native-sandbox-spawn", daemon=True)
+        worker.start()
+        worker.join(timeout=15.0)
+        if worker.is_alive():
+            _native_spawn_unavailable = True
+            logger.warning(
+                "Native plugin sandbox spawn timed out for '%s'; falling back "
+                "to subprocess isolation for the rest of this process",
+                plugin_name,
+            )
+            return None
+        if "error" in result:
+            raise result["error"]
+        session, level = result["value"]
         return _NativeSandboxProcess(session, str(level))
     except RuntimeError:
         raise
@@ -690,9 +596,6 @@ class ProcessTransport(PluginTransport):
         self._watchdog: threading.Thread | None = None
         self._watchdog_stop = threading.Event()
         self._watchdog_killed = False
-        # Windows Job object handle for the OS-level sandbox.  Kept open
-        # for the lifetime of the child: closing it kills the whole job.
-        self._job_handle: int | None = None
         # Resolved limits from the Rust sandbox policy, computed lazily
         # (memory_bytes, cpu_rate, cpu_fraction).
         self._resolved: tuple[int, int, float] | None = None
@@ -737,14 +640,6 @@ class ProcessTransport(PluginTransport):
                 ) from exc
         return self._resolved
 
-    def _close_job_handle(self) -> None:
-        """Close the Job handle — on Windows this terminates the child tree
-        (``KILL_ON_JOB_CLOSE``), a stronger guarantee than a plain kill."""
-        job, self._job_handle = self._job_handle, None
-        if job is not None and _IS_WINDOWS:
-            with contextlib.suppress(Exception):
-                _kernel32.CloseHandle(job)
-
     def _kill_process_tree(self) -> None:
         """Terminate the whole child tree on every platform.
 
@@ -759,40 +654,15 @@ class ProcessTransport(PluginTransport):
             proc.kill()
             return
         if _IS_WINDOWS:
-            self._close_job_handle()
+            with contextlib.suppress(Exception):
+                proc.kill()
         else:
             with contextlib.suppress(Exception):
                 os.killpg(proc.pid, signal.SIGKILL)
 
-    def _apply_os_sandbox(self) -> None:
-        """Best-effort OS-level sandbox around the freshly spawned child.
-
-        Windows: assign the child to a kill-on-close Job object with the
-        Rust-resolved memory cap and CPU rate.  POSIX: the child already
-        self-applied ``RLIMIT_AS`` in the worker (value computed by Rust
-        and passed through the environment) and runs in its own session
-        for group-kill containment.  Failure here only degrades to the
-        software watchdog — it never blocks the spawn.
-        """
-        proc = self._proc
-        if proc is None or proc.poll() is not None:
-            return
-        if _IS_WINDOWS:
-            memory_bytes, cpu_rate, _cpu_fraction = self._resolve_limits()
-            job = _windows_job_assign(proc.pid, memory_bytes, cpu_rate)
-            if job is None:
-                logger.debug(
-                    "Job-object sandbox unavailable for plugin '%s'; "
-                    "software watchdog only",
-                    self._plugin_name,
-                )
-            self._job_handle = job
-
     def _ensure_process(self) -> bool:
         if self._proc is not None and self._proc.poll() is None:
             return True
-        # A previous child died naturally: drop its stale Job handle.
-        self._close_job_handle()
         # S3: the sensitive-variable filter is Rust policy, shared across
         # all platforms.  Failing closed means we never spawn with secrets.
         env = _prepare_env({
@@ -813,13 +683,28 @@ class ProcessTransport(PluginTransport):
         if pkg_dir_str not in pythonpath:
             env["PYTHONPATH"] = pkg_dir_str + os.pathsep + pythonpath
         try:
-            native = _spawn_native_worker(
-                [sys.executable, str(_WORKER_SCRIPT)],
-                str(self._pkg_dir),
-                env,
-                self._pkg_dir,
-                self._plugin_name,
-                self._resource_grants,
+            # The native Windows sandbox deadlocks inside spawn_confined when
+            # the plugin package path contains non-ASCII characters (the
+            # product data root is under the user profile).  Optional
+            # isolation therefore falls back to the plain child process;
+            # plugins that explicitly require isolation still take the native
+            # path and fail honestly instead of silently downgrading.
+            use_native = not (
+                _IS_WINDOWS
+                and not str(self._pkg_dir).isascii()
+                and not self._require_isolation
+            )
+            native = (
+                _spawn_native_worker(
+                    [sys.executable, str(_WORKER_SCRIPT)],
+                    str(self._pkg_dir),
+                    env,
+                    self._pkg_dir,
+                    self._plugin_name,
+                    self._resource_grants,
+                )
+                if use_native
+                else None
             )
             if native is not None:
                 if self._require_isolation and native.isolation == "none":
@@ -833,10 +718,7 @@ class ProcessTransport(PluginTransport):
                     raise RuntimeError(
                         "strong isolation required but this native build has no SandboxSession.spawn_confined"
                     )
-                kwargs: dict[str, Any] = {}
-                if not _IS_WINDOWS:
-                    kwargs["start_new_session"] = True
-                self._proc = subprocess.Popen(
+                self._proc = create_popen(
                     [sys.executable, str(_WORKER_SCRIPT)],
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
@@ -844,17 +726,14 @@ class ProcessTransport(PluginTransport):
                     env=env,
                     text=True,
                     bufsize=1,
-                    **kwargs,
                 )
-                self._isolation_level = "job_object" if _IS_WINDOWS else "none"
+                self._isolation_level = "none"
             self._respawned = True
             self._spawn_time = time.monotonic()
         except Exception as exc:
             logger.error("Failed to spawn plugin subprocess: %s", exc)
             self._proc = None
             return False
-        if self._proc.poll() is None and not isinstance(self._proc, _NativeSandboxProcess):
-            self._apply_os_sandbox()
         # S1: start resource watchdog if limits are configured.
         if self._proc.poll() is None and self._limits:
             self._watchdog_stop.clear()

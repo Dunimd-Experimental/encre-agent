@@ -56,12 +56,12 @@ Manages configuration in two scopes. `process` reads and mutates the running pro
   "key": "OPENAI_API_KEY",
   "value": "<key>",
   "scope": "file",
-  "file_path": "D:\\encre\\.env"
+  "file_path": "/home/user/project/.env"
 }
 ```
 
 ```json
-{ "action": "load", "file_path": "D:\\encre\\config\\dev.yaml" }
+{ "action": "load", "file_path": "/home/user/project/config/dev.yaml" }
 ```
 
 ```json

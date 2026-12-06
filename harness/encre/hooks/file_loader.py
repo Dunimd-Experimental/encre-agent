@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -43,9 +43,11 @@ import logging
 import os
 import re
 import shlex
+import sys
 from dataclasses import dataclass
 from typing import Any
 
+from encre.capabilities.process import create_subprocess_exec
 from encre.hooks.system import EncreHookSystem
 from encre.hooks.types import HookEventType, HookResult
 from encre.tools._encoding import decode_bytes
@@ -65,25 +67,43 @@ _DEFAULT_HOOK_TIMEOUT_MS = 5000
 _CLAUDE_TO_ENCRE_EVENT: dict[str, str] = {
     "PreToolUse": "pre_tool_exec",
     "PostToolUse": "post_tool_exec",
-    "UserPromptSubmit": "pre_model_request",
+    "UserPromptSubmit": "on_turn_start",
     "SessionStart": "on_session_start",
     "SessionEnd": "on_session_end",
     "Stop": "on_turn_end",
+    "SubagentStart": "pre_sub_agent",
     "SubagentStop": "post_sub_agent",
+    "PreCompact": "pre_compact",
+    "PostCompact": "post_compact",
+    "PermissionRequest": "on_permission_request",
+    "TaskCreated": "pre_sub_agent",
+    "TaskCompleted": "post_sub_agent",
 }
 
 # Mirrors ``EncreHookSystem._ALL_EVENTS`` but kept as a local tuple so
 # we can validate the event name without reaching into a private
 # attribute on the system class.
 _KNOWN_EVENTS: tuple[str, ...] = (
-    "pre_tool_exec", "post_tool_exec", "on_tool_progress", "pre_bash",
-    "on_session_start", "on_session_end", "on_checkpoint",
-    "on_turn_start", "on_turn_end",
-    "pre_model_request", "post_model_response",
-    "on_permission_request", "on_permission_response",
-    "on_error", "on_backend_error", "on_rate_limit",
-    "pre_compact", "post_compact",
-    "pre_sub_agent", "post_sub_agent",
+    "pre_tool_exec",
+    "post_tool_exec",
+    "on_tool_progress",
+    "pre_bash",
+    "on_session_start",
+    "on_session_end",
+    "on_checkpoint",
+    "on_turn_start",
+    "on_turn_end",
+    "pre_model_request",
+    "post_model_response",
+    "on_permission_request",
+    "on_permission_response",
+    "on_error",
+    "on_backend_error",
+    "on_rate_limit",
+    "pre_compact",
+    "post_compact",
+    "pre_sub_agent",
+    "post_sub_agent",
     "on_goal_progress",
     "on_file_change",
     "on_telemetry",
@@ -168,13 +188,14 @@ def _load_yaml(path: str) -> dict[str, Any] | None:
     return data
 
 
-def _extract_entries(
-    raw: dict[str, Any], source_path: str
-) -> list[HookEntry]:
+def _extract_entries(raw: dict[str, Any], source_path: str) -> list[HookEntry]:
     """Walk a decoded YAML object and produce flat hook entries."""
     # Accept both the bare ``{"pre_tool_exec": [...]}`` shape and the
     # Claude Code-style ``{"hooks": {"PreToolUse": [...]}}`` envelope.
-    payload: dict[str, Any] = raw["hooks"] if "hooks" in raw and isinstance(raw["hooks"], dict) else {k: v for k, v in raw.items() if k != "hooks"}
+    if isinstance(raw.get("hooks"), dict):
+        payload: dict[str, Any] = raw["hooks"]
+    else:
+        payload = {k: v for k, v in raw.items() if k != "hooks"}
     entries: list[HookEntry] = []
     for raw_name, raw_list in payload.items():
         if not isinstance(raw_list, list):
@@ -186,15 +207,32 @@ def _extract_entries(
         for raw_entry in raw_list:
             if not isinstance(raw_entry, dict):
                 continue
+            # Claude Code groups several handlers under one matcher:
+            # ``{"matcher": "Edit|Write", "hooks": [{...}, {...}]}``.  The
+            # group's matcher and timeout are inherited by each handler, so a
+            # shared project file written in that shape loads exactly like the
+            # flat one.
+            nested = raw_entry.get("hooks")
+            if isinstance(nested, list):
+                for body in nested:
+                    if not isinstance(body, dict):
+                        continue
+                    merged = dict(body)
+                    if merged.get("matcher") is None and raw_entry.get("matcher") is not None:
+                        merged["matcher"] = raw_entry["matcher"]
+                    if merged.get("timeout") is None and raw_entry.get("timeout") is not None:
+                        merged["timeout"] = raw_entry["timeout"]
+                    entry = _decode_entry(merged, event_type, source_path)
+                    if entry is not None:
+                        entries.append(entry)
+                continue
             entry = _decode_entry(raw_entry, event_type, source_path)
             if entry is not None:
                 entries.append(entry)
     return entries
 
 
-async def _run_command_entry(
-    entry: HookEntry, context: dict[str, Any]
-) -> HookResult:
+async def _run_command_entry(entry: HookEntry, context: dict[str, Any]) -> HookResult:
     """Execute a single command-style hook and translate its output.
 
     Honours the Claude Code exit-code contract:
@@ -210,7 +248,9 @@ async def _run_command_entry(
 
     argv: list[str]
     if entry.hook_type == "python":
-        argv = ["python", "-c", entry.command]
+        # Use the interpreter that runs the agent, so the python hook type works
+        # even when no `python` executable is on PATH (common on Windows).
+        argv = [sys.executable or "python", "-c", entry.command]
     else:
         try:
             argv = shlex.split(entry.command, posix=(os.name != "nt"))
@@ -218,7 +258,7 @@ async def _run_command_entry(
             argv = [entry.command]
 
     try:
-        proc = await asyncio.create_subprocess_exec(
+        proc = await create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -237,7 +277,9 @@ async def _run_command_entry(
         with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
         logger.warning(
-            "Hook timed out after %dms: %s", entry.timeout_ms, entry.command,
+            "Hook timed out after %dms: %s",
+            entry.timeout_ms,
+            entry.command,
         )
         return {}
     except Exception as e:  # pragma: no cover - defensive
@@ -252,7 +294,9 @@ async def _run_command_entry(
 
     if proc.returncode != 0:
         logger.warning(
-            "Hook exited with %d: %s", proc.returncode, entry.command,
+            "Hook exited with %d: %s",
+            proc.returncode,
+            entry.command,
         )
         return {}
 
@@ -272,7 +316,8 @@ async def _run_command_entry(
     if parsed.get("block") is True:
         result["block"] = True
         result["block_reason"] = str(
-            parsed.get("reason") or parsed.get("block_reason")
+            parsed.get("reason")
+            or parsed.get("block_reason")
             or f"Blocked by hook: {entry.event_type}"
         )
     decision = parsed.get("permissionDecision") or parsed.get("decision")
@@ -297,10 +342,7 @@ def _make_handler(entry: HookEntry):
         # pre/post_tool_exec the matcher applies to the tool name; for
         # other events the matcher is not meaningful and we let it
         # match everything.
-        if (
-            entry.event_type in ("pre_tool_exec", "post_tool_exec")
-            and not entry.matches(tool_name)
-        ):
+        if entry.event_type in ("pre_tool_exec", "post_tool_exec") and not entry.matches(tool_name):
             return {}
         return await _run_command_entry(entry, context)
 
@@ -308,9 +350,7 @@ def _make_handler(entry: HookEntry):
     return _handler
 
 
-def _register_entries(
-    hook_system: EncreHookSystem, entries: list[HookEntry]
-) -> int:
+def _register_entries(hook_system: EncreHookSystem, entries: list[HookEntry]) -> int:
     registered = 0
     for entry in entries:
         metadata = {
@@ -322,19 +362,21 @@ def _register_entries(
         }
         try:
             hook_system.register_handler(
-                entry.event_type, _make_handler(entry), metadata=metadata,
+                entry.event_type,
+                _make_handler(entry),
+                metadata=metadata,
             )
             registered += 1
         except ValueError as e:
             logger.warning(
-                "Skipping invalid hook entry in %s: %s", entry.source_path, e,
+                "Skipping invalid hook entry in %s: %s",
+                entry.source_path,
+                e,
             )
     return registered
 
 
-def load_hooks_file(
-    hook_system: EncreHookSystem, path: str
-) -> int:
+def load_hooks_file(hook_system: EncreHookSystem, path: str) -> int:
     """Load hook entries from a single YAML file and register them.
 
     Returns the number of hook handlers registered.  Missing or
@@ -372,9 +414,7 @@ def _load_json(path: str) -> dict[str, Any] | None:
     return data
 
 
-def load_project_hooks(
-    hook_system: EncreHookSystem, workspace_path: str
-) -> int:
+def load_project_hooks(hook_system: EncreHookSystem, workspace_path: str) -> int:
     """Load every project-level hook file under *workspace_path*.
 
     Returns the total number of hook handlers registered.  Files that

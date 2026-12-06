@@ -1,25 +1,25 @@
-# ea-skill-react-view-transitions
+# React View Transitions
 
-EA (Encre Agent) system-default skill package.
+Adds smooth view transitions to React using the View Transition API.
 
-| Field | Value |
-| --- | --- |
-| Skill | `react-view-transitions` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A skill for applying the **View Transition API** in React apps through three responsibilities:
 
-```
-ea-skill-react-view-transitions/
-  pyproject.toml
-  ea_skill_react_view_transitions/
-    __init__.py
-    plugin.py
-    skills/
-      react-view-transitions/   # SKILL.md + references/assets
-```
+- **declare-what** — the `<ViewTransition>` component wraps the changing subtree.
+- **trigger-when** — `startTransition`, `useDeferredValue`, or `<Suspense>` mark the state change that animates.
+- **control-how** — CSS pseudo-elements (`::view-transition-*`) define the animation, including shared-element morphs.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+It also supports list reorder animations and Next.js integration. Browsers without the API skip gracefully. Every `ViewTransition` must communicate a spatial relationship or continuity; if it doesn't, don't add it.
+
+## How to use
+
+Trigger it when adding or fixing animated transitions in a React app. Wrap the changing content in `ViewTransition`, trigger the change with `startTransition`/`useDeferredValue`/`Suspense`, and control the animation with the CSS pseudo-elements.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; requires a browser that supports the View Transition API.

@@ -1,25 +1,21 @@
-# ea-skill-gpt-image-1-5
+# GPT Image 1.5
 
-EA (Encre Agent) system-default skill package.
+Generates and edits images with OpenAI's GPT Image 1.5 model.
 
-| Field | Value |
-| --- | --- |
-| Skill | `gpt-image-1-5` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A CLI wrapper around GPT Image 1.5 supporting text-to-image and image editing (with an optional mask). It is the right tool when the user wants to generate, create, edit, modify, change, alter, or update images, or reference an existing image file to modify.
 
-```
-ea-skill-gpt-image-1-5/
-  pyproject.toml
-  ea_skill_gpt_image_1_5/
-    __init__.py
-    plugin.py
-    skills/
-      gpt-image-1-5/   # SKILL.md + references/assets
-```
+Quality mapping is built in: `none`→medium, `quick`/`fast`/`draft`→low, and `high quality`/`best`/`detailed`/`high-res`→high. Size and background options are exposed, and edits support both full-image edit and masked (region-specific) edits.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Run the script by its absolute path (don't `cd` first). Pass the existing image directly with `--input-image` rather than reading the image file first. Provide an API key and let the script generate the output filename.
+
+## Configuration
+
+Requires an OpenAI API key (via the standard key configuration used by the skill).
+
+## Requirements
+
+Bundled with Encre Agent; requires an OpenAI account with image-generation credits.

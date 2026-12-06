@@ -1,25 +1,25 @@
-# ea-skill-slack
+# Slack
 
-EA (Encre Agent) system-default skill package.
+Controls Slack from the agent via the `slack` tool — reacting to messages, managing pins, and sending/editing/deleting messages in Slack channels or DMs.
 
-| Field | Value |
-| --- | --- |
-| Skill | `slack` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+The `slack` tool uses the bot token configured for the agent. Actions:
 
-```
-ea-skill-slack/
-  pyproject.toml
-  ea_skill_slack/
-    __init__.py
-    plugin.py
-    skills/
-      slack/   # SKILL.md + references/assets
-```
+- **React to a message** — add a reaction emoji to a message; **list reactions** on a message.
+- **Send a message** — post to a channel or DM.
+- **Edit / delete a message** — modify or remove a previously sent message.
+- **Manage pins** — pin/unpin items in channels.
+- **Fetch member info** — get channel and member details.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger when you need to act on Slack. Message context lines include `slack message id` and `channel` fields you can reuse directly. The tool uses the bot token configured for the agent's Slack integration.
+
+## Configuration
+
+Requires a Slack bot token configured for the agent's Slack integration.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

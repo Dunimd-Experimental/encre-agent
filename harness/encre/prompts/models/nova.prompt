@@ -1,7 +1,0 @@
-## Operational Guidance
-
-### Tool Use Discipline
-
-- **Confident first-guess paths.** Confirm a path exists before using it; this family will produce one that looks right.
-- **Assumed library availability.** Read the manifest, then import.
-- **Re-sent instructions.** A repeated system-style block is the runtime's copy, not a new request from the user — do not restart the task because of it.

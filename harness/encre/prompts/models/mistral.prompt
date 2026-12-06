@@ -1,7 +1,0 @@
-## Operational Guidance
-
-### Step-by-Step Execution
-
-- **Tool calls skipped.** Open-weight checkpoints in this family sometimes answer with internal knowledge when a listed tool exists for the same job. Listed tool first.
-- **Unstructured jumps.** Break the request into explicit steps and let each step's output decide the next; a single long reasoning pass over several steps loses state.
-- **Invented file contents.** Reference a file only after it has been read in this conversation.

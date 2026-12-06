@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -26,15 +26,22 @@ from __future__ import annotations
 """Specification (spec) engine package.
 
 Exposes :class:`EncreSpecEngine` and its data structures
-(:class:`SpecDocument`, :class:`SpecSection`, :class:`SpecStatus`) used to
-generate, review, approve, and track implementation specifications.
+(:class:`SpecPackage`, :class:`SpecFile`, :class:`SpecStatus`) used to
+generate, review, approve, and track a five-file implementation spec.
 """
 
-from encre.modes.spec.engine import EncreSpecEngine, SpecDocument, SpecSection, SpecStatus
+from encre.modes.spec.engine import (
+    SPEC_FILES,
+    EncreSpecEngine,
+    SpecFile,
+    SpecPackage,
+    SpecStatus,
+)
 
 __all__ = [
+    "SPEC_FILES",
     "EncreSpecEngine",
-    "SpecDocument",
-    "SpecSection",
+    "SpecFile",
+    "SpecPackage",
     "SpecStatus",
 ]

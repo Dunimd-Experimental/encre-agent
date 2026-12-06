@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -48,7 +48,6 @@ Usage::
     print(f"Passed: {result.passed}, Score: {result.score}")
 """
 
-import asyncio
 import json
 import os
 import time
@@ -56,6 +55,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from encre.agent import EncreAgent
+from encre.capabilities.process import run_oneshot
 from encre.config import EncreConfig
 from encre.logging_config import get_logger
 from encre.utils.types import Finish, TextDelta, ToolResult
@@ -220,20 +220,20 @@ class EvalRunner:
         # Verification commands: each must exit 0.
         for cmd in task.verify_commands:
             try:
-                proc = await asyncio.create_subprocess_shell(
+                result = await run_oneshot(
                     cmd,
                     cwd=cwd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                stdout, stderr = await asyncio.wait_for(
-                    proc.communicate(), timeout=max(30.0, float(task.timeout) / 4)
+                    timeout=max(30.0, float(task.timeout) / 4),
                 )
             except Exception as e:
                 return False, f"verify command failed to run: {cmd!r} ({e})"
-            if proc.returncode != 0:
-                tail = (stderr or stdout or b"").decode("utf-8", errors="replace")[:300]
-                return False, f"verify command exited {proc.returncode}: {cmd!r} -- {tail}"
+            if result.exit_code != 0:
+                tail = (result.stderr or result.stdout or b"").decode(
+                    "utf-8", errors="replace"
+                )[:300]
+                return False, (
+                    f"verify command exited {result.exit_code}: {cmd!r} -- {tail}"
+                )
         return True, ""
 
     def _score_output(self, output: str, task: EvalTask) -> float:
@@ -306,6 +306,67 @@ class EvalRunner:
             summary.duration_ms,
         )
         return summary
+
+    async def run_curve(
+        self,
+        tasks: list[EvalTask],
+        rounds: int,
+        *,
+        curve_path: str = "",
+    ) -> list[dict]:
+        """Run the fixed suite ``rounds`` times and record the learning curve.
+
+        Each round appends one point to
+        ``<data>/memory/evolution/eval_curve.jsonl`` (override with
+        ``curve_path``).  The point carries the suite outcome and, when the live
+        agent exposes a self-evolution port, the effort metrics accumulated from
+        real sessions -- so a falling ``correction_rate`` next to a flat-or-rising
+        ``pass_rate`` is visible in one series.  Use ``keep_session=True`` so the
+        same agent (and its port) spans every round.
+
+        Args:
+            tasks: The fixed task set; it must not change between rounds.
+            rounds: How many times to run the suite.
+            curve_path: Optional explicit JSONL path.
+
+        Returns:
+            The appended points, oldest first.
+        """
+        from encre.paths import get_data_dir
+        from encre.storage.io import append_jsonl
+
+        total_rounds = max(1, int(rounds))
+        path = curve_path or str(
+            get_data_dir() / "memory" / "evolution" / "eval_curve.jsonl"
+        )
+        points: list[dict] = []
+        for index in range(1, total_rounds + 1):
+            summary = await self.run_batch(tasks)
+            port = getattr(self._agent, "evolution_port", None)
+            metrics: dict = {}
+            status = getattr(port, "status", None)
+            if callable(status):
+                try:
+                    metrics = dict((status() or {}).get("metrics") or {})
+                except Exception:
+                    logger.debug("[eval] evolution metrics unavailable", exc_info=True)
+            point = {
+                "round": index,
+                "ts": round(time.time(), 3),
+                "total": summary.total,
+                "passed": summary.passed,
+                "pass_rate": round(summary.pass_rate, 4),
+                "avg_score": round(summary.average_score, 4),
+                "duration_ms": round(summary.duration_ms, 1),
+                "correction_rate": float(metrics.get("correction_rate", 0.0) or 0.0),
+                "rework_rounds": float(metrics.get("rework_rounds", 0.0) or 0.0),
+                "first_pass_acceptance": float(
+                    metrics.get("first_pass_acceptance", 0.0) or 0.0
+                ),
+            }
+            append_jsonl(path, point)
+            points.append(point)
+        return points
 
     def summary_to_json(self, summary: EvalSummary) -> str:
         """Serialize evaluation summary to JSON."""

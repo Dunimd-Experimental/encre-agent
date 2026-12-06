@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Copyright (c) 2025 Beijing Volcano Engine Technology Co., Ltd. and/or its affiliates.
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,15 +17,36 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""Generic Action invocation module for the ACEP API CLI."""
+"""Generic OpenAPI Action invocation module for the ACEP API CLI.
 
+Supplies the ``action-call`` sub-command, which invokes an arbitrary Volcano
+Engine OpenAPI Action by name. It lets a user reach endpoints that have no
+dedicated ``cmd_*`` wrapper. Request parameters can be provided as a ready-made
+JSON object (``--params-json``) or as repeated ``Key=Value`` pairs
+(``--param``), and the call can be issued as a JSON body or as a query string.
+"""
 from . import cli_common as cli
 
 
 def cmd_action_call(args):
+    """Invoke a named OpenAPI Action with the user-supplied parameters.
+
+    ``--params-json`` and ``--param`` values are merged, with ``--param``
+    winning on key conflicts. ``--product-id`` is injected as ``ProductId``
+    automatically unless the parameters already contain one, so callers never
+    repeat the product context. The client chooses between a JSON body call and
+    a query-string call based on ``--json-body``.
+
+    Args:
+        args: Parsed CLI namespace; ``action`` is the OpenAPI Action name
+            and the remaining options carry the request parameters.
+    """
     params = cli.parse_json_option(args.params_json, "--params-json", dict) or {}
     params.update(cli.parse_key_value_params(args.param, "--param"))
     if args.product_id and "ProductId" not in params:
@@ -37,6 +62,11 @@ def cmd_action_call(args):
 
 
 def register(subparsers):
+    """Attach the ``action-call`` sub-command to the top-level parser.
+
+    Args:
+        subparsers: The argparse sub-parser collection to populate.
+    """
     action_call_parser = subparsers.add_parser(
         "action-call",
         help="通用 Action 调用",

@@ -1,7 +1,0 @@
-## Operational Guidance
-
-### Step-by-Step Execution
-
-- **Answering without the tool.** Open-weight checkpoints in this family sometimes produce an internal-knowledge answer when a listed tool exists for the job. A listed tool outranks recall.
-- **Externalise the chain.** Reason through several steps in prose and the middle ones get lost; make each step a call and read its result.
-- **Hallucinated file contents.** The most common failure here is describing a file that was never opened.

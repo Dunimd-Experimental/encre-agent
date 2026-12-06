@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 
 # Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
 #
-# This file is part of Encre.
-# The Encre project belongs to the Dunimd Team.
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # You may not use this file except in compliance with the License.
@@ -20,36 +21,39 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
+from __future__ import annotations
+
 """Gateway slash-command actions for IM adapters.
 
 The adapter base class detects leading-``/`` text and emits it through the
-hook registry as ``command:<name>`` (see
-:mod:`encre.gateway.platforms.base`).  This module owns the *actions* behind
-those events: an extensible registry mapping canonical command names to async
-handlers, plus the built-in ``new`` and ``model`` commands.
+hook registry as ``command:<name>`` (see :mod:`encre.gateway.platforms.base`).
+This module owns the *actions* behind those events: an extensible registry
+mapping canonical command names to async handlers, plus the built-in
+commands such as ``new`` and ``model``.
 
 Design notes:
 
-* **Extensible.**  New commands are one :func:`GatewayCommandRegistry.register`
-  call with a :class:`CommandAction`.  Nothing else needs to change.
-  Every command has exactly one name; aliases are not supported.
-* **Self-describing, stateless interaction.**  Commands that need a choice
-  (``/model``) reply with complete follow-up commands (``/model <id>``) instead
-  of parking server-side selection state, so the interaction survives latency,
-  restarts, and platforms without interactive widgets.
-* **Safe degradation.**  An unregistered ``/xxx`` resolves to no action and the
-  dispatcher returns ``None``; the adapter base class then treats the text as a
-  normal agent message.  Unknown commands must never be swallowed.
-* **English-only replies.**  Every user-visible reply from this layer is fixed
-  English regardless of the user's language setting.  i18n belongs to the
-  desktop renderer; the gateway (IM/CLI adapters) must not grow language packs.
+* **Extensible.** New commands are one
+  :func:`GatewayCommandRegistry.register` call with a
+  :class:`CommandAction`. Nothing else needs to change. Every command has
+  exactly one name; aliases are not supported.
+* **Self-describing, stateless interaction.** Commands that need a choice
+  (``/model``) reply with complete follow-up commands (``/model <id>``)
+  instead of parking server-side selection state, so the interaction
+  survives latency, restarts, and platforms without interactive widgets.
+* **Safe degradation.** An unregistered ``/xxx`` resolves to no action and
+  the dispatcher returns ``None``; the adapter base class then treats the
+  text as a normal agent message. Unknown commands must never be
+  swallowed.
+* **English-only replies.** Every user-visible reply from this layer is
+  fixed English regardless of the user's language setting. i18n belongs
+  to the desktop renderer; the gateway (IM/CLI adapters) must not grow
+  language packs.
 
-A handler receives a :class:`CommandContext` and returns a hook decision dict
-(``{"decision": "handled"}`` after it has replied itself) or ``None`` to let
-the text fall through to the agent.
+A handler receives a :class:`CommandContext` and returns a hook decision
+dict (``{"decision": "handled"}`` after it has replied itself) or ``None``
+to let the text fall through to the agent.
 """
-
-from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
@@ -58,12 +62,12 @@ from typing import Any
 
 from encre.gateway.hooks import COMMAND_WILDCARD, SESSION_RESET, get_hook_registry
 from encre.gateway.session import SessionSource, build_session_key
-from encre.slash_commands import BUILTIN_SLASH_COMMANDS
+from encre import BUILTIN_SLASH_COMMANDS
 
 logger = logging.getLogger("encre.gateway.commands")
 
-# Modes that loop.set_mode accepts; anything else clears the mode.
-_VALID_MODES = ("", "plan", "spec")
+# Modes accepted by loop.set_mode; any other value clears the mode.
+_VALID_MODES = ("", "goal", "spec")
 
 
 @dataclass
@@ -72,7 +76,8 @@ class CommandContext:
 
     Attributes:
         runner: The :class:`~encre.gateway.run.GatewayRunner` owning the
-            session store and adapter instances.
+            session store and adapter instances; handlers reach live agent
+            state through it.
         adapter: The adapter that received the command; used to send replies.
         source: Rebuilt conversation identity for the sending chat/thread.
         session_key: Stable conversation key derived from ``source``.
@@ -100,8 +105,8 @@ class CommandAction:
     Attributes:
         name: Canonical name, matched case-insensitively without the slash.
         description: One-line summary, shown in help output.
-        handler: Async callable turning a :class:`CommandContext` into a hook
-            decision dict (or ``None`` to fall through).
+        handler: Async callable turning a :class:`CommandContext` into a
+            hook decision dict (or ``None`` to fall through).
         argument_hint: Human-readable argument shape, e.g. ``"<model-id>"``.
             Empty for commands that take no arguments.
     """
@@ -116,9 +121,10 @@ class GatewayCommandRegistry:
     """Name -> :class:`CommandAction` map for gateway commands.
 
     Registration happens at gateway startup (built-ins) and may also happen
-    later (plugins, future user command files).  Reads are plain dict lookups,
-    so no locking is required beyond the usual "do not register while
-    dispatching" convention shared with :class:`~encre.gateway.hooks.HookRegistry`.
+    later (plugins, user-defined command files). Reads are plain dict
+    lookups, so no locking is required beyond the usual "do not register
+    while dispatching" convention shared with
+    :class:`~encre.gateway.hooks.HookRegistry`.
     """
 
     def __init__(self) -> None:
@@ -127,7 +133,7 @@ class GatewayCommandRegistry:
     def register(self, action: CommandAction) -> None:
         """Add *action* under its canonical name.
 
-        Later registrations win for a duplicate name.
+        A later registration for the same name replaces the earlier one.
 
         Args:
             action: The command action to expose.
@@ -141,13 +147,14 @@ class GatewayCommandRegistry:
             name: The typed command token without the leading slash.
 
         Returns:
-            The action, or ``None`` when the name is unknown -- which is the
-            dispatcher's signal to let the text reach the agent unchanged.
+            The matching action, or ``None`` when the name is unknown --
+            which is the dispatcher's signal to let the text reach the agent
+            unchanged.
         """
         return self._actions.get(name.lower())
 
     def list_actions(self) -> list[CommandAction]:
-        """Return all registered actions in registration order."""
+        """Return every registered action, in registration order."""
         return list(self._actions.values())
 
 
@@ -156,10 +163,10 @@ def _resolve_custom_command(runner: Any, name: str, source: SessionSource | None
 
     User commands live in settings.json (``custom_slash_commands``) and in
     home-directory ``*.md`` folders; project commands in the workspace's
-    ``.encre/commands`` / ``.claude/commands``.  The live session's agent
+    ``.encre/commands`` / ``.claude/commands``. The live session's agent
     registry (when the conversation already has one) is preferred because it
     also carries project commands; otherwise a fresh registry with builtins
-    plus user commands is built.  Rebuilding per invocation is intentional:
+    plus user commands is built. Rebuilding per invocation is intentional:
     command files are few and IM commands are rare, and this keeps edits
     visible without a restart.
 
@@ -171,7 +178,7 @@ def _resolve_custom_command(runner: Any, name: str, source: SessionSource | None
     Returns:
         The matching :class:`~encre.slash_commands.SlashCommandDef`, or None.
     """
-    from encre.slash_commands import EncreCommandRegistry, load_user_commands
+    from encre import EncreCommandRegistry, load_user_commands
 
     registry = None
     session_id = None
@@ -192,9 +199,9 @@ def _dispatch_custom_command(ctx: dict[str, Any], runner: Any, command: str) -> 
     """Fall back to user/project-defined commands for unknown gateway names.
 
     A matching command with a prompt body is rewritten into that rendered
-    prompt so the normal agent pipeline executes it (same path as ``/init``).
-    Commands without a body return ``None`` -- the text falls through to the
-    agent unchanged, which is the established safe degradation.
+    prompt so the normal agent pipeline executes it (the same path ``/init``
+    uses). Commands without a body return ``None`` -- the text falls through
+    to the agent unchanged, which is the established safe degradation.
 
     Args:
         ctx: The hook context dict built by the adapter base class.
@@ -220,28 +227,28 @@ async def dispatch_command(ctx: dict[str, Any], runner: Any, registry: GatewayCo
     """Route one ``command:<name>`` hook event to its action.
 
     Args:
-        ctx: The hook context dict built by the adapter base class (``command``,
-            ``text``, ``args``, ``adapter``, and a ``source`` snapshot when the
-            event carried one).
+        ctx: The hook context dict built by the adapter base class
+            (``command``, ``text``, ``args``, ``adapter``, and a ``source``
+            snapshot when the event carried one).
         runner: The :class:`~encre.gateway.run.GatewayRunner` the command
             belongs to.
         registry: The registry to resolve the command name against.
 
     Returns:
-        The action's decision dict, or ``None`` when the command is unknown or
-        carries no resolvable conversation source -- both mean "treat the text
-        as a normal agent message".
+        The action's decision dict, or ``None`` when the command is unknown
+        or carries no resolvable conversation source -- both mean "treat the
+        text as a normal agent message".
     """
     command = str(ctx.get("command", "")).lower()
     action = registry.resolve(command)
     if action is None:
-        # Not a gateway built-in: try user/project-defined commands (settings
-        # JSON or *.md files) before degrading to a normal agent message.
+        # Not a gateway built-in: try user/project-defined commands (from
+        # settings JSON or *.md files) before degrading to a normal message.
         return _dispatch_custom_command(ctx, runner, command)
     raw_source = ctx.get("source")
     if not isinstance(raw_source, dict):
-        # Without a conversation identity there is nothing to act on; the
-        # safe behaviour is degradation to a normal message, not an error.
+        # No conversation identity means there is nothing to act on; the safe
+        # behaviour is degradation to a normal message, not an error.
         logger.debug("[commands] /%s has no source snapshot, ignoring", command)
         return None
     source = SessionSource.from_dict(raw_source)
@@ -270,17 +277,17 @@ async def dispatch_command(ctx: dict[str, Any], runner: Any, registry: GatewayCo
         return {"decision": "handled"}
 
 
-# -- Built-in commands -------------------------------------------------------
+# --- Built-in command handlers --------------------------------------------
 
 
 async def _cmd_new(ctx: CommandContext) -> dict[str, Any]:
     """``/new``: start a fresh conversation for this chat/thread.
 
     Drops the routing row (so the next message creates a brand-new agent
-    session; history is kept server-side) and clears the per-conversation
-    model pin, then confirms in-band.  Replies are best-effort: a send
-    failure must not resurrect the old session by making the caller think
-    the command failed.
+    session; history is kept server-side), clears the per-conversation model
+    pin, and confirms in-band. Replies are best-effort: a send failure must
+    not resurrect the previous session by making the caller think the
+    command failed.
 
     Args:
         ctx: The resolved command context.
@@ -291,8 +298,8 @@ async def _cmd_new(ctx: CommandContext) -> dict[str, Any]:
     store = ctx.runner.session_store
     store.reset(ctx.source)
     store.set_preferred_model(ctx.session_key, None)
-    # A fresh conversation also starts in normal mode, so drop any mode
-    # requested before it existed.
+    # A fresh conversation also starts in normal mode, so clear any mode that
+    # was requested for the previous session.
     store.set_active_mode(ctx.session_key, None)
     try:
         await get_hook_registry().emit(
@@ -317,14 +324,14 @@ async def _cmd_new(ctx: CommandContext) -> dict[str, Any]:
 async def _load_enabled_model_ids() -> list[str]:
     """Return the enabled model ids from the live persisted config.
 
-    Reads the same config store the desktop settings write to, so the list is
-    always current without holding a long-lived config snapshot.
+    Reads the same config store the desktop settings write to, so the list
+    stays current without holding a long-lived config snapshot.
 
     Returns:
         Enabled model ids in priority order (indicator model first), or an
         empty list when the config cannot be read.
     """
-    from encre.config import EncreConfig
+    from encre import EncreConfig
 
     cfg = EncreConfig.from_file()
     return [m.model_id for m in cfg.get_enabled_models() if m.model_id]
@@ -335,7 +342,7 @@ async def _cmd_model(ctx: CommandContext) -> dict[str, Any]:
 
     Without arguments the handler lists every enabled model, one complete
     ``/model <id>`` command per line, and marks the current pin -- the reply
-    itself is the picker, so no server-side selection state is needed.  With
+    itself is the picker, so no server-side selection state is needed. With
     an argument the id is validated against the live config and pinned for
     this conversation only; subsequent runs hand it to the agent as the first
     target model.
@@ -366,7 +373,8 @@ async def _cmd_model(ctx: CommandContext) -> dict[str, Any]:
             marker = " (current)" if mid == current else ""
             lines.append(f"/model {mid}{marker}")
         lines.append(f"Current: {current or 'auto'}")
-        # Paragraph breaks instead of single newlines -- see _cmd_help.
+        # Blank lines between entries render more reliably than single
+        # newlines in IM bubbles -- see the note in _cmd_help.
         await ctx.adapter.send(ctx.source.chat_id, "\n\n".join(lines))
         return {"decision": "handled"}
 
@@ -387,13 +395,13 @@ def apply_session_mode(runner: Any, session_id: str, mode: str) -> bool:
 
     Mirrors what the desktop ``set_mode`` path does minus the WS broadcast:
     drives ``loop.set_mode`` and updates the ``slash_command_mode`` metadata
-    mirror, which is also what a reloaded session restores its mode from --
-    so no gateway-specific persistence is needed once this succeeds.
+    mirror, which a reloaded session also restores its mode from -- so no
+    gateway-specific persistence is needed once this succeeds.
 
     Args:
         runner: The gateway runner (used to reach the session manager).
         session_id: The agent session to update.
-        mode: ``"plan"``, ``"spec"``, or ``""`` to clear; anything else is
+        mode: ``"goal"``, ``"spec"``, or ``""`` to clear; anything else is
             treated as clearing.
 
     Returns:
@@ -419,17 +427,17 @@ def apply_session_mode(runner: Any, session_id: str, mode: str) -> bool:
 
 
 async def _cmd_set_mode(ctx: CommandContext, mode: str, label: str) -> dict[str, Any]:
-    """Shared body of ``/plan`` and ``/spec``: switch this conversation's mode.
+    """Shared body of ``/goal`` and ``/spec``: switch this conversation's mode.
 
     When the conversation already has a live session the mode is applied
     immediately; otherwise it is stored as a pending preference that the
     gateway applies right before the next run creates/resumes the session,
-    so ``/plan`` works on a brand-new chat too.  ``/plan off`` (or ``normal``)
+    so ``/goal`` works on a brand-new chat too. ``/goal off`` (or ``normal``)
     returns the conversation to normal mode.
 
     Args:
         ctx: The resolved command context.
-        mode: The target mode, ``"plan"`` or ``"spec"``.
+        mode: The target mode, ``"goal"`` or ``"spec"``.
         label: Human-readable mode name used in the confirmation reply.
 
     Returns:
@@ -443,8 +451,8 @@ async def _cmd_set_mode(ctx: CommandContext, mode: str, label: str) -> dict[str,
     if session_id:
         applied = apply_session_mode(ctx.runner, session_id, effective)
     if not applied:
-        # No live session: remember the request; the next inbound message
-        # applies it before the run starts (see GatewayRunner).
+        # Session not resident: remember the request; the next inbound
+        # message applies it before the run starts (see GatewayRunner).
         store.set_active_mode(ctx.session_key, effective or None)
     if effective:
         await ctx.adapter.send(ctx.source.chat_id, f"✅ {label} mode enabled for this conversation. Send /{mode} off to go back.")
@@ -478,7 +486,7 @@ async def _cmd_init(ctx: CommandContext) -> dict[str, Any]:
 
 
 def _conversation_session_labels(runner: Any, ids: list[str]) -> dict[str, str]:
-    """Best-effort name/preview for each session id (empty string if unknown).
+    """Resolve a short display label for each session id (empty if unknown).
 
     Prefers the resident record, falls back to the persisted index; a session
     parked in another directory simply renders without a label.
@@ -505,7 +513,7 @@ def _conversation_session_labels(runner: Any, ids: list[str]) -> dict[str, str]:
 
 
 async def _cmd_sessions(ctx: CommandContext) -> dict[str, Any]:
-    """``/sessions``: list this conversation's own switchable sessions.
+    """``/sessions``: list the switchable sessions belonging to this conversation.
 
     Scope comes from the routing key derived from the message source, so an
     IM chat only ever sees (and can only resume) sessions it created itself
@@ -536,10 +544,10 @@ async def _cmd_resume(ctx: CommandContext) -> dict[str, Any]:
 
     Selection is by session id only -- positional numbers are deliberately
     not supported, since the list shifts whenever a new session is created
-    and a stale number could silently resume the wrong transcript.  The
+    and a stale number could silently resume the wrong transcript. The
     target must appear in :meth:`SessionStore.sessions_for` for this exact
     source; unknown or foreign ids are refused with guidance rather than
-    guessed.  ``put`` archives the displaced session so the switch is
+    guessed. ``put`` archives the displaced session so the switch is
     reversible.
     """
     arg = ctx.args.strip().split(maxsplit=1)[0] if ctx.args.strip() else ""
@@ -586,8 +594,9 @@ async def _cmd_resume(ctx: CommandContext) -> dict[str, Any]:
 def _live_agent(runner: Any, ctx: CommandContext) -> tuple[str | None, Any]:
     """Return ``(session_id, agent)`` for this conversation's live session.
 
-    ``agent`` is ``None`` when no session id is routed yet or the session is
-    not resident in the manager (parked transcripts load on the next run).
+    ``agent`` is ``None`` when no session id is routed yet, or when the
+    session is not resident in the manager (parked transcripts load on the
+    next run).
     """
     sid = runner.session_store.get(ctx.source)
     if not sid:
@@ -604,8 +613,9 @@ async def _cmd_approve(ctx: CommandContext) -> dict[str, Any]:
     """``/approve``: allow the pending tool-permission request.
 
     ``/approve always`` additionally remembers the verdict for this session
-    (same semantics as the desktop card's always-allow).  Answered even when
-    nothing is pending so the user learns the request already timed out.
+    (the same semantics as the desktop card's always-allow). The handler
+    answers even when nothing is pending, so the user learns the request
+    already timed out instead of wondering why nothing happened.
     """
     _sid, agent = _live_agent(ctx.runner, ctx)
     loop = getattr(agent, "loop", None) if agent is not None else None
@@ -626,7 +636,11 @@ async def _cmd_approve(ctx: CommandContext) -> dict[str, Any]:
 
 
 async def _cmd_deny(ctx: CommandContext) -> dict[str, Any]:
-    """``/deny``: refuse the pending tool-permission request."""
+    """``/deny``: refuse the pending tool-permission request.
+
+    Answers even when nothing is pending, mirroring :func:`_cmd_approve`, so
+    the user gets feedback rather than silence.
+    """
     _sid, agent = _live_agent(ctx.runner, ctx)
     loop = getattr(agent, "loop", None) if agent is not None else None
     if loop is None or not getattr(loop, "permission_pending", False):
@@ -646,10 +660,11 @@ async def _cmd_deny(ctx: CommandContext) -> dict[str, Any]:
 async def _cmd_stop(ctx: CommandContext) -> dict[str, Any]:
     """``/stop``: cancel the running turn for this conversation.
 
-    Rides the router's cancel channel (loop cancel-event + task teardown),
-    the same one the desktop stop button uses.  Only effective on adapters
-    that dispatch inbound messages concurrently; a strictly sequential
-    adapter processes this command only after the current turn ends.
+    Rides the router's cancel channel (loop cancel-event + task teardown) --
+    the same one the desktop stop button uses. It is only effective on
+    adapters that dispatch inbound messages concurrently; a strictly
+    sequential adapter processes this command only after the current turn
+    ends.
     """
     sid = ctx.runner.session_store.get(ctx.source)
     router = getattr(ctx.runner, "router", None)
@@ -668,7 +683,12 @@ async def _cmd_stop(ctx: CommandContext) -> dict[str, Any]:
 
 
 async def _cmd_compact(ctx: CommandContext) -> dict[str, Any]:
-    """``/compact``: manually compact this conversation's context now."""
+    """``/compact``: manually compact this conversation's context now.
+
+    Only runs when a session is loaded and idle; a busy agent is reported
+    rather than interrupted. The result (or the "nothing to compact" reply)
+    is sent back to the chat.
+    """
     from encre.server.session_manager import SessionState
 
     sid = ctx.runner.session_store.get(ctx.source)
@@ -705,8 +725,13 @@ async def _cmd_compact(ctx: CommandContext) -> dict[str, Any]:
 
 
 async def _cmd_status(ctx: CommandContext) -> dict[str, Any]:
-    """``/status``: one-message snapshot of this conversation."""
-    from encre.utils.tokens import count_message_tokens
+    """``/status``: one-message snapshot of this conversation.
+
+    Reports the routed session id, the active mode, the preferred model, and
+    (when a session is live) the context token count and workspace, so a user
+    can inspect what the next turn will build on.
+    """
+    from encre import count_message_tokens
 
     store = ctx.runner.session_store
     sid = store.get(ctx.source)
@@ -745,19 +770,19 @@ async def _cmd_status(ctx: CommandContext) -> dict[str, Any]:
 def build_command_registry() -> GatewayCommandRegistry:
     """Create the registry seeded with the built-in gateway commands.
 
-    New commands should be registered here (or via a later ``register`` call)
+    New commands are registered here (or via a later ``register`` call)
     rather than by editing dispatch logic, which is why the built-ins are
-    plain data + functions.
+    plain data plus functions.
 
     Returns:
-        A registry containing ``help``, ``new``, ``model``, ``plan``,
+        A registry containing ``help``, ``new``, ``model``, ``goal``,
         ``spec``, ``init``, ``sessions``, ``resume``, ``approve``,
         ``deny``, ``stop``, ``compact`` and ``status``.
     """
     registry = GatewayCommandRegistry()
 
     async def _cmd_help(ctx: CommandContext) -> dict[str, Any]:
-        """``/help``: list every registered command with its usage.
+        """``/help``: list every registered command with its usage hint.
 
         The registry itself is the source of truth, so newly registered
         commands appear here automatically without touching this handler.
@@ -774,9 +799,10 @@ def build_command_registry() -> GatewayCommandRegistry:
             lines.append(f"/{action.name}{hint} — {action.description}")
         lines.append("Send a command by itself for details; unknown /commands go to the agent.")
         lines.append("Commands defined in settings or project *.md files work here too.")
-        # Blank lines between entries: some IM clients (e.g. WeChat iLink)
-        # render single newlines unreliably, while paragraph breaks always
-        # survive -- and the airy spacing reads better in mobile bubbles.
+        # Paragraph breaks between entries: some IM clients (e.g. WeChat
+        # iLink) render single newlines unreliably, while blank-line
+        # separation always survives -- and the airy spacing reads better in
+        # mobile bubbles.
         await ctx.adapter.send(ctx.source.chat_id, "\n\n".join(lines))
         return {"decision": "handled"}
 
@@ -797,13 +823,13 @@ def build_command_registry() -> GatewayCommandRegistry:
         argument_hint="<model-id>",
     ))
     registry.register(CommandAction(
-        name="plan",
-        description="Plan mode: plan first, run after you confirm",
-        handler=lambda ctx: _cmd_set_mode(ctx, "plan", "Plan"),
+        name="goal",
+        description="Goal mode: set a one-line goal and drive it to done",
+        handler=lambda ctx: _cmd_set_mode(ctx, "goal", "Goal"),
     ))
     registry.register(CommandAction(
         name="spec",
-        description="Spec mode: write a spec before implementing",
+        description="Spec mode: write a five-file spec package, then implement",
         handler=lambda ctx: _cmd_set_mode(ctx, "spec", "Spec"),
     ))
     registry.register(CommandAction(
@@ -854,9 +880,9 @@ def build_command_registry() -> GatewayCommandRegistry:
 def register_command_hook(runner: Any, registry: GatewayCommandRegistry) -> None:
     """Wire the registry into the process-wide hook registry.
 
-    A single wildcard handler is enough: it resolves the typed name per event
-    and answers only known commands.  The returned closure keeps a reference
-    to *runner* so handlers can reach the session store and adapters without
+    One wildcard handler suffices: it resolves the typed name per event and
+    answers only known commands. The returned closure keeps a reference to
+    *runner* so handlers can reach the session store and adapters without
     globals.
 
     Args:

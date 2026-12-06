@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -105,14 +105,14 @@ logger = logging.getLogger(__name__)
 # unconditionally would create a cycle at discovery time.
 
 
-from encre.gateway.platforms.base import (
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
     SendResult,
     MessageEvent,
     MessageType,
 )
-from encre.gateway.config import Platform
-from encre.gateway.status import acquire_scoped_lock
+from encre.pluginapi import Platform
+from encre.pluginapi.gateway import acquire_scoped_lock
 
 
 # -- IRC protocol helpers --
@@ -284,9 +284,7 @@ class IRCAdapter(BasePlatformAdapter):
         self.nickname = os.getenv("IRC_NICKNAME") or extra.get("nickname", "encre-bot")
         self.channel = os.getenv("IRC_CHANNEL") or extra.get("channel", "")
         self.use_tls = (
-            os.getenv("IRC_USE_TLS", "").lower() in {"1", "true", "yes"}
-            if os.getenv("IRC_USE_TLS")
-            else extra.get("use_tls", True)
+            os.getenv("IRC_USE_TLS", "").lower() in {"1", "true", "yes"} if os.getenv("IRC_USE_TLS") else extra.get("use_tls", True)
         )
         self.server_password = os.getenv("IRC_SERVER_PASSWORD") or extra.get("server_password", "")
         self.nickserv_password = os.getenv("IRC_NICKSERV_PASSWORD") or extra.get("nickserv_password", "")
@@ -305,7 +303,8 @@ class IRCAdapter(BasePlatformAdapter):
         max_msg = extra.get("max_message_length")
         if max_msg is None:
             try:
-                from encre.gateway.platform_registry import platform_registry
+                from encre.pluginapi.gateway import platform_registry
+
                 entry = platform_registry.get("irc")
                 if entry and entry.max_message_length:
                     max_msg = entry.max_message_length
@@ -401,7 +400,7 @@ class IRCAdapter(BasePlatformAdapter):
                 timeout=30.0,
             )
         except Exception as e:
-            logger.error("IRC: failed to connect to %s:%s 鈥?%s", self.server, self.port, e)
+            logger.error("IRC: failed to connect to %s:%s —%s", self.server, self.port, e)
             self._set_fatal_error("connect_failed", str(e), retryable=True)
             return False
 
@@ -458,7 +457,8 @@ class IRCAdapter(BasePlatformAdapter):
         # nick as soon as we are done, not only after the socket closes.
         if getattr(self, "_lock_key", None):
             try:
-                from encre.gateway.status import release_scoped_lock
+                from encre.pluginapi.gateway import release_scoped_lock
+
                 release_scoped_lock("irc", self._lock_key)
             except Exception:
                 pass
@@ -857,10 +857,9 @@ class IRCAdapter(BasePlatformAdapter):
             # conventions ``nick:``, ``nick,`` and a trailing space.
             if is_channel:
                 addressed = False
-                for prefix in (f"{self._current_nick}:", f"{self._current_nick},",
-                               f"{self._current_nick} "):
+                for prefix in (f"{self._current_nick}:", f"{self._current_nick},", f"{self._current_nick} "):
                     if text.lower().startswith(prefix.lower()):
-                        text = text[len(prefix):].strip()
+                        text = text[len(prefix) :].strip()
                         addressed = True
                         break
                 if not addressed:
@@ -946,6 +945,7 @@ class IRCAdapter(BasePlatformAdapter):
 # Plugin registration
 # ---------------------------------------------------------------------------
 
+
 def check_requirements() -> bool:
     """Report whether IRC can be enabled at all.
 
@@ -1008,7 +1008,7 @@ def interactive_setup() -> None:
         key, so an explicit "use the default" is distinguishable from "never
         set".
     """
-    from encre.setup import (
+    from encre.pluginapi.system import (
         prompt,
         prompt_yes_no,
         save_env_value,
@@ -1026,13 +1026,13 @@ def interactive_setup() -> None:
         if not prompt_yes_no("Reconfigure IRC?", False):
             return
 
-    print_info("Connect Encre to an IRC network. Uses Python stdlib 鈥?no extra packages needed.")
+    print_info("Connect Encre to an IRC network. Uses Python stdlib —no extra packages needed.")
     print_info("   Works with Libera.Chat, OFTC, your own ZNC/InspIRCd, etc.")
     print()
 
     server = prompt("IRC server hostname (e.g. irc.libera.chat)", default=existing_server or "")
     if not server:
-        print_warning("Server is required 鈥?skipping IRC setup")
+        print_warning("Server is required —skipping IRC setup")
         return
     save_env_value("IRC_SERVER", server.strip())
 
@@ -1045,7 +1045,7 @@ def interactive_setup() -> None:
         try:
             save_env_value("IRC_PORT", str(int(port)))
         except ValueError:
-            print_warning(f"Invalid port 鈥?using default {default_port}")
+            print_warning(f"Invalid port —using default {default_port}")
     elif get_env_value("IRC_PORT"):
         # User cleared the prompt; drop the override so the default applies.
         save_env_value("IRC_PORT", "")
@@ -1055,21 +1055,21 @@ def interactive_setup() -> None:
         default=get_env_value("IRC_NICKNAME") or "",
     )
     if not nickname:
-        print_warning("Nickname is required 鈥?skipping IRC setup")
+        print_warning("Nickname is required —skipping IRC setup")
         return
     save_env_value("IRC_NICKNAME", nickname.strip())
 
     channel = prompt(
-        "Channel to join (e.g. #encre 鈥?comma-separate for multiple)",
+        "Channel to join (e.g. #encre —comma-separate for multiple)",
         default=get_env_value("IRC_CHANNEL") or "",
     )
     if not channel:
-        print_warning("Channel is required 鈥?skipping IRC setup")
+        print_warning("Channel is required —skipping IRC setup")
         return
     save_env_value("IRC_CHANNEL", channel.strip())
 
     print()
-    print_info("馃攽 Optional authentication")
+    print_info("🔑 Optional authentication")
     print_info("   Leave blank to skip.")
     if prompt_yes_no("Configure a server password (PASS command)?", False):
         server_password = prompt("Server password", password=True)
@@ -1082,15 +1082,15 @@ def interactive_setup() -> None:
             save_env_value("IRC_NICKSERV_PASSWORD", nickserv)
 
     print()
-    print_info("馃敀 Access control: restrict who can message the bot")
-    print_info("   IRC nicks are not authenticated 鈥?anyone can claim any nick.")
+    print_info("🔒 Access control: restrict who can message the bot")
+    print_info("   IRC nicks are not authenticated —anyone can claim any nick.")
     print_info("   For public channels, pair with NickServ-only mode on your network")
     print_info("   if you want stronger identity guarantees.")
     allow_all = prompt_yes_no("Allow all users in the channel to talk to the bot?", False)
     if allow_all:
         save_env_value("IRC_ALLOW_ALL_USERS", "true")
         save_env_value("IRC_ALLOWED_USERS", "")
-        print_warning("鈿狅笍  Open access 鈥?any nick in the channel can command the bot.")
+        print_warning("⚠️  Open access —any nick in the channel can command the bot.")
     else:
         save_env_value("IRC_ALLOW_ALL_USERS", "false")
         allowed = prompt(
@@ -1102,7 +1102,7 @@ def interactive_setup() -> None:
             print_success("Allowlist configured")
         else:
             save_env_value("IRC_ALLOWED_USERS", "")
-            print_info("No nicks allowed 鈥?the bot will ignore all messages until you add nicks.")
+            print_info("No nicks allowed —the bot will ignore all messages until you add nicks.")
 
     print()
     print_success("IRC configuration saved to data dir/.env")
@@ -1431,6 +1431,7 @@ async def _standalone_send(
         except (asyncio.TimeoutError, Exception):
             pass
 
+
 def _build_adapter(config):
     """Construct the adapter for the plugin gateway-adapter spec.
 
@@ -1451,6 +1452,7 @@ def _build_adapter(config):
 # The registry ``PlatformEntry`` was migrated into plugin.py's
 # ``GatewayAdapterSpec``; the factory and probe below are the real values
 # that spec mirrors. Registration happens at plugin activation time.
+
 
 def _check_requirements():
     """Requirement check bound to the plugin gateway-adapter spec.

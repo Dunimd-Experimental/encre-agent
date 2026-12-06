@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -90,10 +90,8 @@ from encre.tools.base import build_tool
 from encre.tools.registry import ToolRegistry
 
 
-# ---------------------------------------------------------------------------
 # Test isolation: the data directory always points at tmp_path and never
 # pollutes the real user data directory.
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture(autouse=True)
@@ -110,7 +108,17 @@ def _candidate(
     suggested_type: str = "fact",
     session_id: str = "sess-growth",
 ) -> MemoryCandidate:
-    """Build an already-approved candidate in the exact shape the judge publishes."""
+    """Build an already-approved candidate in the exact shape the judge publishes.
+
+    Args:
+        content: Memory text to be retained.
+        significance: Confidence score the judge assigned to the candidate.
+        suggested_type: Layer type the judge suggested for storage.
+        session_id: Session that produced the candidate.
+
+    Returns:
+        A MemoryCandidate carrying a fixed repeated-pattern reason.
+    """
     return MemoryCandidate(
         content=content,
         significance=significance,
@@ -121,17 +129,23 @@ def _candidate(
 
 
 def _revision_lines(store: MemoryLayerStore, layer: str = "fact") -> int:
-    """Return the non-blank line count of a layer's JSONL file on disk (append-only revision log)."""
+    """Return the non-blank line count of a layer's JSONL file on disk (append-only revision log).
+
+    Args:
+        store: Store whose layers directory is scanned.
+        layer: Layer name whose ``<layer>.jsonl`` file is counted.
+
+    Returns:
+        The number of non-blank lines in the layer file, or 0 if it does not exist.
+    """
     path = store.layers_dir / f"{layer}.jsonl"
     if not path.is_file():
         return 0
     return len([line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()])
 
 
-# ===========================================================================
 # Dimension A -- memory growth is bounded (repeated patterns merge into a
 # single entry; cost does not diverge with the number of rounds)
-# ===========================================================================
 
 
 class TestBoundedMemoryGrowth:
@@ -207,10 +221,8 @@ class TestBoundedMemoryGrowth:
         assert len(store.long_term()) == 1
 
 
-# ===========================================================================
 # Dimension B -- retrieval coverage rises with accumulation and is capped by
 # an upper bound (memory takes effect)
-# ===========================================================================
 
 
 class TestRecallCoverageGrowth:
@@ -222,7 +234,14 @@ class TestRecallCoverageGrowth:
     _LEAF_TEMPLATE = "the cafeteria menu rotates every tuesday afternoon item {i}"
 
     def _build_store(self, root) -> tuple[MemoryLayerStore, MemoryEntry]:
-        """Create a store seeded with one canonical memory entry and return both."""
+        """Create a store seeded with one canonical memory entry and return both.
+
+        Args:
+            root: Directory under which the store's data is written.
+
+        Returns:
+            A tuple of the store and the seed entry it holds.
+        """
         store = MemoryLayerStore(root=root)
         seed = MemoryEntry(
             content=self._SEED_TEXT, type="fact", importance=0.8,
@@ -283,9 +302,7 @@ class TestRecallCoverageGrowth:
         assert all(h.via_links and h.via_links[-1]["relation"] == "causes" for h in spread)
 
 
-# ===========================================================================
 # Dimension C -- the significance gate is effective (signal-to-noise controlled)
-# ===========================================================================
 
 
 class TestSignificanceGate:
@@ -364,10 +381,8 @@ class TestSignificanceGate:
             assert exp.content not in stored_text
 
 
-# ===========================================================================
 # Dimension D -- forgetting is bounded (archived is unsearchable but
 # auditable, and never physically deleted)
-# ===========================================================================
 
 
 class TestBoundedForgetting:
@@ -377,7 +392,14 @@ class TestBoundedForgetting:
     _DAY = 86400.0
 
     def _seed(self, root) -> tuple[MemoryLayerStore, MemoryEntry, MemoryEntry]:
-        """Create a store holding one low-importance and one high-importance entry, both aged identically."""
+        """Create a store holding one low-importance and one high-importance entry, both aged identically.
+
+        Args:
+            root: Directory under which the store's data is written.
+
+        Returns:
+            A tuple of the store and its low- and high-importance entries.
+        """
         store = MemoryLayerStore(root=root)
         low = MemoryEntry(
             content="a low importance transient observation about weather",
@@ -442,10 +464,8 @@ class TestBoundedForgetting:
         assert {entry.id for entry in engine.archived()} == {low.id, _high.id}
 
 
-# ===========================================================================
 # Dimension E -- evolution gating is bounded (bad artifacts never enter
 # active)
-# ===========================================================================
 
 
 async def _noop(**kwargs) -> str:
@@ -454,7 +474,14 @@ async def _noop(**kwargs) -> str:
 
 
 def _make_tool(name: str):
-    """Build a real tool object, i.e. an actual ToolRegistry registration item."""
+    """Build a real tool object, i.e. an actual ToolRegistry registration item.
+
+    Args:
+        name: Tool name used for the identifier and the description string.
+
+    Returns:
+        A configured tool object with an empty input schema and ``_noop`` body.
+    """
     return build_tool(
         name=name,
         description=f"{name} tool",
@@ -467,7 +494,11 @@ class _Agent:
     """Minimal agent that exposes only the two real registries the verifier needs."""
 
     def __init__(self, tool_names: tuple[str, ...]) -> None:
-        """Register each named tool in a real ToolRegistry and create an empty skill registry."""
+        """Register each named tool in a real ToolRegistry and create an empty skill registry.
+
+        Args:
+            tool_names: Tool names registered on the agent's tool registry.
+        """
         self.tool_registry = ToolRegistry()
         for name in tool_names:
             self.tool_registry.register(_make_tool(name))
@@ -481,7 +512,19 @@ def _skill_def(
     description: str = "Automatically generated skill from repeated tool use.",
     body: str | None = None,
 ) -> dict:
-    """Build a skill definition with the same shape as SkillGenerator output."""
+    """Build a skill definition with the same shape as SkillGenerator output.
+
+    Args:
+        name: Skill name used in the front matter and the heading.
+        tools: Tool names recorded and listed in the generated body.
+        description: One-line description placed under the heading.
+        body: Full markdown body to use; when omitted a standard body is built
+            from ``name``, ``description`` and ``tools``.
+
+    Returns:
+        A skill definition dict with the ``auto_generated`` source, an alias
+        matching the name, the current timestamp and a fixed trigger reason.
+    """
     if body is None:
         tool_lines = "\n".join(f"- `{t}` (used 3 times)" for t in tools)
         body = (

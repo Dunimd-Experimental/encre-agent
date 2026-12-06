@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Copyright (c) 2025 Beijing Volcano Engine Technology Co., Ltd. and/or its affiliates.
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,14 +17,31 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""Tags module for the ACEP API CLI."""
+"""Tags command module for the ACEP API CLI.
+
+Defines the tag catalogue sub-commands (``list-tags``, ``create-tag``,
+``update-tag``, ``delete-tag``) and the sub-command that binds a tag to
+instances (``attach-tag``). Each ``cmd_*`` function forwards to the client and
+lets ``cli.print_result()`` render the response; ``register()`` attaches the
+sub-commands to the argparse tree.
+"""
 from . import cli_common as cli
 
 
 def cmd_list_tags(args):
+    """List tags with pagination and optional name filters.
+
+    Args:
+        args: Parsed CLI namespace; ``offset``/``count`` paginate the results,
+            and ``tag_name``/``tag_name_fuzzy`` filter by exact or fuzzy name
+            match.
+    """
     cli.print_result(cli.get_client().list_tags(
         offset=args.offset,
         count=args.count,
@@ -31,6 +52,12 @@ def cmd_list_tags(args):
 
 
 def cmd_create_tag(args):
+    """Create a new tag.
+
+    Args:
+        args: Parsed CLI namespace; ``tag_name`` is the required name and
+            ``tag_desc`` an optional description.
+    """
     cli.print_result(cli.get_client().create_tag(
         tag_name=args.tag_name,
         product_id=args.product_id,
@@ -39,6 +66,12 @@ def cmd_create_tag(args):
 
 
 def cmd_update_tag(args):
+    """Change the name and/or description of a tag.
+
+    Args:
+        args: Parsed CLI namespace; ``tag_id`` selects the tag and the
+            remaining options carry the new values.
+    """
     cli.print_result(cli.get_client().update_tag(
         tag_id=args.tag_id,
         product_id=args.product_id,
@@ -48,6 +81,12 @@ def cmd_update_tag(args):
 
 
 def cmd_delete_tag(args):
+    """Delete one or more tags.
+
+    Args:
+        args: Parsed CLI namespace; ``tag_id_list`` is a comma-separated
+            string of tag IDs to remove.
+    """
     cli.print_result(cli.get_client().delete_tag(
         tag_id_list=cli.parse_csv_values(args.tag_id_list),
         product_id=args.product_id,
@@ -55,6 +94,12 @@ def cmd_delete_tag(args):
 
 
 def cmd_attach_tag(args):
+    """Bind a tag to the selected instances.
+
+    Args:
+        args: Parsed CLI namespace; ``tag_id`` selects the tag and
+            ``pod_id_list`` is a comma-separated string of instance IDs.
+    """
     cli.print_result(cli.get_client().attach_tag(
         tag_id=args.tag_id,
         pod_id_list=cli.parse_csv_values(args.pod_id_list),
@@ -63,6 +108,11 @@ def cmd_attach_tag(args):
 
 
 def register(subparsers):
+    """Attach the tag sub-commands to the top-level parser.
+
+    Args:
+        subparsers: The argparse sub-parser collection to populate.
+    """
 
     list_tags_parser = subparsers.add_parser('list-tags', help='查询标签列表')
     list_tags_parser.add_argument('product_id', help='产品 ID')

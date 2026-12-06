@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
@@ -40,6 +40,7 @@
 
 import { t } from "../features/i18n.js";
 import { setTooltipModel, type TooltipModel, type TooltipPermission } from "./tooltip.js";
+import { formatFileSize, formatTimestamp } from "../core/format.js";
 
 export interface TabTooltipData {
   /** Header: page title, file name, or tab label. */
@@ -58,35 +59,7 @@ export interface TabTooltipData {
   permissions?: Array<{ name: string; granted: boolean }>;
 }
 
-/** Human readable file size, base 1024. */
-export function formatFileSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit++;
-  }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
-}
-
-/** Localised date + time, or "" when the timestamp is unusable. */
-export function formatTimestamp(ms: number, locale?: string): string {
-  if (!Number.isFinite(ms) || ms <= 0) return "";
-  try {
-    return new Date(ms).toLocaleString(locale, {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return new Date(ms).toLocaleString();
-  }
-}
+export { formatFileSize, formatTimestamp } from "../core/format.js";
 
 /**
  * Electron permission string → lucide icon name.

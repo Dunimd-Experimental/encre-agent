@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -24,19 +24,13 @@
 from __future__ import annotations
 
 """
-Google backend -- Gemini 2.5 Pro, Gemini 2.5 Flash (2026 lineup).
+Google backend -- Generative Language API (Gemini protocol).
 
-As of May 2026, Google's Gemini model lineup includes:
+This module implements the Gemini wire protocol only.  It carries no model
+catalog, default model, pricing table, or model-name heuristics: the model
+is always supplied by the caller's configuration.
 
-- **Gemini 2.5 Pro**: Google's most capable model with 1M token context
-  window, multimodal support (text, image, video, audio), and thinking mode.
-  Pricing: $1.25/$10 per 1M tokens (short context <=200K), $2.50/$15 per 1M
-  tokens (long context >200K).
-
-- **Gemini 2.5 Flash**: The fast, cost-effective variant with 1M context and
-  similar multimodal capabilities.  Pricing: $0.15/$0.60 per 1M tokens.
-
-Both models support:
+Protocol capabilities:
 - Tool/function calling (via Google's functionCall/functionResponse protocol)
 - Thinking/reasoning tokens
 - Multimodal inputs (text, images, video, audio)
@@ -56,6 +50,7 @@ requests.
 """
 
 import asyncio
+import base64
 import json
 import logging
 import random
@@ -65,6 +60,13 @@ from typing import Any
 import httpx
 
 from encre.backends.base import BaseBackend, normalize_usage
+from encre.backends.multimodal import (
+    extract_image_source,
+    extract_image_url,
+    extract_media_source,
+)
+from encre.backends.stream_adapter import SSEStreamAdapter  # noqa: E402
+from encre.utils.tokens import estimate_tokens
 from encre.utils.types import (
     BackendEvent,
     create_backend_error,
@@ -103,7 +105,7 @@ class GoogleBackend(BaseBackend):
         self,
         api_key: str = "",
         base_url: str = "",
-        model: str = "gemini-3.7-flash",
+        model: str = "",
         enable_grounding: bool = False,
         enable_thinking: bool = True,
         thinking_budget: int = -1,
@@ -117,9 +119,8 @@ class GoogleBackend(BaseBackend):
                 via the ``key`` query parameter.
             base_url: Custom API base URL.  Defaults to
                 ``https://generativelanguage.googleapis.com/v1beta``.
-            model: Model name.  Defaults to ``gemini-2.5-pro``.  Other valid
-                values: ``gemini-2.5-flash``, ``gemini-3.0-pro``,
-                ``gemini-3.0-flash``.
+            model: Model name supplied by the caller.  Empty by default; no
+                built-in model is assumed.
             enable_grounding: If True, enables Google Search grounding for
                 real-time information retrieval.
             enable_thinking: If True (default), enables the model's native
@@ -198,26 +199,48 @@ class GoogleBackend(BaseBackend):
                 for item in content:
                     if item.get("type") == "text":
                         parts.append({"text": item.get("text", "")})
-                    elif item.get("type") == "image_url":
-                        image_url = item.get("image_url", {}).get("url", "")
-                        if image_url:
+                    elif item.get("type") == "media":
+                        # Gemini is the one provider that accepts PDF, audio
+                        # and video inline; inline_data carries the raw bytes
+                        # with their real MIME type.
+                        media = extract_media_source(item)
+                        if media is not None:
+                            media_type, payload = media
                             parts.append(
                                 {
                                     "inline_data": {
-                                        "mime_type": "image/jpeg",
-                                        "data": image_url,
+                                        "mime_type": media_type,
+                                        "data": base64.b64encode(payload).decode("ascii"),
                                     },
                                 }
                             )
-                    elif item.get("type") == "image" or item.get("type") == "image_data":
-                        parts.append(
-                            {
-                                "inline_data": {
-                                    "mime_type": item.get("mime_type", "image/jpeg"),
-                                    "data": item.get("data", ""),
+                    elif item.get("type") in ("image_url", "image", "image_data", "input_image"):
+                        # Gemini's inline_data.data must be the raw base64
+                        # payload, not a ``data:<mime>;base64,`` URL.  The
+                        # shared decoder handles every supported block shape
+                        # (OpenAI image_url, Anthropic source, flat data).
+                        inline = extract_image_source(item)
+                        if inline is not None:
+                            media_type, payload = inline
+                            parts.append(
+                                {
+                                    "inline_data": {
+                                        "mime_type": media_type,
+                                        "data": base64.b64encode(payload).decode("ascii"),
+                                    },
                                 }
-                            }
-                        )
+                            )
+                            continue
+                        remote = extract_image_url(item)
+                        if remote is not None:
+                            parts.append(
+                                {
+                                    "file_data": {
+                                        "mime_type": item.get("mime_type") or "image/jpeg",
+                                        "file_uri": remote,
+                                    },
+                                }
+                            )
             elif isinstance(content, dict):
                 parts.append({"text": json.dumps(content)})
 
@@ -295,37 +318,26 @@ class GoogleBackend(BaseBackend):
     def _build_thinking_config(self) -> dict[str, Any] | None:
         """Return the Gemini thinking config, or ``None`` when disabled.
 
-        Gemini 2.5 uses ``thinking_budget`` (integer).  Gemini 3.0 uses
-        ``thinking_level`` (string enum ``"minimal"|"low"|"medium"|"high"``).
-        The two keys are mutually exclusive; the API rejects requests
-        that include both.
+        ``thinking_budget`` and ``thinking_level`` are mutually exclusive:
+        the API rejects requests that include both.  No model-name check is
+        performed -- the caller selects the fields appropriate for the
+        configured model:
 
-        When ``enable_thinking`` is False, returns ``{"thinking_budget": 0}``
-        to explicitly turn off thinking on 2.5 models.
+        * ``thinking_level`` set: emit it and let the model decide effort.
+        * ``enable_thinking`` False: emit ``{"thinking_budget": 0}``.
+        * otherwise: emit the configured ``thinking_budget`` (``-1`` lets
+          the model decide dynamically).
         """
+        if self.thinking_level:
+            level = self.thinking_level.upper()
+            if level in {"MINIMAL", "LOW", "MEDIUM", "HIGH"}:
+                return {"thinking_level": level}
         if not self.enable_thinking:
-            # 2.5 model + budget 0 = thinking disabled.
-            if not self._is_gemini_3():
-                return {"thinking_budget": 0}
-            return None
-        if self._is_gemini_3():
-            # Gemini 3.0+: thinking_level controls effort.
-            # The Gemini API expects uppercase values (LOW / HIGH).
-            if self.thinking_level:
-                level = self.thinking_level.upper()
-                if level in {"LOW", "HIGH"}:
-                    return {"thinking_level": level}
-            return None  # let the model decide
-        # Gemini 2.5: thinking_budget (integer or -1 for dynamic).
+            return {"thinking_budget": 0}
         budget = int(self.thinking_budget)
         if budget < -1:
             budget = -1
         return {"thinking_budget": budget}
-
-    def _is_gemini_3(self) -> bool:
-        """Return True if the configured model is Gemini 3.0+."""
-        m = (self.model or "").lower()
-        return "gemini-3" in m or "gemini-3.0" in m
 
     def _build_body(
         self,
@@ -384,7 +396,7 @@ class GoogleBackend(BaseBackend):
         stream: bool = True,
         enable_caching: bool = False,
         cache_edits_state: Any = None,
-    ) -> AsyncGenerator[BackendEvent, None]:
+    ) -> AsyncGenerator[BackendEvent]:
         """Send a chat completion request and stream back events.
 
         Implements Google's Generative Language API with SSE streaming for
@@ -428,7 +440,7 @@ class GoogleBackend(BaseBackend):
         except Exception as e:
             yield create_backend_error(str(e))
 
-    async def _stream_with_retry(self, url: str, body: dict[str, Any]) -> AsyncGenerator[BackendEvent, None]:
+    async def _stream_with_retry(self, url: str, body: dict[str, Any]) -> AsyncGenerator[BackendEvent]:
         """Stream response with exponential backoff retry.
 
         Retries on 429/502/503/504 status codes, timeouts, and connection
@@ -461,7 +473,7 @@ class GoogleBackend(BaseBackend):
             delay = min(base_delay * (2**attempt), max_delay)
             await asyncio.sleep(random.uniform(0, delay))
 
-    async def _non_stream_with_retry(self, url: str, body: dict[str, Any]) -> AsyncGenerator[BackendEvent, None]:
+    async def _non_stream_with_retry(self, url: str, body: dict[str, Any]) -> AsyncGenerator[BackendEvent]:
         """Non-streaming response with exponential backoff retry."""
         max_retries = 5
         rate_limit_retries = 8
@@ -490,7 +502,7 @@ class GoogleBackend(BaseBackend):
             delay = min(base_delay * (2**attempt), max_delay)
             await asyncio.sleep(random.uniform(0, delay))
 
-    async def _do_stream(self, url: str, body: dict[str, Any]) -> AsyncGenerator[BackendEvent, None]:
+    async def _do_stream(self, url: str, body: dict[str, Any]) -> AsyncGenerator[BackendEvent]:
         """Execute a single streaming request to Gemini API."""
         async with self._client.stream("POST", url, json=body) as resp:
             if resp.status_code != 200:
@@ -509,25 +521,16 @@ class GoogleBackend(BaseBackend):
             accumulated_text: dict[int, str] = {}
             _usage_metadata: dict[str, Any] | None = None
 
-            # Gemini streams SSE "data: {json}" lines; parse each candidate.
-            async for line in resp.aiter_lines():
-                if not line.startswith("data: "):
-                    continue
-                payload = line[6:].strip()
-                if not payload:
-                    continue
-
-                try:
-                    chunk = json.loads(payload)
-                except json.JSONDecodeError:
-                    # Ignore malformed/partial JSON lines defensively.
-                    continue
+            def _map_frame(_event_type: str, chunk: dict[str, Any]) -> list[BackendEvent]:
+                """Map one Gemini SSE frame (a GenerateContentResponse)."""
+                nonlocal current_idx, finish_reason, _usage_metadata
+                events: list[BackendEvent] = []
 
                 candidates = chunk.get("candidates", [])
                 if not candidates:
                     if "usageMetadata" in chunk:
                         _usage_metadata = chunk["usageMetadata"]
-                    continue
+                    return events
 
                 candidate = candidates[0]
                 content = candidate.get("content", {})
@@ -542,15 +545,15 @@ class GoogleBackend(BaseBackend):
                     if part.get("thought") is True and isinstance(part.get("text"), str):
                         th = part.get("text", "")
                         if th:
-                            yield create_backend_thinking(th)
+                            events.append(create_backend_thinking(th))
                     elif "thought" in part and isinstance(part.get("thought"), str):
                         th = part.get("thought", "")
                         if th:
-                            yield create_backend_thinking(th)
+                            events.append(create_backend_thinking(th))
                     elif "reasoning_text" in part:
                         th = part.get("reasoning_text", "")
                         if th:
-                            yield create_backend_thinking(th)
+                            events.append(create_backend_thinking(th))
                     elif "text" in part:
                         text = part.get("text", "")
                         if text:
@@ -562,7 +565,7 @@ class GoogleBackend(BaseBackend):
                             new_part = text[len(prev) :] if text.startswith(prev) else text
                             accumulated_text[part_idx] = text
                             if new_part:
-                                yield create_backend_text(new_part)
+                                events.append(create_backend_text(new_part))
                     elif "functionCall" in part:
                         fc = part["functionCall"]
                         buf_idx = current_idx
@@ -575,8 +578,10 @@ class GoogleBackend(BaseBackend):
                             "name": name,
                             "arguments": args_str,
                         }
-                        yield create_backend_tool_call_delta(buf_idx, "name", name)
-                        yield create_backend_tool_call_delta(buf_idx, "arguments", args_str)
+                        events.append(create_backend_tool_call_delta(buf_idx, "name", name))
+                        events.append(
+                            create_backend_tool_call_delta(buf_idx, "arguments", args_str)
+                        )
 
                 finish = candidate.get("finishReason")
                 if finish:
@@ -586,27 +591,49 @@ class GoogleBackend(BaseBackend):
                     _usage_metadata = chunk["usageMetadata"]
                 elif candidate.get("usageMetadata"):
                     _usage_metadata = candidate["usageMetadata"]
+                return events
 
-            for idx in sorted(tool_call_buffers.keys()):
-                buf = tool_call_buffers[idx]
-                yield create_backend_tool_call(
-                    id=buf["id"],
-                    name=buf["name"],
-                    arguments=buf["arguments"],
-                )
+            def _on_stream_end() -> list[BackendEvent]:
+                """Flush buffered tool calls and emit the deferred Finish."""
+                events: list[BackendEvent] = []
+                for idx in sorted(tool_call_buffers.keys()):
+                    buf = tool_call_buffers[idx]
+                    events.append(
+                        create_backend_tool_call(
+                            id=buf["id"],
+                            name=buf["name"],
+                            arguments=buf["arguments"],
+                        )
+                    )
 
-            _usage = None
-            if _usage_metadata:
-                # Gemini implicit caching: cachedContentTokenCount is the
-                # portion of promptTokenCount served from cache.
-                _usage = normalize_usage({
-                    "input_tokens": _usage_metadata.get("promptTokenCount", 0),
-                    "output_tokens": _usage_metadata.get("candidatesTokenCount", 0),
-                    "cachedContentTokenCount": _usage_metadata.get("cachedContentTokenCount", 0) or 0,
-                })
-            yield create_backend_finish(finish_reason, usage=_usage)
+                _usage = None
+                if _usage_metadata:
+                    # Gemini implicit caching: cachedContentTokenCount is the
+                    # portion of promptTokenCount served from cache.
+                    _usage = normalize_usage(
+                        {
+                            "input_tokens": _usage_metadata.get("promptTokenCount", 0),
+                            "output_tokens": _usage_metadata.get(
+                                "candidatesTokenCount", 0
+                            ),
+                            "cachedContentTokenCount": _usage_metadata.get(
+                                "cachedContentTokenCount", 0
+                            )
+                            or 0,
+                        }
+                    )
+                events.append(create_backend_finish(finish_reason, usage=_usage))
+                return events
 
-    async def _do_non_stream(self, url: str, body: dict[str, Any]) -> AsyncGenerator[BackendEvent, None]:
+            # Consume via the shared SSE driver: plain "data:" lines with no
+            # event pairing, no [DONE] sentinel, tolerant JSON parsing, and
+            # the response lifecycle live in the adapter; the Gemini frame
+            # mapping above stays provider-specific.
+            adapter = SSEStreamAdapter(resp, _map_frame, _on_stream_end, done_sentinel=None)
+            async for event in adapter.events():
+                yield event
+
+    async def _do_non_stream(self, url: str, body: dict[str, Any]) -> AsyncGenerator[BackendEvent]:
         """Execute a single non-streaming request to Gemini API."""
         resp = await self._client.post(url, json=body)
         resp.raise_for_status()
@@ -703,12 +730,21 @@ class GoogleBackend(BaseBackend):
         return True
 
     def context_window_size(self) -> int:
-        """Return the context window size for Gemini models.
+        """Return the context window from the user's model registry.
 
-        Both Gemini 2.5 Pro and 2.5 Flash support 1,048,576 (1M) token
-        context windows.
+        No built-in model table or model-name heuristic is consulted.  When
+        the registry has no entry the protocol default is used; an explicit
+        per-model value is applied by the factory when configured.
         """
-        return 1048576
+        try:
+            from encre.backends.registry import resolve_model_info
+
+            info = resolve_model_info(self.model, provider="google")
+            if info is not None and getattr(info, "context_window", 0):
+                return int(info.context_window)
+        except Exception:
+            pass
+        return super().context_window_size()
 
     def count_tokens(self, text: str) -> int:
         """Estimate token count using tiktoken or char/4 heuristic.
@@ -718,12 +754,7 @@ class GoogleBackend(BaseBackend):
         """
         if not text:
             return 0
-        try:
-            from encre.utils.tokens import estimate_tokens
-
-            return estimate_tokens(text, model="gemini-pro")
-        except Exception:
-            return len(text) // 4
+        return estimate_tokens(text, model=self.model)
 
     async def list_models(self) -> list[str]:
         """Fetch available models from Google's models endpoint.
@@ -796,6 +827,11 @@ class GoogleBackend(BaseBackend):
     def supports_vision_input(self) -> bool:
         return True
 
+    # Gemini's ``inline_data`` accepts every media family: images, PDF
+    # documents, audio and video.  It is the only provider surface in this
+    # package that carries audio/video inline.
+    multimodal_input_kinds = frozenset({"image", "pdf", "audio", "video"})
+
     # ── Embeddings ───────────────────────────────────────────────────────
 
     async def create_embeddings(
@@ -823,7 +859,9 @@ class GoogleBackend(BaseBackend):
         if extra_params:
             payload.update(extra_params)
 
-        model_name = model or "text-embedding-005"
+        model_name = model or self.model
+        if not model_name:
+            raise ValueError("embeddings require an explicit model id")
         url = f"{self.base_url}/models/{model_name}:batchEmbedContents"
         response = await self._client.post(url, params={"key": self.api_key}, json=payload)
         response.raise_for_status()
@@ -863,8 +901,6 @@ class GoogleBackend(BaseBackend):
         extra_params: dict[str, Any] | None = None,
     ):
         """Upload a file via the Gemini Files API (resumable upload)."""
-        import base64
-
         from encre.utils.types import FileObject
 
         content = base64.b64decode(content_b64)
@@ -1041,7 +1077,9 @@ class GoogleBackend(BaseBackend):
                 }
             )
 
-        model_name = self.model or "gemini-2.5-pro"
+        model_name = self.model
+        if not model_name:
+            raise ValueError("batch jobs require an explicit model id")
         # Resolve a placeholder in the endpoint URL.
         resolved_endpoint = endpoint.format(model=model_name)
         payload: dict[str, Any] = {
@@ -1169,7 +1207,9 @@ class GoogleBackend(BaseBackend):
 
             cfg = RealtimeSessionConfig(model=self.model)
 
-        model_name = cfg.model or self.model or "gemini-2.5-flash"
+        model_name = cfg.model or self.model
+        if not model_name:
+            raise ValueError("realtime sessions require an explicit model id")
         transport = await self._open_gemini_live_transport(model_name, cfg, extra_params)
         return RealtimeSession(
             session_id="",

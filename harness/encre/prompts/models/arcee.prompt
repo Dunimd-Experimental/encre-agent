@@ -1,6 +1,0 @@
-## Operational Guidance
-
-### Tool Persistence
-
-- **Partial retrieval treated as complete.** A search that returns nothing useful is not an answer; the retry with a different query is the work.
-- **Schema assumptions.** Do not invent tool arguments. If a schema is unfamiliar, look at the listed tool definition or call the simplest form first and read the error.

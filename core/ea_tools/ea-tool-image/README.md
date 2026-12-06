@@ -1,11 +1,23 @@
-# ea-tool-image
+# Image
 
-EA (Encre Agent) system-default tool package.
+Inspects, OCRs, or converts image files using Pillow (and pytesseract for OCR).
 
-| Tool | Factory var | Tier |
-| --- | --- | --- |
-| `image` | image_tool | system-default |
+## What it does
 
-Auto-discovered by `encre.plugins.ea_scan` from `core/ea_tools/` (deployed into the plugin install dir before scanning). The tool
-implementations are verbatim copies of the corresponding `encre.tools.builtin`
-modules, adapted only by renaming the factory variable for the plugin system.
+A single `image` tool with three actions:
+
+- **info** — image metadata (dimensions, mode, format, size).
+- **ocr** — extract text from an image via Tesseract OCR.
+- **convert** — convert an image to another format (and optionally resize).
+
+## How to use
+
+The agent calls `image` with `action`, `image_path`, and the target format/settings as needed. Use it to inspect image dimensions, read text from screenshots/scans, or normalize an image to a different format.
+
+## Configuration
+
+Optional dependencies: `Pillow` (imaging), `pytesseract` + the Tesseract binary (OCR).
+
+## Requirements
+
+Bundled with Encre Agent; `Pillow` is required for all actions and `pytesseract`/Tesseract for OCR.

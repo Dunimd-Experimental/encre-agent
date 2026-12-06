@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -40,9 +40,8 @@ the same server can interleave results, so the tool declares
 import asyncio
 from typing import Any
 
-from encre.tools.base import build_tool
-
-from encre.tools.runtime import get_lsp_manager as _get_manager
+from encre.pluginapi.runtime import get_lsp_manager as _get_manager
+from encre.pluginapi.tools import build_tool
 
 
 def _ensure_manager() -> Any:
@@ -63,8 +62,8 @@ def _ensure_manager() -> Any:
     """
     manager = _get_manager()
     if manager is None:
-        from encre.capabilities.search.lsp.manager import EncreLSPManager
-        from encre.tools.runtime import set_lsp_manager
+        from encre.pluginapi.runtime import set_lsp_manager
+        from encre.pluginapi.system import EncreLSPManager
 
         manager = EncreLSPManager()
         set_lsp_manager(manager)
@@ -99,10 +98,7 @@ def _format_symbols(symbols: list[dict[str, Any]], indent: int = 0) -> str:
         kind_name = _symbol_kind_name(kind)
         if "range" in sym and isinstance(sym["range"], dict):
             start = sym["range"].get("start", {})
-            lines.append(
-                f"{prefix}{kind_name}: {name} "
-                f"({start.get('line', 0)}:{start.get('character', 0)})"
-            )
+            lines.append(f"{prefix}{kind_name}: {name} ({start.get('line', 0)}:{start.get('character', 0)})")
         else:
             lines.append(f"{prefix}{kind_name}: {name}")
 
@@ -190,7 +186,8 @@ async def _lsp_execute(**kwargs: Any) -> str:
             await _ensure_manager().shutdown()
             # Clear the runtime slot so a later call re-creates a
             # fresh manager rather than reusing a dead one.
-            from encre.tools.runtime import set_lsp_manager
+            from encre.pluginapi.runtime import set_lsp_manager
+
             set_lsp_manager(None)
             return "LSP servers shut down"
 
@@ -204,10 +201,7 @@ async def _lsp_execute(**kwargs: Any) -> str:
                 return "No diagnostics found"
             lines: list[str] = []
             for d in diagnostics:
-                lines.append(
-                    f"[{d.severity}] {d.message} "
-                    f"at {d.range.start.line}:{d.range.start.character}"
-                )
+                lines.append(f"[{d.severity}] {d.message} at {d.range.start.line}:{d.range.start.character}")
             return "\n".join(lines)
 
         if operation == "go_to_definition":
@@ -218,10 +212,7 @@ async def _lsp_execute(**kwargs: Any) -> str:
                 return "No definition found"
             lines = []
             for loc in locations:
-                lines.append(
-                    f"{loc.uri} "
-                    f"({loc.range.start.line}:{loc.range.start.character})"
-                )
+                lines.append(f"{loc.uri} ({loc.range.start.line}:{loc.range.start.character})")
             return "\n".join(lines)
 
         if operation == "find_references":
@@ -232,10 +223,7 @@ async def _lsp_execute(**kwargs: Any) -> str:
                 return "No references found"
             lines = []
             for loc in locations:
-                lines.append(
-                    f"{loc.uri} "
-                    f"({loc.range.start.line}:{loc.range.start.character})"
-                )
+                lines.append(f"{loc.uri} ({loc.range.start.line}:{loc.range.start.character})")
             return "\n".join(lines)
 
         if operation == "hover":

@@ -1,25 +1,19 @@
-# ea-skill-travel-flights
+# Travel Flights
 
-EA (Encre Agent) system-default skill package.
+Searches and compares flight fares, routes, and layovers.
 
-| Field | Value |
-| --- | --- |
-| Skill | `travel-flights` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A travel-research skill for air travel. It searches flights, compares fares across airlines, tracks price trends for a route, and analyzes routes/layovers. With no open API available, it uses **search + fetch** against aggregator sites to gather current schedules and prices.
 
-```
-ea-skill-travel-flights/
-  pyproject.toml
-  ea_skill_travel_flights/
-    __init__.py
-    plugin.py
-    skills/
-      travel-flights/   # SKILL.md + references/assets
-```
+## How to use
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Trigger it when the user asks about flights, fares, or flight routes. Run the search workflow, compare options, and present the best choices with prices and connection details.
+
+## Configuration
+
+None required; relies on the agent's web search and fetch tools.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 # Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,15 +23,15 @@
 
 from __future__ import annotations
 
-"""Core package for the ByteDance ACEP (Cloud Phone) CLI tool.
+"""Core package for the ByteDance ACEP (Cloud Phone) CLI tooling.
 
-This package provides the low-level API client, command modules, and
-shared utilities that the CLI entry point (``vephone_cli.py``) wires
-together.  Each sub-module targets one resource domain (instances,
-images, tags, tasks, products, etc.) so that API coverage grows
-without a single monolithic client.
+This package supplies the low-level API client, one command module per
+resource domain, and the shared helpers that the top-level CLI entry point
+(``scripts/vephone_cli.py``) composes into argparse subcommands.
 
-The ``vephone_client`` module is the canonical transport layer; all
-other modules import helpers from it and expose domain-specific
-command functions consumed by the top-level CLI.
+Each sub-module owns a single resource domain (instances, images, tags,
+tasks, products, and so on), so new API coverage is added as an extra module
+rather than by enlarging one client. ``vephone_client`` is the canonical
+transport layer: every other module imports its helpers and then exposes
+domain-specific command functions for the CLI to call.
 """

@@ -1,6 +1,37 @@
-﻿from __future__ import annotations
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 
-"""Minimal end-to-end orchestrator for timer review and session-start surfacing."""
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
+from __future__ import annotations
+
+"""End-to-end orchestrator for the evolution review pipeline.
+
+Provides three subcommands. ``timer-review`` runs the gate check, picks the
+pending signals, opens a review row, hands the workset to a worker (real agent
+or mock), ingests the gene matches and mutations it produces, and refreshes the
+dashboard. ``session-start`` surfaces pending proposals to the user and marks
+them presented. ``apply-proposal`` delegates to apply-proposal.py for one
+proposal group.
+"""
 
 import argparse
 import json
@@ -13,30 +44,51 @@ from pathlib import Path
 
 
 def _utcnow_naive():
-    """UTC now as a naive datetime (replacement for deprecated datetime.utcnow())."""
+    """Return the current UTC time as a naive datetime (tzinfo stripped).
+
+    Returns:
+        The UTC wall clock with no timezone info, matching the naive timestamps
+        that SQLite writes with datetime('now').
+    """
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 from _workspace import resolve_workspace_root
 
+# Defaults resolved once: the workspace root and the script paths the pipeline
+# shells out to.
 DEFAULT_WS = Path(resolve_workspace_root())
 DEFAULT_DATA_DIR = DEFAULT_WS / "evolution-data"
 DEFAULT_DB = DEFAULT_DATA_DIR / "evolution.db"
 DEFAULT_PENDING_SCRIPT = Path(__file__).with_name("pending-evolution.py")
 DEFAULT_DASHBOARD_SCRIPT = Path(__file__).with_name("dashboard-render.py")
 
+# Keep the standard streams on UTF-8 so Chinese summaries print intact.
 for stream in [sys.stdout, sys.stderr, sys.stdin]:
     if stream and hasattr(stream, "reconfigure") and stream.encoding != "utf-8":
         stream.reconfigure(encoding="utf-8")
 
 
 def conn(db_path):
+    """Open the evolution database with dict-like row access.
+
+    Args:
+        db_path: Path of ``evolution.db``.
+
+    Returns:
+        An sqlite3 connection whose rows behave like read-only dicts.
+    """
     c = sqlite3.connect(str(db_path))
     c.row_factory = sqlite3.Row
     return c
 
 
 def ensure_db(db_path):
+    """Create the database by delegating to db-init.py when it is missing.
+
+    Args:
+        db_path: Path of the database to create.
+    """
     if db_path.exists():
         return
     subprocess.run(
@@ -50,18 +102,39 @@ def ensure_db(db_path):
     )
 
 
+# The gene library bundled next to the skill, used to seed the worker workset.
 GENE_LIBRARY_PATH = (
     Path(__file__).resolve().parent.parent / "references" / "gene-library.json"
 )
 
 
 def load_gene_library():
+    """Load the bundled gene library, tolerating a missing file.
+
+    Returns:
+        The list of gene dicts, or an empty list when the library is absent.
+    """
     if not GENE_LIBRARY_PATH.exists():
         return []
     return json.loads(GENE_LIBRARY_PATH.read_text(encoding="utf-8"))
 
 
 def select_signals(c, limit=10, include_positive=False):
+    """Pick the most actionable unprocessed signals for one review round.
+
+    High severity sorts first and the oldest signals go in first. Positive
+    signals are only considered when explicitly requested, and then they sort
+    after the corrective ones.
+
+    Args:
+        c: Open evolution database connection.
+        limit: Maximum number of signals to return.
+        include_positive: Whether positive-feedback signals take part in the
+            selection.
+
+    Returns:
+        List of signal row dicts in priority order.
+    """
     cur = c.cursor()
     if include_positive:
         cur.execute(
@@ -87,6 +160,15 @@ def select_signals(c, limit=10, include_positive=False):
 
 
 def create_review(c, reason):
+    """Open a new review row in the 'running' state.
+
+    Args:
+        c: Open evolution database connection.
+        reason: Why the run started, stored in run_reason.
+
+    Returns:
+        The generated review_id.
+    """
     review_id = (
         f"review-{_utcnow_naive().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     )
@@ -100,6 +182,17 @@ def create_review(c, reason):
 
 
 def write_workset(data_dir, review_id, signals, genes):
+    """Write the JSON workset the worker receives for this review.
+
+    Args:
+        data_dir: Evolution data directory that holds the tmp folder.
+        review_id: Review the workset belongs to.
+        signals: Selected signal rows.
+        genes: Gene library entries the worker may pick from.
+
+    Returns:
+        Path of the written ``workset-<review_id>.json`` file.
+    """
     tmp = data_dir / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
     path = tmp / f"workset-{review_id}.json"
@@ -114,6 +207,21 @@ def write_workset(data_dir, review_id, signals, genes):
 
 
 def run_mock_worker(data_dir, review_id, signals, genes):
+    """Produce deterministic worker output without calling any agent.
+
+    Emits one gene-candidates file and one proposals file whose contents
+    describe a single mutation group, so the whole ingest path can be exercised
+    offline.
+
+    Args:
+        data_dir: Evolution data directory that holds the tmp folder.
+        review_id: Review the outputs belong to.
+        signals: Selected signal rows driving the demo output.
+        genes: Gene library entries; the first one is referenced.
+
+    Returns:
+        Tuple of (candidates path, proposals path).
+    """
     tmp = data_dir / "tmp"
     selected = []
     proposals = []
@@ -165,6 +273,20 @@ def run_mock_worker(data_dir, review_id, signals, genes):
 
 
 def run_agent_worker(data_dir, review_id, workset_path):
+    """Ask the local agent CLI to analyse the workset and write both outputs.
+
+    The agent is instructed to only produce the two JSON files, never to edit
+    workspace files itself.
+
+    Args:
+        data_dir: Evolution data directory that holds the tmp folder.
+        review_id: Review the agent run belongs to.
+        workset_path: Workset JSON the agent must read.
+
+    Returns:
+        Dict with the subprocess returncode, stdout, stderr and the expected
+        output paths.
+    """
     tmp = data_dir / "tmp"
     cand = tmp / f"gene-candidates-{review_id}.json"
     prop = tmp / f"proposals-{review_id}.json"
@@ -205,6 +327,19 @@ Task:
 
 
 def ingest_outputs(c, data_dir, review_id):
+    """Store the worker's gene matches and mutation proposals in the database.
+
+    Every signal referenced by an accepted mutation is marked as processed, so
+    the next review round will not re-read it.
+
+    Args:
+        c: Open evolution database connection.
+        data_dir: Evolution data directory holding the worker outputs.
+        review_id: Review the outputs belong to.
+
+    Returns:
+        Number of mutation rows that were inserted.
+    """
     tmp = data_dir / "tmp"
     cand = json.loads(
         (tmp / f"gene-candidates-{review_id}.json").read_text(encoding="utf-8")
@@ -261,6 +396,13 @@ def ingest_outputs(c, data_dir, review_id):
 
 
 def complete_review(c, review_id, pending_summary):
+    """Mark the review finished and attach its summary payload.
+
+    Args:
+        c: Open evolution database connection.
+        review_id: Review to finalise.
+        pending_summary: JSON-serialisable payload the worker will consume.
+    """
     cur = c.cursor()
     cur.execute(
         "UPDATE reviews SET status = 'completed', worker_finished_at = datetime('now'), pending_summary_json = ? WHERE review_id = ?",
@@ -270,6 +412,13 @@ def complete_review(c, review_id, pending_summary):
 
 
 def fail_review(c, review_id, error_text):
+    """Mark the review as failed and store a truncated error message.
+
+    Args:
+        c: Open evolution database connection.
+        review_id: Review that failed.
+        error_text: Error detail, clipped to 4000 characters.
+    """
     cur = c.cursor()
     cur.execute(
         "UPDATE reviews SET status = 'failed', worker_finished_at = datetime('now'), worker_error = ? WHERE review_id = ?",
@@ -279,6 +428,12 @@ def fail_review(c, review_id, error_text):
 
 
 def export_pending(pending_script, db_path):
+    """Ask pending-evolution.py to export the current pending proposal set.
+
+    Args:
+        pending_script: Path of the pending-evolution script.
+        db_path: Database it should read from.
+    """
     subprocess.run(
         [sys.executable, str(pending_script), "--db", str(db_path), "export"],
         check=True,
@@ -288,7 +443,16 @@ def export_pending(pending_script, db_path):
 
 
 def render_dashboard(db_path, data_dir):
-    """Regenerate dashboard.html from DB. Non-fatal if it fails."""
+    """Regenerate dashboard.html from the DB, returning the outcome.
+
+    Args:
+        db_path: Path to the evolution database.
+        data_dir: Directory that holds dashboard.html.
+
+    Returns:
+        A dict with status 'ok' and the captured stdout, or status 'failed'
+        with the error string if the render subprocess raises.
+    """
     try:
         res = subprocess.run(
             [
@@ -310,6 +474,19 @@ def render_dashboard(db_path, data_dir):
 
 
 def summarize_session_start(c):
+    """Collect the pending proposals and mark them as presented to the user.
+
+    Pending groups are flipped to ``presented`` with a timestamp so they are not
+    re-announced on the next session start.
+
+    Args:
+        c: Open evolution database connection.
+
+    Returns:
+        Dict with pending_count, a human-readable Chinese message and the item
+        list when proposals exist; a count of zero and a short message when the
+        queue is empty.
+    """
     cur = c.cursor()
     cur.execute("""
         SELECT proposal_group_id, proposal_summary, proposal_status, COUNT(*) as mutation_count, MIN(created_at) as created_at
@@ -339,6 +516,11 @@ def summarize_session_start(c):
 
 
 def main():
+    """CLI entry point dispatching the three orchestrator subcommands.
+
+    Each command prints a JSON status object describing what happened, and the
+    database connection is closed no matter how the command exits.
+    """
     parser = argparse.ArgumentParser(
         description="Timer/session_start orchestrator for evolution skill v0.3.1"
     )

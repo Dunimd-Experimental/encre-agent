@@ -33,9 +33,10 @@ telemetry record winning because it carries the richer ``matched_rule``):
   :class:`encre.telemetry.EncreTelemetry`, read through
   :func:`encre.crypto.decrypt` exactly like the in-process readers
   (plaintext lines are tolerated for robustness).
-* ``<data-root>/sessions/<id>/events.jsonl`` -- the plain loop event
-  stream (``permission_decision`` / ``tool_executed`` /
-  ``undo_executed`` events from :class:`encre.loop.state.StateEventLog`).
+* ``<data-root>/events/<session>.jsonl`` -- the append-only session state
+  ledger (:class:`encre.events.EventSourcedBus`), the same stream the loop
+  state machine, ``StateManager``, checkpoints and rollback write to
+  (``permission_decision`` / ``tool_executed`` / ``undo_executed`` events).
 
 Pattern derivation (mirrors the rule-engine semantics ``tool(primary)``;
 a pattern without parentheses matches the primary argument alone):
@@ -73,15 +74,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from encre.crypto import decrypt
 from encre.logging_config import get_logger
 from encre.policy_version import policy_versions_stamped
+from encre.storage.io import read_jsonl, write_text
 
 logger = get_logger(__name__)
 
@@ -109,24 +109,6 @@ def _default_data_root() -> Path:
     """Return the configured data directory (lazy import avoids cycles)."""
     from encre.config import get_data_dir
     return get_data_dir()
-
-
-def _payload_dict(event: dict[str, Any]) -> dict[str, Any]:
-    """Return an event's payload as a dict regardless of stored shape.
-
-    :class:`encre.loop.state.StateEventLog` bounds payloads to a JSON string;
-    other co-located writers of the same file may store the dict directly.
-    """
-    payload = event.get("payload")
-    if isinstance(payload, dict):
-        return payload
-    if isinstance(payload, str):
-        try:
-            data = json.loads(payload)
-        except Exception:
-            return {}
-        return data if isinstance(data, dict) else {}
-    return {}
 
 
 def _pattern_from_matched_rule(matched_rule: str) -> str | None:
@@ -196,21 +178,7 @@ def _collect_telemetry(
         return set()
     seen: set[str] = set()
     for path in sorted(telemetry_dir.glob("*.jsonl")):
-        try:
-            lines = path.read_text("utf-8").splitlines()
-        except Exception:
-            continue
-        for raw in lines:
-            raw = raw.strip()
-            if not raw:
-                continue
-            try:
-                data = json.loads(decrypt(raw))
-            except Exception:
-                try:
-                    data = json.loads(raw)
-                except Exception:
-                    continue
+        for data in read_jsonl(path):
             if not isinstance(data, dict):
                 continue
             session_id = str(data.get("session_id") or path.stem)
@@ -237,45 +205,38 @@ def _collect_events(
     sessions: dict[str, dict[str, Any]],
     skip: set[str],
 ) -> None:
-    """Fold loop-event-stream signals from ``sessions/*/events.jsonl``.
+    """Fold state-ledger signals from ``events/*.jsonl``.
 
-    Sessions already covered by telemetry (``skip``) are ignored so a
-    session present in both sources is not double counted.
+    The ledger is the append-only session state stream the loop state machine,
+    ``StateManager``, checkpoints and rollback all write to; one file per
+    session.  Sessions already covered by telemetry (``skip``) are ignored so
+    a session present in both sources is not double counted.
 
     Args:
-        root: Data root holding the ``sessions/`` directory.
+        root: Data root holding the ``events/`` directory.
         sessions: Per-session accumulator dict, updated in place.
         skip: Session ids already collected from telemetry.
     """
-    sessions_dir = root / "sessions"
-    if not sessions_dir.is_dir():
+    events_dir = root / "events"
+    if not events_dir.is_dir():
         return
-    for session_dir in sorted(sessions_dir.iterdir()):
-        if not session_dir.is_dir() or session_dir.name in skip:
+    for path in sorted(events_dir.glob("*.jsonl")):
+        session_id = path.stem
+        if session_id in skip:
             continue
-        path = session_dir / "events.jsonl"
-        if not path.is_file():
+        records = read_jsonl(path)
+        if not records:
             continue
-        try:
-            lines = path.read_text("utf-8", errors="replace").splitlines()
-        except Exception:
-            continue
-        sig = sessions.setdefault(session_dir.name, _new_session_signals())
+        sig = sessions.setdefault(session_id, _new_session_signals())
         # tool -> most recent unbound permission_decision, refined with the
         # primary argument of the next tool_executed event for that tool.
         pending: dict[str, dict[str, Any]] = {}
-        for raw in lines:
-            raw = raw.strip()
-            if not raw:
-                continue
-            try:
-                event = json.loads(raw)
-            except Exception:
-                continue  # corrupt crash tail; skip damaged lines
+        for event in records:
             if not isinstance(event, dict):
                 continue
-            etype = str(event.get("type", ""))
-            payload = _payload_dict(event)
+            etype = str(event.get("kind", ""))
+            payload = event.get("payload")
+            payload = payload if isinstance(payload, dict) else {}
             if etype == "permission_decision":
                 decision = {
                     "tool": str(payload.get("tool") or ""),
@@ -413,14 +374,10 @@ def write_suggestions(
         The written path ``<data-root>/improve/allowlist_suggestions.json``.
     """
     root = Path(data_root) if data_root is not None else _default_data_root()
-    out_dir = root / "improve"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / "allowlist_suggestions.json"
-    tmp_path = out_dir / (out_path.name + ".tmp")
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(report, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    os.replace(tmp_path, out_path)
+    out_path = root / "improve" / "allowlist_suggestions.json"
+    payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+    # The store encrypts the file and replaces it atomically.
+    write_text(out_path, payload)
     return out_path
 
 

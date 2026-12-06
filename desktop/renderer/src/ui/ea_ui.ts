@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -12,9 +12,12 @@
  *
  * Unless required by applicable law or agreed to in writing, software
  * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANT0ES OR CONDITIONS OF ANY KIND, either express or implied.
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ * 
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
  */
 
 import * as ContextMenuNs from "./context-menu.js";
@@ -39,6 +42,7 @@ import * as AnimateNs from "./animate.js";
 import * as InfoWidgetsNs from "./info-widgets.js";
 import * as ColorPickerNs from "./color-picker.js";
 import { EA_UI_CLASS_MAP } from "../plugin_sdk/contract.js";
+import { renderWidget } from "./widgets.js";
 import type { EaUiRpcName } from "../plugin_sdk/contract.js";
 import type { NotificationItem, ToolCallState } from "../core/types.js";
 
@@ -364,7 +368,24 @@ let _splash: SplashNs.SplashScreen | null = null;
  * core/plugin_runtime.ts); the method list is injected into each worker at
  * spawn so it can validate names offline.
  */
-export const EA_UI_RPC: Record<string, EaUiRpcFn> = {
+/**
+ * The RPC table.  Declared against `EaUiRpcName` (not `string`) so the
+ * literal assignment is checked in BOTH directions by the compiler: a name
+ * missing from `EA_UI_RPC_NAMES` fails with a missing-property error, and a
+ * table entry absent from the contract fails with an excess-property error.
+ * The annotation on the table is the single contract check — no separate
+ * runtime witness constant is needed.
+ */
+export const EA_UI_RPC: Record<EaUiRpcName, EaUiRpcFn> = {
+  // ── first-party widgets: the plugin calls the SAME renderer the host uses ─
+  "widget.render": (args) => {
+    const name = typeof args[0] === "string" ? args[0] : "";
+    if (!name) throw new Error("eaui: widget name required");
+    const props = args[1] && typeof args[1] === "object" ? args[1] as Record<string, unknown> : {};
+    // Short SDK widget names only. `ea-ui-*` aliases are CSS class names for
+    // contributed HTML templates, never control identifiers.
+    return renderWidget(name, props);
+  },
   // ── ea-ui-context-menu ──────────────────────────────────────────────────
   "context-menu.show": (args, ctx) => {
     ContextMenuNs.showContextMenu(reqEl(ctx, args[0]), reqNum(args, 1, "x"), reqNum(args, 2, "y"));
@@ -602,16 +623,13 @@ export const EA_UI_RPC: Record<string, EaUiRpcFn> = {
   },
 };
 
-// Compile-time completeness check against the unified contract: every
-// advertised RPC name must exist here, and the compiler names the missing key.
-const _eaUiRpcContract: Record<EaUiRpcName, EaUiRpcFn> = EA_UI_RPC;
-void _eaUiRpcContract;
-
 /**
  * Dispatch one EA-UI RPC call. Throws for unknown methods; entries may be
- * async and their promises are awaited here.
+ * async and their promises are awaited here.  Contract completeness is
+ * enforced by the `Record<EaUiRpcName, EaUiRpcFn>` annotation on the table
+ * itself (see above), so no runtime witness constant is needed.
  */
 export async function resolveEaUiCall(name: string, args: unknown[], ctx: EaUiCallContext): Promise<unknown> {
   if (!Object.prototype.hasOwnProperty.call(EA_UI_RPC, name)) throw new Error(`eaui: unknown method '${name}'`);
-  return await EA_UI_RPC[name](args, ctx);
+  return await (EA_UI_RPC as Record<string, EaUiRpcFn>)[name](args, ctx);
 }

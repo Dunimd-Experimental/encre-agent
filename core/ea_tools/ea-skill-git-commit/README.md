@@ -1,25 +1,23 @@
-# ea-skill-git-commit
+# Git Commit
 
-EA (Encre Agent) system-default skill package.
+Executes standardized Git commits with intelligent staging, automatic Conventional Commits message generation, and custom override for type, scope, and description.
 
-| Field | Value |
-| --- | --- |
-| Skill | `git-commit` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Creates standardized, semantic git commits using the **Conventional Commits** specification. It analyzes the actual diff to determine the appropriate type, scope, and message.
 
-```
-ea-skill-git-commit/
-  pyproject.toml
-  ea_skill_git_commit/
-    __init__.py
-    plugin.py
-    skills/
-      git-commit/   # SKILL.md + references/assets
-```
+- **Commit types** — `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`.
+- **Breaking changes** — detected and marked with `BREAKING CHANGE:` in the footer.
+- **Workflow** — analyze diff → stage files (if needed) → generate message → commit, with custom override for type/scope/description.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it to create a commit. If files are staged, analyze them; if nothing is staged, check `git status` and stage the relevant files. Generate the Conventional Commit message from the diff, or override the type/scope/description explicitly, then commit.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; requires a git repository.

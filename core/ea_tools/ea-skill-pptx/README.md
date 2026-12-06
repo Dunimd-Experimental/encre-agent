@@ -1,25 +1,28 @@
-# ea-skill-pptx
+# PPTX
 
-EA (Encre Agent) system-default skill package.
+Creates, reads, and inspects PowerPoint presentations via `python-pptx`.
 
-| Field | Value |
-| --- | --- |
-| Skill | `pptx` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A presentation tool with these operations:
 
-```
-ea-skill-pptx/
-  pyproject.toml
-  ea_skill_pptx/
-    __init__.py
-    plugin.py
-    skills/
-      pptx/   # SKILL.md + references/assets
-```
+- **read** — extract the slide structure (text per slide) from an existing `.pptx`.
+- **extract_text** — pull the text content out of a presentation.
+- **info** — report presentation metadata (slide count, dimensions, notes).
+- **create** — build a new presentation from slide definitions.
+- **add_slide** — append a slide to an existing presentation (the slide title is the first line inside `content`).
+- **list_slides** — list the titles of all slides.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Slide definitions passed to `create` are either plain title strings or `{title, content}` dicts. The `slide_type` can be `blank`, `title`, `content`, `two_content`, or `section_header`. Tables and images are not included in `read`/`extract_text` — use `info` to discover them, and `pptx-to-markdown` to convert.
+
+## How to use
+
+The agent calls the tool with an `action` and a file path. For `create`, pass `slides` (title strings or `{title, content}`) and optional `slide_type`. Re-read the saved file to verify the output.
+
+## Configuration
+
+Optional dependency: `python-pptx>=1.0` (extra `all`).
+
+## Requirements
+
+Bundled with Encre Agent; `python-pptx` is installed on demand when the tool is first used.

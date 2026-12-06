@@ -36,10 +36,9 @@ from typing import Any
 from urllib.parse import urljoin
 
 import httpx
-from encre.search.manager import EncreSearchManager
-from encre.ssrf import EncreSSRFGuard
-from encre.tools.base import build_tool
-from encre.tools.tool_ui import ui_dict
+from encre.pluginapi.ui import ui_dict
+from encre.pluginapi.web import EncreSearchManager, EncreSSRFGuard
+from encre.pluginapi.tools import build_tool
 from markdownify import markdownify as md
 
 _MAX_BODY = 5 * 1024 * 1024
@@ -51,9 +50,7 @@ _ssrf_guard = EncreSSRFGuard()
 
 async def _httpx_fetch(url: str, fmt: str, timeout: int) -> str:
     try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout, connect=10.0), follow_redirects=False
-        ) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=10.0), follow_redirects=False) as client:
             # Manual redirect following: every hop (initial URL and each
             # redirect target) is re-validated by the SSRF guard before the
             # request is sent.  httpx's built-in follow_redirects=True would
@@ -62,9 +59,7 @@ async def _httpx_fetch(url: str, fmt: str, timeout: int) -> str:
             for _ in range(_MAX_REDIRECTS + 1):
                 if not _ssrf_guard.validate_url(current_url):
                     return f"Error: URL blocked by SSRF guard: {current_url}"
-                resp = await client.send(
-                    client.build_request("GET", current_url), stream=True
-                )
+                resp = await client.send(client.build_request("GET", current_url), stream=True)
                 if not resp.is_redirect:
                     break
                 next_url = str(urljoin(str(resp.url), resp.headers.get("location", "")))
@@ -88,6 +83,7 @@ async def _httpx_fetch(url: str, fmt: str, timeout: int) -> str:
                     return text
                 if is_html:
                     from bs4 import BeautifulSoup
+
                     soup = BeautifulSoup(text, "lxml")
                     for tag in soup(["script", "style", "nav", "footer", "header"]):
                         tag.decompose()
@@ -139,14 +135,16 @@ web_fetch_tool = build_tool(
         "type": "object",
         "properties": {
             "url": {"type": "string", "description": "Absolute URL including scheme (required)."},
-            "format": {"type": "string", "enum": ["text", "markdown", "html"],
-                       "description": "Output format (default: text)."},
+            "format": {"type": "string", "enum": ["text", "markdown", "html"], "description": "Output format (default: text)."},
             "timeout": {"type": "integer", "description": "httpx fallback timeout seconds (default 30)."},
         },
         "required": ["url"],
     },
     execute=_web_fetch_execute,
     ui=ui_dict(icon="globe", label="Web Fetch", card="item", body="web-fetched", keys=("url", "uri")).as_dict(),
-    intents=["general", "research"], category="web", semantic_type="network",
-    is_concurrency_safe=lambda _: True, is_readonly=True,
+    intents=["general", "research"],
+    category="web",
+    semantic_type="network",
+    is_concurrency_safe=lambda _: True,
+    is_readonly=True,
 )

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -30,7 +30,6 @@ from __future__ import annotations
 # copy) and ``receive`` (blocking with a timeout).  ``peek``/``clear`` support
 # inspection and reset.  It is the lightweight channel used for consensus
 # voting and teammate-to-teammate communication.
-
 import asyncio
 import contextlib
 import time
@@ -66,7 +65,7 @@ class EncreMailbox:
         self._queue: asyncio.Queue[MailboxMessage] = asyncio.Queue()
         self._received: list[MailboxMessage] = []
 
-    async def send(self, recipient_mailbox: "EncreMailbox", content: str, metadata: dict | None = None) -> None:
+    async def send(self, recipient_mailbox: EncreMailbox, content: str, metadata: dict | None = None) -> None:
         msg = MailboxMessage(
             sender=self.owner_id,
             content=content,

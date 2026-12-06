@@ -1,25 +1,28 @@
-# ea-skill-video
+# Video
 
-EA (Encre Agent) system-default skill package.
+Video file processing — inspect media info, convert formats, extract audio, extract frames, compress, trim, screenshot a frame, and transcribe speech.
 
-| Field | Value |
-| --- | --- |
-| Skill | `video` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A workflow skill for working with video files end-to-end:
 
-```
-ea-skill-video/
-  pyproject.toml
-  ea_skill_video/
-    __init__.py
-    plugin.py
-    skills/
-      video/   # SKILL.md + references/assets
-```
+- **Inspect media info** — codec, resolution, duration, bitrate.
+- **Convert formats** — transcode between containers/codecs.
+- **Extract audio** — pull the soundtrack as a standalone audio file.
+- **Extract frames** — save frames for thumbnails or analysis.
+- **Compress** — reduce file size with a quality/size trade-off.
+- **Trim** — cut a sub-range of the video.
+- **Screenshot a frame** — capture a single frame at a timestamp.
+- **Transcribe speech** — speech-to-text over the audio track.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger when the user asks to process a video file. The skill provides tool selection (ffmpeg/ffprobe), best practices, and common pitfalls to avoid.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; needs FFmpeg/ffprobe installed.

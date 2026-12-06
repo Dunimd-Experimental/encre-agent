@@ -1,25 +1,24 @@
-# ea-skill-feishu
+# Feishu
 
-EA (Encre Agent) system-default skill package.
+Feishu deep integration — messages, approvals, meetings, bitables, calendar, and documents turned into prioritized action chains for high-pressure collaboration.
 
-| Field | Value |
-| --- | --- |
-| Skill | `feishu` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Helps you triage a busy Feishu workspace (unread messages, pending approvals, meetings, docs) into a prioritized action chain. It has two modes:
 
-```
-ea-skill-feishu/
-  pyproject.toml
-  ea_skill_feishu/
-    __init__.py
-    plugin.py
-    skills/
-      feishu/   # SKILL.md + references/assets
-```
+- **Mode A: Counselor Mode (default, recommended)** — helps you prioritize and decide what to act on.
+- **Mode B: Executive Mode** — acts directly on the prioritized chain.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+A **coordination diagnosis layer** identifies friction type (e.g. buried replies, stale approvals), chooses the best layer and action, and issues default risk warnings. An **initialization handshake protocol** and **default rule** set how the first invocation behaves, with a first-invocation prompt template for the scene (e.g. "247 unread messages across 14 groups, 3 need a reply today, 4 approvals pending").
+
+## How to use
+
+Invoke this skill when facing a high-pressure Feishu collaboration scene. On first invocation, follow the handshake protocol to choose Counselor vs Executive mode, then let the diagnosis layer prioritize and act.
+
+## Configuration
+
+None required (Feishu credentials are configured via the gateway/connector).
+
+## Requirements
+
+Bundled with Encre Agent; requires a connected Feishu account with the relevant app permissions.

@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -21,15 +21,24 @@
  */
 
 import { renderMarkdown, handleMarkdownContentClick, normalizeMarkdownWinPaths } from "./chat_markdown.js";
-import { createLucideIcons, flashCopyButton } from "./chat_tool_display.js";
-import { showToast } from "../core/state.js";
-import { t } from "../features/i18n.js";
+import { createLucideIcons } from "./chat_tool_display.js";
 
+/** Options accepted by {@link MarkdownPreviewView}. */
 export interface MarkdownPreviewOptions {
+  /** Called when the user activates a relative link inside the preview. */
   onOpenLink?: (url: string) => void;
 }
 
+/**
+ * Read-only Markdown viewer rendered into a caller-supplied container.
+ *
+ * The view renders sanitized HTML via {@link renderMarkdown}, rewrites relative
+ * image sources so they resolve through the local protocol handler, and routes
+ * all click interactions (copy buttons, anchors, links) through the shared
+ * markdown click delegate.
+ */
 export class MarkdownPreviewView {
+  /** Root element the view owns and renders into. */
   readonly container: HTMLElement;
   private _body: HTMLElement;
   private _raw = "";
@@ -37,6 +46,13 @@ export class MarkdownPreviewView {
   private _destroyed = false;
   private _onOpenLink?: (url: string) => void;
 
+  /**
+   * Builds the preview skeleton inside `container` and wires up click handling.
+   *
+   * @param container Element the preview renders into; styled as a flex column.
+   * @param _title Unused; the title is drawn by the hosting tab bar.
+   * @param opts Optional behaviour, such as the relative-link callback.
+   */
   constructor(container: HTMLElement, _title?: string, opts?: MarkdownPreviewOptions) {
     this.container = container;
     this._onOpenLink = opts?.onOpenLink;
@@ -46,16 +62,40 @@ export class MarkdownPreviewView {
     this._body.addEventListener("click", (e) => this._onClick(e));
   }
 
+  /**
+   * Replaces the preview content and re-renders it.
+   *
+   * @param markdown Raw Markdown source to render.
+   * @param basePath Optional document base directory used to resolve relative
+   *                 image paths; once set it persists across calls.
+   */
   setContent(markdown: string, basePath?: string): void {
     this._raw = markdown;
     if (basePath !== undefined) this._basePath = basePath;
     this._render();
   }
 
+  /**
+   * No-op: the document title is displayed by the hosting tab bar, not here.
+   *
+   * @param _title Ignored.
+   */
   setTitle(_title: string): void {
     // title is shown in the tab bar
   }
 
+  /**
+   * Rewrites `<img src>` attributes so images resolve through the local
+   * protocol handler.
+   *
+   * Absolute URLs, data URIs, protocol URLs and fragment links are left
+   * untouched. Relative sources are decoded (markdown-it percent-encodes
+   * non-ASCII names), then joined onto the document's base directory, while
+   * absolute Windows paths are used verbatim.
+   *
+   * @param html Rendered HTML whose image sources are rewritten in place.
+   * @returns HTML with local image sources pointed at `local:///...`.
+   */
   private _resolveImages(html: string): string {
     if (!this._basePath) return html;
     const dir = this._basePath.replace(/\\/g, "/").replace(/\/?$/, "/");
@@ -80,29 +120,31 @@ export class MarkdownPreviewView {
     });
   }
 
+  /**
+   * Delegates every click inside the preview body to the shared markdown
+   * interaction handler.
+   *
+   * The delegate owns code-block copy (clipboard write plus the copy-flash
+   * checkmark) and all link handling: `#section` anchors scroll in place,
+   * external URLs go through the app-wide link funnel
+   * (`default_link_behavior`), and relative file paths are forwarded to the
+   * owner through {@link MarkdownPreviewOptions.onOpenLink}.
+   *
+   * @param e Click event originating inside the preview body.
+   */
   private _onClick(e: MouseEvent): void {
-    // Fenced code blocks render the same icon-button copy affordance as the
-    // chat transcript; outside the chat view no delegate handles it, so the
-    // preview copies (and flashes) on its own.
-    const codeCopyBtn = (e.target as HTMLElement).closest(".code-copy") as HTMLElement | null;
-    if (codeCopyBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      navigator.clipboard
-        .writeText(codeCopyBtn.getAttribute("data-code") || "")
-        .then(() => flashCopyButton(codeCopyBtn))
-        .catch(() => showToast(t("chat.copyFailed"), "", "error", "Chat"));
-      return;
-    }
-    // Unified link handling: "#section" anchors scroll in-place (the old code
-    // explicitly ignored them, so TOC links did nothing), relative paths and
-    // external URLs are routed to the owner via onOpenLink.
     handleMarkdownContentClick(this._body, e, {
       onOpenFile: (href) => this._onOpenLink?.(href),
-      onOpenExternal: (href) => this._onOpenLink?.(href),
     });
   }
 
+  /**
+   * Renders the current Markdown source into the body element.
+   *
+   * Normalizes Windows paths, renders Markdown to HTML, rewrites image
+   * sources, then hydrates the Lucide icon placeholders. Does nothing once the
+   * view has been destroyed.
+   */
   private _render(): void {
     if (this._destroyed) return;
     this._body.innerHTML = renderMarkdown(normalizeMarkdownWinPaths(this._raw));
@@ -112,6 +154,10 @@ export class MarkdownPreviewView {
     createLucideIcons(this._body);
   }
 
+  /**
+   * Tears down the view: clears the container contents and blocks further
+   * renders. Safe to call once; later {@link _render} calls are ignored.
+   */
   destroy(): void {
     this._destroyed = true;
     this.container.innerHTML = "";

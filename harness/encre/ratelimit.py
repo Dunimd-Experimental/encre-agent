@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,22 +21,40 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
+"""Tool-call rate limiting for Encre Agent.
+
+The sliding-window state, the three nested budgets (per minute, per hour,
+per day), the concurrency slots and the retry backoff all live in Encre
+Agent Core's Rust engine (``native/crates/encre-core/src/ratelimit.rs``).
+This module is a thin wrapper: it carries the per-instance configuration
+and forwards every decision to ``encre.native``.
+
+The only Python-side loop left is the asyncio wait used by
+:meth:`EncreRateLimiter.acquire_slot`; the slot counter itself is native,
+so two limiters can never disagree about how many calls are in flight.
+"""
+
 from __future__ import annotations
 
 import asyncio
-import random
-import time
+import uuid
 from dataclasses import dataclass
+
+from encre import native
 
 
 @dataclass
 class RateLimitResult:
+    """Verdict for one tool call: allowed, when to retry, budget left."""
+
     allowed: bool
     retry_after: float = 0.0
     remaining: int = 0
 
 
 class EncreRateLimiter:
+    """Per-tool sliding-window limiter backed by the Rust engine."""
+
     def __init__(
         self,
         per_minute: int = 60,
@@ -48,49 +66,41 @@ class EncreRateLimiter:
         self.per_hour = per_hour
         self.per_day = per_day
         self.max_concurrent = max_concurrent
-        self._windows: dict[str, list[float]] = {}
-        self._concurrent_count: int = 0
+        #: Native-side state key; unique per limiter instance.
+        self._scope = f"ratelimit:{uuid.uuid4().hex}"
 
     def check(self, tool_name: str) -> RateLimitResult:
-        now = time.time()
-        if tool_name not in self._windows:
-            self._windows[tool_name] = []
-        window = self._windows[tool_name]
-        window[:] = [ts for ts in window if now - ts < 86400]
-        minute_count = sum(1 for ts in window if now - ts < 60)
-        if minute_count >= self.per_minute:
-            oldest = min(ts for ts in window if now - ts < 60)
-            return RateLimitResult(False, 60.0 - (now - oldest) + 0.1, 0)
-        hour_count = sum(1 for ts in window if now - ts < 3600)
-        if hour_count >= self.per_hour:
-            return RateLimitResult(False, 3600.0 - (now - min(window)) + 0.1, 0)
-        day_count = len(window)
-        if day_count >= self.per_day:
-            return RateLimitResult(False, 86400.0 - (now - window[0]) + 0.1, 0)
-        window.append(now)
-        return RateLimitResult(True, 0.0, max(0, self.per_day - day_count - 1))
+        """Record one call to *tool_name* and report the verdict."""
+        allowed, retry_after, remaining = native.rate_limit_check(
+            self._scope,
+            tool_name,
+            int(self.per_minute),
+            int(self.per_hour),
+            int(self.per_day),
+        )
+        return RateLimitResult(bool(allowed), float(retry_after), int(remaining))
 
     async def acquire_slot(self) -> None:
-        while self._concurrent_count >= self.max_concurrent:
+        """Wait until a concurrency slot is free, then take it."""
+        while not native.rate_limit_try_slot(self._scope, int(self.max_concurrent)):
             await asyncio.sleep(0.05)
-        self._concurrent_count += 1
 
     def release_slot(self) -> None:
-        self._concurrent_count = max(0, self._concurrent_count - 1)
+        """Return a concurrency slot."""
+        native.rate_limit_release_slot(self._scope)
 
     def backoff(self, attempts: int = 0) -> float:
-        base = min(2 ** attempts, 60)
-        return base + random.random() * 0.5
+        """Exponential retry delay (seconds) with jitter, capped at 60."""
+        return float(native.rate_limit_backoff(max(0, int(attempts))))
 
     def reset(self) -> None:
-        self._windows.clear()
-        self._concurrent_count = 0
+        """Forget every window and concurrency counter."""
+        native.rate_limit_reset(self._scope)
 
     @property
     def active_tools(self) -> list[str]:
-        now = time.time()
-        active: list[str] = []
-        for name, window in self._windows.items():
-            if any(now - ts < 86400 for ts in window):
-                active.append(name)
-        return active
+        """Tool names that recorded a call in the last day."""
+        return list(native.rate_limit_active_tools(self._scope))
+
+
+__all__ = ["EncreRateLimiter", "RateLimitResult"]

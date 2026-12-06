@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -35,7 +35,6 @@ resume / fork / replay / audit all operate on the same source of truth
 the existing turn-file persistence remains the load path for now; the
 projection becomes the load path once trajectory replay is promoted.
 """
-
 
 import json
 import threading
@@ -88,31 +87,28 @@ class TrajectoryRecorder:
     restart appends instead of resetting the ordering.
     """
 
-    def __init__(self, session_dir: str | Path) -> None:
-        self._path = Path(session_dir) / "events.jsonl"
+    def __init__(self, session_key: str) -> None:
+        from encre.kernel.services import get_store
+
+        self._key = f"{session_key.rstrip('/\\')}/events.jsonl"
+        self._store = get_store()
         self._lock = threading.Lock()
         self._seq = 0
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            if self._path.exists():
-                with self._path.open("r", encoding="utf-8") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line:
-                            continue
-                        try:
-                            seq = int(json.loads(line).get("seq", 0))
-                        except Exception:
-                            continue
-                        if seq > self._seq:
-                            self._seq = seq
+            for raw in self._store.read_lines(self._key):
+                try:
+                    seq = int(json.loads(raw.decode("utf-8")).get("seq", 0))
+                except Exception:
+                    continue
+                if seq > self._seq:
+                    self._seq = seq
         except Exception:
             logger.debug("[trajectory] init failed", exc_info=True)
 
     @property
-    def path(self) -> Path:
-        """Path of the underlying ``events.jsonl`` file."""
-        return self._path
+    def key(self) -> str:
+        """Store key of the underlying event log."""
+        return self._key
 
     def record(self, event_type: str, **fields: Any) -> dict[str, Any] | None:
         """Append one event; never raises (recording must not break the loop)."""
@@ -125,8 +121,8 @@ class TrajectoryRecorder:
                 }
                 event.update(fields)
                 self._seq += 1
-                with self._path.open("a", encoding="utf-8") as f:
-                    f.write(json.dumps(event, ensure_ascii=False, default=str) + "\n")
+                payload = json.dumps(event, ensure_ascii=False, default=str).encode("utf-8")
+                self._store.append(self._key, payload)
                 return event
         except Exception:
             logger.debug("[trajectory] record failed for %s", event_type, exc_info=True)

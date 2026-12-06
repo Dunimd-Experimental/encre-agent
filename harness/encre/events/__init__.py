@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -30,6 +30,8 @@ Exports:
 * :class:`EventSourcedBus` -- the single append-only event backbone; it also
   carries named-phase lifecycle hooks with the historical
   ``pre_model_request`` semantics.
+* :class:`BusEventPort` -- the ``EventPort`` adapter that appends versioned
+  envelopes to the backbone (the kernel's only observation exit).
 * :class:`LedgerEvent` -- a single entry in the append-only ledger.
 * :class:`EventStream` -- typed publish/subscribe fan-out stream with async
   iteration, projected over the backbone (the single contract between the
@@ -64,6 +66,7 @@ from encre.events.lifecycle import (
     TurnStarted,
     UserMessagePersisted,
 )
+from encre.events.port import BusEventPort
 from encre.events.stream import EventStream
 from encre.events.wire import (
     SessionSnapshot,
@@ -74,17 +77,18 @@ from encre.events.wire import (
 )
 
 __all__ = [
-    "CheckpointCreated",
-    "ConfigReloaded",
-    "EventSourcedBus",
-    "EventStream",
     "KIND_CONFIG_RELOADED",
-    "LedgerEvent",
     "PHASE_PRE_MODEL_REQUEST",
     "PHASE_SESSION_END",
     "PHASE_SESSION_START",
     "PHASE_TURN_END",
     "PHASE_TURN_START",
+    "BusEventPort",
+    "CheckpointCreated",
+    "ConfigReloaded",
+    "EventSourcedBus",
+    "EventStream",
+    "LedgerEvent",
     "SessionEnded",
     "SessionEvent",
     "SessionSnapshot",

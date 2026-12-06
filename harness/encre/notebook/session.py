@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -33,14 +33,19 @@ by id and can be created, edited, executed, inspected and deleted.
 
 import asyncio
 import json
+import logging
 import os
 import subprocess
 import sys
 import time
 import uuid
 from dataclasses import dataclass
+from typing import Any
 
+from encre.capabilities.process import create_popen
 from encre.tools._encoding import decode_bytes
+
+logger = logging.getLogger("encre.notebook")
 
 
 @dataclass
@@ -56,9 +61,24 @@ class _CellData:
 
 class EncreNotebookSession:
     """A notebook-like session backed by an out-of-process Python kernel."""
-    def __init__(self, kernel_name: str = "python3") -> None:
-        """Create a fresh session (kernel lazily started on first execute)."""
+    def __init__(
+        self,
+        kernel_name: str = "python3",
+        safety: Any = None,
+        telemetry: Any = None,
+    ) -> None:
+        """Create a fresh session (kernel lazily started on first execute).
+
+        Args:
+            kernel_name: Interpreter alias or path for the kernel subprocess.
+            safety: Optional :class:`encre.safety.EncreSafetyEngine`; when
+                wired, every cell goes through the unified permission gate
+                before the kernel sees the code.  Fail closed when absent.
+            telemetry: Optional telemetry sink for permission-decision audit.
+        """
         self.kernel_name = kernel_name
+        self._safety = safety
+        self._telemetry = telemetry
         self.session_id: str = str(uuid.uuid4())
         self._cells: dict[str, _CellData] = {}
         self._cell_order: list[str] = []
@@ -118,15 +138,12 @@ class EncreNotebookSession:
         # this kernel is a plain Python subprocess, not a Jupyter kernelspec.
         name = self.kernel_name or ""
         python_exe = name if name and os.path.isfile(name) else sys.executable
-        from encre.capabilities.process import hidden_subprocess_kwargs
-        popen_kwargs = hidden_subprocess_kwargs()
-        self._process = subprocess.Popen(
+        self._process = create_popen(
             [python_exe, "-u", "-c", self._kernel_script],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=False,
-            **popen_kwargs,
         )
         ready_line = decode_bytes(self._process.stdout.readline()).strip() if self._process.stdout else ""
         if ready_line != "READY":
@@ -151,11 +168,58 @@ class EncreNotebookSession:
         self._cells[cell_id].error = ""
         return True
 
+    async def _arbitrate_cell(self, code: str) -> str:
+        """Gate one cell through the unified permission engine.
+
+        Args:
+            code: The cell source about to be sent to the kernel.
+
+        Returns:
+            An error string when execution is refused, ``""`` to proceed.
+            Notebook cells have no interactive approval channel, so an
+            ``ask`` decision is treated as a refusal (fail closed).
+        """
+        if self._safety is None:
+            self._audit("notebook_execute", "deny", "no_safety_engine")
+            return "Error: notebook execution requires a wired safety engine (fail closed)."
+        try:
+            decision = await self._safety.check_tool_permission(
+                "notebook_execute", {"code": code}
+            )
+        except Exception as e:
+            logger.error("Permission check failed for notebook cell: %s", e)
+            self._audit("notebook_execute", "ask", "fallback")
+            return f"Error: permission check failed ({e}); cell not executed."
+        effect = str(getattr(decision, "behavior", ""))
+        self._audit("notebook_execute", effect, "classifier")
+        if effect == "allow":
+            return ""
+        if effect == "deny":
+            reason = getattr(decision, "reason", "") or "denied by permission policy"
+            return f"Error: cell denied by permission policy: {reason}"
+        return "Error: cell requires manual approval; not executed by the notebook kernel."
+
+    def _audit(self, tool: str, effect: str, source: str) -> None:
+        """Audit one notebook execution decision (telemetry + log line)."""
+        if self._telemetry is not None:
+            try:
+                self._telemetry.record_permission_decision(tool, effect=effect, source=source)
+            except Exception:
+                logger.debug("notebook permission audit could not reach telemetry", exc_info=True)
+        logger.info("[notebook] permission decision tool=%s effect=%s source=%s", tool, effect, source)
+
     async def execute_cell(self, cell_id: str, timeout: int = 60) -> dict[str, str | float]:
         """Run one cell in the kernel; return its output/error/time."""
         if cell_id not in self._cells:
             return {"output": "", "error": f"Cell {cell_id} not found", "execution_time": 0.0}
         cell = self._cells[cell_id]
+        # Unified permission gate (Task 22): a notebook cell is arbitrary
+        # Python with no interactive approval channel, so it must pass the
+        # same arbitration as any other non-read-only call before the kernel
+        # sees it.  Fail closed: no safety engine wired, no execution.
+        refusal = await self._arbitrate_cell(cell.code)
+        if refusal:
+            return {"output": "", "error": refusal, "execution_time": 0.0}
         self._ensure_kernel()
         t0 = time.time()
         request = json.dumps({"code": cell.code}) + "\n"

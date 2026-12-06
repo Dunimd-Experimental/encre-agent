@@ -52,11 +52,76 @@ import json
 import secrets
 import time
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any
 
 from encre.contracts.version import EVENT_SCHEMA_VERSION
 
-__all__ = ["EventEnvelope", "new_envelope"]
+__all__ = ["EventClass", "EventEnvelope", "classify_event", "new_envelope"]
+
+
+class EventClass(StrEnum):
+    """Coarse class of one event on the unified observation stream.
+
+    The stream carries three layers.  ``LIFECYCLE`` events describe the run
+    itself (session, turn, phase, checkpoint); ``DOMAIN`` events describe
+    what the agent did (tool calls, permissions, compaction, memory writes);
+    ``METRICS`` events carry measurements (latency, tokens, context
+    composition).  Consumers subscribe by kind, and this classification lets
+    a generic consumer (an exporter, a dashboard) reason about an unknown
+    kind without an exhaustive registry.
+    """
+
+    LIFECYCLE = "lifecycle"
+    DOMAIN = "domain"
+    METRICS = "metrics"
+
+
+#: Kinds owned by the run lifecycle.  Open set: unknown kinds default to
+#: ``DOMAIN``, so adding a domain event never requires touching this table.
+_LIFECYCLE_KINDS = frozenset(
+    {
+        "session_started",
+        "session_ended",
+        "turn_started",
+        "turn_start",
+        "turn_ended",
+        "checkpoint_created",
+        "user_message_persisted",
+        "config_reloaded",
+        "handler_disabled",
+        "handler_conflict",
+    }
+)
+
+#: Kinds that are pure measurements rather than actions.
+_METRICS_KINDS = frozenset(
+    {
+        "turn_completed",
+        "context_breakdown",
+        "context_usage",
+        "token_usage",
+        "cache_stats",
+    }
+)
+
+#: Kind prefixes that belong to the lifecycle layer.
+_LIFECYCLE_PREFIXES = ("phase:", "lifecycle:")
+
+
+def classify_event(kind: str) -> EventClass:
+    """Return the :class:`EventClass` for ``kind``.
+
+    Classification is deliberately open-set: lifecycle and metrics kinds are
+    listed explicitly (plus the ``phase:``/``lifecycle:`` prefixes), and every
+    other kind is a domain event.  A consumer therefore never sees an
+    unclassified event.
+    """
+    if kind in _METRICS_KINDS:
+        return EventClass.METRICS
+    if kind in _LIFECYCLE_KINDS or kind.startswith(_LIFECYCLE_PREFIXES):
+        return EventClass.LIFECYCLE
+    return EventClass.DOMAIN
 
 #: Fields owned by the envelope; anything else is preserved as extra payload.
 _ENVELOPE_FIELDS = frozenset(
@@ -145,6 +210,11 @@ class EventEnvelope:
             "refs": list(self.refs),
             "payload": _json_safe(self.payload),
         }
+
+    @property
+    def event_class(self) -> EventClass:
+        """Coarse class derived from :attr:`kind` (see :func:`classify_event`)."""
+        return classify_event(self.kind)
 
     def to_json(self) -> str:
         """Serialise the envelope to a single-line JSON string."""

@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 """
 测试覆盖率盲区分析器（pytest-forge 子能力）

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -34,9 +34,8 @@ created by this module: any client endpoint that can implement
 :class:`Channel` is an interface object only. It carries no state, performs
 no I/O, and holds no buffering policy. All of that belongs to a subclass,
 because the framing and lifecycle rules differ completely between the
-websocket transport, the HTTP
-server in :mod:`encre.transport.http.channel`, and the REPL in
-:mod:`encre.channels.terminal`.
+websocket transport, the HTTP server in :mod:`encre.transport.http.channel`,
+and the REPL in :mod:`encre.channels.terminal`.
 
 The router is threaded into :meth:`Channel.start` rather than stored by the
 base class on purpose. It keeps the base stateless and lets a server own and
@@ -90,8 +89,7 @@ class Channel(ABC):
     Thread and async safety: the whole surface is asyncio-based. Subclasses
     perform I/O with ``await`` and must not block the event loop with
     synchronous calls -- the terminal channel is the one deliberate
-    exception, and it isolates stdin via
-    :func:`asyncio.loop.run_in_executor`.
+    exception, and it isolates stdin via ``loop.run_in_executor``.
 
     Attributes:
         name: Stable channel identifier, e.g. ``"terminal"`` or
@@ -116,7 +114,8 @@ class Channel(ABC):
 
         Args:
             router: The shared event router. The channel dispatches inbound
-                messages through :meth:`encre.protocol.session_router.EventRouter.submit_stream`
+                messages through
+                :meth:`encre.protocol.session_router.EventRouter.submit_stream`
                 and reads session state through ``router.session_manager``.
                 This reference is owned by the server, not by the channel, so
                 the channel must not close or mutate it.
@@ -135,18 +134,17 @@ class Channel(ABC):
     async def stop(self) -> None:
         """Stop the channel's listening loop and release channel-local resources.
 
-        Called during server shutdown. Implementations must:
+        Invoked during server shutdown. Implementations must:
 
         - signal the loop to exit and await its completion, so in-flight
           client messages are not lost mid-write;
-        - release sockets, files, subprocesses, and background tasks owned by
-          the channel;
+        - release sockets, files, subprocesses, and background tasks owned
+          by the channel;
         - leave sessions managed by the router intact. They belong to the
           session store, which is shared and may still be reached by other
           channels.
 
-        Must be idempotent: shutdown paths and signal handlers can both call
-        it.
+        Idempotent: shutdown paths and signal handlers can both call it.
 
         Returns:
             ``None``.

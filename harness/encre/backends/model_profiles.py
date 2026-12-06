@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -42,7 +42,7 @@ A :class:`ModelProfile` is resolved once per model identity from:
 Name-marker heuristics were removed deliberately: marker vocabularies
 (``-mini``/``-flash``/``7b``...) are per-vendor naming accidents, not
 capability facts -- a frontier flagship can carry a light-sounding name
-(``deepseek-flash``) while a genuinely small model may not, and any static
+(a configured reasoning model) while a genuinely small model may not, and any static
 vocabulary goes stale as vendors rename their tiers.
 
 Design constraints (mirrors :mod:`encre.backends.adaptive`): resolution
@@ -77,7 +77,7 @@ class ModelTier(str, Enum):
 
 # Heavy behavioural blocks removed for light models (block names as used by
 # EncrePromptBuilder).  The kept-core is deliberately: identity,
-# mandatory_constraints, task_completion, tool_catalog, tool_usage, safety,
+# mandatory_constraints, task_completion, tool_usage, safety,
 # environment, permission, language -- the rules even the weakest model must
 # not lose.
 _LIGHT_DROP_BLOCKS: tuple[str, ...] = (
@@ -116,7 +116,7 @@ _LIGHT_PROMPT_GAIN = (
     "WORK STYLE: resolve one step at a time. Call a single tool when the next "
     "step depends on its result; batch only lookups that are truly independent, "
     "and if a batch leaves you unsure which result answers which call, go back "
-    "to one call per step. Prefer the tools listed in Available Tools. Keep "
+    "to one call per step. Prefer the tools in the tool payload. Keep "
     "answers short and concrete. Never describe an action instead of performing "
     "it."
 )

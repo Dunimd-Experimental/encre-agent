@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -40,11 +40,13 @@ Usage in ``loop.py``::
         span.set_attribute("turn", n)
         ...
 """
-from collections.abc import Generator
-from contextlib import contextmanager
-from typing import Any
+from collections.abc import Generator  # noqa: E402
+from contextlib import contextmanager, suppress  # noqa: E402
+from contextvars import ContextVar  # noqa: E402
+from typing import Any  # noqa: E402
 
-from encre.logging_config import get_logger
+from encre.logging_config import get_logger  # noqa: E402
+from encre.utils.text import truncate_ellipsis as _truncate  # noqa: E402
 
 logger = get_logger("encre.tracing")
 
@@ -52,8 +54,9 @@ logger = get_logger("encre.tracing")
 # Lazy OTel imports -- the module works without opentelemetry installed
 # ---------------------------------------------------------------------------
 
-from opentelemetry import trace as otel_trace
-from opentelemetry.trace import SpanKind
+from opentelemetry import trace as otel_trace  # noqa: E402
+from opentelemetry.trace import SpanKind, set_span_in_context  # noqa: E402
+
 _OTEL_AVAILABLE = True
 
 
@@ -65,7 +68,7 @@ _OTEL_AVAILABLE = True
 class _NoOpSpan:
     """Context manager that does nothing -- drops all attributes and events."""
 
-    def __enter__(self) -> "_NoOpSpan":
+    def __enter__(self) -> _NoOpSpan:
         return self
 
     def __exit__(self, *args: Any) -> None:
@@ -100,7 +103,7 @@ class _NoOpTracer:
         return _NoOpSpan()
 
     @contextmanager
-    def start_span_cm(self, _name: str, **_kwargs: Any) -> Generator[_NoOpSpan, None, None]:
+    def start_span_cm(self, _name: str, **_kwargs: Any) -> Generator[_NoOpSpan]:
         yield _NoOpSpan()
 
 
@@ -164,7 +167,7 @@ class _RealTracer:
         return t.start_span(name, **kwargs)
 
     @contextmanager
-    def start_span_cm(self, name: str, **kwargs: Any) -> Generator[Any, None, None]:
+    def start_span_cm(self, name: str, **kwargs: Any) -> Generator[Any]:
         t = self._tracer
         if t is None:
             yield _NoOpSpan()
@@ -206,6 +209,64 @@ def maybe_get_tracer() -> _RealTracer | _NoOpTracer:
 
 
 # ---------------------------------------------------------------------------
+# Turn-scoped trace correlation
+# ---------------------------------------------------------------------------
+# Without this, every llm.* / tool.* span is an orphan: no shared identity
+# ties the spans emitted during one turn together, and cross-referencing a
+# Phoenix/Jaeger waterfall against a session is guesswork.  The loop runner
+# opens a turn-level parent span via :func:`begin_turn_trace`; the child
+# helpers (:func:`trace_tool_call`, :func:`trace_llm_call`) then inherit the
+# parent through an explicit OTel context (robust across ``create_task``
+# boundaries, which snapshot contextvars) and carry the same ``session.id``
+# / ``turn`` attributes so correlated filtering works even when the parent
+# span was dropped (no-op tracer, exporter failure).
+
+_turn_span_var: ContextVar[Any] = ContextVar("encre_turn_span", default=None)
+_turn_attrs_var: ContextVar[dict[str, Any] | None] = ContextVar("encre_turn_attrs", default=None)
+
+
+def begin_turn_trace(session_id: str, turn: int) -> None:
+    """Open the turn-level parent span and set the correlation context.
+
+    Settles any span left open by the previous turn first, so a loop that
+    forgets to close one never stacks open spans.  Safe on the no-op tracer
+    (attributes are still published to the contextvar so child spans carry
+    them).  Sub-agent runners running in their own task get their own
+    contextvar copy -- parent turns are never polluted.
+    """
+    end_turn_trace()
+    attrs = {"session.id": str(session_id or ""), "turn": int(turn or 0)}
+    _turn_attrs_var.set(attrs)
+    if isinstance(_tracer, _NoOpTracer):
+        _turn_span_var.set(None)
+        return
+    try:
+        span = _tracer.start_span("agent.turn", attributes=dict(attrs))
+    except Exception:
+        logger.debug("exception suppressed", exc_info=True)
+        span = None
+    _turn_span_var.set(span)
+
+
+def end_turn_trace() -> None:
+    """Close the current turn span and clear the correlation context."""
+    span = _turn_span_var.get()
+    _turn_span_var.set(None)
+    _turn_attrs_var.set({})
+    if span is not None:
+        with suppress(Exception):
+            span.end()
+
+
+def _turn_context_kwargs() -> dict[str, Any]:
+    """Parent-context kwargs for a child span (empty when no turn is open)."""
+    parent = _turn_span_var.get()
+    if parent is None:
+        return {}
+    return {"context": set_span_in_context(parent)}
+
+
+# ---------------------------------------------------------------------------
 # Convenience helpers for loop.py
 # ---------------------------------------------------------------------------
 
@@ -233,7 +294,9 @@ def trace_tool_call(tracer: Any, tool_name: str, tool_args: dict[str, Any]) -> A
         attributes={
             "tool.name": tool_name,
             "tool.args_summary": _truncate(str(tool_args), 200),
+            **(_turn_attrs_var.get() or {}),
         },
+        **_turn_context_kwargs(),
     )
     return span
 
@@ -255,28 +318,8 @@ def trace_llm_call(tracer: Any, model: str, prompt_preview: str) -> Any:
             "llm.model": model,
             "llm.input_messages": _truncate(prompt_preview, 500),
             "llm.provider": "openai" if "openai" in model.lower() else "unknown",
+            **(_turn_attrs_var.get() or {}),
         },
+        **_turn_context_kwargs(),
     )
     return span
-
-
-def _truncate(text: str, max_len: int) -> str:
-    """Truncate *text* to at most *max_len* characters for span attributes.
-
-    OTLP providers may reject spans whose attributes exceed size limits.
-    Truncating long prompts, tool arguments, and error messages before
-    export prevents rejected spans and keeps telemetry payloads small.
-    The ``"..."`` suffix makes it obvious to consumers that the value
-    was cut off rather than ending naturally.
-
-    Args:
-        text: The string to truncate.
-        max_len: Maximum allowed length. The suffix ``"..."`` is
-            appended to the truncated result, so the total length may
-            be up to ``max_len + 3`` characters.
-
-    Returns:
-        The original string if it is already within the limit,
-        otherwise the first *max_len* characters plus ``"..."``.
-    """
-    return text if len(text) <= max_len else text[:max_len] + "..."

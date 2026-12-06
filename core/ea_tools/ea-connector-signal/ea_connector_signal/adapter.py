@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,53 +25,50 @@ from __future__ import annotations
 
 """Signal messenger adapter for the Encre gateway layer.
 
-This module is one concrete adapter inside :mod:`encre.gateway.platforms`, so
-it implements :class:`encre.gateway.platforms.base.BasePlatformAdapter` and
-is instantiated by :class:`encre.gateway.run.GatewayRunner` through the
-:class:`encre.gateway.platform_registry.PlatformEntry` registered at the
-bottom of this file.
+This module is one concrete adapter inside `encre.gateway.platforms`, so it
+implements `BasePlatformAdapter` and is instantiated by `GatewayRunner`
+through the `PlatformEntry` registered for the Signal platform.
 
 Transport shape: Encre does not speak the Signal protocol itself. A separate
-``signal-cli`` process runs in HTTP mode (``signal-cli daemon --http
-127.0.0.1:8080``) and this adapter talks to it over two HTTP surfaces:
+`signal-cli` process runs in HTTP mode (`signal-cli daemon --http
+127.0.0.1:8080`) and this adapter talks to it over two HTTP surfaces:
 
-* inbound -- a long-lived SSE stream on ``GET /api/v1/events`` owned by
-  :meth:`SignalAdapter._sse_listener`, which parses envelopes and turns each
-  one into a :class:`~encre.gateway.platforms.base.MessageEvent`;
-* outbound -- JSON-RPC 2.0 calls on ``POST /api/v1/rpc`` made through the
-  single helper :meth:`SignalAdapter._rpc` for ``send``, ``sendTyping``,
-  ``sendReaction``, ``getAttachment``, ``getContact`` and ``listContacts``.
+* inbound -- a long-lived SSE stream on `GET /api/v1/events` owned by
+  `SignalAdapter._sse_listener`, which parses envelopes and turns each one
+  into a `MessageEvent`;
+* outbound -- JSON-RPC 2.0 calls on `POST /api/v1/rpc` made through the single
+  helper `SignalAdapter._rpc` for `send`, `sendTyping`, `sendReaction`,
+  `getAttachment`, `getContact` and `listContacts`.
 
 Data flow through the adapter:
 
-  SSE envelope -> :meth:`SignalAdapter._handle_envelope` ->
-  :class:`~encre.gateway.platforms.base.MessageEvent` ->
-  ``BasePlatformAdapter.handle_message`` -> ``GatewayRunner`` session
-  resolution -> agent execution. Responses return the other way: the agent's
-  reply is dispatched by ``GatewayStreamConsumer`` through this adapter's
-  ``send``/``send_image``/``send_document`` methods, which return
-  :class:`~encre.gateway.platforms.base.SendResult` values. Because Signal has
-  no edit API for sent messages, every ``SendResult.message_id`` here is
-  ``None`` and the stream consumer stays on its non-edit fallback path.
+  SSE envelope -> `SignalAdapter._handle_envelope` -> `MessageEvent` ->
+  `BasePlatformAdapter.handle_message` -> `GatewayRunner` session resolution
+  -> agent execution. Responses return the other way: the agent's reply is
+  dispatched by `GatewayStreamConsumer` through this adapter's
+  `send`/`send_image`/`send_document` methods, which return `SendResult`
+  values. Because Signal has no edit API for sent messages, every
+  `SendResult.message_id` here is `None` and the stream consumer stays on its
+  non-edit fallback path.
 
 Module-level helpers own the signal-cli-specific parsing that does not belong
 on the adapter: magic-byte sniffing for attachment extensions, E.164 / ACI-PNI
 identifier detection, mention rendering, and the ffmpeg remux step that turns
 Android voice notes into containers STT APIs accept. Rate-limit constants and
 the pacing scheduler live in the sibling module
-:mod:`encre.gateway.platforms.signal_rate_limit`; markdown-to-Signal body-range
-conversion lives in :mod:`encre.gateway.platforms.signal_format`.
+`encre.gateway.platforms.signal_rate_limit`; markdown-to-Signal body-range
+conversion lives in `encre.gateway.platforms.signal_format`.
 
-Runtime requirements: a reachable ``signal-cli`` HTTP daemon plus the
-``SIGNAL_HTTP_URL`` and ``SIGNAL_ACCOUNT`` values, supplied either through
-``PlatformConfig.extra`` or the environment.
+Runtime requirements: a reachable `signal-cli` HTTP daemon plus the
+`SIGNAL_HTTP_URL` and `SIGNAL_ACCOUNT` values, supplied either through
+`PlatformConfig.extra` or the environment.
 
 Public API:
-    * :class:`SignalAdapter`
-    * :func:`check_signal_requirements`
-    * :func:`validate_signal_config`
-    * :func:`_remux_aac_to_m4a` -- shared remux helper, also used by other
-      adapters that receive ADTS AAC audio
+    * `SignalAdapter`
+    * `check_signal_requirements`
+    * `validate_signal_config`
+    * `_remux_aac_to_m4a` -- shared remux helper, also used by other adapters
+      that receive ADTS AAC audio
 """
 
 import asyncio
@@ -93,9 +90,9 @@ from urllib.parse import quote, unquote
 
 import httpx
 
-from encre.gateway.config import Platform, PlatformConfig
-from encre.tools._encoding import decode_bytes
-from encre.gateway.platforms.base import (
+from encre.pluginapi import Platform, PlatformConfig
+from encre.pluginapi.encoding import decode_bytes
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
     MessageEvent,
     MessageType,
@@ -106,7 +103,7 @@ from encre.gateway.platforms.base import (
     cache_document_from_bytes,
     cache_image_from_url,
 )
-from encre.gateway.platforms.helpers import redact_phone
+from encre.pluginapi.gateway import redact_phone
 from .signal_format import markdown_to_signal
 from .signal_rate_limit import (
     SIGNAL_BATCH_PACING_NOTICE_THRESHOLD,
@@ -127,9 +124,9 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 # Hard ceiling on a single inbound attachment. signal-cli returns the whole
-# file as one base64 string over HTTP, so oversized blobs would be decoded
-# into memory before the cache helpers ever see them; rejecting early in
-# _handle_envelope avoids that allocation entirely.
+# file as one base64 string over HTTP, so an oversized blob would be decoded
+# into memory before the cache helpers ever see it; rejecting it early inside
+# _handle_envelope avoids that allocation altogether.
 SIGNAL_MAX_ATTACHMENT_SIZE = 100 * 1024 * 1024  # 100 MB
 
 # signal-cli's own per-message text cap. Agent output is split upstream by the
@@ -183,10 +180,10 @@ def _parse_comma_list(value: str) -> List[str]:
 def _guess_extension(data: bytes) -> str:
     """Guess a file extension from magic bytes.
 
-    signal-cli returns attachments as bare base64 with no reliable filename,
-    so the extension must be derived from the payload itself. It feeds both
-    the cache helper selection in :meth:`SignalAdapter._fetch_attachment` and
-    the MIME mapping in :func:`_ext_to_mime`.
+    signal-cli returns attachments as bare base64 with no reliable filename, so
+    the extension must be derived from the payload itself. It feeds both the
+    cache helper selection in `SignalAdapter._fetch_attachment` and the MIME
+    mapping in `_ext_to_mime`.
 
     Android Signal delivers voice notes as raw ADTS AAC frames, which share
     the ``0xFF 0xFx`` sync word with MPEG-1/2 Layer 3 (MP3). The byte-1
@@ -234,9 +231,10 @@ def _guess_extension(data: bytes) -> str:
 def _is_image_ext(ext: str) -> bool:
     """Return True for extensions the cache layer stores as images.
 
-    The result selects :func:`cache_image_from_bytes` in
-    :meth:`SignalAdapter._fetch_attachment`. Case-insensitive so extensions
-    guessed from magic bytes and extensions supplied by the caller agree.
+    The result selects `cache_image_from_bytes` inside
+    `SignalAdapter._fetch_attachment`. The comparison is case-insensitive so
+    extensions guessed from magic bytes and extensions supplied by a caller
+    agree.
 
     Args:
         ext: Extension including the leading dot.
@@ -250,8 +248,8 @@ def _is_image_ext(ext: str) -> bool:
 def _is_audio_ext(ext: str) -> bool:
     """Return True for extensions the cache layer stores as audio.
 
-    The result selects :func:`cache_audio_from_bytes` in
-    :meth:`SignalAdapter._fetch_attachment`, which is the path that leads to
+    The result selects `cache_audio_from_bytes` inside
+    `SignalAdapter._fetch_attachment`, which is the path that leads to
     speech-to-text. Note ``.bin`` deliberately falls through to the document
     branch, so an unrecognised attachment is never mis-routed into audio.
 
@@ -267,14 +265,22 @@ def _is_audio_ext(ext: str) -> bool:
 # Extension to MIME mapping for attachments. signal-cli does report a
 # contentType per attachment, but that field is absent or empty on many
 # message types, so this table is the fallback used by
-# :meth:`SignalAdapter._handle_envelope` when deciding the inbound
+# `SignalAdapter._handle_envelope` when deciding the inbound
 # MessageType. Values are kept to the small set _guess_extension can produce.
 _EXT_TO_MIME = {
-    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
-    ".gif": "image/gif", ".webp": "image/webp",
-    ".ogg": "audio/ogg", ".mp3": "audio/mpeg", ".wav": "audio/wav",
-    ".m4a": "audio/mp4", ".aac": "audio/aac",
-    ".mp4": "video/mp4", ".pdf": "application/pdf", ".zip": "application/zip",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".ogg": "audio/ogg",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".mp4": "video/mp4",
+    ".pdf": "application/pdf",
+    ".zip": "application/zip",
 }
 
 
@@ -302,8 +308,8 @@ def _remux_aac_to_m4a(aac_data: bytes) -> Optional[Tuple[bytes, str]]:
     voice-note sizes complete in well under a second.
 
     This helper is invoked off the event loop by
-    :meth:`SignalAdapter._fetch_attachment` through ``asyncio.to_thread``,
-    because it blocks on a subprocess plus two file writes.
+    `SignalAdapter._fetch_attachment` through ``asyncio.to_thread``, because
+    it blocks on a subprocess plus two file writes.
 
     Both temporary files are created with ``tempfile.NamedTemporaryFile`` and
     removed in a ``finally`` block, so the on-disk artifacts disappear on
@@ -316,15 +322,15 @@ def _remux_aac_to_m4a(aac_data: bytes) -> Optional[Tuple[bytes, str]]:
         bytes unchanged" and must never raise for it.
 
     Note:
-        ``ffmpeg`` is located with :func:`shutil.which` first, then by probing
-        the two common macOS Homebrew prefixes.
+        ``ffmpeg`` is located with `shutil.which` first, then by probing the
+        two common macOS Homebrew prefixes.
 
     Raises:
         Nothing. Every failure mode is logged and folded into ``None``.
     """
     # shutil.which only consults PATH. Minimal CI images and fresh macOS
     # dev hosts frequently have ffmpeg in the Homebrew prefix without a link
-    # into PATH, so probe the two canonical locations before giving up.
+    # into PATH, so the two canonical locations are probed before giving up.
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         for prefix in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
@@ -332,7 +338,7 @@ def _remux_aac_to_m4a(aac_data: bytes) -> Optional[Tuple[bytes, str]]:
                 ffmpeg = prefix
                 break
     if not ffmpeg:
-        logger.debug("Signal: ffmpeg not found, skipping AAC鈫扢4A remux")
+        logger.debug("Signal: ffmpeg not found, skipping AAC→4A remux")
         return None
     # delete=False keeps the source readable after the with-block closes,
     # because ffmpeg reopens it by path in its own address space.
@@ -348,32 +354,33 @@ def _remux_aac_to_m4a(aac_data: bytes) -> Optional[Tuple[bytes, str]]:
             # +faststart moves the moov atom to the front so players can begin
             # playback before the container is fully written.
             proc = subprocess.run(
-                [ffmpeg, "-y", "-loglevel", "error", "-i", src_path,
-                 "-c:a", "copy", "-movflags", "+faststart", dst_path],
-                capture_output=True, timeout=10,
+                [ffmpeg, "-y", "-loglevel", "error", "-i", src_path, "-c:a", "copy", "-movflags", "+faststart", dst_path],
+                capture_output=True,
+                timeout=10,
             )
             if proc.returncode != 0:
                 logger.warning(
-                    "Signal: AAC鈫扢4A remux failed (ffmpeg exit %d): %s",
-                    proc.returncode, decode_bytes(proc.stderr)[:300],
+                    "Signal: AAC→4A remux failed (ffmpeg exit %d): %s",
+                    proc.returncode,
+                    decode_bytes(proc.stderr)[:300],
                 )
                 return None
             with open(dst_path, "rb") as f:
                 return f.read(), ".m4a"
         finally:
-            # unlink is best-effort and guarded: a failure to remove a temp
-            # file here must not mask the remux result or the error already
-            # being reported by the caller.
+            # unlink is best-effort and guarded: failing to remove a temp file
+            # here must not mask the remux result or the error already being
+            # reported by the caller.
             for p in (src_path, dst_path):
                 try:
                     os.unlink(p)
                 except OSError:
                     pass
     except subprocess.TimeoutExpired:
-        logger.warning("Signal: AAC鈫扢4A remux timed out (>10s)")
+        logger.warning("Signal: AAC→4A remux timed out (>10s)")
         return None
     except Exception:
-        logger.exception("Signal: AAC鈫扢4A remux error")
+        logger.exception("Signal: AAC→4A remux error")
         return None
 
 
@@ -383,8 +390,9 @@ def _render_mentions(text: str, mentions: list) -> str:
     Signal encodes @mentions as the Unicode object replacement character
     (U+FFFC) with the mention metadata delivered out-of-band in a parallel
     ``mentions`` array carrying ``start`` / ``length`` / ``number`` or
-    ``uuid``. Left untouched the body would show a tofu box where a name
-    belongs, so the agent-visible text gets a stable ``@<identifier>`` form.
+    ``uuid``. Left untouched, the body would show a tofu box where a name
+    belongs, so the agent-visible text gets a stable ``@<identifier>`` form
+    instead.
 
     Args:
         text: Raw message body containing U+FFFC placeholders.
@@ -394,18 +402,18 @@ def _render_mentions(text: str, mentions: list) -> str:
         The body with every placeholder substituted, unchanged when there are
         no mentions or no placeholder present.
     """
-    if not mentions or "\uFFFC" not in text:
+    if not mentions or "\ufffc" not in text:
         return text
-    # Sort mentions by start position (reverse) to replace from end to start
-    # so indices don't shift as we replace
+    # Replace from the last mention backwards so the character offsets of
+    # earlier mentions stay valid as the string is rewritten.
     sorted_mentions = sorted(mentions, key=lambda m: m.get("start", 0), reverse=True)
     for mention in sorted_mentions:
         start = mention.get("start", 0)
         length = mention.get("length", 1)
-        # Use the mention's number or UUID as the replacement
+        # The mention's own number or UUID is the most useful stable label.
         identifier = mention.get("number") or mention.get("uuid") or "user"
         replacement = f"@{identifier}"
-        text = text[:start] + replacement + text[start + length:]
+        text = text[:start] + replacement + text[start + length :]
     return text
 
 
@@ -414,10 +422,10 @@ def _is_signal_service_id(value: str) -> bool:
 
     signal-cli addresses recipients either by E.164 phone number or by a
     server-issued service ID. Service IDs come in three shapes and all of them
-    are unambiguous: the ``PNI:`` prefix (public number ID), the ``u:``
-    prefix (UUID shorthand used by the daemon), or a bare RFC-4122 UUID.
-    Recognising these early prevents a phone-number upgrade attempt from being
-    run against a value that is already in canonical form.
+    are unambiguous: the ``PNI:`` prefix (public number ID), the ``u:`` prefix
+    (UUID shorthand used by the daemon), or a bare RFC-4122 UUID. Recognising
+    these early prevents a phone-number upgrade attempt from being run against
+    a value that is already in canonical form.
 
     Args:
         value: Candidate identifier string.
@@ -440,11 +448,11 @@ def _is_signal_service_id(value: str) -> bool:
 def _looks_like_e164_number(value: str) -> bool:
     """Return True for a plausible E.164 phone number.
 
-    Used as a cheap pre-filter by :meth:`SignalAdapter._resolve_recipient` so
-    the ``listContacts`` RPC is only attempted when the chat id is a bare
-    number worth upgrading. The length window (7 to 15 digits after the plus)
-    matches the ITU-T E.164 maximum while still accepting short national
-    formats some clients emit.
+    Used as a cheap pre-filter by `SignalAdapter._resolve_recipient` so the
+    ``listContacts`` RPC is only attempted when the chat id is a bare number
+    worth upgrading. The length window (7 to 15 digits after the plus) matches
+    the ITU-T E.164 maximum while still accepting short national formats some
+    clients emit.
 
     Args:
         value: Candidate chat id.
@@ -461,11 +469,11 @@ def _looks_like_e164_number(value: str) -> bool:
 def check_signal_requirements() -> bool:
     """Report whether the runtime can even import the Signal transport deps.
 
-    Wired into the :class:`encre.gateway.platform_registry.PlatformEntry` as
-    ``check_fn`` so the gateway can advertise the platform as unavailable
-    instead of failing at adapter construction time. The heavy dependency
-    (``httpx``) is verified here; the external ``signal-cli`` daemon itself is
-    probed later by :meth:`SignalAdapter.connect` through the health endpoint.
+    Wired into the `PlatformEntry` as ``check_fn`` so the gateway can advertise
+    the platform as unavailable instead of failing at adapter construction
+    time. The heavy dependency (``httpx``) is verified here; the external
+    ``signal-cli`` daemon itself is probed later by `SignalAdapter.connect`
+    through the health endpoint.
 
     Returns:
         True always for now: ``httpx`` is a hard import of this module, so a
@@ -480,8 +488,8 @@ def validate_signal_config(config: PlatformConfig) -> bool:
 
     Both the daemon URL and the account identity are mandatory; either can be
     supplied through ``PlatformConfig.extra`` or, failing that, through the
-    ``SIGNAL_HTTP_URL`` / ``SIGNAL_ACCOUNT`` environment variables. Extra
-    takes precedence so a config file can override a stale environment value.
+    ``SIGNAL_HTTP_URL`` / ``SIGNAL_ACCOUNT`` environment variables. Extra takes
+    precedence so a config file can override a stale environment value.
 
     Args:
         config: Platform configuration for the Signal section.
@@ -499,13 +507,13 @@ def validate_signal_config(config: PlatformConfig) -> bool:
 # Signal Adapter
 # ---------------------------------------------------------------------------
 
+
 class SignalAdapter(BasePlatformAdapter):
     """Signal messenger adapter over a signal-cli HTTP daemon.
 
     One instance wraps one ``signal-cli`` daemon for one account. It owns a
     single ``httpx.AsyncClient`` for the adapter's whole lifetime, an SSE task
-    that turns inbound envelopes into
-    :class:`~encre.gateway.platforms.base.MessageEvent` values, and a health
+    that turns inbound envelopes into `MessageEvent` values, and a health
     monitor that force-reconnects a half-dead stream.
 
     Lifecycle: constructed by the registry entry at the bottom of this file,
@@ -515,8 +523,8 @@ class SignalAdapter(BasePlatformAdapter):
     Thread/async safety: every method is async and all mutable state is touched
     only from the gateway event loop. The one cross-coroutine shared structure
     is the recipient identifier cache, which is guarded by
-    :attr:`_recipient_cache_lock` so concurrent outbound sends do not issue
-    duplicate ``listContacts`` calls.
+    `_recipient_cache_lock` so concurrent outbound sends do not issue duplicate
+    ``listContacts`` calls.
 
     Chat addressing convention used everywhere in this class: a group chat id
     is ``"group:<signal group id>"`` and a direct chat id is an E.164 number
@@ -525,24 +533,23 @@ class SignalAdapter(BasePlatformAdapter):
 
     Invariants maintained by the echo-suppression caches:
 
-    * :attr:`_recent_sent_timestamps` holds the envelope timestamps of messages
-      this adapter just sent, so the self-sync echo of our own outbound reply
-      is discarded instead of being processed as user input.
-    * :attr:`_sent_message_timestamps` is a longer-lived, quote-oriented copy
-      of the same data used to mark ``reply_to_is_own_message`` on inbound
-      quotes.
+    * `_recent_sent_timestamps` holds the envelope timestamps of messages this
+      adapter just sent, so the self-sync echo of our own outbound reply is
+      discarded instead of being processed as user input.
+    * `_sent_message_timestamps` is a longer-lived, quote-oriented copy of the
+      same data used to mark ``reply_to_is_own_message`` on inbound quotes.
 
-    Collaborators: :mod:`encre.gateway.platforms.signal_rate_limit` supplies
-    the pacing scheduler and backoff constants, and
-    :mod:`encre.gateway.platforms.signal_format` owns markdown conversion.
+    Collaborators: `encre.gateway.platforms.signal_rate_limit` supplies the
+    pacing scheduler and backoff constants, and
+    `encre.gateway.platforms.signal_format` owns markdown conversion.
 
     Attributes:
-        platform: The :class:`encre.gateway.config.Platform` discriminator.
+        platform: The `Platform` discriminator for this adapter.
         SUPPORTS_MESSAGE_EDITING: Always False -- see the note above the flag.
         http_url: Base URL of the signal-cli HTTP daemon, trailing slash removed.
         account: Account identity used for every RPC ``params["account"]``.
         ignore_stories: When True, story envelopes are dropped at the top of
-            :meth:`_handle_envelope`.
+            `_handle_envelope`.
         group_allow_from: Group ids permitted to trigger processing; empty
             means group messages are disabled entirely.
         require_mention: When True, group messages are ignored unless they
@@ -566,9 +573,9 @@ class SignalAdapter(BasePlatformAdapter):
     """
 
     platform = Platform.SIGNAL
-    # Signal has no real edit API for already-sent messages. Mark it explicitly
-    # so streaming suppresses the visible cursor instead of leaving a stale tofu
-    # square behind in chat clients when edit attempts fail.
+    # Signal offers no way to rewrite a message once it has been sent, so the
+    # flag is explicit: streaming then hides the visible cursor instead of
+    # leaving a stale tofu square behind in chat clients after a failed edit.
     SUPPORTS_MESSAGE_EDITING = False
 
     def __init__(self, config: PlatformConfig):
@@ -581,7 +588,7 @@ class SignalAdapter(BasePlatformAdapter):
         Configuration precedence is config ``extra`` first, then the
         environment, matching the pattern used by the sibling adapters. Group
         and DM allowlists, and the mention requirement, are read from the
-        environment because they are operator-facing runtime policy rather
+        environment because they express operator-facing runtime policy rather
         than per-chat data.
 
         Args:
@@ -591,7 +598,7 @@ class SignalAdapter(BasePlatformAdapter):
 
         Raises:
             Nothing directly; a misconfigured daemon surfaces later as a
-            ``False`` return from :meth:`connect`.
+            ``False`` return from `connect`.
         """
         super().__init__(config, Platform.SIGNAL)
 
@@ -600,20 +607,21 @@ class SignalAdapter(BasePlatformAdapter):
         self.account = extra.get("account", "")
         self.ignore_stories = extra.get("ignore_stories", True)
 
-        # Parse allowlists -- group policy is derived from presence of group allowlist
+        # Group policy derives from the mere presence of a group allowlist,
+        # so an unset variable means "no group traffic at all".
         group_allowed_str = os.getenv("SIGNAL_GROUP_ALLOWED_USERS", "")
         self.group_allow_from = set(_parse_comma_list(group_allowed_str))
 
-        # Mention filter -- only respond in groups when the bot account is @mentioned.
-        # Read from config extra first, then SIGNAL_REQUIRE_MENTION env var.
+        # Mention filter -- only respond in groups when the bot account is
+        # @mentioned. Config extra wins over the SIGNAL_REQUIRE_MENTION env var.
         _rm_cfg = extra.get("require_mention")
         if _rm_cfg is not None:
             self.require_mention = bool(_rm_cfg)
         else:
             self.require_mention = os.getenv("SIGNAL_REQUIRE_MENTION", "false").lower() in ("true", "1", "yes", "on")
 
-        # DM allowlist -- mirrors SIGNAL_ALLOWED_USERS checked by run.py.
-        # Stored here so the reaction hooks can skip unauthorized senders
+        # DM allowlist -- mirrors SIGNAL_ALLOWED_USERS checked by run.py. It is
+        # stored here so the reaction hooks can skip unauthorized senders
         # (reactions fire before run.py's auth gate, so without this check
         # every inbound DM from any contact gets an in-progress reaction).
         # "*" means all users allowed (open mode); empty means no restriction
@@ -635,8 +643,8 @@ class SignalAdapter(BasePlatformAdapter):
         # NETWORK_FAILURE (recipient offline / unroutable), base.py's
         # _keep_typing refresh loop would otherwise hammer sendTyping every
         # ~2s indefinitely, producing WARNING-level log spam and pointless
-        # RPC traffic. We track consecutive failures per chat and skip the
-        # RPC during a cooldown window instead.
+        # RPC traffic. Consecutive failures are tracked per chat and the RPC
+        # is skipped during a cooldown window instead.
         self._typing_failures: Dict[str, int] = {}
         self._typing_skip_until: Dict[str, float] = {}
         self._running = False
@@ -674,43 +682,45 @@ class SignalAdapter(BasePlatformAdapter):
         self._recipient_number_by_uuid: Dict[str, str] = {}
         self._recipient_cache_lock = asyncio.Lock()
 
-        logger.info("Signal adapter initialized: url=%s account=%s groups=%s",
-                     self.http_url, redact_phone(self.account),
-                     "enabled" if self.group_allow_from else "disabled")
+        logger.info(
+            "Signal adapter initialized: url=%s account=%s groups=%s",
+            self.http_url,
+            redact_phone(self.account),
+            "enabled" if self.group_allow_from else "disabled",
+        )
 
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
-        """Connect to the signal-cli daemon and start the SSE listener.
+        """Open the daemon connection and start the inbound listener tasks.
 
-        Establishes the shared ``httpx.AsyncClient``, verifies the daemon with
-        a ``GET /api/v1/check`` round trip, then spawns the two background
-        tasks that drive the adapter for its remaining lifetime: the SSE
-        inbound stream and the health monitor.
+        Creates the shared ``httpx.AsyncClient``, confirms the daemon answers
+        ``GET /api/v1/check``, and then schedules the two background tasks that
+        drive the rest of the adapter's lifetime: the SSE inbound stream and
+        the health monitor.
 
         Args:
-            is_reconnect: Indicates this call follows a previous disconnect.
-                Kept for signature compatibility with the base adapter; the
-                current implementation treats both paths identically because
-                all per-connection state is re-created here.
+            is_reconnect: Marks a call that follows a disconnect. Retained for
+                base-class signature compatibility; both paths behave the same
+                because every per-connection value is rebuilt here.
 
         Returns:
-            True when the daemon answered the health check and both tasks
-            started. False when credentials are missing or the daemon is
-            unreachable, in which case the client is closed again before
-            returning.
+            True when the health check succeeded and both tasks were
+            scheduled. False when credentials are missing or the daemon cannot
+            be reached; on that path the client is closed again first.
         """
         if not self.http_url or not self.account:
             logger.error("Signal: SIGNAL_HTTP_URL and SIGNAL_ACCOUNT are required")
             return False
 
         # Tighter keepalive so idle CLOSE_WAIT drains promptly (#18451).
-        from encre.gateway.platforms._http_client_limits import platform_httpx_limits
+        from encre.pluginapi.gateway import platform_httpx_limits
+
         self.client = httpx.AsyncClient(timeout=30.0, limits=platform_httpx_limits())
         try:
-            # Health check -- verify signal-cli daemon is reachable
+            # Prove the daemon is actually answering before any task is spawned.
             try:
                 resp = await self.client.get(f"{self.http_url}/api/v1/check", timeout=10.0)
                 if resp.status_code != 200:
@@ -720,9 +730,9 @@ class SignalAdapter(BasePlatformAdapter):
                 logger.error("Signal: cannot reach signal-cli at %s: %s", self.http_url, e)
                 return False
 
-            # _running is set before the tasks are created so their while
-            # conditions see True on the very first iteration and neither one
-            # exits immediately after being scheduled.
+            # _running must flip before scheduling so each task's while
+            # condition observes True on its first iteration instead of exiting
+            # the moment it is woken up.
             self._running = True
             self._last_sse_activity = time.time()
             self._sse_task = asyncio.create_task(self._sse_listener())
@@ -731,29 +741,28 @@ class SignalAdapter(BasePlatformAdapter):
             logger.info("Signal: connected to %s", self.http_url)
             return True
         finally:
-            # Only clean up the client when we did not reach the success path;
-            # on success it must stay open for the whole adapter lifetime.
+            # A successful connect keeps the client open for the whole adapter
+            # lifetime, so cleanup only applies to the failure paths.
             if not self._running:
                 if self.client:
                     await self.client.aclose()
                     self.client = None
 
     async def disconnect(self) -> None:
-        """Stop the SSE listener and release every adapter resource.
+        """Tear down the listener and free every resource the adapter owns.
 
-        Cancellation is ordered so that no background task can issue an RPC
-        through a closed client: both long-lived tasks are cancelled and
-        awaited first, then the typing refresh tasks, and only then the HTTP
-        client is closed.
+        The order of cancellation is deliberate: nothing may issue an RPC over
+        a closed client, so the two long-lived tasks are cancelled and awaited
+        first, then the typing refresh tasks, and only then the HTTP client
+        itself is closed.
 
         Returns:
             None.
 
         Note:
-            Awaiting a cancelled task and swallowing its
-            ``asyncio.CancelledError`` is deliberate -- otherwise the
-            cancellation would propagate out of ``disconnect()`` and abort the
-            runner's shutdown sequence.
+            Swallowing the ``asyncio.CancelledError`` raised while awaiting a
+            cancelled task is intentional -- letting it escape would unwind the
+            runner's own shutdown sequence.
         """
         self._running = False
 
@@ -771,8 +780,8 @@ class SignalAdapter(BasePlatformAdapter):
             except asyncio.CancelledError:
                 pass
 
-        # Cancel all typing tasks. Each one is an infinite refresh loop that
-        # would otherwise keep firing sendTyping against a closed client.
+        # Every typing task is an endless refresh loop; cancel each one so none
+        # can fire sendTyping once the client below is closed.
         for task in self._typing_tasks.values():
             task.cancel()
         self._typing_tasks.clear()
@@ -788,12 +797,12 @@ class SignalAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     async def _sse_listener(self) -> None:
-        """Listen for SSE events from the signal-cli daemon.
+        """Consume the daemon's SSE stream and turn frames into envelopes.
 
-        Runs forever while :attr:`_running` is true. Each iteration opens a
-        streaming ``GET /api/v1/events`` connection, feeds every ``data:``
-        line through ``json.loads`` and into :meth:`_handle_envelope`, and
-        reconnects with exponential backoff on any transport failure.
+        Runs forever while `_running` is true. Each iteration opens a streaming
+        ``GET /api/v1/events`` connection, feeds every ``data:`` line through
+        ``json.loads`` and into `_handle_envelope`, and reconnects with
+        exponential backoff whenever the transport fails.
 
         The account is URL-quoted with ``safe=''`` because E.164 numbers
         contain ``+``, which would otherwise be parsed as a form separator.
@@ -806,8 +815,7 @@ class SignalAdapter(BasePlatformAdapter):
             The stream is consumed line by line from a rolling buffer because
             httpx chunks do not respect SSE event boundaries. Signal keepalive
             comments (lines starting with ``:``) carry no payload but do prove
-            the socket is alive, so they refresh
-            :attr:`_last_sse_activity` as well.
+            the socket is alive, so they refresh `_last_sse_activity` too.
         """
         url = f"{self.http_url}/api/v1/events?account={quote(self.account, safe='')}"
         backoff = SSE_RETRY_DELAY_INITIAL
@@ -818,7 +826,8 @@ class SignalAdapter(BasePlatformAdapter):
                 # timeout=None is required: this stream is open for hours and
                 # any read timeout would tear it down mid-idle.
                 async with self.client.stream(
-                    "GET", url,
+                    "GET",
+                    url,
                     headers={"Accept": "text/event-stream"},
                     timeout=None,
                 ) as response:
@@ -836,8 +845,8 @@ class SignalAdapter(BasePlatformAdapter):
                             line, buffer = buffer.split("\n", 1)
                             line = line.strip()
                             if not line:
-                                # Blank lines delimit SSE events; they carry
-                                # no data of their own.
+                                # Blank lines only delimit SSE events; they
+                                # carry no payload of their own.
                                 continue
                             # SSE keepalive comments (":") prove the connection
                             # is alive -- update activity so the health monitor
@@ -845,7 +854,7 @@ class SignalAdapter(BasePlatformAdapter):
                             if line.startswith(":"):
                                 self._last_sse_activity = time.time()
                                 continue
-                            # Parse SSE data lines
+                            # Only "data:" lines carry an envelope payload.
                             if line.startswith("data:"):
                                 data_str = line[5:].strip()
                                 if not data_str:
@@ -886,21 +895,20 @@ class SignalAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     async def _health_monitor(self) -> None:
-        """Monitor SSE connection health and force reconnect if stale.
+        """Watch stream freshness and force a reconnect once it goes stale.
 
         Complements the listener's own retry loop. The listener only notices
         trouble when the socket actually errors, which a silently dropped
-        connection never does. This task instead watches
-        :attr:`_last_sse_activity` and distinguishes "quiet but healthy" from
-        "half-dead":
+        connection never does. This task instead watches `_last_sse_activity`
+        and distinguishes "quiet but healthy" from "half-dead":
 
         * daemon answers 200 -> the stream is merely idle, so activity is
           reset and no warning repeats;
         * daemon answers non-200 or the probe raises -> the connection is
-          dead, so :meth:`_force_reconnect` is triggered.
+          dead, so `_force_reconnect` is triggered.
 
         Returns:
-            None. Exits when :attr:`_running` is cleared.
+            None. Exits when `_running` is cleared.
         """
         while self._running:
             await asyncio.sleep(HEALTH_CHECK_INTERVAL)
@@ -911,9 +919,7 @@ class SignalAdapter(BasePlatformAdapter):
             if elapsed > HEALTH_CHECK_STALE_THRESHOLD:
                 logger.warning("Signal: SSE idle for %.0fs, checking daemon health", elapsed)
                 try:
-                    resp = await self.client.get(
-                        f"{self.http_url}/api/v1/check", timeout=10.0
-                    )
+                    resp = await self.client.get(f"{self.http_url}/api/v1/check", timeout=10.0)
                     if resp.status_code == 200:
                         # Daemon is alive but SSE is idle -- update activity to
                         # avoid repeated warnings (connection may just be quiet)
@@ -952,19 +958,18 @@ class SignalAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     async def _handle_envelope(self, envelope: dict) -> None:
-        """Process an incoming signal-cli envelope.
+        """Translate one signal-cli envelope into at most one agent event.
 
         This is the single inbound translation point: one SSE JSON envelope in,
-        at most one :class:`~encre.gateway.platforms.base.MessageEvent` out,
-        dispatched through :meth:`BasePlatformAdapter.handle_message` which
-        hands it to :class:`encre.gateway.run.GatewayRunner`.
+        at most one `MessageEvent` out, dispatched through
+        `BasePlatformAdapter.handle_message` which hands it to `GatewayRunner`.
 
         The method is deliberately filter-heavy and returns early at each gate.
         Gates in order:
 
         1. unwrap ``syncMessage`` envelopes and drop self-sync echoes;
         2. require a sender, drop self-messages (except Note to Self);
-        3. drop stories when :attr:`ignore_stories`;
+        3. drop stories when `ignore_stories`;
         4. require a ``dataMessage`` (or an edited message's);
         5. enforce the group allowlist, then the optional mention filter;
         6. drop contentless envelopes such as profile key updates;
@@ -1005,13 +1010,10 @@ class SignalAdapter(BasePlatformAdapter):
             if not is_note_to_self:
                 return
 
-        # Extract sender info. sourceNumber is legacy, sourceUuid is current;
-        # source is the daemon's generic fallback field.
-        sender = (
-            envelope_data.get("sourceNumber")
-            or envelope_data.get("sourceUuid")
-            or envelope_data.get("source")
-        )
+        # The sender arrives under several spellings depending on daemon
+        # version: sourceNumber or sourceUuid, with source as the daemon's
+        # generic fallback. The first non-empty value wins.
+        sender = envelope_data.get("sourceNumber") or envelope_data.get("sourceUuid") or envelope_data.get("source")
         sender_name = envelope_data.get("sourceName", "")
         sender_uuid = envelope_data.get("sourceUuid", "")
         self._remember_recipient_identifiers(sender, sender_uuid)
@@ -1020,25 +1022,23 @@ class SignalAdapter(BasePlatformAdapter):
             logger.debug("Signal: ignoring envelope with no sender")
             return
 
-        # Self-message filtering -- prevent reply loops (but allow Note to Self)
+        # Self-message filtering -- prevents reply loops, with the Note to Self
+        # case explicitly allowed through.
         if self._account_normalized and sender == self._account_normalized and not is_note_to_self:
             return
 
-        # Filter stories
+        # Drop story envelopes when the operator opted to ignore them.
         if self.ignore_stories and envelope_data.get("storyMessage"):
             return
 
         # Get data message -- also check editMessage (edited messages contain
         # their updated dataMessage inside editMessage.dataMessage)
-        data_message = (
-            envelope_data.get("dataMessage")
-            or (envelope_data.get("editMessage") or {}).get("dataMessage")
-        )
+        data_message = envelope_data.get("dataMessage") or (envelope_data.get("editMessage") or {}).get("dataMessage")
         if not data_message:
             return
 
-        # Check for group message. The groupId is what decides chat routing for
-        # the rest of the method, including which RPC parameter a send uses.
+        # groupInfo decides chat routing for the rest of this method, including
+        # which RPC parameter an outbound send uses.
         group_info = data_message.get("groupInfo")
         group_id = group_info.get("groupId") if group_info else None
         is_group = bool(group_id)
@@ -1047,7 +1047,7 @@ class SignalAdapter(BasePlatformAdapter):
         # - No env var set -> groups disabled (default safe behavior)
         # - Env var set with group IDs -> only those groups allowed
         # - Env var set with "*" -> all groups allowed
-        # DM auth is fully handled by run.py (_is_user_authorized)
+        # DM authorization is enforced separately by run.py (_is_user_authorized).
         if is_group:
             if not self.group_allow_from:
                 logger.debug("Signal: ignoring group message (no SIGNAL_GROUP_ALLOWED_USERS)")
@@ -1061,8 +1061,8 @@ class SignalAdapter(BasePlatformAdapter):
         chat_id = sender if not is_group else f"group:{group_id}"
         chat_type = "group" if is_group else "dm"
 
-        # Extract text and render mentions so the agent sees @identifiers
-        # instead of the U+FFFC object replacement character.
+        # Render mentions into @identifiers so the agent never sees the raw
+        # U+FFFC placeholder character.
         text = data_message.get("message", "")
         mentions = data_message.get("mentions", [])
         if text and mentions:
@@ -1071,27 +1071,21 @@ class SignalAdapter(BasePlatformAdapter):
         # Mention filter: in groups, only process messages that @mention the bot account
         if is_group and self.require_mention:
             account_norm = self._account_normalized
-            # Check rendered mention tags OR raw mention metadata
-            mentioned_in_text = account_norm and (
-                f"@{account_norm}" in (text or "")
-            )
+            # Accept either a rendered @tag in the body or the raw metadata.
+            mentioned_in_text = account_norm and (f"@{account_norm}" in (text or ""))
             mentioned_in_metadata = any(
-                m.get("number") == account_norm or m.get("uuid") == account_norm
-                for m in (data_message.get("mentions") or [])
+                m.get("number") == account_norm or m.get("uuid") == account_norm for m in (data_message.get("mentions") or [])
             )
             if not mentioned_in_text and not mentioned_in_metadata:
-                logger.debug(
-                    "Signal: ignoring group message (require_mention=true, bot not mentioned)"
-                )
+                logger.debug("Signal: ignoring group message (require_mention=true, bot not mentioned)")
                 return
 
-        # Strip the bot's own @mention from any group message so the agent
-        # doesn't misinterpret "@+155****4567 say hello" as a directive to
-        # contact that phone number. _render_mentions replaces the Signal
-        # U+FFFC placeholder with @<number-or-uuid>, which looks like an
-        # addressee to the LLM rather than a self-reference. Applies to every
-        # group (not just require_mention groups) so the self-mention is
-        # cleaned wherever it appears.
+        # Strip the bot's own @mention from group messages so the agent does
+        # not read "@+155****4567 say hello" as an instruction to contact that
+        # number. _render_mentions turns the U+FFFC placeholder into an
+        # @<number-or-uuid> tag, which looks like an addressee to an LLM rather
+        # than a self-reference. Applies to every group, not only
+        # require_mention ones, so the self-mention is cleaned wherever it appears.
         if is_group and text:
             account_norm = self._account_normalized
             if account_norm:
@@ -1136,7 +1130,8 @@ class SignalAdapter(BasePlatformAdapter):
                 try:
                     cached_path, ext = await self._fetch_attachment(att_id)
                     if cached_path:
-                        # Use contentType from Signal if available, else map from extension
+                        # Prefer Signal's own contentType, falling back to the
+                        # extension-derived mapping.
                         content_type = att.get("contentType") or _ext_to_mime(ext)
                         media_urls.append(cached_path)
                         media_types.append(content_type)
@@ -1151,7 +1146,8 @@ class SignalAdapter(BasePlatformAdapter):
         if (not text or not text.strip()) and not media_urls:
             logger.debug(
                 "Signal: skipping contentless envelope from %s (%d attachments)",
-                redact_phone(sender), len(media_urls) if media_urls else 0,
+                redact_phone(sender),
+                len(media_urls) if media_urls else 0,
             )
             return
 
@@ -1218,8 +1214,7 @@ class SignalAdapter(BasePlatformAdapter):
             reply_to_is_own_message=reply_to_is_own,
         )
 
-        logger.debug("Signal: message from %s in %s: %s",
-                      redact_phone(sender), chat_id[:20], (text or "")[:50])
+        logger.debug("Signal: message from %s in %s: %s", redact_phone(sender), chat_id[:20], (text or "")[:50])
 
         await self.handle_message(event)
 
@@ -1229,8 +1224,8 @@ class SignalAdapter(BasePlatformAdapter):
         Every inbound envelope is an opportunity to learn how the daemon
         addresses a peer. Storing both directions lets outbound sends upgrade
         a phone number to the service ID signal-cli prefers, and lets
-        :meth:`_quote_references_own_message` recognise this adapter's own
-        messages under either identifier.
+        `_quote_references_own_message` recognise this adapter's own messages
+        under either identifier.
 
         Args:
             number: E.164 number or similar addressable form seen in the
@@ -1392,12 +1387,7 @@ class SignalAdapter(BasePlatformAdapter):
             The double-checked lock around the RPC means only one concurrent
             caller per event-loop pass pays for the contact fetch.
         """
-        if (
-            not chat_id
-            or chat_id.startswith("group:")
-            or _is_signal_service_id(chat_id)
-            or not _looks_like_e164_number(chat_id)
-        ):
+        if not chat_id or chat_id.startswith("group:") or _is_signal_service_id(chat_id) or not _looks_like_e164_number(chat_id):
             return chat_id
 
         cached = self._recipient_uuid_by_number.get(chat_id)
@@ -1409,10 +1399,13 @@ class SignalAdapter(BasePlatformAdapter):
             if cached:
                 return cached
 
-            contacts = await self._rpc("listContacts", {
-                "account": self.account,
-                "allRecipients": True,
-            })
+            contacts = await self._rpc(
+                "listContacts",
+                {
+                    "account": self.account,
+                    "allRecipients": True,
+                },
+            )
             if isinstance(contacts, list):
                 for contact in contacts:
                     number = contact.get("number") if isinstance(contact, dict) else None
@@ -1429,9 +1422,9 @@ class SignalAdapter(BasePlatformAdapter):
     async def _fetch_attachment(self, attachment_id: str) -> tuple:
         """Fetch an attachment via JSON-RPC and cache it. Returns (path, ext).
 
-        The daemon returns the whole file as a single base64 string, so this
-        method owns the full decode-and-store path: base64 decode, magic-byte
-        extension guess, optional AAC remux, and routing into the right cache
+        The daemon hands the whole file back as one base64 string, so this
+        method owns the entire decode-and-store path: base64 decode, magic-byte
+        extension guess, optional AAC remux, and routing into the correct cache
         helper. The returned path is what ends up in
         ``MessageEvent.media_urls`` and is later handed to the document- or
         audio-context injection in the gateway.
@@ -1447,25 +1440,28 @@ class SignalAdapter(BasePlatformAdapter):
 
         Note:
             Any transport or decode failure raises; the caller in
-            :meth:`_handle_envelope` catches it so one bad attachment does not
+            `_handle_envelope` catches it so one bad attachment does not
             discard the rest of the message.
         """
-        result = await self._rpc("getAttachment", {
-            "account": self.account,
-            "id": attachment_id,
-        })
+        result = await self._rpc(
+            "getAttachment",
+            {
+                "account": self.account,
+                "id": attachment_id,
+            },
+        )
 
         if not result:
             return None, ""
 
-        # Handle dict response (signal-cli returns {"data": "base64..."})
+        # The daemon wraps the payload as {"data": "base64..."}.
         if isinstance(result, dict):
             result = result.get("data")
             if not result:
                 logger.warning("Signal: attachment response missing 'data' key")
                 return None, ""
 
-        # Result is base64-encoded file content
+        # The remaining payload is the base64-encoded file content.
         raw_data = base64.b64decode(result)
         ext = _guess_extension(raw_data)
 
@@ -1514,8 +1510,8 @@ class SignalAdapter(BasePlatformAdapter):
         The response contract is deliberately lossy: any transport failure,
         HTTP error, malformed JSON, or JSON-RPC error yields ``None`` rather
         than an exception, so callers can branch on truthiness. The one
-        exception is :class:`SignalRateLimitError`, which is re-raised when
-        the caller opts in.
+        exception is `SignalRateLimitError`, which is re-raised when the
+        caller opts in.
 
         Args:
             method: signal-cli RPC method name such as ``send`` or
@@ -1531,13 +1527,12 @@ class SignalAdapter(BasePlatformAdapter):
                 recipients while still preserving visibility for the first
                 occurrence and for unrelated RPCs.
             raise_on_rate_limit: When True, a Signal ``[429]`` /
-                ``RateLimitException`` response raises
-                ``SignalRateLimitError`` instead of being swallowed -- lets
-                callers (multi-attachment send) opt into backoff-retry without
-                changing default behaviour.
-            timeout: Per-request timeout in seconds. Larger attachment
-                batches pass a computed value so slow uploads are not cut
-                short.
+                ``RateLimitException`` response raises `SignalRateLimitError`
+                instead of being swallowed -- lets callers (multi-attachment
+                send) opt into backoff-retry without changing default
+                behaviour.
+            timeout: Per-request timeout in seconds. Larger attachment batches
+                pass a computed value so slow uploads are not cut short.
 
         Returns:
             The decoded ``result`` field, or ``None`` on any failure.
@@ -1622,9 +1617,8 @@ class SignalAdapter(BasePlatformAdapter):
         """Backward-compatible wrapper around the shared Signal formatter.
 
         The real implementation lives in
-        :func:`encre.gateway.platforms.signal_format.markdown_to_signal` so
-        that every consumer of Signal formatting (this adapter and any test
-        or tooling) shares one code path.
+        `signal_format.markdown_to_signal` so that every consumer of Signal
+        formatting (this adapter and any test or tooling) shares one code path.
 
         Args:
             text: Markdown-flavoured agent output.
@@ -1639,10 +1633,10 @@ class SignalAdapter(BasePlatformAdapter):
     def format_message(self, content: str) -> str:
         """Strip markdown for plain-text fallback (used by the base class).
 
-        The actual rich formatting happens in :meth:`send` via
-        :meth:`_markdown_to_signal`, which is where the signal-cli style
-        ranges get attached. This hook exists only so the inherited send path
-        has something deterministic to call; it is a pass-through on purpose
+        The actual rich formatting happens in `send` via
+        `_markdown_to_signal`, which is where the signal-cli style ranges get
+        attached. This hook exists only so the inherited send path has
+        something deterministic to call; it is a pass-through on purpose
         because removing markdown here would not add signal-cli formatting.
 
         Args:
@@ -1659,9 +1653,9 @@ class SignalAdapter(BasePlatformAdapter):
         """Validate signal-cli send response results.
 
         signal-cli returns a list of per-recipient outcomes rather than a
-        single boolean, and each element can fail for a different reason.
-        This method collapses that shape into the success/error pair the rest
-        of the adapter works with.
+        single boolean, and each element can fail for a different reason. This
+        method collapses that shape into the success/error pair the rest of the
+        adapter works with.
 
         A missing or malformed result is treated as success because callers
         already branch on ``result is None`` for transport failure; reaching
@@ -1712,18 +1706,17 @@ class SignalAdapter(BasePlatformAdapter):
 
         Args:
             chat_id: ``group:<id>`` for group chats, otherwise a direct chat
-                id which is passed through :meth:`_resolve_recipient` first.
+                id which is first run through `_resolve_recipient`.
             content: Markdown text produced by the agent.
             reply_to: Ignored. Signal reply threading is not available through
                 the daemon's send RPC.
             metadata: Reserved for parity with other adapters; unused here.
 
         Returns:
-            :class:`~encre.gateway.platforms.base.SendResult`.
-            ``message_id`` is always ``None`` because Signal has no editable
-            message identifier; the stream consumer therefore stays on its
-            non-edit fallback path. ``success=False`` when the RPC failed or
-            every recipient outcome was a failure.
+            `SendResult`. ``message_id`` is always ``None`` because Signal has
+            no editable message identifier; the stream consumer therefore stays
+            on its non-edit fallback path. ``success=False`` when the RPC
+            failed or every recipient outcome was a failure.
         """
         await self._stop_typing_indicator(chat_id)
 
@@ -1753,7 +1746,7 @@ class SignalAdapter(BasePlatformAdapter):
         if result is not None:
             success, err_msg = self._validate_send_result(result)
             if not success:
-                return SendResult(success=False, error=err_msg, raw_response=result)
+                return SendResult(success=False, error=err_msg, raw=result)
             self._track_sent_timestamp(result)
             # Signal has no editable message identifier. Returning None keeps the
             # stream consumer on the non-edit fallback path instead of pretending
@@ -1921,9 +1914,10 @@ class SignalAdapter(BasePlatformAdapter):
 
         scheduler = get_scheduler()
         logger.info(
-            "Signal send_multiple_images: received %d image(s) for %s 鈥?"
-            "scheduler state: %s",
-            len(images), chat_id[:30], scheduler.state(),
+            "Signal send_multiple_images: received %d image(s) for %s —scheduler state: %s",
+            len(images),
+            chat_id[:30],
+            scheduler.state(),
         )
 
         await self._stop_typing_indicator(chat_id)
@@ -1954,9 +1948,7 @@ class SignalAdapter(BasePlatformAdapter):
 
             file_size = Path(file_path).stat().st_size
             if file_size > SIGNAL_MAX_ATTACHMENT_SIZE:
-                logger.warning(
-                    "Signal: image too large (%d bytes), skipping %s", file_size, image_url
-                )
+                logger.warning("Signal: image too large (%d bytes), skipping %s", file_size, image_url)
                 skipped_oversize += 1
                 continue
 
@@ -1964,15 +1956,18 @@ class SignalAdapter(BasePlatformAdapter):
 
         if not attachments:
             logger.error(
-                "Signal: no valid images in batch of %d "
-                "(download=%d missing=%d oversize=%d)",
-                len(images), skipped_download, skipped_missing, skipped_oversize,
+                "Signal: no valid images in batch of %d (download=%d missing=%d oversize=%d)",
+                len(images),
+                skipped_download,
+                skipped_missing,
+                skipped_oversize,
             )
             return
 
         logger.info(
             "Signal send_multiple_images: %d/%d images valid, sending in chunks",
-            len(attachments), len(images),
+            len(attachments),
+            len(images),
         )
 
         # Base params are shared by every chunk; only the attachment list
@@ -1987,8 +1982,7 @@ class SignalAdapter(BasePlatformAdapter):
             base_params["recipient"] = [await self._resolve_recipient(chat_id)]
 
         att_batches = [
-            attachments[i:i + SIGNAL_MAX_ATTACHMENTS_PER_MSG]
-            for i in range(0, len(attachments), SIGNAL_MAX_ATTACHMENTS_PER_MSG)
+            attachments[i : i + SIGNAL_MAX_ATTACHMENTS_PER_MSG] for i in range(0, len(attachments), SIGNAL_MAX_ATTACHMENTS_PER_MSG)
         ]
 
         for idx, att_batch in enumerate(att_batches):
@@ -1999,12 +1993,13 @@ class SignalAdapter(BasePlatformAdapter):
             estimated = scheduler.estimate_wait(n)
             logger.debug(
                 "Signal batch %d/%d: %d attachments, estimated wait=%.1fs",
-                idx + 1, len(att_batches), n, estimated,
+                idx + 1,
+                len(att_batches),
+                n,
+                estimated,
             )
             if estimated >= SIGNAL_BATCH_PACING_NOTICE_THRESHOLD:
-                await self._notify_batch_pacing(
-                    chat_id, idx + 1, len(att_batches), estimated
-                )
+                await self._notify_batch_pacing(chat_id, idx + 1, len(att_batches), estimated)
 
             params = dict(base_params, attachments=att_batch)
             # Timeout scales with chunk size because upload time is roughly
@@ -2018,7 +2013,10 @@ class SignalAdapter(BasePlatformAdapter):
                 try:
                     _rpc_t0 = time.monotonic()
                     result = await self._rpc(
-                        "send", params, raise_on_rate_limit=True, timeout=send_timeout,
+                        "send",
+                        params,
+                        raise_on_rate_limit=True,
+                        timeout=send_timeout,
                     )
                     _rpc_duration = time.monotonic() - _rpc_t0
                     if result is not None:
@@ -2030,43 +2028,55 @@ class SignalAdapter(BasePlatformAdapter):
                             # chunk instead of assuming the worst case.
                             await scheduler.report_rpc_duration(_rpc_duration, n)
                             logger.info(
-                                "Signal batch %d/%d: %d attachments sent in %.1fs "
-                                "(attempt %d/%d)",
-                                idx + 1, len(att_batches), n, _rpc_duration,
-                                attempt, SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
+                                "Signal batch %d/%d: %d attachments sent in %.1fs (attempt %d/%d)",
+                                idx + 1,
+                                len(att_batches),
+                                n,
+                                _rpc_duration,
+                                attempt,
+                                SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
                             )
                         else:
                             logger.error(
-                                "Signal: RPC send failed for batch %d/%d (%d attachments, "
-                                "attempt %d/%d, rpc_duration=%.1fs): %s",
-                                idx + 1, len(att_batches), n,
-                                attempt, SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
-                                _rpc_duration, err_msg,
+                                "Signal: RPC send failed for batch %d/%d (%d attachments, attempt %d/%d, rpc_duration=%.1fs): %s",
+                                idx + 1,
+                                len(att_batches),
+                                n,
+                                attempt,
+                                SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
+                                _rpc_duration,
+                                err_msg,
                             )
                             # Retry transient (non-rate-limit) failures once
                             if attempt < SIGNAL_RATE_LIMIT_MAX_ATTEMPTS:
-                                backoff = 2.0 ** attempt
+                                backoff = 2.0**attempt
                                 logger.info(
                                     "Signal: retrying batch %d/%d after %.1fs backoff",
-                                    idx + 1, len(att_batches), backoff,
+                                    idx + 1,
+                                    len(att_batches),
+                                    backoff,
                                 )
                                 await asyncio.sleep(backoff)
                                 continue
                     else:
                         # Assume the server didn't accept the batch, don't deduce tokens
                         logger.error(
-                            "Signal: RPC send failed for batch %d/%d (%d attachments, "
-                            "attempt %d/%d, rpc_duration=%.1fs)",
-                            idx + 1, len(att_batches), n,
-                            attempt, SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
+                            "Signal: RPC send failed for batch %d/%d (%d attachments, attempt %d/%d, rpc_duration=%.1fs)",
+                            idx + 1,
+                            len(att_batches),
+                            n,
+                            attempt,
+                            SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
                             _rpc_duration,
                         )
                         # Retry transient (non-rate-limit) failures once
                         if attempt < SIGNAL_RATE_LIMIT_MAX_ATTEMPTS:
-                            backoff = 2.0 ** attempt
+                            backoff = 2.0**attempt
                             logger.info(
                                 "Signal: retrying batch %d/%d after %.1fs backoff",
-                                idx + 1, len(att_batches), backoff,
+                                idx + 1,
+                                len(att_batches),
+                                backoff,
                             )
                             await asyncio.sleep(backoff)
                             continue
@@ -2079,18 +2089,19 @@ class SignalAdapter(BasePlatformAdapter):
                     scheduler.feedback(e.retry_after, n)
                     if attempt >= SIGNAL_RATE_LIMIT_MAX_ATTEMPTS:
                         logger.error(
-                            "Signal: rate-limit retries exhausted on batch %d/%d "
-                            "(%d attachments lost, server retry_after=%s)",
-                            idx + 1, len(att_batches), n,
+                            "Signal: rate-limit retries exhausted on batch %d/%d (%d attachments lost, server retry_after=%s)",
+                            idx + 1,
+                            len(att_batches),
+                            n,
                             f"{e.retry_after:.0f}s" if e.retry_after else "unknown",
                         )
                         break
                     logger.warning(
-                        "Signal: rate-limited on batch %d/%d "
-                        "(attempt %d/%d, server retry_after=%s); "
-                        "scheduler will pace the retry",
-                        idx + 1, len(att_batches),
-                        attempt, SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
+                        "Signal: rate-limited on batch %d/%d (attempt %d/%d, server retry_after=%s); scheduler will pace the retry",
+                        idx + 1,
+                        len(att_batches),
+                        attempt,
+                        SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
                         f"{e.retry_after:.0f}s" if e.retry_after else "unknown",
                     )
 
@@ -2105,8 +2116,8 @@ class SignalAdapter(BasePlatformAdapter):
         notice threshold. Best-effort; logs and continues on failure.
 
         Without this message a multi-hundred-image batch would appear to hang
-        for the whole paced wait. The notice itself goes through
-        :meth:`send`, so it does not interfere with the attachment chunks.
+        for the whole paced wait. The notice itself goes through `send`, so it
+        does not interfere with the attachment chunks.
 
         Args:
             chat_id: Target chat to message.
@@ -2120,8 +2131,7 @@ class SignalAdapter(BasePlatformAdapter):
         try:
             await self.send(
                 chat_id,
-                f"(More images coming 鈥?pausing ~{_format_wait(wait_s)} "
-                f"for Signal rate limit, batch {next_batch_idx}/{total_batches}.)",
+                f"(More images coming —pausing ~{_format_wait(wait_s)} for Signal rate limit, batch {next_batch_idx}/{total_batches}.)",
             )
         except Exception as e:
             logger.warning("Signal: failed to send pacing notice: %s", e)
@@ -2141,15 +2151,14 @@ class SignalAdapter(BasePlatformAdapter):
 
         Args:
             chat_id: ``group:<id>`` for group chats, otherwise a direct chat
-                id resolved through :meth:`_resolve_recipient`.
+                id resolved through `_resolve_recipient`.
             image_url: ``file://`` path to a local image, or a remote
                 http(s) URL that is downloaded into the cache first.
             caption: Optional message body sent alongside the attachment.
             **kwargs: Absorbed for base-class signature parity.
 
         Returns:
-            :class:`~encre.gateway.platforms.base.SendResult`. Failures carry
-            a human-readable reason in ``error``.
+            `SendResult`. Failures carry a human-readable reason in ``error``.
         """
         await self._stop_typing_indicator(chat_id)
 
@@ -2187,7 +2196,7 @@ class SignalAdapter(BasePlatformAdapter):
         if result is not None:
             success, err_msg = self._validate_send_result(result)
             if not success:
-                return SendResult(success=False, error=err_msg, raw_response=result)
+                return SendResult(success=False, error=err_msg, raw=result)
             self._track_sent_timestamp(result)
             return SendResult(success=True)
         return SendResult(success=False, error="RPC send with attachment failed")
@@ -2210,14 +2219,14 @@ class SignalAdapter(BasePlatformAdapter):
 
         Args:
             chat_id: ``group:<id>`` for group chats, otherwise a direct chat
-                id resolved through :meth:`_resolve_recipient`.
+                id resolved through `_resolve_recipient`.
             file_path: Local path to the file to send.
             media_label: Human-readable label such as ``"File"`` or
                 ``"Audio"``, used only in error messages.
             caption: Optional message body sent alongside the attachment.
 
         Returns:
-            :class:`~encre.gateway.platforms.base.SendResult`.
+            `SendResult`.
         """
         await self._stop_typing_indicator(chat_id)
 
@@ -2244,7 +2253,7 @@ class SignalAdapter(BasePlatformAdapter):
         if result is not None:
             success, err_msg = self._validate_send_result(result)
             if not success:
-                return SendResult(success=False, error=err_msg, raw_response=result)
+                return SendResult(success=False, error=err_msg, raw=result)
             self._track_sent_timestamp(result)
             return SendResult(success=True)
         return SendResult(success=False, error=f"RPC send {media_label.lower()} failed")
@@ -2267,7 +2276,7 @@ class SignalAdapter(BasePlatformAdapter):
             **kwargs: Absorbed for base-class signature parity.
 
         Returns:
-            :class:`~encre.gateway.platforms.base.SendResult`.
+            `SendResult`.
         """
         return await self._send_attachment(chat_id, file_path, "File", caption)
 
@@ -2292,7 +2301,7 @@ class SignalAdapter(BasePlatformAdapter):
             **kwargs: Absorbed for base-class signature parity.
 
         Returns:
-            :class:`~encre.gateway.platforms.base.SendResult`.
+            `SendResult`.
         """
         return await self._send_attachment(chat_id, image_path, "Image", caption)
 
@@ -2317,7 +2326,7 @@ class SignalAdapter(BasePlatformAdapter):
             **kwargs: Absorbed for base-class signature parity.
 
         Returns:
-            :class:`~encre.gateway.platforms.base.SendResult`.
+            `SendResult`.
         """
         return await self._send_attachment(chat_id, audio_path, "Audio", caption)
 
@@ -2339,7 +2348,7 @@ class SignalAdapter(BasePlatformAdapter):
             **kwargs: Absorbed for base-class signature parity.
 
         Returns:
-            :class:`~encre.gateway.platforms.base.SendResult`.
+            `SendResult`.
         """
         return await self._send_attachment(chat_id, video_path, "Video", caption)
 
@@ -2408,9 +2417,9 @@ class SignalAdapter(BasePlatformAdapter):
         """Public interface for stopping typing -- called by base adapter's
         _keep_typing finally block to clean up platform-level typing tasks.
 
-        Thin delegation to :meth:`_stop_typing_indicator`; it exists so the
-        base class's refresh loop can release platform resources without
-        reaching into private members.
+        Thin delegation to `_stop_typing_indicator`; it exists so the base
+        class's refresh loop can release platform resources without reaching
+        into private members.
 
         Args:
             chat_id: The chat whose indicator should stop.
@@ -2434,9 +2443,9 @@ class SignalAdapter(BasePlatformAdapter):
         """Send a reaction emoji to a specific message via signal-cli RPC.
 
         Signal identifies the reaction target by author plus timestamp rather
-        than by a message id, which is why
-        :meth:`SignalAdapter._handle_envelope` stashes the envelope's sender
-        and timestamp into ``MessageEvent.raw_message`` in the first place.
+        than by a message id, which is why `SignalAdapter._handle_envelope`
+        stashes the envelope's sender and timestamp into
+        ``MessageEvent.raw_message`` in the first place.
 
         Args:
             chat_id: The chat (phone number or ``group:<id>``).
@@ -2582,7 +2591,7 @@ class SignalAdapter(BasePlatformAdapter):
             return
         target = self._extract_reaction_target(event)
         if target:
-            await self.send_reaction(event.source.chat_id, "馃憖", *target)
+            await self.send_reaction(event.source.chat_id, "🙏", *target)
 
     async def on_processing_complete(self, event: MessageEvent, outcome: "ProcessingOutcome") -> None:
         """Swap the in-progress reaction for a terminal success or failure mark.
@@ -2597,8 +2606,7 @@ class SignalAdapter(BasePlatformAdapter):
 
         Args:
             event: The inbound message event that finished processing.
-            outcome: The :class:`~encre.gateway.platforms.base.ProcessingOutcome`
-                for the turn.
+            outcome: The `ProcessingOutcome` for the turn.
 
         Returns:
             None.
@@ -2646,10 +2654,13 @@ class SignalAdapter(BasePlatformAdapter):
 
         # Try to resolve contact name. The RPC returns None on failure, in
         # which case the raw identifier is used as the display name.
-        result = await self._rpc("getContact", {
-            "account": self.account,
-            "contactAddress": chat_id,
-        })
+        result = await self._rpc(
+            "getContact",
+            {
+                "account": self.account,
+                "contactAddress": chat_id,
+            },
+        )
 
         name = chat_id
         if result and isinstance(result, dict):

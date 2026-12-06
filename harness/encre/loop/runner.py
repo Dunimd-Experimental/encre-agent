@@ -30,26 +30,26 @@ addition to calling the model backend it orchestrates:
 
 * **Tool execution** -- discovery, permission gating, safety checks, streaming
   pre-execution, and bounded concurrency.
-* **Recovery** -- a unified :class:`~encre.loop_error.ErrorOrchestrator` that
+* **Recovery** -- a unified :class:`~encre.recovery.RecoveryEngine` that
   classifies backend/tool errors and decides retry, fallback, compact, or
   graceful-stop actions.
 * **Compaction** -- reactive and background context compaction to stay under
   token budgets, with a frontend refresh flag.
-* **Plan mode** -- a "plan-first" workflow where write-class tools are
-  previewed and require explicit user approval.
+* **Goal / spec modes** -- a standing goal driven to done, and a reviewed
+  specification that gates implementation writes until approved.
 * **Skills & sub-agents** -- dynamic skill activation and delegation to
   specialised sub-agent roles (researcher / executor / critic).
 * **Stability** -- token-budget "grace" calls, steer injections, and stuck-loop
   detection.
 * **Persistence & observability** -- session metadata, OpenTelemetry tracing,
-  and milestone summaries.
+  and turn summaries.
 
 The loop is intentionally a thin coordinator; fine-grained behaviour lives in
 the phase implementations (``encre.loop.phases.*``), the collaborator wiring
 (``encre.loop.wiring``), the control surface (``encre.loop.control``), the
 cross-phase helpers (``encre.loop.support``) and the manager objects those
-modules construct (``StateManager``, ``CommandManager``, ``PlanModeManager``,
-``SkillManager``, ``WorkingSetManager``, ``SubAgentRunner`` and the
+modules construct (``StateManager``, ``CommandManager``, ``ModeManager``,
+``SkillManager``, ``WorkingSetManager``, ``DelegationEngine`` and the
 ``loop_stability`` helpers).  This module keeps only the run orchestration:
 the pluggable phase pipeline driver -- the loop iterates the
 :class:`~encre.loop.phase_registry.PhaseRegistry` built by the wiring and
@@ -67,8 +67,7 @@ from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 
-from encre.compact.loop_state.state import LoopTurnState
-from encre.compact.loop_state.transition import TurnTransition
+from encre.contracts.delegation import DelegationRequest
 from encre.events.lifecycle import (
     CheckpointCreated,
     SessionEnded,
@@ -100,7 +99,11 @@ from encre.loop.state import (
 )
 from encre.loop.support import LoopSupportMixin
 from encre.loop.turn_ctx import TurnContext, TurnExit
+from encre.loop.turn_state.state import LoopTurnState
+from encre.loop.turn_state.transition import TurnTransition
 from encre.loop.wiring import _LoopWiringMixin
+from encre.tracing import begin_turn_trace, end_turn_trace
+from encre.utils.loop_helpers import build_turn_resume_instruction
 from encre.utils.types import AgentEvent, create_finish, create_system_message
 
 logger = get_logger(__name__)
@@ -131,11 +134,11 @@ class EncreLoop(
     ``EncreLoop`` owns a session and a configured backend and runs the agent:
     it builds the prompt context, streams model output and tool calls, executes
     tools with safety/permission gating, and applies recovery/compaction
-    strategies when things go wrong. It also exposes the plan-mode, skill, and
+    strategies when things go wrong. It also exposes the mode, skill, and
     sub-agent surfaces that the desktop UI drives through method calls.
 
     Rather than implementing every concern inline, the loop composes a set of
-    manager objects (state, commands, plan mode, skills, working set, sub-agent
+    manager objects (state, commands, modes, skills, working set, sub-agent
     runner) and a unified error orchestrator. Many public attributes are thin
     properties that forward to those managers so legacy call sites keep working.
 
@@ -151,9 +154,9 @@ class EncreLoop(
         Set of sub-loop references spawned by this loop, cancelled together when
         the user stops the parent.
     _state:
-        Per-run :class:`~encre.compact.loop_state.state.LoopTurnState`, rebuilt each run.
-    _error_orch:
-        The :class:`~encre.loop_error.ErrorOrchestrator` owning all recovery
+        Per-run :class:`~encre.loop.turn_state.state.LoopTurnState`, rebuilt each run.
+    recovery_engine:
+        The :class:`~encre.recovery.RecoveryEngine` owning all recovery
         decisions and counters.
     """
 
@@ -171,7 +174,6 @@ class EncreLoop(
         """
         try:
             from encre.context_compiler import compute_context_usage
-            from encre.prompts.system import skills_block
 
             system_prompt = getattr(self, "_frozen_system_prompt", None) or ""
             tools = None
@@ -182,11 +184,6 @@ class EncreLoop(
                     )
                 except Exception:
                     tools = None
-            try:
-                _catalogue = skills_block(self._render_skill_catalogue())
-                skills_text = _catalogue.content or ""
-            except Exception:
-                skills_text = ""
             window = 0
             try:
                 window = int(self.backend.context_window_size() or 0)
@@ -198,7 +195,7 @@ class EncreLoop(
                 tools=tools,
                 model=self.config.model,
                 context_window=window,
-                skills_text=skills_text,
+                skills_text="",
             )
         except Exception:
             logger.debug("[loop] on-demand context usage recompute failed", exc_info=True)
@@ -211,7 +208,7 @@ class EncreLoop(
         custom_instructions: str = "",
         slash_command_mode: str = "",
         slash_commands: list[dict[str, Any]] | None = None,
-    ) -> AsyncGenerator[AgentEvent, None]:
+    ) -> AsyncGenerator[AgentEvent]:
         """Run a single agent turn and stream its events to the caller.
 
         Sets this loop as the "active loop" for context-aware tools (so nested
@@ -241,6 +238,41 @@ class EncreLoop(
             yield create_finish("error", error="No backend configured. Send a 'configure' message first.")
             return
 
+        async with self._run_lock:
+            if self._run_active:
+                raise RuntimeError("agent run ownership corruption: lock held by an active run")
+            self._run_active = True
+            # A saved session can be attached to this loop after construction.
+            self._bind_session_sidecars()
+            run_cancel = asyncio.Event()
+            self._cancel_event = run_cancel
+            self._mode_mgr.rebind_cancel_event(run_cancel)
+            try:
+                async for event in self._run_owned(
+                    prompt,
+                    system_prompt,
+                    custom_instructions,
+                    slash_command_mode,
+                    slash_commands,
+                ):
+                    yield event
+            finally:
+                self._run_active = False
+
+    async def _run_owned(
+        self,
+        prompt: str,
+        system_prompt: str | None = None,
+        custom_instructions: str = "",
+        slash_command_mode: str = "",
+        slash_commands: list[dict[str, Any]] | None = None,
+    ) -> AsyncGenerator[AgentEvent]:
+        """Execute one run while the caller owns the run lease."""
+        # Close the loop on the turn that just ended: its memories now have an
+        # outcome (accepted or corrected).  This runs before the new prompt is
+        # assembled, so the evidence lands before the next recall.
+        self._note_turn_outcome(prompt)
+
         # Mark this loop as the active loop so context-aware tools (manage,
         # EncreAgentTool) see the correct discovery/registry/session even when
         # nested inside a sub-agent.
@@ -265,15 +297,20 @@ class EncreLoop(
         if self._device_context_manager is not None:
             with contextlib.suppress(Exception):
                 await self._device_context_manager.build_catalog()
+        from encre.memdir.layers import project_scope
+
         try:
-            async for ev in self._run_impl(
-                prompt,
-                system_prompt,
-                custom_instructions,
-                slash_command_mode=slash_command_mode,
-                slash_commands=slash_commands,
-            ):
-                yield ev
+            # Memory recall and intake are scoped to this loop's workspace for
+            # this run only; other concurrent sessions keep their own scope.
+            with project_scope(str(getattr(self, "_memory_project", "") or "")):
+                async for ev in self._run_impl(
+                    prompt,
+                    system_prompt,
+                    custom_instructions,
+                    slash_command_mode=slash_command_mode,
+                    slash_commands=slash_commands,
+                ):
+                    yield ev
         except GeneratorExit:
             # Consumer stopped pulling after the final event (normal stream
             # close): not a termination cause worth attributing.
@@ -304,7 +341,7 @@ class EncreLoop(
             # or hard cancel): a normal completion already returned to idle
             # in _run_impl, so this is a no-op on the happy path.  Any stale
             # waiting_*/compacting/running state collapses back to idle.
-            _sm = getattr(self, "_loop_sm", None)
+            _sm = getattr(self._state_mgr, "loop_state", None)
             if _sm is not None and _sm.state not in (
                 LoopRunState.IDLE,
                 LoopRunState.STOPPED,
@@ -312,6 +349,9 @@ class EncreLoop(
                 self._transition_loop(LoopRunState.IDLE, {"reason": "teardown"})
             reset_bash_workspace(_bash_ws_token)
             reset_active_loop(_loop_token)
+            # Settle the turn trace span on every teardown path (normal
+            # completion, GeneratorExit, exception, hard cancel).
+            end_turn_trace()
 
     async def _run_impl(
         self,
@@ -320,7 +360,7 @@ class EncreLoop(
         custom_instructions: str = "",
         slash_command_mode: str = "",
         slash_commands: list[dict[str, Any]] | None = None,
-    ) -> AsyncGenerator[AgentEvent, None]:
+    ) -> AsyncGenerator[AgentEvent]:
         """Execute one agent turn; the pluggable phase-pipeline driver.
 
         For a single user prompt it resets the per-run recovery/loop state,
@@ -368,8 +408,8 @@ class EncreLoop(
             slash_commands,
         )
 
-        # Reset per-run recovery state via the unified orchestrator.
-        self._error_orch.reset_for_new_turn()
+        # Reset per-run recovery state via the unified recovery engine.
+        self.recovery_engine.reset_for_new_turn()
         # Per-run idempotence flag for the terminal ``session_ended``
         # attribution event (see ``_record_session_end``).
         self._session_end_recorded = False
@@ -390,9 +430,8 @@ class EncreLoop(
         # can still terminate naturally via text-only response.
         if self.sub_agent_depth == 0:
             self.config.max_turns = 0
-        # Clear any stale cancel/pause state from a previous run so new
-        # messages are not immediately rejected after a user cancellation.
-        self._cancel_event.clear()
+        # Per-run counters start clean; cancellation state belongs to the
+        # fresh run event installed by the lease owner.
         self._recent_tool_names.clear()
         self._error_tool_names.clear()
         # Reset per-run verification budgets (verify-on-stop nudges, forced
@@ -401,6 +440,24 @@ class EncreLoop(
         self._verify_on_stop_nudges = 0
         self._forced_review_count = 0
         self._verify_hard_gate_count = 0
+
+        # Turn-resume checkpoint ("turn checkpoint"): a surviving marker means
+        # the previous process died with an open turn.  Tell the model which
+        # tool steps already settled (results are in the transcript) and drop
+        # the marker -- this turn now owns the recovery.
+        resume_marker = self.session.turn_resume
+        if resume_marker:
+            self.session.clear_tool_resume()
+            resume_block = build_turn_resume_instruction(resume_marker)
+            if resume_block:
+                t.custom_instructions = (
+                    ((t.custom_instructions + "\n\n") if t.custom_instructions else "")
+                    + resume_block
+                )
+                logger.info(
+                    "[run] resuming interrupted turn: %d completed tool step(s) journaled",
+                    len(resume_marker.get("steps", [])),
+                )
 
         # Snapshot the pipeline once per run: registry mutations made while a
         # run is in flight take effect on the next run, never mid-turn.
@@ -447,6 +504,10 @@ class EncreLoop(
             # set poisoned, so every later turn resolved ZERO fallback
             # candidates and the pool silently stopped cycling.
             self._fallback_tried.clear()
+            # Turn-scoped trace correlation: every llm.*/tool.* span emitted
+            # inside this turn becomes a child of the turn span and carries
+            # session.id/turn attributes (see encre.tracing).
+            begin_turn_trace(self.session.id or "", self.session.turn_count)
             _t_ts = time.time()
             await self.hook_system.emit_turn_start(self.session.turn_count)
             self.event_stream.publish(TurnStarted(turn=self.session.turn_count))
@@ -465,10 +526,6 @@ class EncreLoop(
             if self._compact_notification is not None:
                 yield self._compact_notification
                 self._compact_notification = None
-            # Steering inbox (turn boundary): deliver queued user messages
-            # BEFORE the context snapshot below so they flow into this
-            # turn's prompt as regular user messages.
-            self._inject_drained_messages()
             # Refresh context at the start of every turn so the model
             # sees its own assistant messages and tool results from
             # previous turns -- without this the context stays frozen on
@@ -484,7 +541,7 @@ class EncreLoop(
             # for every non-crash path (including error exits and user
             # stops) -- from the journal's point of view the turn is over;
             # only a hard process death leaves the last turn open.
-            self._loop_sm.record(
+            self._state_mgr.record(
                 TURN_COMPLETED_EVENT_TYPE,
                 {"turn": self.session.turn_count},
             )
@@ -544,8 +601,8 @@ class EncreLoop(
             notice = self._pending_review_notice
             self._pending_review_notice = None
             yield create_system_message(
-                f"__plan_review__:{json.dumps(notice, ensure_ascii=False)}",
-                kind="plan",
+                f"__review__:{json.dumps(notice, ensure_ascii=False)}",
+                kind="review",
             )
 
         reason = "cancelled" if self._cancelled() else "max_tokens"
@@ -607,8 +664,8 @@ class EncreLoop(
         guardrail halt, user abort, released error, hard exception) into one
         writer.  Two artefacts are produced:
 
-        * a ``session_ended`` event on the loop event stream
-          (``events.jsonl``) with payload
+        * a ``session_ended`` event on the session state ledger
+          (:class:`encre.events.EventSourcedBus`) with payload
           ``{reason, detail, tool?, error_class?, failed_tool_count?}``;
         * an ``end_reason`` entry in the session's ``meta.json`` metadata
           (written through the session's existing meta writer, only when the
@@ -632,7 +689,7 @@ class EncreLoop(
                 detail_text = exc
                 if isinstance(exc, Exception):
                     try:
-                        from encre.recovery_loop import is_context_overflow
+                        from encre.errors import is_context_overflow
 
                         overflow = is_context_overflow(exc)
                     except Exception:
@@ -662,9 +719,9 @@ class EncreLoop(
                     payload["reason"] = "model_error"
                     payload["detail"] = self._short_detail(detail_text)
                     try:
-                        from encre.backends.retry import classify_error
+                        from encre.errors import classify_exception
 
-                        payload["error_class"] = classify_error(exc).value
+                        payload["error_class"] = classify_exception(exc).value
                     except Exception:
                         payload["error_class"] = type(exc).__name__
                 elif hint == "stop" and not self._recent_run_error():
@@ -676,11 +733,9 @@ class EncreLoop(
         except Exception:
             logger.debug("[run] session end attribution failed", exc_info=True)
             return
-        # Persist 1: event stream entry (never breaks the loop).
+        # Persist 1: state-ledger entry (never breaks the loop).
         try:
-            state_sm = getattr(self, "_loop_sm", None)
-            if state_sm is not None:
-                state_sm.record("session_ended", payload)
+            self._state_mgr.record("session_ended", payload)
         except Exception:
             logger.debug("[run] session_ended event failed", exc_info=True)
         # Persist 2: end_reason in meta.json via the session's own writer.
@@ -716,7 +771,7 @@ class EncreLoop(
         phases: list[Any],
         t: TurnContext,
         outcome: PhaseOutcome,
-    ) -> AsyncGenerator[AgentEvent, None]:
+    ) -> AsyncGenerator[AgentEvent]:
         """Run ``phases`` sequentially while streaming their events.
 
         Each phase runs to completion inside a worker task while this
@@ -724,7 +779,7 @@ class EncreLoop(
         rendezvous queue (``maxsize=1``) keeps the pull semantics of the
         original inline ``async for ... yield`` sequence: the pipeline runs
         at most one event ahead of the consumer, so a slow or paused
-        consumer (plan approval, backpressured websocket) suspends the
+        consumer (review approval, backpressured websocket) suspends the
         pipeline exactly as the old generator-based phases did.
 
         Control flow: the first phase that returns a non-``CONTINUE``
@@ -756,12 +811,12 @@ class EncreLoop(
         async def _worker() -> None:
             try:
                 for phase in phases:
-                    ctx = PhaseContext(loop=self, turn=t, sink=queue.put)
+                    ctx = PhaseContext(_loop=self, turn=t, sink=queue.put)
                     result: PhaseResult = await phase.run(ctx)
                     # Phase journal: persist that this phase ran to
                     # completion so a crash mid-turn is detectable on
-                    # restart (see StateEventLog.last_incomplete_turn).
-                    self._loop_sm.record(
+                    # restart (see LoopStateMachine.last_incomplete_turn).
+                    self._state_mgr.record(
                         PHASE_COMPLETED_EVENT_TYPE,
                         {
                             "turn": self.session.turn_count,
@@ -807,11 +862,12 @@ class EncreLoop(
         if errors:
             raise errors[0]
 
-    async def _run_sub_agent(
+    async def delegate(
         self,
         prompt: str,
         system_prompt: str = "",
         max_turns: int = 0,
+        max_tokens: int = 0,
         model: str = "",
         api_key: str = "",
         base_url: str = "",
@@ -822,19 +878,34 @@ class EncreLoop(
         cache_context: Any = None,
         permission_mode: str = "",
         model_index: int | None = None,
+        mode: Any = None,
     ) -> dict[str, Any]:
-        return await self._sub_agent_runner.run(
-            prompt=prompt,
-            system_prompt=system_prompt,
-            max_turns=max_turns,
-            model=model,
-            api_key=api_key,
-            base_url=base_url,
-            tool_policy=tool_policy,
-            progress_callback=progress_callback,
-            event_callback=event_callback,
-            session_id=session_id,
-            cache_context=cache_context,
-            permission_mode=permission_mode,
-            model_index=model_index,
+        """Delegate one unit of work to a child agent (public entry).
+
+        Every delegation in the harness -- tool dispatch, swarm nodes, DAG
+        nodes, tracked tasks, autonomy self-runs -- goes through this method,
+        which submits a :class:`DelegationRequest` to the single delegation
+        engine.  The returned mapping keeps the historical sub-agent result
+        shape (``content`` / ``messages`` / ``session_id`` / ``references`` /
+        ``handoff``), so consumers need no result-shape changes.
+        """
+        result = await self.delegation.delegate(
+            DelegationRequest(
+                prompt=prompt,
+                system_prompt=system_prompt,
+                max_turns=max_turns,
+                max_tokens=max_tokens,
+                model=model,
+                api_key=api_key,
+                base_url=base_url,
+                tool_policy=tool_policy,
+                progress_callback=progress_callback,
+                event_callback=event_callback,
+                session_id=session_id,
+                cache_context=cache_context,
+                permission_mode=permission_mode,
+                model_index=model_index,
+                mode=mode,
+            )
         )
+        return result.as_mapping()

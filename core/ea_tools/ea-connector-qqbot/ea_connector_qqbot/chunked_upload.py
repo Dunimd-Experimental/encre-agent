@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,9 +25,6 @@ from __future__ import annotations
 
 """Chunked media upload driver for the QQ Bot v2 API.
 
-Attribution: inspired by the Hermes Agent project
-(https://github.com/NousResearch/hermes-agent.git).
-
 The QQ Bot v2 ``/files`` endpoint accepts media either as a fetchable URL or
 as inline base64, but the inline path is capped at roughly 10 MB. Larger
 media must go through a three-step chunked protocol::
@@ -40,10 +37,11 @@ media must go through a three-step chunked protocol::
     3. POST /v2/{users|groups}/{id}/files with {"upload_id": ...}
        -> the file_info token consumed by a RichMedia message
 
-This module owns steps 2 and 3 plus the hashing and part slicing. Step 1 is
-also implemented here (``_prepare``) so the whole protocol lives in one place.
+Steps 2 and 3, plus the hashing and part slicing, live in this module; step 1
+is also implemented here (``_prepare``) so the full protocol is kept in one
+place.
 
-Error-code semantics, per the QQ Bot v2 spec:
+Error-code handling follows the QQ Bot v2 spec:
 
 * ``40093002`` -- daily cumulative upload quota exceeded. Not retryable;
   surfaced as :exc:`UploadDailyLimitExceededError` so callers can compose a
@@ -58,8 +56,7 @@ Exceptions:
 * ``RuntimeError`` -- generic upload failure (network, part PUT, complete).
 
 Collaborators:
-    Instantiated by
-    :meth:`ea_connector_qqbot.adapter.QQAdapter._upload_local_file`
+    Instantiated by :meth:`ea_connector_qqbot.adapter.QQAdapter._upload_local_file`
     with the adapter's bound ``_api_request`` and ``httpx.AsyncClient.put``.
     Those callables are injected rather than imported so this module has no
     dependency on the adapter and stays unit-testable.
@@ -78,24 +75,27 @@ from .constants import FILE_UPLOAD_TIMEOUT
 logger = logging.getLogger(__name__)
 
 
-# Error codes
+# Biz codes returned by the QQ Bot v2 upload endpoints.
 _BIZ_CODE_DAILY_LIMIT = 40093002     # upload_prepare: daily cumulative limit
 _BIZ_CODE_PART_RETRYABLE = 40093001  # upload_part_finish: transient
 
-# Part upload tuning
+# Parallelism bounds for the part-PUT phase.
 _DEFAULT_CONCURRENT_PARTS = 1
 _MAX_CONCURRENT_PARTS = 10
 
+# Per-part COS PUT deadline and retry budget.
 _PART_UPLOAD_TIMEOUT = 300.0        # 5 minutes per COS PUT
 _PART_UPLOAD_MAX_RETRIES = 2
+# upload_part_finish acknowledge retry loop tuning.
 _PART_FINISH_RETRY_INTERVAL = 1.0
 _PART_FINISH_DEFAULT_TIMEOUT = 120.0
 _PART_FINISH_MAX_TIMEOUT = 600.0
 
+# complete_upload retry budget and backoff base.
 _COMPLETE_UPLOAD_MAX_RETRIES = 2
 _COMPLETE_UPLOAD_BASE_DELAY = 2.0
 
-# First 10,002,432 bytes used for the ``md5_10m`` hash (per QQ API spec).
+# Prefix length for the ``md5_10m`` digest (QQ API spec).
 _MD5_10M_SIZE = 10_002_432
 
 
@@ -104,13 +104,13 @@ _MD5_10M_SIZE = 10_002_432
 class UploadDailyLimitExceededError(Exception):
     """Raised when ``upload_prepare`` returns biz_code ``40093002``.
 
-    The bot's daily cumulative upload quota is exhausted. This is a hard
+    The bot's cumulative daily upload quota is exhausted. This is a hard
     platform limit that resets on the portal's own schedule, so retrying
     cannot help.
 
     The exception carries the file name and byte size because the caller
     typically needs to tell the operator *which* file tripped the limit and
-    how large it was, rather than surfacing a raw biz code.
+    how large it was, rather than surfacing a raw biz code to the user.
 
     Attributes:
         file_name: Display name of the upload that hit the quota.
@@ -119,7 +119,7 @@ class UploadDailyLimitExceededError(Exception):
     """
 
     def __init__(self, file_name: str, file_size: int, message: str = "") -> None:
-        """Record which file tripped the quota and build the error text.
+        """Store the offending file details and assemble the error text.
 
         Args:
             file_name: Display name of the upload that hit the limit.
@@ -139,7 +139,7 @@ class UploadDailyLimitExceededError(Exception):
 
     @property
     def file_size_human(self) -> str:
-        """The :attr:`file_size` rendered as a human-readable string."""
+        """Return :attr:`file_size` formatted for display (e.g. ``"2.1 MB"``)."""
         return format_size(self.file_size)
 
 
@@ -166,7 +166,7 @@ class UploadFileTooLargeError(Exception):
         limit_bytes: int = 0,
         message: str = "",
     ) -> None:
-        """Record the oversized file and the limit the platform enforced.
+        """Store the oversized file and the limit the platform enforced.
 
         Args:
             file_name: Display name of the rejected file.
@@ -190,12 +190,12 @@ class UploadFileTooLargeError(Exception):
 
     @property
     def file_size_human(self) -> str:
-        """The :attr:`file_size` rendered as a human-readable string."""
+        """Return :attr:`file_size` formatted for display (e.g. ``"2.1 MB"``)."""
         return format_size(self.file_size)
 
     @property
     def limit_human(self) -> str:
-        """The :attr:`limit_bytes` rendered, or ``"unknown"`` if absent."""
+        """Return :attr:`limit_bytes` formatted, or ``"unknown"`` if absent."""
         return format_size(self.limit_bytes) if self.limit_bytes else "unknown"
 
 
@@ -203,7 +203,7 @@ class UploadFileTooLargeError(Exception):
 
 @dataclass
 class _UploadProgress:
-    """Shared mutable counter across concurrently uploading parts.
+    """Shared counter that tracks how many parts finished and bytes sent.
 
     Each part increments ``completed_parts`` and ``uploaded_bytes`` after its
     acknowledge call succeeds. The values are plain ints with no locking; they
@@ -221,7 +221,7 @@ class _UploadProgress:
 
 @dataclass
 class _PreparePart:
-    """One part of an ``upload_prepare`` response.
+    """One part entry of an ``upload_prepare`` response.
 
     Attributes:
         index: 1-based part index, echoed back to ``upload_part_finish``.
@@ -237,7 +237,7 @@ class _PreparePart:
 
 @dataclass
 class _PrepareResult:
-    """Normalized ``upload_prepare`` response.
+    """Parsed and normalized ``upload_prepare`` response.
 
     Attributes:
         upload_id: Opaque handle tying every part acknowledgement and the
@@ -258,7 +258,7 @@ class _PrepareResult:
 
 
 def _parse_prepare_response(raw: Dict[str, Any]) -> _PrepareResult:
-    """Normalize an ``upload_prepare`` response into a :class:`_PrepareResult`.
+    """Convert a raw ``upload_prepare`` response into a :class:`_PrepareResult`.
 
     The portal returns either the payload directly or nested under a
     ``data`` key, and part fields are spelled two ways (``part_index`` /
@@ -269,7 +269,7 @@ def _parse_prepare_response(raw: Dict[str, Any]) -> _PrepareResult:
         raw: The parsed JSON body of the ``upload_prepare`` response.
 
     Returns:
-        A fully populated :class:`_PrepareResult`.
+        A populated :class:`_PrepareResult`.
 
     Raises:
         ValueError: The response has no usable ``upload_id``, or the part
@@ -313,18 +313,18 @@ def _parse_prepare_response(raw: Dict[str, Any]) -> _PrepareResult:
 # Chunked upload driver
 
 ApiRequestFn = Callable[..., Awaitable[Dict[str, Any]]]
-"""Signature of the adapter's ``_api_request`` callable.
+"""Type alias for the adapter's ``_api_request`` callable.
 
 The bound method is injected instead of imported so this module never imports
 the adapter. That avoids a circular import (the adapter imports this module)
-and keeps the driver testable with a fake request function.
+and keeps the driver testable by injecting a fake request function.
 """
 
 
 class ChunkedUploader:
-    """Drive the prepare -> PUT parts -> complete chunked upload sequence.
+    """Run the prepare -> PUT parts -> complete chunked upload sequence.
 
-    The class holds only collaborators and stateless configuration; all file
+    This class holds only collaborators and stateless configuration; all file
     I/O happens inside the coroutine methods. It is safe to instantiate a
     fresh uploader per upload, which is what the adapter does.
 
@@ -349,11 +349,11 @@ class ChunkedUploader:
         http_put: Callable[..., Awaitable[Any]],
         log_tag: str = "QQBot",
     ) -> None:
-        """Store collaborators; perform no I/O and open no connections.
+        """Save the injected collaborators; perform no I/O, open no connections.
 
-        Keeping the constructor side-effect free lets the adapter construct
-        an uploader inside ``async with`` blocks and reuse a single event
-        loop without pre-warming any network state.
+        Keeping the constructor side-effect free lets the adapter build an
+        uploader inside ``async with`` blocks and reuse a single event loop
+        without pre-warming any network state.
 
         Args:
             api_request: Injected REST call hook. See the class docstring for
@@ -373,7 +373,7 @@ class ChunkedUploader:
         file_type: int,
         file_name: str,
     ) -> Dict[str, Any]:
-        """Run the full chunked upload and return the ``complete_upload`` response.
+        """Perform the full chunked upload and return the ``complete_upload`` response.
 
         Pipeline:
 
@@ -387,7 +387,7 @@ class ChunkedUploader:
 
         Args:
             chat_type: ``"c2c"`` for a private chat, ``"group"`` for a group.
-                Any other value is rejected because the path prefixes differ.
+                Any other value is rejected since the path prefixes differ.
             target_id: User openid (c2c) or group_openid (group).
             file_path: Absolute path to a local file on disk.
             file_type: A ``MEDIA_TYPE_*`` constant.
@@ -416,12 +416,12 @@ class ChunkedUploader:
             self._log_tag, file_name, format_size(file_size), file_type,
         )
 
-        # Step 1: compute hashes (blocking I/O -> executor).
+        # Step 1: compute hashes; file I/O runs in the executor.
         hashes = await asyncio.get_running_loop().run_in_executor(
             None, _compute_file_hashes, file_path, file_size
         )
 
-        # Step 2: upload_prepare.
+        # Step 2: ask the portal for the upload handle and COS part URLs.
         prepare = await self._prepare(
             chat_type, target_id, file_type, file_name, file_size, hashes
         )
@@ -441,7 +441,7 @@ class ChunkedUploader:
             total_bytes=file_size,
         )
 
-        # Step 3: PUT each part + notify.
+        # Step 3: PUT every part and acknowledge each one, with a concurrency cap.
         tasks: List[Callable[[], Awaitable[None]]] = [
             functools.partial(
                 self._upload_one_part,
@@ -464,11 +464,11 @@ class ChunkedUploader:
             self._log_tag, len(prepare.parts),
         )
 
-        # Step 4: complete_upload (retry on transient errors).
+        # Step 4: complete_upload, retrying on transient errors.
         return await self._complete(chat_type, target_id, prepare.upload_id)
 
     # ------------------------------------------------------------------
-    # Step 1 -- upload_prepare
+    # _prepare: step 1 of the protocol (upload_prepare)
     # ------------------------------------------------------------------
 
     async def _prepare(
@@ -480,7 +480,7 @@ class ChunkedUploader:
         file_size: int,
         hashes: Dict[str, str],
     ) -> _PrepareResult:
-        """Call ``upload_prepare`` and return the normalized :class:`_PrepareResult`.
+        """Invoke ``upload_prepare`` and return the normalized :class:`_PrepareResult`.
 
         The three digests are required by the portal to deduplicate uploads it
         has already seen; only the hash pair is checked, not the bytes.
@@ -526,7 +526,7 @@ class ChunkedUploader:
         return _parse_prepare_response(raw)
 
     # ------------------------------------------------------------------
-    # Step 2 -- PUT one part + part_finish
+    # _upload_one_part: step 2 (PUT part + part_finish)
     # ------------------------------------------------------------------
 
     async def _upload_one_part(
@@ -541,13 +541,13 @@ class ChunkedUploader:
         retry_timeout: float,
         progress: _UploadProgress,
     ) -> None:
-        """Read one slice of the file, PUT it to COS, then acknowledge it.
+        """Read one slice of the file, PUT it to COS, then acknowledge the part.
 
         Offset and length math: parts are 1-based, so the byte offset of part
         ``n`` is ``(n - 1) * rsp_block_size``. The final part is clamped to
         ``file_size - offset`` so a file whose size is not a multiple of the
-        block size does not read past EOF. The per-part ``block_size`` wins
-        over the response-level value when both are present.
+        block size does not read past EOF. The per-part ``block_size`` takes
+        precedence over the response-level value when both are present.
 
         The part digest is computed over exactly the bytes that were PUT, so
         the server can verify chunk integrity independently.
@@ -568,12 +568,12 @@ class ChunkedUploader:
                 failed permanently, or the file read came up short.
         """
         part_index = part.index
-        # Per-part block_size wins; fall back to the response-level value.
+        # Prefer the per-part block_size, falling back to the response-level value.
         actual_block_size = part.block_size if part.block_size > 0 else rsp_block_size
         offset = (part_index - 1) * rsp_block_size
         length = min(actual_block_size, file_size - offset)
 
-        # Read this slice of the file (blocking -> executor).
+        # Read this slice of the file; blocking I/O runs in the executor.
         data = await asyncio.get_running_loop().run_in_executor(
             None, _read_file_chunk, file_path, offset, length
         )
@@ -608,7 +608,7 @@ class ChunkedUploader:
         part_index: int,
         total_parts: int,
     ) -> None:
-        """PUT *data* to a pre-signed COS URL with bounded retry.
+        """Upload *data* to a pre-signed COS URL with bounded retry.
 
         Each attempt is wrapped in :func:`asyncio.wait_for` so a hung socket
         cannot stall the whole upload forever; the deadline is generous
@@ -616,7 +616,7 @@ class ChunkedUploader:
         failures rather than inspected further, since COS returns opaque
         bodies that carry no actionable detail.
 
-        Backoff is exponential from a 1s base, doubling per attempt, with no
+        Backoff is exponential from a 1s base, doubling per attempt, without
         jitter -- a short burst of part uploads benefits from tight retries.
 
         Args:
@@ -640,7 +640,7 @@ class ChunkedUploader:
                     ),
                     timeout=_PART_UPLOAD_TIMEOUT,
                 )
-                # Caller's http_put is expected to return an httpx-like response.
+                # The injected http_put is expected to return an httpx-like response.
                 status = getattr(resp, "status_code", 0)
                 if 200 <= status < 300:
                     logger.debug(
@@ -651,7 +651,7 @@ class ChunkedUploader:
                 body_preview = ""
                 try:
                     body_preview = getattr(resp, "text", "")[:200]
-                except Exception:  # pragma: no cover -- defensive
+                except Exception:  # pragma: no cover -- defensive guard
                     pass
                 raise RuntimeError(
                     f"COS PUT returned {status}: {body_preview}"
@@ -681,13 +681,13 @@ class ChunkedUploader:
         md5: str,
         retry_timeout: float,
     ) -> None:
-        """Call ``upload_part_finish``, retrying biz_code ``40093001``.
+        """Invoke ``upload_part_finish``, retrying biz_code ``40093001``.
 
         The portal can reject an acknowledge because it has not yet observed
         the corresponding COS PUT -- the object store and the API are not
         synchronously consistent. ``40093001`` is the signal for that case,
         so the loop retries at a fixed 1s interval until the server-provided
-        budget elapses. Any other error is treated as permanent and re-raised
+        budget runs out. Any other error is treated as permanent and re-raised
         immediately, because only one code is documented as retryable.
 
         The clock is ``asyncio.get_running_loop().time()`` so the elapsed
@@ -743,7 +743,7 @@ class ChunkedUploader:
                 await asyncio.sleep(_PART_FINISH_RETRY_INTERVAL)
 
     # ------------------------------------------------------------------
-    # Step 3 -- complete_upload
+    # _complete: step 3 of the protocol (complete_upload)
     # ------------------------------------------------------------------
 
     async def _complete(
@@ -752,16 +752,16 @@ class ChunkedUploader:
         target_id: str,
         upload_id: str,
     ) -> Dict[str, Any]:
-        """Call ``complete_upload`` with exponential retry.
+        """Invoke ``complete_upload`` with exponential retry.
 
         This reuses the ordinary ``/files`` endpoint -- the one used for the
         simple URL-based upload -- but signals the chunked path by sending
         only ``upload_id`` and no ``url`` / ``file_data``. The portal then
-        assembles the previously PUT parts and returns the ``file_info``
-        token.
+        assembles the parts PUT in the preceding step and returns the
+        ``file_info`` token.
 
-        Completion can fail transiently because part assembly on the portal
-        side lags the last acknowledgement. Backoff doubles from a 2s base.
+        Completion can fail transiently because portal-side part assembly
+        lags the last acknowledgement. Backoff doubles from a 2s base.
 
         Args:
             chat_type: ``"c2c"`` or ``"group"``, selects the path prefix.
@@ -800,10 +800,10 @@ class ChunkedUploader:
         )
 
 
-# Helpers (module-level for testability)
+# Helpers (module-level so they stay unit-testable)
 
 def format_size(size_bytes: int) -> str:
-    """Return a human-readable size string, e.g. ``"12.3 MB"``.
+    """Render a byte count as a human-readable string, e.g. ``"12.3 MB"``.
 
     Steps through binary (1024-based) units and stops at the first unit where
     the value is below 1024, so the result always carries one decimal place.
@@ -824,13 +824,13 @@ def format_size(size_bytes: int) -> str:
 
 
 def _read_file_chunk(file_path: str, offset: int, length: int) -> bytes:
-    """Read exactly *length* bytes from *file_path* starting at *offset*.
+    """Read exactly *length* bytes from *file_path* beginning at *offset*.
 
     Runs in a thread-pool executor (see
     :meth:`ChunkedUploader._upload_one_part`) so large reads do not block the
     event loop. A short read is treated as a hard error rather than silently
     accepted: a truncated file would produce a part whose digest the portal
-    rejects, and failing here gives a clearer message.
+    rejects, and failing here yields a clearer message.
 
     Args:
         file_path: Path of the file to slice.
@@ -855,7 +855,7 @@ def _read_file_chunk(file_path: str, offset: int, length: int) -> bytes:
 
 
 def _compute_file_hashes(file_path: str, file_size: int) -> Dict[str, str]:
-    """Compute ``md5``, ``sha1``, and ``md5_10m`` in a single pass.
+    """Compute ``md5``, ``sha1``, and ``md5_10m`` in one streaming pass.
 
     The portal wants three digests for upload deduplication. ``md5_10m`` is
     special: it is the MD5 of only the first ~10 MB (exactly
@@ -863,8 +863,8 @@ def _compute_file_hashes(file_path: str, file_size: int) -> Dict[str, str]:
     duplicate uploads cheaply. Running all three accumulators over one read
     pass avoids three full scans of a potentially large file.
 
-    Files smaller than the 10 MB threshold get the full-file MD5 reported as
-    ``md5_10m``, because the prefix and the whole file coincide.
+    Files smaller than the 10 MB threshold report the full-file MD5 as
+    ``md5_10m``, since the prefix and the whole file coincide.
 
     Args:
         file_path: Path of the file to hash.
@@ -898,7 +898,7 @@ def _compute_file_hashes(file_path: str, file_size: int) -> Dict[str, str]:
     return {
         "md5": full_md5,
         "sha1": sha1.hexdigest(),
-        # For small files the "10m" hash is just the full md5.
+        # For small files the "10m" hash equals the full-file md5.
         "md5_10m": md5_10m.hexdigest() if need_10m else full_md5,
     }
 

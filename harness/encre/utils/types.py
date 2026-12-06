@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -31,7 +31,7 @@ the agent loop, the backend adapters and the frontend:
 * :data:`FinishReason`, :data:`PermissionMode`, :data:`PermissionBehavior`,
   :data:`TaskType`, :data:`TaskStatus` -- string-literal enums.
 * The ``AgentEvent`` union -- every event the agent may stream to the UI
-  (text deltas, tool calls, permissions, plan proposals, workflow progress,
+  (text deltas, tool calls, permissions, reviews, workflow progress,
   ...).
 * The ``BackendEvent`` union -- the normalised events returned by a backend
   adapter.
@@ -55,7 +55,7 @@ from typing import Any, Literal, Union
 # How a model turn ended.
 FinishReason = Literal["stop", "tool_calls", "error", "max_tokens", "cancelled"]
 # Frontend permission mode selected for the session.
-PermissionMode = Literal["default", "accept_edits", "bypass", "dont_ask", "plan", "spec", "auto", "blacklist", "custom"]
+PermissionMode = Literal["default", "accept_edits", "bypass", "dont_ask", "goal", "spec", "auto", "blacklist", "custom"]
 # Outcome of a single permission decision.
 PermissionBehavior = Literal["allow", "deny", "ask"]
 # Kind of sub-task dispatched to a worker.
@@ -225,64 +225,16 @@ class PlanUpdate:
 
 
 @dataclass
-class PlanProposal:
-    """A pending write action the agent wants to perform in plan mode.
-
-    The desktop UI shows the preview/diff and lets the user approve or
-    reject. The agent only executes the underlying tool when the user
-    explicitly approves.
-
-    Attributes:
-        proposal_id: Stable id so the UI can route approve/reject back.
-        tool_call_id: Originating tool call id from the model.
-        tool_name: Concrete tool that would run (file_write, file_edit,
-            apply_patch, bash, etc.).
-        tool_args: The original args the model produced.
-        preview: A short human-readable description of the intended
-            change (e.g. ``"Modify backend/encre/loop.py: +12 -4"``).
-        diff_text: Optional unified diff for file-shaped proposals.
-        file_path: Optional file path the proposal targets.
-        original: Optional original file content (for diff display).
-        proposed: Optional proposed file content.
-        added: Lines added (for diff display).
-        removed: Lines removed (for diff display).
-        risk: Optional risk hint (``"low" | "medium" | "high"``).
-    """
-
-    proposal_id: str
-    tool_call_id: str
-    tool_name: str
-    tool_args: dict[str, Any] = field(default_factory=dict)
-    preview: str = ""
-    diff_text: str = ""
-    file_path: str = ""
-    original: str = ""
-    proposed: str = ""
-    added: int = 0
-    removed: int = 0
-    risk: str = "low"
-
-
-@dataclass
-class PlanModeChanged:
-    """Emitted when the agent enters or exits plan mode."""
+class GoalModeChanged:
+    """Emitted when the agent enters or exits goal mode."""
 
     active: bool
     reason: str = ""
 
 
 @dataclass
-class PlanResolved:
-    """Emitted when the user resolves a pending plan proposal."""
-
-    proposal_id: str
-    tool_call_id: str
-    approved: bool
-
-
-@dataclass
-class PlanReviewData:
-    """A plan/spec document submitted for user review.
+class ReviewData:
+    """A spec document submitted for user review.
 
     ``files`` carries the artifact list the model submitted (each entry
     ``{"path": str, "label": str}``); ``content`` is the model's summary.
@@ -298,7 +250,7 @@ class PlanReviewData:
     content: str
     file_path: str  # primary artifact path
     dir_path: str   # review storage directory
-    mode: str  # "plan" | "spec"
+    mode: str  # "goal" | "spec"
     status: str  # "review" | "approved" | "rejected" | "cancelled"
     files: list = field(default_factory=list)
     feedback: str = ""
@@ -387,7 +339,7 @@ class RetryNotice:
         delay_ms: How long the caller waits before the attempt (milliseconds).
         message: Human-readable trigger, e.g. ``HTTP 429: rate limit``.
         status_code: HTTP status that triggered the retry, or 0.
-        error_class: The retry engine's :class:`ErrorClass` value, or "".
+        error_class: The retry engine's :class:`ErrorCode` value, or "".
     """
 
     scope: str = "request"
@@ -811,56 +763,22 @@ def create_assistant_boundary() -> AssistantBoundary:
     return AssistantBoundary()
 
 
-def create_plan_proposal(
-    proposal_id: str,
-    tool_call_id: str,
-    tool_name: str,
-    tool_args: dict[str, Any] | None = None,
-    preview: str = "",
-    diff_text: str = "",
-    file_path: str = "",
-    original: str = "",
-    proposed: str = "",
-    added: int = 0,
-    removed: int = 0,
-    risk: str = "low",
-) -> PlanProposal:
-    return PlanProposal(
-        proposal_id=proposal_id,
-        tool_call_id=tool_call_id,
-        tool_name=tool_name,
-        tool_args=tool_args or {},
-        preview=preview,
-        diff_text=diff_text,
-        file_path=file_path,
-        original=original,
-        proposed=proposed,
-        added=added,
-        removed=removed,
-        risk=risk,
-    )
+def create_goal_mode_changed(active: bool, reason: str = "") -> GoalModeChanged:
+    return GoalModeChanged(active=active, reason=reason)
 
 
-def create_plan_mode_changed(active: bool, reason: str = "") -> PlanModeChanged:
-    return PlanModeChanged(active=active, reason=reason)
-
-
-def create_plan_resolved(proposal_id: str, tool_call_id: str, approved: bool) -> PlanResolved:
-    return PlanResolved(proposal_id=proposal_id, tool_call_id=tool_call_id, approved=approved)
-
-
-def create_plan_review_data(
+def create_review_data(
     review_id: str,
     content: str,
     file_path: str,
     dir_path: str = "",
-    mode: str = "plan",
+    mode: str = "goal",
     status: str = "review",
     files: list | None = None,
     feedback: str = "",
     call_id: str = "",
-) -> PlanReviewData:
-    return PlanReviewData(
+) -> ReviewData:
+    return ReviewData(
         review_id=review_id,
         content=content,
         file_path=file_path,

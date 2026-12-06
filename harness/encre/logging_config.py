@@ -200,7 +200,7 @@ def get_log_dir():
     """Return the Encre data directory that hosts the active log file.
 
     The actual log file (``yimd.log``) lives at the root of the data directory
-    (``~/.dunimd/encre/yimd.log``), not inside a ``logs/`` subdirectory -- that
+    (``<data_root>/yimd.log``), not inside a ``logs/`` subdirectory -- that
     is the path written by ``encre.server.service`` at runtime.
 
     Returns:
@@ -288,15 +288,16 @@ def setup_logging(
     remains consistent.
 
     In both backends an optional file sink is added (a rotating loguru file or a
-    stdlib :class:`~logging.FileHandler`) when ``log_file`` is provided or when
-    the default data-directory path is used.
+    stdlib :class:`~logging.FileHandler`) only when ``log_file`` is provided.
+    The harness does not pick a default path: writing logs to disk is a host
+    decision, and the product configures its own file sink.
 
     Args:
         level: One of ``TRACE``, ``DEBUG``, ``INFO``, ``SUCCESS``,
             ``WARNING``, ``ERROR``, ``CRITICAL``.  Case-insensitive.
         json_format: Emit JSON lines instead of human-readable text.
-        log_file: Optional path for a persistent log file.  If empty, defaults
-            to ``<data_dir>/logs/encre.log`` (``~/.dunimd/encre/logs/encre.log``).
+        log_file: Optional path for a persistent log file.  When empty, output
+            stays on ``stderr`` only — the harness never chooses a disk path.
         rotation: When to rotate the log file (loguru syntax).
         retention: How long to keep rotated logs.
         intercept_stdlib: Redirect stdlib ``logging`` to loguru (only
@@ -307,11 +308,10 @@ def setup_logging(
     """
     level = level.upper()
 
-    if not log_file:
-        from encre.config import get_data_dir
-        _log_dir = get_data_dir() / "logs"
-        _log_dir.mkdir(parents=True, exist_ok=True)
-        log_file = str(_log_dir / "encre.log")
+    # The harness never writes a log file unless the host supplies a path:
+    # persistence belongs to the product, which configures its own rotating
+    # file sink at startup.  An empty ``log_file`` therefore means
+    # console-only output.
 
     if _LOGURU_AVAILABLE:
         assert _loguru_logger is not None
@@ -473,10 +473,10 @@ class _LoguruCompat:
             lg = lg.bind(**extra)
         lg.log(level, self._render(message, args))
 
-    def bind(self, **kw: Any) -> "_LoguruCompat":
+    def bind(self, **kw: Any) -> _LoguruCompat:
         return _LoguruCompat(self._lg.bind(**kw))
 
-    def opt(self, **kw: Any) -> "_LoguruCompat":
+    def opt(self, **kw: Any) -> _LoguruCompat:
         return _LoguruCompat(self._lg.opt(**kw))
 
     def __getattr__(self, item: str) -> Any:

@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -41,11 +41,14 @@ import { MediaViewer } from "./media-viewer.js";
 import { renderMarkdown, escapeHtml } from "./chat_markdown.js";
 import { getToolSummary, getToolInlineSummary, getToolBodyText, _toolStatusHtml, getAgentName, formatAgentLabel, createLucideIcons, saveVideoPlayback, restoreVideoPlayback, flashCopyButton } from "./chat_tool_display.js";
 import { buildTimeline, buildRenderKey, buildSubAgentTimeline, selectSubAgentTaskMessages, pickRandomQuote, _fmtTokens, fmtSize } from "./timeline.js";
-import { guardRender, reportUiFault } from "../core/ui_boundary.js";
+import { reportUiFault } from "../core/ui_boundary.js";
+import { TOOL_META_UPDATED } from "../core/plugin_events.js";
+import { runRenderPhase } from "../core/render_scheduler.js";
 import type { TimelineItem, StatusQuote } from "./timeline.js";
+import { normalizeToolTimelineMode } from "./timeline.js";
 import { ChatScrollIndicator } from "./chat_scroll_indicator.js";
-import { renderSpecCardImpl, renderPlanCardImpl, renderWorkflowCardImpl } from "./chat_review_cards.js";
-import { renderItemHTMLImpl, renderAIHeaderImpl, renderModeCardImpl, renderUserItemImpl, renderThinkingStripImpl, renderToolCallImpl, renderQuestionCardImpl, renderInfoCardImpl, renderFileCardImpl, renderTerminalCardImpl, renderExpandableStripImpl, renderToolItemSimpleImpl, renderAgentImpl, _agentTaskDividersImpl, renderAssistantTextImpl, renderErrorCardImpl, renderWarningCardImpl, renderBranchSwitcherImpl, renderCompactStartingCardImpl, renderCompactCardImpl, renderCompactNoticeImpl, renderModelSwitchNoticeImpl, renderRetryNoticeImpl, renderSystemMessageImpl } from "./chat_item_render.js";
+import { renderSpecCardImpl, renderReviewCardImpl, renderWorkflowCardImpl } from "./chat_review_cards.js";
+import { renderItemHTMLImpl, renderAIHeaderImpl, renderModeCardImpl, eokReplyActionImpl, renderUserItemImpl, renderThinkingStripImpl, renderToolCallImpl, renderToolTimelineImpl, renderQuestionCardImpl, renderInfoCardImpl, renderFileCardImpl, renderTerminalCardImpl, renderExpandableStripImpl, renderToolItemSimpleImpl, renderAgentImpl, _agentTaskDividersImpl, renderAssistantTextImpl, renderErrorCardImpl, renderWarningCardImpl, renderBranchSwitcherImpl, renderCompactStartingCardImpl, renderCompactCardImpl, renderCompactNoticeImpl, renderModelSwitchNoticeImpl, renderRetryNoticeImpl, renderSystemMessageImpl } from "./chat_item_render.js";
 import { handleDelegateClickImpl, toggleItemImpl, performRetryImpl, autoScrollImpl, toggleWelcomeImpl, scrollToBottomImpl, scrollToBottomAfterMediaImpl, syncScrollButtonImpl, resetScrollButtonImpl, mountStatusBarImpl, syncStatusBarPositionImpl, startStatusBarFollowImpl, _updateStatusBarImpl } from "./chat_actions.js";
 import { requestRenderImpl, renderForceImpl, renderImpl, renderSubAgentIntoImpl, computeExpandedImpl, activeThinkingIdImpl, applyAutoExpandImpl, buildTimelineHTMLImpl, fullRenderParallelImpl, fullRenderImpl, incrementalTextUpdateImpl, appendTimelineTailImpl, patchToolItemImpl, refreshToolCardsImpl, noteBodyScroll, buildDelegatedPromptBubbleImpl } from "./chat_render_engine.js";
 
@@ -63,7 +66,22 @@ export class Chat {
   private container: HTMLElement;
   private statusBar: HTMLElement;
   private userScrolledUp = false;
+  /** True only while REAL pointer/wheel input has the user away from the
+   *  bottom. The streaming follow obeys this flag, never `userScrolledUp`
+   *  (which scroll-clamp noise can poison). */
+  public userScrolledAway = false;
   private renderedKey = "";
+  /** Set on a session switch, cleared by the first render that either paints
+   *  the new session's transcript or confirms it is empty. Distinguishes
+   *  "outgoing transcript still on screen while the new one is inbound" from
+   *  "the new session genuinely has no messages", so the keep-previous-frame
+   *  optimisation in render() cannot leave the outgoing session painted
+   *  forever. */
+  private _pendingSessionSwap = false;
+  /** Set by the "new chat" entry points only. It lets the renderer tell a
+   *  deliberate empty chat (raise the welcome screen, clear the tape) from a
+   *  session switch whose transcript simply has not arrived yet. */
+  public expectNewChat = false;
   private expandedItems = new Set<string>();
   private userCollapsedItems = new Set<string>();
   private userExpandedItems = new Set<string>();
@@ -80,6 +98,14 @@ export class Chat {
   private _streamMarkdownText = "";
   private _streamMarkdownHtml = "";
   private _streamMarkdownAt = 0;
+  // Incremental streaming-markdown state (see renderStreamingMarkdown in
+  // chat_render_engine.ts): the stable prefix is parsed block-by-block once
+  // and cached, so each stream tick only parses the unstable tail.
+  private _streamMdItem = "";
+  private _streamMdText = "";
+  private _streamMdPrefixLen = 0;
+  private _streamMdPrefixHtml = "";
+  private _streamMdParseMs = 0;
   /** Rendered HTML for finished assistant text blocks, keyed by timeline id.
    *  A structural re-render (tool result, turn boundary, session reopen) used
    *  to re-run markdown + highlight.js for every historical message in the
@@ -108,6 +134,12 @@ export class Chat {
    *  to what is actually streaming instead of to its total length. */
   public incrementalSigs = new Map<string, string>();
   private _lastRunning = false;
+  /** Mutation stamp the cached timeline/key were built at (see renderImpl). */
+  private _tlRev = -1;
+  private _tlCache: TimelineItem[] | null = null;
+  private _tlKeyCache = "";
+  /** Timestamp of the last scheduled paint — drives the ≈30fps cap. */
+  private _lastPaintAt = 0;
   /** Session id rendered by the last fullRender; detects session switches. */
   private _lastRenderedSessionId = "";
   /** One-shot flag: force-pin the next fullRender to the bottom (rollback,
@@ -130,7 +162,7 @@ export class Chat {
   /** Callback invoked when the user clicks "View Changes" on an artifact file. */
   public onViewChanges: ((path: string) => void) | null = null;
   /** Callback invoked when the user clicks a file/image the model mentioned: opens the in-app file viewer. */
-  public onOpenFile: ((path: string) => void) | null = null;
+  public onOpenFile: ((path: string, line?: number) => void) | null = null;
   /** Callback invoked when the user clicks 「继续」 on an interrupted turn. */
   public onResume: (() => void) | null = null;
 
@@ -144,6 +176,23 @@ export class Chat {
     this.statusBar = document.getElementById("chat-status-bar")!;
     this.scrollIndicator = new ChatScrollIndicator(this.container);
 
+    // USER INTENT tracking for the streaming follow. `userScrolledUp` is fed
+    // by every scroll event — including the bogus clamped ones a DOM swap
+    // fires — so `autoScroll` can never trust it mid-stream (one 120px+
+    // jump past its self-heal window and the view froze above the tail
+    // forever, reading as a blank band under the transcript). This flag is
+    // ONLY set by real pointer/wheel input on the container, and only while
+    // the user is actually away from the bottom; reaching the bottom again
+    // (by hand or by the follow) clears it.
+    this.container.addEventListener("wheel", () => {
+      const c = this.container;
+      this.userScrolledAway = c.scrollHeight - c.scrollTop - c.clientHeight > 120;
+    }, { passive: true });
+    this.container.addEventListener("touchstart", () => {
+      const c = this.container;
+      this.userScrolledAway = c.scrollHeight - c.scrollTop - c.clientHeight > 120;
+    }, { passive: true });
+
     // Scroll-to-bottom floating button
     const scrollBtn = document.createElement("button");
     scrollBtn.id = "chat-scroll-bottom-btn";
@@ -156,6 +205,8 @@ export class Chat {
     createLucideIcons(scrollBtn);
     this.container.parentElement?.appendChild(scrollBtn);
     scrollBtn.addEventListener("click", () => {
+      // Returning to the tail by hand re-arms the streaming follow.
+      this.userScrolledAway = false;
       this.container.scrollTo({ top: this.container.scrollHeight, behavior: "smooth" });
     });
 
@@ -163,20 +214,22 @@ export class Chat {
     // Review decisions are bound inline on the card's buttons (same mechanism
     // as __openSubAgentView). They are NOT in the message-list delegate: the
     // clicks always fired, but the server silently dropped them because
-    // ClientPlanApprove/Reject (and ClientSteer) had no `from_dict`, so
+    // ClientSpecApprove/Reject (and ClientSteer) had no `from_dict`, so
     // `parse_client_message` raised and the receive loop answered with a
     // generic parse_error. See backend/tests/test_client_message_dispatch.py.
+    // Approval now belongs to spec mode only (goal mode is approval-free), so
+    // the card routes through spec_approve / spec_reject.
     w.__reviewDecision = (kind: string, reviewId: string) => {
       const id = (reviewId || "").trim();
       console.log("[review] decision clicked:", kind, id);
       if (!id) return;
       if (kind === "approve") {
-        send({ type: "plan_approve", session_id: getState().sessionId, review_id: id } as any);
+        send({ type: "spec_approve", session_id: getState().sessionId } as any);
       } else {
         // No feedback is collected in the card: the loop hands the rejection
         // back to the model with an instruction to ask the user what has to
         // change, so the follow-up is a question in the transcript.
-        send({ type: "plan_reject", session_id: getState().sessionId, review_id: id, feedback: "" } as any);
+        send({ type: "spec_reject", session_id: getState().sessionId, feedback: "" } as any);
       }
     };
     w.__openSubAgentView = (toolCallId: string, taskIndex?: number) => {
@@ -315,9 +368,9 @@ export class Chat {
       // Navigate to the sub-agent identified by this breadcrumb entry's
       // toolCallId.  toolCallId is the id of the agent tool call that
       // spawned this sub-agent — the same id used when clicking the
-      // agent card (__openSubAgentView).  Previously the code searched
-      // for target.parentToolCallId, which is the *parent* entry's id
-      // and caused clicking a breadcrumb to navigate to the wrong view.
+      // agent card (__openSubAgentView).  It is matched against
+      // `toolCallMatchesId` below, not against the *parent* entry's id,
+      // so a breadcrumb click lands on the right view.
       const stNow = getState();
       for (const msg of stNow.messages) {
         for (const tc of msg.toolCalls) {
@@ -443,14 +496,6 @@ export class Chat {
       this.questionSelections.set(tcId, selMap);
       if (idx >= 0 && idx < items.length - 1) __qShow(card, idx + 1);
     };
-    w.__hoverOn = (el: HTMLElement) => {
-      const wrap = el.querySelector(".icon-wrap");
-      if (wrap) wrap.classList.add("hover");
-    };
-    w.__hoverOff = (el: HTMLElement) => {
-      const wrap = el.querySelector(".icon-wrap");
-      if (wrap) wrap.classList.remove("hover");
-    };
     w.__viewChanges = (el: HTMLElement) => {
       const card = el.closest(".file-card") as HTMLElement | null;
       if (card) {
@@ -517,7 +562,7 @@ export class Chat {
 
     w.__initInfoCardMedia = (elOrId: HTMLElement | string) => {
       // Accept either the card element (from a scoped traversal) or an id
-      // (legacy external callers).  Element-first resolution keeps the media
+      // (external callers).  Element-first resolution keeps the media
       // init inside the right container when the same card id exists in both
       // the main chat and the automation detail.
       const card = typeof elOrId === "string"
@@ -579,6 +624,7 @@ export class Chat {
     let _lastSid = getState().sessionId;
     let _lastMsgLen = getState().messages.length;
     let _lastExpand = isEnabled(getState().settings.auto_expand);
+    let _lastTimelineMode = normalizeToolTimelineMode(getState().settings?.tool_timeline_mode);
     subscribe(() => {
       const st = getState();
       const sid = st.sessionId;
@@ -588,6 +634,7 @@ export class Chat {
         _lastSid = sid;
         _lastMsgLen = msgs.length;
         this.renderedKey = "";
+        this._pendingSessionSwap = true;
         this.expandedItems.clear();
         this.userCollapsedItems.clear();
         this.userExpandedItems.clear();
@@ -603,7 +650,12 @@ export class Chat {
           setSubAgentView(null);
           clearSubAgentBreadcrumb();
         }
-        this.ml.innerHTML = "";
+        // Do NOT clear the tape here: the fullRender that follows swaps the
+        // new transcript in with one atomic innerHTML assignment. Clearing
+        // first paints an empty chat for every frame until that render runs
+        // (rAF plus any scheduler batching) — the "blank then content"
+        // flicker on session switch. The stale-key reset below makes the
+        // next render a full one regardless.
         // rAF, not a synchronous render: several state writes land in the
         // same boot tick (session id, messages, settings). Rendering each one
         // eagerly blocked the UI thread for the whole restored transcript.
@@ -643,6 +695,14 @@ export class Chat {
         this.requestRender();
         return;
       }
+      // The timeline density decides which segments render folded, and that
+      // choice is not encoded in the render key.
+      const curTimelineMode = normalizeToolTimelineMode(st.settings?.tool_timeline_mode);
+      if (curTimelineMode !== _lastTimelineMode) {
+        _lastTimelineMode = curTimelineMode;
+        this.requestRender();
+        return;
+      }
       _lastMsgLen = msgs.length;
       this.requestRender();
     }, ["sessionId", "messages", "subAgentView", "subAgentBreadcrumb", "settings"]);
@@ -660,11 +720,11 @@ export class Chat {
     // must rebuild the already-rendered items — otherwise plugin tool cards
     // (e.g. the agent strip) keep their neutral fallback look until an
     // unrelated view switch happens to force a full render.
-    window.addEventListener("encre-tool-meta-updated", () => {
+    window.addEventListener(TOOL_META_UPDATED, () => {
       // Only tool cards derive their markup from the catalog; rebuilding the
-      // whole transcript (the old behaviour) made the answer text visibly
-      // refresh when plugin metadata arrived after boot.
-      guardRender("chat", "tool-refresh", () => this.refreshToolCards());
+      // whole transcript would make the answer text visibly
+      // refresh when plugin metadata arrives after boot.
+      runRenderPhase("chat", "tool-refresh", () => this.refreshToolCards());
     });
   }
 
@@ -761,6 +821,12 @@ export class Chat {
         console.log(`[perf] markdown upgrade ${Math.round(performance.now() - this._markdownUpgradeStartedAt)}ms`);
         this._markdownUpgradeStartedAt = 0;
       }
+      // The last chunk just made the transcript taller. `autoScroll()` is a
+      // no-op for a settled session (its `!running` guard), so without this
+      // final pin the view stays where the raw text left it — a blank gap
+      // above the composer until `scrollToBottomAfterMedia`'s 1.5s fallback
+      // finally re-pins. Reading a user who scrolled up keeps their anchor.
+      if (!this.userScrolledUp) this.scrollToBottom();
       return;
     }
     // Only blocks near the viewport are worth parsing. Upgrading the whole
@@ -799,8 +865,16 @@ export class Chat {
       }
       contentEl.innerHTML = html;
       contentEl.classList.remove("msg-text--raw");
+      // A block painted empty during streaming (or boot) carries data-empty
+      // and display:none on its wrapper. Only UN-hide it when the upgrade
+      // actually produced content: revealing an empty wrapper is a blank
+      // band with the block's full padding (the resurrected-rollback blank).
+      if (html.trim() && wrapper?.hasAttribute("data-empty")) {
+        wrapper.removeAttribute("data-empty");
+        wrapper.style.removeProperty("display");
+      }
       if (html.includes("data-lucide=")) createLucideIcons(contentEl);
-      guardRender("media", "markdown-upgrade", () => window.__initMediaCards?.(contentEl));
+      runRenderPhase("media", "markdown-upgrade", () => window.__initMediaCards?.(contentEl));
       if (itemId && wrapper) {
         const hasError = wrapper.classList.contains("has-error");
         const messageId = wrapper.getAttribute("data-message-id") || "";
@@ -821,7 +895,13 @@ export class Chat {
       const delta = container.scrollHeight - prevHeight;
       if (delta) container.scrollTop = prevTop + delta;
     } else {
-      this.autoScroll();
+      // NOT autoScroll(): that helper bails out on a settled session
+      // (`!st.running`), which is exactly the state of a restored history.
+      // Each upgraded chunk grows the tape below the current scrollTop; if
+      // nothing re-pins, a blank band opens above the composer until the
+      // 1.5s media fallback fires. Pin on every chunk instead — the tape
+      // stays glued to its last turn for the whole upgrade.
+      container.scrollTop = container.scrollHeight;
     }
     // Continue only while raw blocks near the viewport remain; otherwise wait
     // for the scroll sweep instead of burning idle time on offscreen text.
@@ -919,6 +999,10 @@ export class Chat {
     return renderAIHeaderImpl.call(this, item);
   }
 
+  private eokReplyAction(): string {
+    return eokReplyActionImpl.call(this);
+  }
+
   private renderModeCard(icon: string, label: string, summary?: string): string {
     return renderModeCardImpl.call(this, icon, label, summary);
   }
@@ -933,6 +1017,10 @@ export class Chat {
 
   private renderToolCall(item: Extract<TimelineItem, { kind: "tool" }>): string {
     return renderToolCallImpl.call(this, item);
+  }
+
+  private renderToolTimeline(item: Extract<TimelineItem, { kind: "tool_timeline" }>): string {
+    return renderToolTimelineImpl.call(this, item);
   }
 
   private renderQuestionCard(tc: ToolCallState, itemId: string): string {
@@ -1026,8 +1114,8 @@ export class Chat {
     return renderSpecCardImpl(this, item);
   }
 
-  private renderPlanCard(item: Extract<TimelineItem, { kind: "plan_card" }>): string {
-    return renderPlanCardImpl(this, item);
+  private renderReviewCard(item: Extract<TimelineItem, { kind: "review_card" }>): string {
+    return renderReviewCardImpl(this, item);
   }
 
   private renderWorkflowCard(_item: Extract<TimelineItem, { kind: "workflow" }>): string {

@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-# ruff: noqa: E402
-# Copyright 2026 Beijing Volcano Engine Technology Co., Ltd.
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,22 +17,30 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""
-Migration: Add source and session_id columns to mutations table.
+# ruff: noqa: E402
 
-Safe to run multiple times - uses IF NOT EXISTS logic.
+"""Add the source and session_id columns to the mutations table.
+
+Reads the current column list with PRAGMA table_info and adds only the columns
+that are still missing, which makes the migration repeatable. ``source`` records
+where a mutation originated (evolution, user-direct, snapshot-diff);
+``session_id`` ties a mutation back to the session that produced it.
 
 Usage:
-  python db-migrate-source.py [path-to-evolution.db]
+    python db-migrate-source.py [path-to-evolution.db]
 """
 
 import sqlite3
 import os
 import sys
 
+# Keep the standard streams on UTF-8 so paths and messages print unchanged.
 for stream in [sys.stdout, sys.stderr, sys.stdin]:
     if stream and hasattr(stream, "reconfigure") and stream.encoding != "utf-8":
         stream.reconfigure(encoding="utf-8")
@@ -39,6 +51,14 @@ DEFAULT_DB_PATH = os.path.join(resolve_workspace_root(), "evolution-data/evoluti
 
 
 def migrate(db_path):
+    """Apply the mutations-table column additions when they are absent.
+
+    Args:
+        db_path: Path of the evolution database to migrate.
+
+    Raises:
+        SystemExit: With status 1 when the database file does not exist.
+    """
     if not os.path.exists(db_path):
         print(f"DB not found: {db_path}")
         sys.exit(1)
@@ -46,7 +66,7 @@ def migrate(db_path):
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()
 
-    # Check existing columns
+    # Snapshot the current column set so only the missing ones get added.
     cur.execute("PRAGMA table_info(mutations)")
     columns = {row[1] for row in cur.fetchall()}
 

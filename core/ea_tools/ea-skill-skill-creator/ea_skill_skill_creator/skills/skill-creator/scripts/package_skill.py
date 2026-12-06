@@ -1,15 +1,37 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
 from __future__ import annotations
 
 """
 Skill Packager - Creates a distributable .skill file of a skill folder
 
 Usage:
-    python utils/package_skill.py <path/to/skill-folder> [output-directory]
+    python package_skill.py <path/to/skill-folder> [output-directory]
 
 Example:
-    python utils/package_skill.py skills/public/my-skill
-    python utils/package_skill.py skills/public/my-skill ./dist
+    python package_skill.py skills/public/my-skill
+    python package_skill.py skills/public/my-skill ./dist
 """
 
 import fnmatch
@@ -27,7 +49,17 @@ ROOT_EXCLUDE_DIRS = {"evals"}
 
 
 def should_exclude(rel_path: Path) -> bool:
-    """Check if a path should be excluded from packaging."""
+    """Check if a path should be excluded from packaging.
+
+    Args:
+        rel_path: Path relative to the skill folder's parent. `parts[0]` is the
+            skill folder name and `parts[1]` (if present) is the first subdir,
+            which lets root-only exclusions be distinguished from nested ones.
+
+    Returns:
+        `True` when the path is a cache/build artifact, a `*.pyc` bytecode
+        file, a `.DS_Store`, or a root-level excluded directory.
+    """
     parts = rel_path.parts
     if any(part in EXCLUDE_DIRS for part in parts):
         return True

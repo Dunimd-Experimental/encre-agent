@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-# Copyright 漏 2025-2026 Wenze Wei. All Rights Reserved.
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
 #
 # This file is part of Encre Agent.
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -33,27 +33,26 @@ handlers, and the desktop renderer's spec UI -- may import from either path;
 keeping both stable means a call site can be moved without an import churn.
 
 The specification engine is the piece of Encre that turns an informal request
-into a structured, reviewable document. A :class:`SpecDocument` is a
-sequence of :class:`SpecSection` objects, each carrying its own
-:class:`SpecStatus` so that generation, review, and approval can be tracked
-section by section. State is serialised into the file-based session store at
-``data/sessions/<uuid>/meta.json``, the same JSON/JSONL layout the rest of
+into a five-file, reviewable package. A :class:`SpecPackage` is a directory
+of Markdown files (proposal, requirements, acceptance, design, tasks), each
+carrying a :class:`SpecStatus` so that generation, review, and approval can
+be tracked as a whole. State is serialised into the file-based session store
+at ``data/sessions/<uuid>/meta.json``, the same JSON/JSONL layout the rest of
 Encre uses; there is no database behind this module.
 
 Why a separate module rather than a single import line? Importing
-``encre.modes.spec`` pulls the whole modes package, including loop-plan and
+``encre.modes.spec`` pulls the whole modes package, including goal-mode and
 profile machinery that a caller importing only ``SpecStatus`` does not need.
 Importing ``encre.spec`` keeps that path shallow and lets the alias be swapped
 independently of the modes package layout.
 
 Public API:
-    :class:`EncreSpecEngine` -- generate, review, and update spec documents.
-    :class:`SpecDocument` -- an ordered collection of spec sections.
-    :class:`SpecSection` -- one titled block of a document with its status.
-    :class:`SpecStatus` -- lifecycle marker for a section or document.
+    :class:`EncreSpecEngine` -- generate, review, and approve spec packages.
+    :class:`SpecPackage` -- a five-file spec directory awaiting approval.
+    :class:`SpecFile` -- one Markdown file in the package.
+    :class:`SpecStatus` -- lifecycle marker for the package.
 """
 
-from encre.modes.spec import EncreSpecEngine, SpecDocument, SpecSection, SpecStatus
+from encre.modes.spec import EncreSpecEngine, SpecFile, SpecPackage, SpecStatus
 
-__all__ = ["EncreSpecEngine", "SpecDocument", "SpecSection", "SpecStatus"]
-
+__all__ = ["EncreSpecEngine", "SpecFile", "SpecPackage", "SpecStatus"]

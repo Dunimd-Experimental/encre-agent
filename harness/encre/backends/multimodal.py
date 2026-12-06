@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -22,8 +22,6 @@
 # Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
-
-from encre.logging_config import get_logger
 
 """
 Multimodal capability mixin for OpenAI-protocol backends.
@@ -41,17 +39,9 @@ Because the mixin only depends on:
 * :attr:`self._get_client()`  -- the shared :class:`httpx.AsyncClient`.
 * :attr:`self._build_headers()` -- request headers (with auth).
 
-any subclass that provides these (all OpenAI-protocol backends, plus the
-:class:`OpenAISSEBackend`-based DeepSeek / Groq / Alibaba / GLM / Kimi /
-Tencent / Volcengine / Xiaomi / OpenRouter / HuggingFace / ... families)
-gains multimodal coverage automatically.
-
-Provider-specific overrides:
-
-* :meth:`MultimodalMixin._normalize_image_url` -- strip trailing
-  ``/chat/completions`` from a base URL that was accidentally configured.
-* :meth:`MultimodalMixin._coerce_realtime_transport` -- map the optional
-  ``httpx_ws`` package to a transport instance for Realtime.
+any subclass that provides these (all OpenAI-protocol backends, plus every
+:class:`OpenAISSEBackend`-based family) gains multimodal coverage
+automatically.
 
 The mixin is additive; every multimodal method starts by checking the
     relevant ``supports_*`` flag and falls back to :class:`NotImplementedError`
@@ -61,10 +51,14 @@ The mixin is additive; every multimodal method starts by checking the
 import asyncio
 import base64
 import inspect
+import io
 import json
 import logging
+import mimetypes
+import os
 import re
 import time
+from functools import lru_cache
 from typing import Any
 
 import httpx
@@ -76,7 +70,6 @@ from encre.utils.types import (
     BatchRequest,
     EmbeddingResponse,
     EmbeddingResult,
-    ProviderFileContent,
     FileListResponse,
     FileObject,
     FineTuneEvent,
@@ -88,13 +81,14 @@ from encre.utils.types import (
     ModerationCategory,
     ModerationResponse,
     ModerationResult,
+    ProviderFileContent,
     RealtimeSession,
     RealtimeSessionConfig,
     ResponseObject,
 )
 
 # Central logger for all multimodal API activity.
-_LOG = logging.getLogger("encre.backend.multimodal")
+logger = _LOG = logging.getLogger("encre.backend.multimodal")
 
 
 def _b64_to_bytes(value: str) -> bytes:
@@ -112,19 +106,1206 @@ def _bytes_to_b64(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
 
+# ── Image input normalization ───────────────────────────────────────
+#
+# Every provider family accepts a slightly different image envelope, but the
+# harness speaks one lingua franca (an OpenAI-style ``image_url`` content
+# block) and converts per backend.  The limits below are the intersection of
+# the published provider constraints:
+#
+# * OpenAI / Azure: PNG, JPEG, WEBP, GIF; 20 MB per image; 10 images per
+#   request on Azure deployments.
+# * Anthropic: PNG, JPEG, GIF, WEBP; 32 MB request body, 5 MB per image
+#   before base64 expansion; 1568 px long edge is the token sweet spot.
+# * The Google protocol: inline_data takes the raw base64 payload (NOT a data
+#   URL) and the whole inline request is capped at 20 MB.
+# * SDK-based backends: png/jpeg/gif/webp, 3.75 MB per image, 8000 px edge.
+#
+# Using the tightest values keeps one payload valid on every family, so a
+# conversation survives a model switch without re-uploading anything.
+
+_SUPPORTED_IMAGE_MIMES = frozenset(
+    {"image/png", "image/jpeg", "image/webp", "image/gif"}
+)
+
+# Extension → declared MIME.  BMP is not accepted by any provider directly,
+# but `normalize_image_payload` re-encodes it, so it must still be recognized
+# as an image on disk.  SVG is deliberately absent: providers do not render
+# it and forwarding it only yields a confusing 400.
+IMAGE_EXTENSION_MIMES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".ico": "image/x-icon",
+    ".avif": "image/avif",
+    ".heic": "image/heic",
+    ".heif": "image/heif",
+}
+
+# Content-part type markers for image-bearing blocks: OpenAI-style
+# ``image_url``, Anthropic-style ``image``, and the Responses API's
+# ``input_image``.  Shared so the adaptive layer and the HTTP boundary agree.
+IMAGE_PART_TYPES: frozenset[str] = frozenset(
+    {"image_url", "image", "input_image"}
+)
+
+# Longest allowed side.  Larger images are downscaled: every provider
+# re-tiles them anyway, so the extra bytes only inflate the request.
+_MAX_IMAGE_EDGE = 1568
+
+# Tightest per-image byte cap (3.75 MB) with a little headroom for
+# base64 expansion in JSON bodies.
+_MAX_IMAGE_BYTES = 3_400_000
+
+# Non-image media (PDF/audio/video) only travels inline to providers that
+# accept it (Gemini takes all three).  The cap is the raw byte budget: base64
+# inflates it by ~4/3, so 15 MB stays under Gemini's 20 MB inline request cap.
+_MAX_MEDIA_BYTES = 15_000_000
+
+# MIME families carried as a provider-agnostic ``media`` part.
+_MEDIA_MIME_PREFIXES = ("audio/", "video/")
+
+# Media families a chat request can carry.  ``image`` is verified live by the
+# capability probe; the others are declared per provider because there is no
+# cheap universal way to verify them (uploading a real audio/video asset on
+# every validation would be slow, expensive and rate-limit prone).
+MULTIMODAL_INPUT_KINDS: tuple[str, ...] = ("image", "pdf", "audio", "video")
+
+# Azure deployments reject more than 10 images per request; staying at that
+# ceiling keeps the same conversation valid across deployments.
+_MAX_IMAGES_PER_MESSAGE = 10
+
+_IMAGE_MAGIC: tuple[tuple[bytes, str], ...] = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
+)
+
+# HEIC/HEIF is the default iPhone camera format; AVIF is the modern web
+# format.  Both are accepted on input and transcoded to PNG/JPEG before they
+# reach a provider, because no provider accepts them natively.
+_ISO_BMFF_HEIC_BRANDS = frozenset(
+    {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"}
+)
+_ISO_BMFF_AVIF_BRANDS = frozenset({b"avif", b"avis"})
+_HEIF_REGISTERED = False
+
+
+def _ensure_heif_support() -> None:
+    """Register Pillow's HEIC/HEIF opener when ``pillow-heif`` is installed."""
+    global _HEIF_REGISTERED
+    if _HEIF_REGISTERED:
+        return
+    _HEIF_REGISTERED = True
+    try:
+        from pillow_heif import register_heif_opener
+
+        register_heif_opener()
+    except Exception:
+        # Optional dependency: without it HEIC files fall back to the text
+        # projection instead of failing the whole turn.
+        pass
+
+
+def sniff_image_mime(data: bytes) -> str | None:
+    """Detect an image MIME type from its magic bytes.
+
+    Args:
+        data: Raw file bytes.
+
+    Returns:
+        The detected MIME type, or ``None`` when the payload is not one of
+        the supported image formats.  Extension-declared MIME types are not
+        trusted on their own: a ``.png`` that is actually a text file must
+        never be forwarded as an image block.
+    """
+    if not data:
+        return None
+    for magic, mime in _IMAGE_MAGIC:
+        if data.startswith(magic):
+            return mime
+    # WEBP is a RIFF container whose form type sits at offset 8.
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    # TIFF: little-endian / big-endian headers.
+    if data[:4] in (b"II*\x00", b"MM\x00*"):
+        return "image/tiff"
+    # ICO / CUR.
+    if data[:4] in (b"\x00\x00\x01\x00", b"\x00\x00\x02\x00"):
+        return "image/x-icon"
+    # BMP: 'BM' plus a zeroed reserved field (plain text starting with BM is
+    # not misclassified).
+    if data[:2] == b"BM" and len(data) >= 14 and data[6:10] == b"\x00\x00\x00\x00":
+        return "image/bmp"
+    # ISO-BMFF (HEIC/HEIF/AVIF): the ftyp box always starts at offset 4.
+    if len(data) >= 12 and data[4:8] == b"ftyp":
+        brand = data[8:12]
+        if brand in _ISO_BMFF_AVIF_BRANDS:
+            return "image/avif"
+        if brand in _ISO_BMFF_HEIC_BRANDS:
+            return "image/heif" if brand in (b"mif1", b"msf1") else "image/heic"
+    return None
+
+
+def _decode_data_url(value: str) -> tuple[str | None, bytes] | None:
+    """Decode a ``data:<mime>;base64,<payload>`` URL.
+
+    Args:
+        value: The data URL string.
+
+    Returns:
+        ``(mime, bytes)`` on success, or ``None`` when the string is not a
+        decodable base64 data URL.
+    """
+    header, sep, payload = value.partition(",")
+    if not sep or ";base64" not in header.lower():
+        return None
+    mime = header[5:].split(";", 1)[0].strip().lower() or None
+    try:
+        return mime, _b64_to_bytes(payload.strip())
+    except Exception:
+        return None
+
+
+def _looks_like_base64(value: str) -> bool:
+    """Cheap heuristic separating inline image payloads from text bodies.
+
+    Decoding every text attachment as base64 wastes memory (and silently
+    succeeds on arbitrary text because lenient decoders ignore invalid
+    characters).  A payload is treated as base64 only when it is a long,
+    whitespace-free run of the base64 alphabet.
+
+    Args:
+        value: Candidate string.
+
+    Returns:
+        ``True`` when the string is plausibly base64-encoded bytes.
+    """
+    if len(value) < 64:
+        return False
+    sample = value[:512]
+    return (
+        all(
+            ch.isalnum() or ch in "+/=\r\n"
+            for ch in sample
+        )
+    )
+
+
+def read_attachment_payload(att: dict[str, Any]) -> tuple[str | None, bytes] | None:
+    """Resolve an attachment's raw bytes from inline base64 or its path.
+
+    Attachments reach the harness in two shapes: the desktop client may
+    inline base64 (drag/paste with no stable path) or send only an absolute
+    path (file picker, workspace tree, IM download).  Loading here means the
+    same conversation works regardless of which shape the caller produced.
+
+    Args:
+        att: Attachment dict with ``content`` (base64 or data URL) and/or
+            ``path``.
+
+    Returns:
+        ``(declared_mime, bytes)`` or ``None`` when neither carrier holds a
+        readable payload.
+    """
+    declared = str(att.get("mime_type") or "")
+    raw = att.get("content")
+    if isinstance(raw, str) and raw.strip():
+        text = raw.strip()
+        if text.startswith("data:"):
+            decoded = _decode_data_url(text)
+            if decoded is not None:
+                return decoded
+        elif declared.startswith("image/") or _looks_like_base64(text):
+            try:
+                return None, _b64_to_bytes(text)
+            except Exception:
+                return None
+        else:
+            # A text attachment: its bytes are the UTF-8 body, never a
+            # base64 image.  Returning them lets magic sniffing reject it
+            # without a wasted decode.
+            return None, text.encode("utf-8", "ignore")
+    path = str(att.get("path") or att.get("file_path") or "").strip()
+    if path and os.path.isfile(path):
+        try:
+            with open(path, "rb") as handle:
+                return None, handle.read()
+        except OSError:
+            return None
+    return None
+
+
+def normalize_image_payload(
+    data: bytes, declared_mime: str | None
+) -> tuple[str, bytes] | None:
+    """Coerce raw image bytes into a provider-compatible ``(mime, bytes)``.
+
+    Sizes are bounded by :data:`_MAX_IMAGE_BYTES` and :data:`_MAX_IMAGE_EDGE`,
+    and unsupported containers (BMP/TIFF/ICO) are re-encoded.  SVG is
+    rejected: providers do not render it, so forwarding it only produces a
+    400 that looks like "the model cannot see images".
+
+    Args:
+        data: Raw image bytes.
+        declared_mime: The MIME type claimed by the attachment, if any.
+
+    Returns:
+        ``(mime, bytes)`` ready to embed, or ``None`` when the payload is not
+        a usable image.
+    """
+    if not data:
+        return None
+    _ensure_heif_support()
+    mime = (sniff_image_mime(data) or (declared_mime or "")).lower()
+    if mime == "image/jpg":
+        mime = "image/jpeg"
+
+    def _fits(blob: bytes, kind: str) -> bool:
+        if kind not in _SUPPORTED_IMAGE_MIMES or len(blob) > _MAX_IMAGE_BYTES:
+            return False
+        try:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(blob)) as probe:
+                return max(probe.size) <= _MAX_IMAGE_EDGE
+        except Exception:
+            return False
+
+    if _fits(data, mime):
+        return mime, data
+
+    try:
+        from PIL import Image
+    except Exception:
+        # Pillow is a hard harness dependency, but never let a broken
+        # environment turn a valid small image into a lost attachment.
+        if mime in _SUPPORTED_IMAGE_MIMES and len(data) <= _MAX_IMAGE_BYTES:
+            return mime, data
+        return None
+
+    try:
+        image = Image.open(io.BytesIO(data))
+        image.load()
+    except Exception:
+        return None
+
+    try:
+        if max(image.size) > _MAX_IMAGE_EDGE:
+            image.thumbnail((_MAX_IMAGE_EDGE, _MAX_IMAGE_EDGE), Image.LANCZOS)
+        has_alpha = image.mode in ("RGBA", "LA") or (
+            image.mode == "P" and "transparency" in image.info
+        )
+        if has_alpha:
+            image = image.convert("RGBA")
+            out_mime = "image/png"
+            for _ in range(4):
+                buffer = io.BytesIO()
+                image.save(buffer, format="PNG", optimize=True)
+                blob = buffer.getvalue()
+                if len(blob) <= _MAX_IMAGE_BYTES:
+                    return out_mime, blob
+                image.thumbnail(
+                    (max(1, image.width * 4 // 5), max(1, image.height * 4 // 5)),
+                    Image.LANCZOS,
+                )
+            return out_mime, blob
+        image = image.convert("RGB")
+        blob = b""
+        for quality in (88, 78, 66, 52):
+            buffer = io.BytesIO()
+            image.save(buffer, format="JPEG", quality=quality, optimize=True)
+            blob = buffer.getvalue()
+            if len(blob) <= _MAX_IMAGE_BYTES:
+                break
+        return ("image/jpeg", blob) if blob else None
+    except Exception:
+        return None
+
+
+def image_mime_for_path(path: str) -> str | None:
+    """Return the image MIME type for a path, preferring magic bytes.
+
+    Args:
+        path: Absolute or relative image path.
+
+    Returns:
+        The sniffed MIME type, the extension-declared MIME type when the
+        header is inconclusive, or ``None`` for non-image files.
+    """
+    declared = IMAGE_EXTENSION_MIMES.get(os.path.splitext(path)[1].lower())
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(16)
+    except OSError:
+        return declared
+    return sniff_image_mime(head) or declared
+
+
+def extract_image_source(part: dict[str, Any]) -> tuple[str, bytes] | None:
+    """Extract inline image bytes from any supported content-part shape.
+
+    This is the single decoder used by every backend adapter (OpenAI-style
+    ``image_url`` with a data URL, Anthropic-style ``source.base64``, and the
+    legacy flat ``{mime_type, data}``), so data-URL parsing lives in exactly
+    one place.
+
+    Args:
+        part: A content block.
+
+    Returns:
+        ``(mime, bytes)`` for inline image data, or ``None`` for remote URLs
+        and non-image blocks.
+    """
+    if not isinstance(part, dict):
+        return None
+    source = part.get("source")
+    if isinstance(source, dict) and source.get("type") == "base64":
+        data = str(source.get("data") or "")
+        if not data:
+            return None
+        try:
+            return str(source.get("media_type") or "image/png"), _b64_to_bytes(data)
+        except Exception:
+            return None
+    info = part.get("image_url")
+    if isinstance(info, dict):
+        url = str(info.get("url") or "")
+    elif isinstance(info, str):
+        url = info
+    else:
+        url = ""
+    if url.startswith("data:"):
+        decoded = _decode_data_url(url)
+        if decoded is None:
+            return None
+        mime, blob = decoded
+        return (mime or "image/png"), blob
+    if not url and isinstance(part.get("data"), str) and part.get("data"):
+        try:
+            return (
+                str(part.get("mime_type") or "image/png"),
+                _b64_to_bytes(str(part.get("data"))),
+            )
+        except Exception:
+            return None
+    return None
+
+
+def extract_image_url(part: dict[str, Any]) -> str | None:
+    """Return a remote ``http(s)`` image URL from a content part, if any.
+
+    Args:
+        part: A content block.
+
+    Returns:
+        The URL string for remote references, otherwise ``None``.
+    """
+    if not isinstance(part, dict):
+        return None
+    info = part.get("image_url")
+    if isinstance(info, dict):
+        url = str(info.get("url") or "")
+    elif isinstance(info, str):
+        url = info
+    else:
+        url = ""
+    return url if url.startswith(("http://", "https://")) else None
+
+
+def extract_media_source(part: dict[str, Any]) -> tuple[str, bytes] | None:
+    """Extract bytes from a provider-agnostic ``media`` content part.
+
+    ``media`` is the harness representation for PDF/audio/video attachments;
+    each backend maps it to the surface its provider really supports (Google
+    ``inline_data``, Anthropic ``document``, OpenAI ``input_audio`` /
+    ``file``) and degrades to text otherwise.
+
+    Args:
+        part: A content block.
+
+    Returns:
+        ``(mime, bytes)`` or ``None`` when the part is not decodable media.
+    """
+    if not isinstance(part, dict) or part.get("type") != "media":
+        return None
+    media_type = str(part.get("media_type") or "").lower()
+    data = part.get("data")
+    if not media_type or not isinstance(data, str) or not data:
+        return None
+    try:
+        return media_type, _b64_to_bytes(data)
+    except Exception:
+        return None
+
+
+def media_mime_for_attachment(
+    att: dict[str, Any],
+    declared: str,
+    payload: tuple[str | None, bytes] | None,
+) -> str | None:
+    """Resolve the media MIME type of a non-image attachment.
+
+    Args:
+        att: Attachment dict.
+        declared: MIME type claimed by the client.
+        payload: Pre-read bytes, or ``None``.
+
+    Returns:
+        A MIME type for PDF/audio/video attachments, otherwise ``None``.
+        SVG is excluded: it is text and is handled by file-reading tools.
+    """
+    if payload is None:
+        return None
+    mime = (declared or "").lower()
+    if not mime:
+        mime = mimetypes.guess_type(str(att.get("path") or ""))[0] or ""
+    if mime == "application/pdf" or mime.startswith(_MEDIA_MIME_PREFIXES):
+        return mime
+    return None
+
+
+def media_kind_of(media_type: str) -> str | None:
+    """Map a MIME type to the capability kind used by ``multimodal_input_kinds``.
+
+    Args:
+        media_type: Declared media MIME type (e.g. ``application/pdf``).
+
+    Returns:
+        ``"pdf"``, ``"audio"``, ``"video"`` or ``None`` for other MIME types.
+    """
+    mime = (media_type or "").lower()
+    if mime == "application/pdf":
+        return "pdf"
+    if mime.startswith("audio/"):
+        return "audio"
+    if mime.startswith("video/"):
+        return "video"
+    return None
+
+
+def declared_multimodal_kinds(backend: Any) -> frozenset[str]:
+    """Return the media kinds the backend's chat API documents as input.
+
+    The declaration lives on the backend (``multimodal_input_kinds``) so each
+    provider states its real surface in one place, and the same value drives
+    both request conversion and the capability probe.  Backends without the
+    attribute (failover/router wrappers, third-party adapters) default to
+    images only, the one kind every chat API understands.
+
+    Args:
+        backend: Backend instance being probed or used for a request.
+
+    Returns:
+        A frozenset drawn from :data:`MULTIMODAL_INPUT_KINDS`.
+    """
+    declared = getattr(backend, "multimodal_input_kinds", None)
+    if callable(declared):
+        try:
+            declared = declared()
+        except Exception:
+            logger.debug("exception suppressed", exc_info=True)
+            declared = None
+    if isinstance(declared, (set, frozenset, tuple, list)):
+        kinds = {
+            str(kind).lower()
+            for kind in declared
+            if str(kind).lower() in MULTIMODAL_INPUT_KINDS
+        }
+        if kinds:
+            return frozenset(kinds)
+    return frozenset({"image"})
+
+
+def build_user_content_blocks(
+    prompt: str,
+    attachments: list[dict[str, Any]] | None,
+    *,
+    max_images: int = _MAX_IMAGES_PER_MESSAGE,
+    text_formatter: Any = None,
+    allowed_media: frozenset[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Build a multimodal user content array from a prompt and attachments.
+
+    Images that cannot be decoded, exceed the per-message budget, or use an
+    unsupported container degrade to a text note instead of being dropped
+    silently, so the model still knows a file was attached and can retry via
+    a file tool.  Non-image media is only inlined when the backend declares
+    that kind; otherwise a text note points at the file so a 15 MB video is
+    never base64-encoded for a provider that will refuse it.
+
+    Args:
+        prompt: The user's text (may be empty when the turn is attachment-
+            only).
+        attachments: Raw attachment dicts from the client.
+        max_images: Maximum number of image blocks to emit.
+        text_formatter: Optional callable that renders the non-image
+            attachments into one text block.  Passing the caller's existing
+            renderer keeps inline-text behaviour identical to the
+            text-only branch instead of duplicating that logic here.
+        allowed_media: Media kinds the active backend accepts
+            (:func:`declared_multimodal_kinds`).  ``None`` accepts every
+            kind, which is the historical behaviour.
+
+    Returns:
+        A content array starting with the prompt text, followed by image
+        blocks and one text block for the remaining attachments.
+    """
+    blocks: list[dict[str, Any]] = []
+    if prompt:
+        # Strict providers reject an empty text part, so an attachment-only
+        # turn must not start with ``{"type": "text", "text": ""}``.
+        blocks.append({"type": "text", "text": prompt})
+    image_count = 0
+    non_images: list[dict[str, Any]] = []
+    for att in attachments or []:
+        if not isinstance(att, dict):
+            continue
+        name = str(att.get("name") or "file")
+        path = str(att.get("path") or "")
+        declared = str(att.get("mime_type") or "")
+        payload = read_attachment_payload(att)
+        sniffed = sniff_image_mime(payload[1]) if payload else None
+        is_image = (
+            declared.startswith("image/") and declared != "image/svg+xml"
+        ) or sniffed is not None
+        if is_image and image_count < max_images:
+            normalized = (
+                normalize_image_payload(payload[1], payload[0] or declared)
+                if payload
+                else None
+            )
+            if normalized is not None:
+                mime, blob = normalized
+                block: dict[str, Any] = {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{mime};base64,{_bytes_to_b64(blob)}"},
+                }
+                if path:
+                    # Internal breadcrumb: persistence swaps the base64 body
+                    # for a ``file://`` reference and the model phase expands
+                    # it again.  Stripped before any request goes out.
+                    block["_path"] = path
+                blocks.append(block)
+                image_count += 1
+                continue
+            blocks.append(
+                {
+                    "type": "text",
+                    "text": describe_image_attachment(att, payload=payload),
+                }
+            )
+            continue
+        if is_image:
+            blocks.append(
+                {
+                    "type": "text",
+                    "text": f"[Attached image omitted: {name} at `{path}` (per-message image limit reached)]",
+                }
+            )
+            continue
+        media_type = media_mime_for_attachment(att, declared, payload)
+        if media_type is not None:
+            kind = media_kind_of(media_type)
+            if allowed_media is not None and kind is not None and kind not in allowed_media:
+                blocks.append(
+                    {
+                        "type": "text",
+                        "text": (
+                            f"[Attached {name} ({media_type}) at `{path}` — the "
+                            "active endpoint does not accept this media type "
+                            "inline. If you need to inspect the file, use the "
+                            "available file tools.]"
+                        ),
+                    }
+                )
+                continue
+            if payload is not None and len(payload[1]) <= _MAX_MEDIA_BYTES:
+                media_block: dict[str, Any] = {
+                    "type": "media",
+                    "media_type": media_type,
+                    "data": _bytes_to_b64(payload[1]),
+                    "name": name,
+                }
+                if path:
+                    media_block["_path"] = path
+                blocks.append(media_block)
+            else:
+                blocks.append(
+                    {
+                        "type": "text",
+                        "text": f"[Attached {name} ({media_type}) at `{path}` — too large to inline; "
+                        "ask the user to upload a smaller file or use a file tool]",
+                    }
+                )
+            continue
+        non_images.append(att)
+    rendered = _render_non_images(non_images, text_formatter)
+    if rendered:
+        blocks.append({"type": "text", "text": rendered})
+    if not blocks:
+        blocks.append({"type": "text", "text": ""})
+    return blocks
+
+
+def _render_non_images(
+    attachments: list[dict[str, Any]], text_formatter: Any = None
+) -> str:
+    """Render non-image attachments with the caller's formatter or a list fallback.
+
+    Args:
+        attachments: Non-image attachment dicts.
+        text_formatter: Optional existing renderer.
+
+    Returns:
+        The rendered text, or ``""`` when there is nothing to render.
+    """
+    if not attachments:
+        return ""
+    if callable(text_formatter):
+        try:
+            rendered = str(text_formatter(attachments) or "")
+            if rendered:
+                return rendered
+        except Exception:
+            pass
+    return "\n".join(
+        f"- **{att.get('name') or 'file'}**"
+        + (f" at `{att.get('path')}`" if att.get("path") else "")
+        for att in attachments
+    )
+
+
+_MAX_OCR_TEXT_CHARS = 4000
+
+
+def describe_image_attachment(
+    att: dict[str, Any],
+    payload: tuple[str | None, bytes] | None = None,
+) -> str:
+    """Project an image as text for models without vision support.
+
+    Local OCR extracts visible text while the header keeps format,
+    dimensions, size and path, so a text-only model receives information it
+    can actually use instead of a bare filename.
+
+    Args:
+        att: Attachment dict carrying ``content`` and/or ``path``.
+        payload: Pre-read ``(mime, bytes)`` when the caller already loaded
+            the attachment, avoiding a second disk read.
+
+    Returns:
+        A textual description safe to place in the user message.
+    """
+    name = str(att.get("name") or "image")
+    path = str(att.get("path") or "")
+    if payload is None:
+        payload = read_attachment_payload(att)
+    if payload is None:
+        return f"[Attached image: {name} at `{path}` (could not be read)]"
+    declared, data = payload
+    mime = sniff_image_mime(data) or (
+        declared or str(att.get("mime_type") or "")
+    ).lower()
+    normalized = normalize_image_payload(data, mime)
+    if normalized is not None:
+        mime, blob = normalized
+    else:
+        blob = data
+    dimensions = ""
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(blob)) as probe:
+            dimensions = f"{probe.width}x{probe.height}, "
+    except Exception:
+        dimensions = ""
+    header = (
+        f"[Attached image: {name} "
+        f"({mime or 'unknown'}, {dimensions}{max(1, len(data) // 1024)} KB)"
+    )
+    if path:
+        header += f" at `{path}`"
+    header += "]"
+    ocr_text = ""
+    try:
+        from encre.computer.ocr import ocr_image
+
+        lines = [str(item.get("text") or "").strip() for item in ocr_image(blob)]
+        unique = list(dict.fromkeys(line for line in lines if line))
+        ocr_text = "\n".join(unique)[:_MAX_OCR_TEXT_CHARS]
+    except Exception:
+        ocr_text = ""
+    if ocr_text:
+        return (
+            f"{header}\nThe active model cannot see images. "
+            f"Local OCR extracted this text:\n<ocr>\n{ocr_text}\n</ocr>"
+        )
+    return (
+        f"{header}\nThe active model cannot see images and local OCR found no text. "
+        "If the image matters, read it with the file_read tool (SVG files are "
+        "plain XML and read fine) or ask the user to switch to a vision-capable "
+        "model. Do not claim to have seen the image."
+    )
+
+
+def build_text_attachments(
+    attachments: list[dict[str, Any]] | None,
+    text_formatter: Any = None,
+) -> str:
+    """Render every attachment as text for models without vision support.
+
+    Images go through :func:`describe_image_attachment` (metadata + local
+    OCR); everything else uses the caller's existing renderer, so the
+    text-only path still inlines text files exactly as before.
+
+    Args:
+        attachments: Raw attachment dicts from the client.
+        text_formatter: Existing renderer for non-image attachments.
+
+    Returns:
+        A single text block, or ``""`` when there is nothing to render.
+    """
+    described: list[str] = []
+    non_images: list[dict[str, Any]] = []
+    media_notes: list[str] = []
+    for att in attachments or []:
+        if not isinstance(att, dict):
+            continue
+        declared = str(att.get("mime_type") or "")
+        payload = read_attachment_payload(att)
+        sniffed = sniff_image_mime(payload[1]) if payload else None
+        is_image = (
+            declared.startswith("image/") and declared != "image/svg+xml"
+        ) or sniffed is not None
+        if is_image:
+            described.append(describe_image_attachment(att, payload=payload))
+        else:
+            media_type = media_mime_for_attachment(att, declared, payload)
+            if media_type is not None:
+                name = str(att.get("name") or "attachment")
+                path = str(att.get("path") or "")
+                media_notes.append(
+                    f"- {name} ({media_type})"
+                    + (f" at `{path}`" if path else "")
+                )
+            else:
+                non_images.append(att)
+    rendered = _render_non_images(non_images, text_formatter)
+    if rendered:
+        described.append(rendered)
+    if media_notes:
+        described.append(
+            "The active model cannot process these media types directly:\n"
+            + "\n".join(media_notes)
+            + "\nUse a file tool if the file has a text projection, or switch "
+            "to a model that supports this media type. Do not claim to have "
+            "viewed it."
+        )
+    return "\n\n".join(part for part in described if part)
+
+
+
+# ── Image reference persistence ─────────────────────────────────────
+#
+# Session JSON is rewritten on every turn.  Keeping a 3.4 MB base64 body in
+# it makes each save tens of megabytes and forces the whole conversation to
+# pay for image bytes it already sent.  Messages therefore persist a
+# ``file://`` reference and the model phase expands it back just before the
+# request, which mirrors how the flagship agents keep attachment payloads
+# out of the transcript while staying replayable.
+
+_FILE_URL_PREFIX = "file://"
+
+
+@lru_cache(maxsize=64)
+def _cached_image_data_url(path: str, _mtime_ns: int, _size: int) -> str:
+    """Load, normalize and cache one on-disk image as a data URL.
+
+    Args:
+        path: Absolute image path.
+        _mtime_ns: Modification time, part of the cache key so a replaced
+            file is re-read.
+        _size: File size, part of the cache key for cheap invalidation.
+
+    Returns:
+        A ``data:`` URL, or ``""`` when the file is missing or unusable.
+    """
+    payload = read_attachment_payload({"path": path})
+    if payload is None:
+        return ""
+    normalized = normalize_image_payload(payload[1], payload[0])
+    if normalized is None:
+        return ""
+    mime, blob = normalized
+    return f"data:{mime};base64,{_bytes_to_b64(blob)}"
+
+
+def _read_image_data_url(path: str) -> str:
+    """Return a data URL for *path*, invalidated by mtime and size."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return ""
+    return _cached_image_data_url(path, int(stat.st_mtime_ns), int(stat.st_size))
+
+
+def dehydrate_image_paths(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Replace inline base64 image bodies with ``file://`` references.
+
+    Called on the copy headed to disk, never on the in-memory transcript, so
+    rendering keeps its payload while persistence stays small.
+
+    Args:
+        messages: Conversation messages in OpenAI format.
+
+    Returns:
+        The original list when nothing changed, otherwise a new list whose
+        image parts point at their source file.
+    """
+    if not messages:
+        return messages
+    out: list[dict[str, Any]] = []
+    changed = False
+    for message in messages:
+        if not isinstance(message, dict):
+            out.append(message)
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            out.append(message)
+            continue
+        parts: list[Any] = []
+        touched = False
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "image_url":
+                path = str(part.get("_path") or "")
+                info = part.get("image_url")
+                url = str(info.get("url") or "") if isinstance(info, dict) else ""
+                if path and url.startswith("data:"):
+                    parts.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": _FILE_URL_PREFIX + path},
+                            "_path": path,
+                        }
+                    )
+                    touched = True
+                    continue
+            if isinstance(part, dict) and part.get("type") == "media":
+                path = str(part.get("_path") or "")
+                data = part.get("data")
+                if path and isinstance(data, str) and data:
+                    parts.append(
+                        {
+                            "type": "media",
+                            "media_type": part.get("media_type", ""),
+                            "name": part.get("name", "file"),
+                            "data": "",
+                            "_path": path,
+                        }
+                    )
+                    touched = True
+                    continue
+            parts.append(part)
+        if touched:
+            clone = dict(message)
+            clone["content"] = parts
+            out.append(clone)
+            changed = True
+        else:
+            out.append(message)
+    return out if changed else messages
+
+
+def hydrate_image_paths(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Expand ``file://`` image references into data URLs before a request.
+
+    Also strips the internal ``_path`` breadcrumb: strict providers reject
+    unknown keys inside content parts.
+
+    Args:
+        messages: Conversation messages in OpenAI format.
+
+    Returns:
+        The original list when nothing changed, otherwise a projected list
+        carrying inline payloads.
+    """
+    if not messages:
+        return messages
+    out: list[dict[str, Any]] = []
+    changed = False
+    for message in messages:
+        if not isinstance(message, dict):
+            out.append(message)
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            out.append(message)
+            continue
+        parts: list[Any] = []
+        touched = False
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "image_url":
+                info = part.get("image_url")
+                url = str(info.get("url") or "") if isinstance(info, dict) else ""
+                path = str(part.get("_path") or "")
+                if not path and url.startswith(_FILE_URL_PREFIX):
+                    path = url[len(_FILE_URL_PREFIX):]
+                if path and (not url or url.startswith(_FILE_URL_PREFIX)):
+                    data_url = _read_image_data_url(path)
+                    if data_url:
+                        parts.append(
+                            {"type": "image_url", "image_url": {"url": data_url}}
+                        )
+                    else:
+                        parts.append(
+                            {
+                                "type": "text",
+                                "text": f"[Attached image unavailable: {path}]",
+                            }
+                        )
+                    touched = True
+                    continue
+                if "_path" in part:
+                    cleaned = dict(part)
+                    cleaned.pop("_path", None)
+                    parts.append(cleaned)
+                    touched = True
+                    continue
+            if isinstance(part, dict) and part.get("type") == "media":
+                path = str(part.get("_path") or "")
+                data = part.get("data")
+                if path and not data:
+                    raw = read_attachment_payload({"path": path})
+                    if raw is not None:
+                        parts.append(
+                            {
+                                "type": "media",
+                                "media_type": part.get("media_type")
+                                or "application/octet-stream",
+                                "name": part.get("name", "file"),
+                                "data": _bytes_to_b64(raw[1]),
+                            }
+                        )
+                    else:
+                        parts.append(
+                            {
+                                "type": "text",
+                                "text": f"[Attached media unavailable: {path}]",
+                            }
+                        )
+                    touched = True
+                    continue
+                if "_path" in part:
+                    cleaned = dict(part)
+                    cleaned.pop("_path", None)
+                    parts.append(cleaned)
+                    touched = True
+                    continue
+            parts.append(part)
+        if touched:
+            clone = dict(message)
+            clone["content"] = parts
+            out.append(clone)
+            changed = True
+        else:
+            out.append(message)
+    return out if changed else messages
+
+
 # ── Multimodal capability probing ──────────────────────────────────
 
-# Tiny valid 1x1 transparent PNG injected into a probe message to test
-# whether the provider endpoint accepts image (multimodal) content.
+# Tiny valid 1x1 transparent PNG kept as a fallback when Pillow is missing.
 _PROBE_PNG_B64 = (
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
 )
+_PROBE_PNG_CACHE = ""
+
+
+def _probe_png_b64() -> str:
+    """Return the base64 payload of the probe image.
+
+    The probe uses a 64x64 solid PNG rather than a 1x1 pixel: several
+    gateways and vision models reject degenerate single-pixel images with a
+    400 that looks exactly like "this model cannot see images".  Pillow is
+    already a harness dependency, so the image is generated once and cached;
+    the hand-written 1x1 PNG remains as a zero-dependency fallback.
+
+    Returns:
+        Base64-encoded PNG bytes (no data-URL prefix).
+    """
+    global _PROBE_PNG_CACHE
+    if _PROBE_PNG_CACHE:
+        return _PROBE_PNG_CACHE
+    try:
+        from PIL import Image
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (64, 64), (255, 255, 255)).save(
+            buffer, format="PNG", optimize=True
+        )
+        _PROBE_PNG_CACHE = base64.b64encode(buffer.getvalue()).decode("ascii")
+    except Exception:
+        _PROBE_PNG_CACHE = _PROBE_PNG_B64
+    return _PROBE_PNG_CACHE
+
+_VISION_PROBE_ANSWER = "42"
+_VISION_PROBE_CACHE = ""
+
+
+def _vision_probe_png_b64() -> str:
+    """Return a 128x96 PNG containing the digits ``42``.
+
+    A solid-colour probe only proves the endpoint accepted the request; it
+    cannot tell "the model saw the image" from "the model ignored it".  Asking
+    for the digits makes the answer checkable, which is what makes the
+    validation result trustworthy.
+
+    Returns:
+        Base64-encoded PNG bytes (no data-URL prefix).
+    """
+    global _VISION_PROBE_CACHE
+    if _VISION_PROBE_CACHE:
+        return _VISION_PROBE_CACHE
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+
+        image = Image.new("RGB", (128, 96), (255, 255, 255))
+        draw = ImageDraw.Draw(image)
+        try:
+            font = ImageFont.load_default(size=56)
+        except TypeError:
+            font = ImageFont.load_default()
+        box = draw.textbbox((0, 0), _VISION_PROBE_ANSWER, font=font)
+        draw.text(
+            (
+                (128 - (box[2] - box[0])) / 2,
+                (96 - (box[3] - box[1])) / 2 - box[1],
+            ),
+            _VISION_PROBE_ANSWER,
+            fill=(0, 0, 0),
+            font=font,
+        )
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG", optimize=True)
+        _VISION_PROBE_CACHE = base64.b64encode(buffer.getvalue()).decode("ascii")
+    except Exception:
+        _VISION_PROBE_CACHE = _probe_png_b64()
+    return _VISION_PROBE_CACHE
+
+
+_VISION_PROBE_ANSWER_FORMS = (
+    _VISION_PROBE_ANSWER,
+    "fortytwo",
+    "forty-two",
+    "四十二",
+    "四二",
+)
+
+# Phrases a model uses when it is text-only or did not receive the image.
+# Matching them turns a "200 but blind" answer into a definitive negative.
+_VISION_REFUSAL_MARKERS = (
+    "cannotsee",
+    "can'tsee",
+    "cannotview",
+    "cannotprocessimage",
+    "cannotprocessimages",
+    "cannotanalyzeimage",
+    "notabletosee",
+    "notabletoview",
+    "unabletosee",
+    "unabletoview",
+    "don'tsee",
+    "donotsee",
+    "noimage",
+    "noimages",
+    "noimagewas",
+    "withoutimage",
+    "textonly",
+    "text-only",
+    "textbased",
+    "text-based",
+    "doesnotsupportimage",
+    "doesnotsupportimages",
+    "imagenotprovided",
+    "imagewasnotprovided",
+    "无法查看",
+    "无法看到",
+    "看不到",
+    "没有图片",
+    "未提供图片",
+    "纯文本",
+    "仅支持文本",
+)
+
+
+def _vision_answer_verdict(answer: str) -> str:
+    """Interpret the model's answer to the vision probe.
+
+    The probe image contains ``42``; a model that really saw it says so.  A
+    200 response whose answer neither repeats the digits nor refuses proves
+    nothing -- it is reported as ``"unknown"`` instead of a false
+    ``"supported"``, which is what made validation unable to distinguish a
+    vision model from a text-only endpoint that silently drops the image.
+
+    Args:
+        answer: Assistant text from the probe request.
+
+    Returns:
+        ``"supported"`` when the digits were read back, ``"unsupported"``
+        when the model explicitly says it cannot see images, and ``"unknown"``
+        when the answer is inconclusive.
+    """
+    compact = "".join((answer or "").split()).lower()
+    if not compact:
+        return "unknown"
+    if any(form in compact for form in _VISION_PROBE_ANSWER_FORMS):
+        return "supported"
+    if any(marker in compact for marker in _VISION_REFUSAL_MARKERS):
+        return "unsupported"
+    return "unknown"
+
+
+def _openai_answer_text(data: dict[str, Any]) -> str:
+    """Extract assistant text from an OpenAI chat-completions response body."""
+    try:
+        choices = data.get("choices") or []
+        content = choices[0].get("message", {}).get("content", "")
+        if isinstance(content, list):
+            return " ".join(
+                str(part.get("text", ""))
+                for part in content
+                if isinstance(part, dict)
+            )
+        return str(content or "")
+    except Exception:
+        return ""
+
+
+def _google_answer_text(data: dict[str, Any]) -> str:
+    """Extract assistant text from a Gemini generateContent response body."""
+    try:
+        candidates = data.get("candidates") or []
+        parts = candidates[0].get("content", {}).get("parts", [])
+        return " ".join(
+            str(part.get("text", "")) for part in parts if isinstance(part, dict)
+        )
+    except Exception:
+        return ""
+
 
 # Probe failures are classified: only definitive negative signals (HTTP
-# 404/405, connection refused) prove an endpoint is absent and are recorded
-# as "unsupported".  Transient failures (429, timeouts, auth errors, 5xx)
-# are inconclusive and recorded as "unknown" so they are never cached as a
-# permanent "unsupported" verdict.
+# 404/405, or a 400/415/422 whose body explicitly rejects media) prove an
+# endpoint cannot take media and are recorded as "unsupported".  Transient
+# failures (429, timeouts, auth errors, 5xx) are inconclusive and recorded as
+# "unknown" so they are never cached as a permanent "unsupported" verdict.
 
 # Probe budget.  Validation runs inside a settings dialog that holds one
 # WebSocket round trip open, so every probe step has an explicit ceiling:
@@ -161,49 +1342,32 @@ def _anthropic_headers(backend: Any) -> dict[str, str]:
 
 
 async def probe_multimodal_support(backend: Any) -> str:
-    """Probe whether a backend endpoint accepts image (multimodal) content.
+    """Probe whether a backend endpoint really accepts image input.
 
-    Sends a minimal chat message carrying a tiny 1x1 PNG.  Returns:
+    Sends a 128x96 PNG containing the digits ``42`` and asks for the number.
+    The answer is checked, so an endpoint that returns 200 while silently
+    ignoring the image is not reported as vision-capable.  Returns:
 
-    * ``"supported"``   -- the endpoint accepted the image block.
+    * ``"supported"``   -- the endpoint accepted the image *and* the model
+      read the digits back.
     * ``"unsupported"`` -- a definitive negative: the provider rejected the
-      image content or the endpoint is not reachable (connection refused).
+      image content in its error body, the endpoint is missing, or the model
+      explicitly says it cannot see images.
     * ``"unknown"``     -- an inconclusive probe (429, timeout, auth error,
-      5xx).  The caller must not treat this as a permanent negative.
+      5xx, or a 200 whose answer does not confirm the image was read).  The
+      caller must not treat this as a permanent negative.
+
+    The live probe is the only authority.  A backend's declared
+    ``supports_vision_input()`` flag is *not* used to short-circuit it: those
+    flags are per-backend heuristics (and text-only and vision models share
+    the same backend class), so trusting them is exactly why validation could
+    never tell whether a model was really multimodal.  Relays, gateways and
+    official endpoints are all probed the same way; the endpoint itself is
+    the source of truth.
 
     OpenAI-protocol backends are probed with an ``image_url`` content
     block; Anthropic-protocol backends with a native ``image`` block.
-
-    When a backend *declares* that it cannot take vision input
-    (``supports_vision_input() -> False``), that is treated as authoritative
-    -- but only on the provider's official endpoint (``DEFAULT_BASE_URL``).
-    Many text-only endpoints (e.g. DeepSeek) silently accept an
-    ``image_url`` content block and still return 200 -- the declared flag is
-    the only reliable signal for them.  A custom ``base_url`` (relay,
-    gateway, self-hosted server) may route the same backend type to a
-    vision-capable model, so there the declared negative is ignored and the
-    live probe decides.
     """
-    declared = getattr(backend, "supports_vision_input", None)
-    if callable(declared):
-        try:
-            if not declared():
-                # A declared negative is only authoritative on the provider's
-                # official endpoint.  A custom base_url (relay, gateway,
-                # self-hosted server) may route the same backend type to a
-                # vision-capable model, so fall through to the live probe.
-                endpoint = str(
-                    getattr(backend, "api_base_url", None)
-                    or getattr(backend, "base_url", "")
-                    or ""
-                ).rstrip("/")
-                default_base = str(
-                    getattr(backend, "DEFAULT_BASE_URL", "") or ""
-                ).rstrip("/")
-                if endpoint == default_base:
-                    return "unsupported"
-        except Exception:
-            logger.debug("exception suppressed", exc_info=True)
     if hasattr(backend, "_post_json_async") and hasattr(backend, "_multimodal_base"):
         # OpenAI / OpenAI-compatible protocol.
         return await _probe_openai_protocol(backend)
@@ -220,7 +1384,7 @@ async def probe_multimodal_support(backend: Any) -> str:
     except Exception:
         logger.debug("exception suppressed", exc_info=True)
     # Final fallback: probe through the backend's own chat() method so
-    # method-level backends (Bedrock, Local, Failover, Router, ...) are still
+    # method-level backends (SDK-based, local, composite, ...) are still
     # verified for multimodal input.
     return await _probe_common_protocol(backend)
 
@@ -228,16 +1392,19 @@ async def probe_multimodal_support(backend: Any) -> str:
 async def _probe_openai_protocol(backend: Any) -> str:
     payload: dict[str, Any] = {
         "model": backend.model,
-        "max_tokens": 8,
+        # Reasoning models spend part of the completion budget on hidden
+        # reasoning, so a tiny cap can come back with an empty answer and a
+        # false "unknown".  32 leaves room for "42" on every model family.
+        "max_tokens": 32,
         "messages": [
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": "what is in this image?"},
+                    {"type": "text", "text": "Reply with only the number in the image."},
                     {
                         "type": "image_url",
                         "image_url": {
-                            "url": f"data:image/png;base64,{_PROBE_PNG_B64}"
+                            "url": f"data:image/png;base64,{_vision_probe_png_b64()}"
                         },
                     },
                 ],
@@ -245,8 +1412,14 @@ async def _probe_openai_protocol(backend: Any) -> str:
         ],
     }
     try:
-        await backend._post_json_async("/chat/completions", payload)
-        return "supported"
+        # Some relays force-require sampling fields; merge the configured
+        # overrides so the probe is not rejected for a reason unrelated to
+        # media support.
+        merge = getattr(backend, "_merge_sampling_overrides", None)
+        if callable(merge):
+            merge(payload)
+        data = await backend._post_json_async("/chat/completions", payload)
+        return _vision_answer_verdict(_openai_answer_text(data))
     except Exception as exc:
         return _probe_error_verdict(exc)
 
@@ -254,7 +1427,7 @@ async def _probe_openai_protocol(backend: Any) -> str:
 async def _probe_anthropic_protocol(backend: Any) -> str:
     body: dict[str, Any] = {
         "model": backend.model,
-        "max_tokens": 8,
+        "max_tokens": 16,
         "messages": [
             {
                 "role": "user",
@@ -264,10 +1437,10 @@ async def _probe_anthropic_protocol(backend: Any) -> str:
                         "source": {
                             "type": "base64",
                             "media_type": "image/png",
-                            "data": _PROBE_PNG_B64,
+                            "data": _vision_probe_png_b64(),
                         },
                     },
-                    {"type": "text", "text": "what is in this image?"},
+                    {"type": "text", "text": "Reply with only the number in the image."},
                 ],
             }
         ],
@@ -275,21 +1448,30 @@ async def _probe_anthropic_protocol(backend: Any) -> str:
     try:
         resp = await backend._client.post("/messages", json=body, headers=_anthropic_headers(backend))
         if resp.status_code < 400:
-            return "supported"
-        return _status_verdict(resp.status_code)
+            try:
+                payload = resp.json()
+                answer = " ".join(
+                    str(block.get("text", ""))
+                    for block in payload.get("content", [])
+                    if isinstance(block, dict)
+                )
+            except Exception:
+                answer = ""
+            return _vision_answer_verdict(answer)
+        return _status_verdict(resp.status_code, resp.text)
     except Exception as exc:
         return _probe_error_verdict(exc)
 
 
 async def _probe_google_protocol(backend: Any) -> str:
-    """Probe Google / Gemini multimodal input with a native 1x1 PNG inline_data part."""
-    model = getattr(backend, "model", "gemini-2.5-pro")
+    """Probe Gemini multimodal input with a checkable 128x96 PNG inline_data part."""
+    model = getattr(backend, "model", "")
     base_url = str(getattr(backend, "base_url", "")).rstrip("/")
     url = f"{base_url}/models/{model}:generateContent"
     body: dict[str, Any] = {
         "contents": [{"parts": [
-            {"inline_data": {"mime_type": "image/png", "data": _PROBE_PNG_B64}},
-            {"text": "what is in this image?"},
+            {"inline_data": {"mime_type": "image/png", "data": _vision_probe_png_b64()}},
+            {"text": "Reply with only the number in the image."},
         ]}],
     }
     try:
@@ -297,8 +1479,13 @@ async def _probe_google_protocol(backend: Any) -> str:
             url, params={"key": getattr(backend, "api_key", "")}, json=body
         )
         if resp.status_code < 400:
-            return "supported"
-        return _status_verdict(resp.status_code)
+            try:
+                return _vision_answer_verdict(_google_answer_text(resp.json()))
+            except Exception:
+                # A 200 whose body cannot be parsed proves only that the
+                # request was accepted, not that the image was read.
+                return "unknown"
+        return _status_verdict(resp.status_code, resp.text)
     except Exception as exc:
         return _probe_error_verdict(exc)
 
@@ -339,33 +1526,78 @@ _ALL_NODES = (
 )
 
 
-def _status_verdict(status: int) -> str:
-    """Map an HTTP status from a probe request to a probe verdict."""
-    return "unsupported" if status in (404, 405) else "unknown"
+def _status_verdict(status: int, body: str = "") -> str:
+    """Map an HTTP status (plus error body) from a probe to a verdict.
+
+    A 400/415/422 alone is *not* proof that media input is unsupported: it
+    also covers a bad API key shape, an unknown model, or a temporarily
+    disabled endpoint.  Only a status in that range whose body actually talks
+    about image/vision/media content is treated as a definitive negative.
+    Auth, rate-limit and 5xx responses stay inconclusive.
+
+    Args:
+        status: HTTP status code returned by the probe.
+        body: Response body (or exception text) used to disambiguate 4xx.
+
+    Returns:
+        ``"unsupported"`` or ``"unknown"``.
+    """
+    if status in (404, 405):
+        return "unsupported"
+    if status in (400, 415, 422):
+        text = (body or "").lower()
+        markers = (
+            "image",
+            "vision",
+            "multimodal",
+            "content type",
+            "content_type",
+            "unsupported",
+            "not support",
+            "does not support",
+            "cannot process",
+            "invalid content",
+            "unknown variant",
+            "invalid type",
+            "media",
+        )
+        if any(marker in text for marker in markers):
+            return "unsupported"
+    return "unknown"
 
 
 def _probe_error_verdict(exc: BaseException) -> str:
     """Classify a probe failure as ``"unsupported"`` or ``"unknown"``.
 
-    Only definitive negative signals prove an endpoint is absent:
+    Only definitive negative signals prove an endpoint cannot take media:
 
+    * a backend that raises ``NotImplementedError`` (no such surface);
     * HTTP 404 / 405 (endpoint does not exist / method not allowed);
-    * connection refused / unreachable host (``httpx.ConnectError``,
-      ``httpx.ConnectTimeout``).
+    * HTTP 400/415/422 whose body explicitly rejects image/vision/media;
+    * connection refused / unreachable host.
 
     Everything else (429 rate limits, timeouts, auth errors, 5xx, provider
     quirks) is inconclusive and reported as ``"unknown"`` so a transient
     outage is never cached as a permanent ``"unsupported"`` capability.
     """
+    if isinstance(exc, NotImplementedError):
+        return "unsupported"
     status: int | None = None
+    body = ""
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
+        try:
+            body = exc.response.text or ""
+        except Exception:
+            body = ""
     else:
-        match = re.search(r"HTTP (\d{3})", str(exc))
+        raw = str(exc)
+        match = re.search(r"HTTP (\d{3})", raw)
         if match:
             status = int(match.group(1))
+            body = raw
     if status is not None:
-        return _status_verdict(status)
+        return _status_verdict(status, body)
     if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
         return "unsupported"
     return "unknown"
@@ -439,14 +1671,38 @@ async def probe_backend_capabilities(
             return await _probe_google_nodes(backend, include_multimodal)
     except Exception:
         logger.debug("exception suppressed", exc_info=True)
-    # Bedrock / Local / Failover / Router / anything else: probe through the
+    # SDK-based / local / composite / anything else: probe through the
     # backend's own methods (the SDK / in-process API is the node surface).
     return await _probe_common_nodes(backend, include_multimodal)
 
 
+async def _record_multimodal(out: dict[str, str], backend: Any) -> None:
+    """Record the per-kind multimodal verdicts for one backend.
+
+    ``multimodal_input`` carries the live image probe verdict, which the
+    per-model multimodal toggle consumes.  The other kinds are recorded from
+    the provider's own declaration (``multimodal_input_kinds``): there is no
+    cheap universal probe for PDF / audio / video -- uploading a real asset
+    on every validation would be slow and rate-limit prone -- and a provider
+    that documents a kind is the authority for it.
+
+    Args:
+        out: Capability map being filled in place.
+        backend: Backend instance under probe.
+    """
+    out[_NODE_MULTIMODAL_INPUT] = await probe_multimodal_support(backend)
+    declared = declared_multimodal_kinds(backend)
+    for kind in MULTIMODAL_INPUT_KINDS:
+        if kind == "image":
+            continue
+        out[f"{_NODE_MULTIMODAL_INPUT}_{kind}"] = (
+            "supported" if kind in declared else "unsupported"
+        )
+
+
 async def _probe_openai_nodes(backend: Any, include_multimodal: bool) -> dict[str, str]:
     out: dict[str, str] = {name: "unsupported" for name in _ALL_NODES}
-    png = base64.b64decode(_PROBE_PNG_B64)
+    png = base64.b64decode(_probe_png_b64())
 
     def _may(flag: str) -> bool:
         method = getattr(backend, flag, None)
@@ -513,7 +1769,7 @@ async def _probe_openai_nodes(backend: Any, include_multimodal: bool) -> dict[st
             backend._post_json_async("/realtime/sessions", {"model": backend.model}))
 
     if include_multimodal:
-        out[_NODE_MULTIMODAL_INPUT] = await probe_multimodal_support(backend)
+        await _record_multimodal(out, backend)
     return out
 
 
@@ -522,7 +1778,7 @@ async def _probe_anthropic_nodes(backend: Any, include_multimodal: bool) -> dict
     client = getattr(backend, "_client", None)
     if client is None:
         if include_multimodal:
-            out[_NODE_MULTIMODAL_INPUT] = await probe_multimodal_support(backend)
+            await _record_multimodal(out, backend)
         return out
     headers = _anthropic_headers(backend)
 
@@ -576,7 +1832,7 @@ async def _probe_anthropic_nodes(backend: Any, include_multimodal: bool) -> dict
         out[_NODE_REALTIME] = await _node_supported(_post("/realtime/sessions", {"model": backend.model}))
 
     if include_multimodal:
-        out[_NODE_MULTIMODAL_INPUT] = await probe_multimodal_support(backend)
+        await _record_multimodal(out, backend)
     return out
 
 
@@ -594,11 +1850,11 @@ async def _probe_google_nodes(backend: Any, include_multimodal: bool) -> dict[st
     client = getattr(backend, "_client", None)
     if client is None:
         if include_multimodal:
-            out[_NODE_MULTIMODAL_INPUT] = await probe_multimodal_support(backend)
+            await _record_multimodal(out, backend)
         return out
     params = {"key": getattr(backend, "api_key", "")}
     base_url = str(getattr(backend, "base_url", "")).rstrip("/")
-    model = getattr(backend, "model", "gemini-2.5-pro")
+    model = getattr(backend, "model", "")
 
     async def _post(path: str, body: dict[str, Any]) -> None:
         resp = await client.post(f"{base_url}{path}", params=params, json=body)
@@ -627,29 +1883,49 @@ async def _probe_google_nodes(backend: Any, include_multimodal: bool) -> dict[st
     out[_NODE_FINE_TUNING] = await _node_supported(_get("/tunedModels"))
 
     if include_multimodal:
-        out[_NODE_MULTIMODAL_INPUT] = await probe_multimodal_support(backend)
+        await _record_multimodal(out, backend)
     return out
 
 
 async def _consume_chat_with_data(
-    backend: Any, messages: list[dict[str, Any]], max_tokens: int = 8
-) -> bool:
-    """Run ``backend.chat(...)`` and report whether it produced content.
+    backend: Any, messages: list[dict[str, Any]], max_tokens: int = 32
+) -> tuple[bool, str]:
+    """Run ``backend.chat(...)`` and return ``(ok, assistant_text)``.
 
     Handles async generators (the common case), awaitables and plain sync
-    iterables.  An explicit backend error is treated as a failure.
+    iterables.  An explicit backend error is treated as a failure.  The text
+    is used to verify a vision probe actually read the image instead of
+    silently ignoring it.
     """
     result = backend.chat(messages=messages, max_tokens=max_tokens, stream=False)
 
-    async def _scan_asyncgen(agn: Any) -> bool:
+    def _scan(events: Any) -> tuple[bool, str]:
         saw_success = False
         saw_error = False
+        chunks: list[str] = []
+        for ev in events:
+            if getattr(ev, "error", None):
+                saw_error = True
+            elif hasattr(ev, "text") or getattr(ev, "finish_reason", None) is not None:
+                saw_success = True
+                text = getattr(ev, "text", "")
+                if text:
+                    chunks.append(str(text))
+        return (saw_success and not saw_error, "".join(chunks))
+
+    async def _scan_asyncgen(agn: Any) -> tuple[bool, str]:
+        saw_success = False
+        saw_error = False
+        chunks: list[str] = []
         async for ev in agn:
             if getattr(ev, "error", None):
                 saw_error = True
             elif hasattr(ev, "text") or getattr(ev, "finish_reason", None) is not None:
                 saw_success = True
-        return saw_success and not saw_error
+                text = getattr(ev, "text", "")
+                if text:
+                    chunks.append(str(text))
+        return (saw_success and not saw_error, "".join(chunks))
 
     if inspect.isasyncgen(result):
         return await _scan_asyncgen(result)
@@ -657,49 +1933,46 @@ async def _consume_chat_with_data(
         try:
             result = await result
         except Exception:
-            return False
+            return False, ""
         if inspect.isasyncgen(result):
             return await _scan_asyncgen(result)
-        return result is not None
+        return (result is not None, "")
     # Sync generator or list of events.
     try:
-        saw_success = False
-        saw_error = False
-        for ev in result:
-            if getattr(ev, "error", None):
-                saw_error = True
-            elif hasattr(ev, "text") or getattr(ev, "finish_reason", None) is not None:
-                saw_success = True
-        return saw_success and not saw_error
+        return _scan(result or [])
     except Exception:
-        return result is not None
+        return (result is not None, "")
 
 
 async def _probe_common_protocol(backend: Any) -> str:
-    """Fallback multimodal probe: pass a 1x1 PNG into the backend's own chat.
+    """Fallback multimodal probe through the backend's own ``chat`` surface.
 
     Works for method-level backends with no fixed HTTP protocol surface
-    (Bedrock / Local / Failover / Router, ...).
+    (SDK-based / local / composite backends, ...).  The probe image contains the
+    digits ``42`` and the answer is checked, so a model that silently ignores
+    images is not recorded as vision-capable.
     """
     messages: list[dict[str, Any]] = [{
         "role": "user",
         "content": [
-            {"type": "text", "text": "what is in this image?"},
+            {"type": "text", "text": "Reply with only the number in the image."},
             {"type": "image_url",
-             "image_url": {"url": f"data:image/png;base64,{_PROBE_PNG_B64}"}},
+             "image_url": {"url": f"data:image/png;base64,{_vision_probe_png_b64()}"}},
         ],
     }]
     try:
-        if await _consume_chat_with_data(backend, messages):
-            return "supported"
-    except Exception:
-        logger.debug("exception suppressed", exc_info=True)
-    return "unsupported"
+        ok, answer = await _consume_chat_with_data(backend, messages)
+        if not ok:
+            # A completed call without content is inconclusive, not a rejection.
+            return "unknown"
+        return _vision_answer_verdict(answer)
+    except Exception as exc:
+        return _probe_error_verdict(exc)
 
 
 async def _probe_common_nodes(backend: Any, include_multimodal: bool) -> dict[str, str]:
     """Generic method-level prober for backends without a probeable HTTP
-    protocol (Bedrock / Local / Failover / Router / unknown).  Each node is
+    protocol (SDK-based / local / composite / unknown).  Each node is
     verified by calling the backend's own public method with a minimal
     payload; any failure (NotImplementedError, auth, timeout) is recorded as
     ``unsupported``.  Write-heavy endpoints (files / batches / fine-tuning /
@@ -729,9 +2002,11 @@ async def _probe_common_nodes(backend: Any, include_multimodal: bool) -> dict[st
         except Exception:
             logger.debug("exception suppressed", exc_info=True)
 
-    # Chat exists on every backend and is the core node.
-    if await _consume_chat_with_data(backend, [{
-            "role": "user", "content": "hi"}]):
+    # Chat exists on every backend and is the core node.  The helper returns
+    # ``(ok, text)``; testing the bare tuple would always be truthy.
+    chat_ok, _chat_text = await _consume_chat_with_data(backend, [{
+            "role": "user", "content": "hi"}])
+    if chat_ok:
         out[_NODE_CHAT] = "supported"
 
     if hasattr(backend, "list_models"):
@@ -743,8 +2018,8 @@ async def _probe_common_nodes(backend: Any, include_multimodal: bool) -> dict[st
 
     # Generation / analysis nodes -- stable signatures, small safe payloads.
     await _call("generate_image", ("tiny test",), {"n": 1, "size": "256x256"}, _NODE_IMAGES_GENERATION)
-    await _call("edit_image", ("tiny test", _PROBE_PNG_B64), {"size": "256x256"}, _NODE_IMAGES_EDIT)
-    await _call("create_image_variation", (_PROBE_PNG_B64,), {"size": "256x256"}, _NODE_IMAGES_VARIATION)
+    await _call("edit_image", ("tiny test", _probe_png_b64()), {"size": "256x256"}, _NODE_IMAGES_EDIT)
+    await _call("create_image_variation", (_probe_png_b64(),), {"size": "256x256"}, _NODE_IMAGES_VARIATION)
     await _call("translate_audio", (base64.b64encode(_probe_wav_bytes()).decode(),), {}, _NODE_AUDIO_TRANSLATION)
     await _call("create_embeddings", ("hi",), {}, _NODE_EMBEDDINGS)
     await _call("create_moderation", ("hi",), {}, _NODE_MODERATION)
@@ -762,7 +2037,7 @@ async def _probe_common_nodes(backend: Any, include_multimodal: bool) -> dict[st
         out[_NODE_RESPONSES] = "supported"
 
     if include_multimodal:
-        out[_NODE_MULTIMODAL_INPUT] = await probe_multimodal_support(backend)
+        await _record_multimodal(out, backend)
     return out
 
 
@@ -873,7 +2148,7 @@ async def probe_reasoning_levels(
         if backend is None:
             return False
         try:
-            return await asyncio.wait_for(
+            ok, _text = await asyncio.wait_for(
                 _consume_chat_with_data(
                     backend,
                     [{"role": "user", "content": "hi"}],
@@ -881,6 +2156,7 @@ async def probe_reasoning_levels(
                 ),
                 timeout=_PROBE_CHAT_TIMEOUT,
             )
+            return ok
         except Exception:
             return False
         finally:
@@ -1098,10 +2374,10 @@ class MultimodalMixin:
             "size": size,
             "response_format": response_format,
         }
-        if model:
-            payload["model"] = model
-        else:
-            payload["model"] = self.model or "dall-e-3"
+        resolved_model = model or self.model
+        if not resolved_model:
+            raise ValueError("image generation requires an explicit model id")
+        payload["model"] = resolved_model
         if quality:
             payload["quality"] = quality
         if style:
@@ -1132,10 +2408,10 @@ class MultimodalMixin:
             "size": size,
             "response_format": response_format,
         }
-        if model:
-            form["model"] = model
-        else:
-            form["model"] = self.model or "dall-e-2"
+        resolved_model = model or self.model
+        if not resolved_model:
+            raise ValueError("image editing requires an explicit model id")
+        form["model"] = resolved_model
         if extra_params:
             for k, v in extra_params.items():
                 form[k] = str(v)
@@ -1164,10 +2440,10 @@ class MultimodalMixin:
             "size": size,
             "response_format": response_format,
         }
-        if model:
-            form["model"] = model
-        else:
-            form["model"] = self.model or "dall-e-2"
+        resolved_model = model or self.model
+        if not resolved_model:
+            raise ValueError("image variation requires an explicit model id")
+        form["model"] = resolved_model
         if extra_params:
             for k, v in extra_params.items():
                 form[k] = str(v)
@@ -1194,8 +2470,11 @@ class MultimodalMixin:
         prompt: str | None,
         extra_params: dict[str, Any] | None,
     ) -> AudioResult:
+        resolved_model = model or self.model
+        if not resolved_model:
+            raise ValueError("audio transcription requires an explicit model id")
         form: dict[str, Any] = {
-            "model": model or self.model or "whisper-1",
+            "model": resolved_model,
             "response_format": response_format,
             "temperature": str(temperature),
         }
@@ -1272,8 +2551,11 @@ class MultimodalMixin:
         extra_params: dict[str, Any] | None = None,
     ) -> EmbeddingResponse:
         """Generate embedding vectors using the OpenAI embeddings endpoint."""
+        resolved_model = model or self.model
+        if not resolved_model:
+            raise ValueError("embeddings require an explicit model id")
         payload: dict[str, Any] = {
-            "model": model or self.model or "text-embedding-3-small",
+            "model": resolved_model,
             "input": input,
             "encoding_format": encoding_format,
         }
@@ -1325,8 +2607,11 @@ class MultimodalMixin:
         extra_params: dict[str, Any] | None = None,
     ) -> ModerationResponse:
         """Classify input text via the OpenAI moderation endpoint."""
+        resolved_model = model or self.model
+        if not resolved_model:
+            raise ValueError("moderation requires an explicit model id")
         payload: dict[str, Any] = {
-            "model": model or self.model or "omni-moderation-latest",
+            "model": resolved_model,
             "input": input,
         }
         if extra_params:
@@ -1830,7 +3115,7 @@ class MultimodalMixin:
         """Return the provider identifier used for result tagging.
 
         Backends can override this to return their own name; the default
-        uses the class name (``OpenAIBackend``, ``DeepSeekBackend`` ...).
+        derives it from the class name (for example ``OpenAIBackend``).
         """
         return type(self).__name__.replace("Backend", "").lower()
 
@@ -1980,3 +3265,11 @@ def _parse_response_object(data: Any, provider: str) -> ResponseObject:
         provider=provider,
         raw=dict(data),
     )
+
+# Public aliases for host integrations (phase 6.4): capability probing and
+# payload validation are part of the supported backend surface.
+PROBE_CHAT_TIMEOUT = _PROBE_CHAT_TIMEOUT
+PROBE_REASONING_TIMEOUT = _PROBE_REASONING_TIMEOUT
+PROBE_TOTAL_TIMEOUT = _PROBE_TOTAL_TIMEOUT
+ProbeTimeoutError = _ProbeTimeoutError
+validate_chat = _validate_chat

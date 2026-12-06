@@ -1,25 +1,27 @@
-# ea-skill-market-research
+# Market Research
 
-EA (Encre Agent) system-default skill package.
+Researches markets with sizing, segmentation, competitor mapping, pricing checks, and demand validation that turn fuzzy ideas into decision-ready evidence.
 
-| Field | Value |
-| --- | --- |
-| Skill | `market-research` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+The skill produces market evidence, not opinions. It supports multiple research modes (sizing, opportunity validation, competitor landscape, segment selection, pricing, whitespace mapping, expansion) and enforces five core rules:
 
-```
-ea-skill-market-research/
-  pyproject.toml
-  ea_skill_market_research/
-    __init__.py
-    plugin.py
-    skills/
-      market-research/   # SKILL.md + references/assets
-```
+1. **Define the decision before research starts** — research must serve a decision.
+2. **Size the market in layers, not in headlines.**
+3. **Triangulate evidence and grade source quality.**
+4. **Segment before you generalize.**
+5. **Map competition around customer choice, not only brand names.**
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+It ships a research brief template and a quick reference, and tells you to use the smallest relevant file for the task.
+
+## How to use
+
+Trigger it on market-sizing, opportunity-validation, competitor-landscape, segment-selection, pricing, whitespace-mapping, or expansion work — especially "is this market worth entering?", "how big is the real opportunity?", or "what evidence would reduce risk before we build/launch/invest?".
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; uses the agent's web research for source gathering.

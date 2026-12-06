@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -81,10 +81,11 @@ from datetime import datetime
 from typing import Any, Dict, Optional, Set
 
 import aiohttp
+
 AIOHTTP_AVAILABLE = True
 
-from encre.gateway.config import Platform, PlatformConfig
-from encre.gateway.platforms.base import (
+from encre.pluginapi import Platform, PlatformConfig
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
     MessageEvent,
     MessageType,
@@ -301,9 +302,7 @@ class HomeAssistantAdapter(BasePlatformAdapter):
 
             # A dedicated REST session keeps outbound writes off the socket
             # the listener is reading from.
-            self._rest_session = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=30)
-            )
+            self._rest_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
 
             # No filters at all means nothing will ever be forwarded.  This
             # is reported loudly rather than as an error because the adapter
@@ -353,9 +352,7 @@ class HomeAssistantAdapter(BasePlatformAdapter):
         ws_url = self._hass_url.replace("https://", "wss://").replace("http://", "ws://")
         ws_url = f"{ws_url}/api/websocket"
 
-        self._session = aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=30)
-        )
+        self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
         self._ws = await self._session.ws_connect(ws_url, heartbeat=30, timeout=30)
 
         # The handshake is a strict four-message exchange: the server
@@ -370,10 +367,12 @@ class HomeAssistantAdapter(BasePlatformAdapter):
 
         # Present the long-lived access token.  It is sent over a TLS or
         # ws connection only, never logged.
-        await self._ws.send_json({
-            "type": "auth",
-            "access_token": self._hass_token,
-        })
+        await self._ws.send_json(
+            {
+                "type": "auth",
+                "access_token": self._hass_token,
+            }
+        )
 
         # A failure here means the token was rejected.  The full response is
         # logged rather than just the type, because Home Assistant reports
@@ -387,11 +386,13 @@ class HomeAssistantAdapter(BasePlatformAdapter):
         # Request the event stream, tagged with a fresh request id so the
         # acknowledgement can be correlated.
         sub_id = self._next_id()
-        await self._ws.send_json({
-            "id": sub_id,
-            "type": "subscribe_events",
-            "event_type": "state_changed",
-        })
+        await self._ws.send_json(
+            {
+                "id": sub_id,
+                "type": "subscribe_events",
+                "event_type": "state_changed",
+            }
+        )
 
         # The subscription only counts once the server has acknowledged it.
         # Returning before that point would leave the listener reading a
@@ -686,16 +687,12 @@ class HomeAssistantAdapter(BasePlatformAdapter):
             temp = attrs.get("current_temperature", "?")
             target = attrs.get("temperature", "?")
             return (
-                f"[Home Assistant] {friendly_name}: HVAC mode changed from "
-                f"'{old_val}' to '{new_val}' (current: {temp}, target: {target})"
+                f"[Home Assistant] {friendly_name}: HVAC mode changed from '{old_val}' to '{new_val}' (current: {temp}, target: {target})"
             )
 
         if domain == "sensor":
             unit = new_state.get("attributes", {}).get("unit_of_measurement", "")
-            return (
-                f"[Home Assistant] {friendly_name}: changed from "
-                f"{old_val}{unit} to {new_val}{unit}"
-            )
+            return f"[Home Assistant] {friendly_name}: changed from {old_val}{unit} to {new_val}{unit}"
 
         if domain == "binary_sensor":
             return (
@@ -705,22 +702,13 @@ class HomeAssistantAdapter(BasePlatformAdapter):
             )
 
         if domain in {"light", "switch", "fan"}:
-            return (
-                f"[Home Assistant] {friendly_name}: turned "
-                f"{'on' if new_val == 'on' else 'off'}"
-            )
+            return f"[Home Assistant] {friendly_name}: turned {'on' if new_val == 'on' else 'off'}"
 
         if domain == "alarm_control_panel":
-            return (
-                f"[Home Assistant] {friendly_name}: alarm state changed from "
-                f"'{old_val}' to '{new_val}'"
-            )
+            return f"[Home Assistant] {friendly_name}: alarm state changed from '{old_val}' to '{new_val}'"
 
         # Generic fallback
-        return (
-            f"[Home Assistant] {friendly_name} ({entity_id}): "
-            f"changed from '{old_val}' to '{new_val}'"
-        )
+        return f"[Home Assistant] {friendly_name} ({entity_id}): changed from '{old_val}' to '{new_val}'"
 
     # ------------------------------------------------------------------
     # Outbound messaging
@@ -778,7 +766,7 @@ class HomeAssistantAdapter(BasePlatformAdapter):
         }
         payload = {
             "title": "Encre Agent",
-            "message": content[:self.MAX_MESSAGE_LENGTH],
+            "message": content[: self.MAX_MESSAGE_LENGTH],
         }
 
         try:
@@ -911,12 +899,7 @@ async def _standalone_send(
     hass_url = (extra.get("url") or os.getenv("HASS_URL", "")).rstrip("/")
     token = (getattr(pconfig, "token", None) or os.getenv("HASS_TOKEN", "")).strip()
     if not hass_url or not token:
-        return {
-            "error": (
-                "Home Assistant standalone send: HASS_URL and HASS_TOKEN "
-                "must both be set"
-            )
-        }
+        return {"error": ("Home Assistant standalone send: HASS_URL and HASS_TOKEN must both be set")}
 
     url = f"{hass_url}/api/services/notify/notify"
     headers = {
@@ -926,17 +909,11 @@ async def _standalone_send(
     payload = {"message": message, "target": chat_id}
 
     try:
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=30)
-        ) as session:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
             async with session.post(url, headers=headers, json=payload) as resp:
                 if resp.status not in {200, 201}:
                     body = await resp.text()
-                    return {
-                        "error": (
-                            f"Home Assistant API error ({resp.status}): {body}"
-                        )
-                    }
+                    return {"error": (f"Home Assistant API error ({resp.status}): {body}")}
         return {
             "success": True,
             "platform": "homeassistant",

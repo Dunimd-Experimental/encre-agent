@@ -1,11 +1,25 @@
-# ea-tool-grep
+# Grep
 
-EA (Encre Agent) system-default tool package.
+High-fidelity content search that uses ripgrep when available, with a Rust-native fallback covering the same flag set.
 
-| Tool | Factory var | Tier |
-| --- | --- | --- |
-| `grep` | grep_tool | system-default |
+## What it does
 
-Auto-discovered by `encre.plugins.ea_scan` from `core/ea_tools/` (deployed into the plugin install dir before scanning). The tool
-implementations are verbatim copies of the corresponding `encre.tools.builtin`
-modules, adapted only by renaming the factory variable for the plugin system.
+A single `grep` tool with three actions:
+
+- **content** — return matching lines with line numbers.
+- **files_with_matches** — list only the files containing matches.
+- **count** — count matches per file.
+
+The flags mirror the ripgrep CLI, so familiar semantics apply regardless of which backend runs. It returns structured output instead of raw bash `grep`/`rg` output.
+
+## How to use
+
+The agent calls `grep` with `pattern`, `action`, and an optional `path`. Use it instead of bash `grep`/`rg` for reliable, structured searches across the workspace.
+
+## Configuration
+
+None required; ripgrep is used automatically when present, otherwise the Rust-native fallback runs.
+
+## Requirements
+
+Bundled with Encre Agent; no extra dependencies (ripgrep optional, fallback built in).

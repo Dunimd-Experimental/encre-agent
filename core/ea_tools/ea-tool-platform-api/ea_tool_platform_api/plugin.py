@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -38,7 +38,7 @@ can bind to them independently.
 
 from __future__ import annotations
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_platform_api.tool import batch_api_tool, file_api_tool, fine_tune_api_tool
 
 
@@ -86,7 +86,7 @@ class _PlatformApiPlugin(EncrePlugin):
         name="ea-tool-platform-api",
         display_name="Platform API",
         icon="server-cog",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: batch_api, file_api, fine_tuning_api.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

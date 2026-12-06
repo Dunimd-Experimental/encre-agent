@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,25 +21,24 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
+from __future__ import annotations
+
 """Lazy constructor for the cron scheduler.
 
-The actual scheduler class (``encre.scheduler.EncreScheduler``) lives in
+The concrete scheduler class (``encre.scheduler.EncreScheduler``) lives in
 the harness distribution, not here. Importing it eagerly at module load
 time would force the entire harness into memory just to touch this file,
 which is expensive and creates a hard dependency for anything that
-happens to import ``encre.cron`` for a lightweight reason.
+imports ``encre.cron`` for a lightweight reason.
 
-Instead, :func:`resolve_cron_scheduler` performs the import inside the
+:func:`resolve_cron_scheduler` therefore performs the import inside the
 function body, so the harness is only pulled in when a caller actually
-asks for a scheduler. This mirrors the general pattern used throughout
-the codebase of deferring heavy imports to the point of use.
+asks for a scheduler, deferring the heavy import to the point of use.
 
-The returned instance is a fresh scheduler each call. Callers that need
-a long-lived scheduler (the common case) should call this once at startup
+Each call returns a fresh scheduler instance. Callers that need a
+long-lived scheduler (the common case) should call this once at startup
 and hold onto the reference.
 """
-
-from __future__ import annotations
 
 from typing import Any
 
@@ -54,16 +53,16 @@ def resolve_cron_scheduler() -> Any:
     * :meth:`EncreScheduler.schedule` and :meth:`EncreScheduler.schedule_workflow`
       create new jobs (one-shot, cron, or workflow-based).
     * :meth:`EncreScheduler.list_jobs`, :meth:`EncreScheduler.get_job`,
-      :meth:`EncreScheduler.get_execution_history` for read access.
+      :meth:`EncreScheduler.get_execution_history` provide read access.
     * :meth:`EncreScheduler.cancel`, :meth:`EncreScheduler.cancel_all`,
       :meth:`EncreScheduler.toggle_job`, :meth:`EncreScheduler.update_job`,
-      :meth:`EncreScheduler.delete_job` for management.
+      :meth:`EncreScheduler.delete_job` manage existing jobs.
     * :meth:`EncreScheduler.on_job_complete` and
       :meth:`EncreScheduler.on_job_progress` register lifecycle callbacks
       that the harness uses to notify the UI about background work.
 
     The import is deferred to call time so that loading this module does
-    not force the entire harness distribution into memory. See the module
+    not force the entire harness distribution into memory; see the module
     docstring for details.
 
     Returns:

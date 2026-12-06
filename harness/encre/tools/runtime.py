@@ -48,7 +48,8 @@ from typing import Any
 # ---------------------------------------------------------------------------
 
 _current_loop: contextvars.ContextVar[Any] = contextvars.ContextVar(
-    "encre_current_loop", default=None,
+    "encre_current_loop",
+    default=None,
 )
 _parent_loop: Any = None
 
@@ -75,6 +76,11 @@ def _resolve_loop() -> Any:
     if ctx_loop is not None:
         return ctx_loop
     return _parent_loop
+
+
+def resolve_loop() -> Any:
+    """Public SDK alias for loop resolution used by plugin tool modules."""
+    return _resolve_loop()
 
 
 def get_loop_cancel_event() -> Any:
@@ -130,7 +136,8 @@ def clear_bash_abort_event(session_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 _current_workspace: contextvars.ContextVar[str | None] = contextvars.ContextVar(
-    "bash_workspace", default=None,
+    "bash_workspace",
+    default=None,
 )
 
 
@@ -154,7 +161,8 @@ def _get_workspace() -> str | None:
 # ---------------------------------------------------------------------------
 
 _current_progress_emitter: contextvars.ContextVar[Any] = contextvars.ContextVar(
-    "encre_current_progress_emitter", default=None,
+    "encre_current_progress_emitter",
+    default=None,
 )
 
 
@@ -177,6 +185,11 @@ def reset_progress_emitter(token: contextvars.Token) -> None:
 def _get_progress_emitter() -> Any:
     """Return the active tool-progress emitter, or ``None`` when unset."""
     return _current_progress_emitter.get()
+
+
+#: Public alias for the SDK surface: plugin tool modules import this through
+#: :mod:`encre.tools.base` (the tool SDK) instead of this internal module.
+get_progress_emitter = _get_progress_emitter
 
 
 # ---------------------------------------------------------------------------
@@ -266,9 +279,7 @@ def set_pending_tool_images(
     _pending_tool_images[_tool_images_key(session_id, tool_call_id)] = list(images)
 
 
-def pop_pending_tool_images(
-    session_id: str, tool_call_id: str
-) -> list[dict[str, str]]:
+def pop_pending_tool_images(session_id: str, tool_call_id: str) -> list[dict[str, str]]:
     """Take (and clear) the pending images for one tool execution."""
     return _pending_tool_images.pop(_tool_images_key(session_id, tool_call_id), None) or []
 
@@ -316,6 +327,16 @@ def set_browser_session_id(sid: str) -> None:
     """Set the session id used to key the current browser session."""
     global browser_session_id
     browser_session_id = sid
+
+
+def get_browser_session_id() -> str:
+    """Return the session id used to key the current browser session."""
+    return browser_session_id
+
+
+def get_browser_search_engine_url() -> str | None:
+    """Return the currently configured search-engine URL template."""
+    return browser_search_engine_url
 
 
 def set_cdp_url(url: str) -> None:
@@ -414,7 +435,12 @@ def _enforce_tool_policy(tool_name: str, tool_input: dict[str, Any] | None = Non
     if policy == "readonly" and tool_name in write_tools:
         return f"Tool {tool_name} is forbidden in readonly sub-agent policy."
     if policy == "readonly" and tool_name in (
-        "docker", "deploy", "workflow", "cron", "task", "agent",
+        "docker",
+        "deploy",
+        "workflow",
+        "cron",
+        "task",
+        "agent",
     ):
         return f"Tool {tool_name} is forbidden in readonly sub-agent policy."
     if policy == "no_writes" and tool_name in write_tools:

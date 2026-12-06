@@ -1,25 +1,22 @@
-# ea-skill-defuddle
+# Defuddle
 
-EA (Encre Agent) system-default skill package.
+Turns a noisy HTML page into clean markdown, stripping nav bars, cookie banners, and sidebar links.
 
-| Field | Value |
-| --- | --- |
-| Skill | `defuddle` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Defuddle extracts the article body from a web page and renders it as clean markdown. It is the **first choice when the URL points at content** — an article, docs page, or blog post — rather than an interactive app.
 
-```
-ea-skill-defuddle/
-  pyproject.toml
-  ea_skill_defuddle/
-    __init__.py
-    plugin.py
-    skills/
-      defuddle/   # SKILL.md + references/assets
-```
+- **When to use:** the user pastes a URL to read, summarize, quote, or analyze; you need docs/blog context before writing code; `web_fetch` returns megabytes of noise; or you only want the metadata fields (`title`, `description`, `domain`) without the body.
+- **When not to use:** the URL ends in `.md`/`.txt`/`.json` (use `web_fetch`), the page needs login/session or is JS-rendered (use the `browser` tool), or you need to click/scroll/fill a form (use the `browser` tool).
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Pass the content URL to defuddle; it returns the extracted markdown plus metadata. Use that as the source for reading, summarizing, or quoting.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; the defuddle library is available to the agent.

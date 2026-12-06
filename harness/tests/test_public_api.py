@@ -66,7 +66,7 @@ def test_spec_is_owned_by_the_harness_tree() -> None:
     spec_path = Path(spec.__file__).resolve()
     assert spec_path.parent.name == "encre"
     assert spec_path.parent.parent.name == "harness"
-    for name in ("EncreSpecEngine", "SpecDocument", "SpecSection", "SpecStatus"):
+    for name in ("EncreSpecEngine", "SpecFile", "SpecPackage", "SpecStatus"):
         assert hasattr(spec, name), name
 
 

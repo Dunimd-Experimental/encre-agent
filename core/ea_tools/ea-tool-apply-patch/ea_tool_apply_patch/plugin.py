@@ -1,7 +1,7 @@
 """EA Apply Patch Plugin."""
 from pathlib import Path
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_apply_patch.tool import apply_patch_tool
 
 _PLUGIN_DIR = Path(__file__).resolve().parent
@@ -16,7 +16,7 @@ class _ApplyPatchPlugin(EncrePlugin):
         name="ea-tool-apply-patch",
         display_name="Apply Patch",
         icon="git-merge",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default apply-patch tool.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,32 +23,26 @@
 
 from __future__ import annotations
 
-"""Embedded-terminal domain handlers: shell discovery, spawn, write, kill.
+"""Terminal lifecycle handlers for the desktop's embedded terminal panel.
 
-Owned client-message domain for the desktop terminal panel.
-:class:`TerminalHandlers` is mixed into :class:`encre.transport.ws.EncreWSHandler`
-and backs the ``ClientTerminalListShells`` / ``ClientTerminalSpawn`` /
-``ClientTerminalWrite`` / ``ClientTerminalResize`` / ``ClientTerminalKill``
-entries of that handler's ``_DISPATCH`` table.
+Mixed into ``EncreWSHandler`` to answer the terminal-related entries of that
+handler's dispatch table: ``ClientTerminalListShells``, ``ClientTerminalSpawn``,
+``ClientTerminalWrite``, ``ClientTerminalResize`` and ``ClientTerminalKill``.
 
-This is the only domain handler that owns a live external process, so the
-state model is different from the rest. A spawned shell is an
-``asyncio.subprocess.Process`` kept in ``self._term_sessions`` under a
+This is the only domain handler that owns a live external process, so its
+state model differs from the rest.  A spawned shell is an
+``asyncio.subprocess.Process`` held in ``self._term_sessions`` under a
 monotonically increasing id from ``self._term_seq``; the reader task keeps the
-byte buffer in the same entry and is tracked in ``self._tasks``. Neither
-:class:`encre.server.session_manager.SessionManager` nor the Encre Agent Core is
-involved -- this terminal is a UI convenience, not agent infrastructure. The
-agent's own bash tool uses the separate persistent-terminal path with its own
-abort events (see :func:`encre.tools.runtime.get_bash_abort_event`).
+accumulated byte buffer in the same entry and is tracked in ``self._tasks``.
+Neither the session manager nor Encre Agent Core is involved -- this terminal
+is a UI convenience, not agent infrastructure.
 
 Data flow:
-
 - stdin: ``ClientTerminalWrite`` -> ``proc.stdin.write`` + ``drain``.
-- stdout: reader task -> :func:`encre.tools._encoding.decode_bytes` ->
-  ``terminal_data`` frames, one per 4 KiB chunk read.
+- stdout: reader task -> ``decode_bytes`` -> ``terminal_data`` frames, one per
+  4 KiB chunk read.
 
 Public API:
-
 - :class:`TerminalHandlers`
 """
 
@@ -63,52 +57,44 @@ from encre.server.protocol import (
     ClientTerminalSpawn,
     ClientTerminalWrite,
 )
-from encre.tools._encoding import decode_bytes
+from encre import decode_bytes
 
 
 class TerminalHandlers:
-    """Embedded terminal lifecycle handlers.
+    """Handlers for the embedded terminal's lifecycle messages.
 
-    Mixed into :class:`encre.transport.ws.EncreWSHandler`; holds no state of
-    its own and uses ``_term_sessions``, ``_term_seq``, ``_tasks`` and
-    ``_send`` from :class:`~encre.protocol.handlers.base.HandlerBase`.
-
-    Lifecycle: stateless class; per-terminal state lives in
-    ``self._term_sessions`` for the lifetime of the spawned process.
+    Mixed into ``EncreWSHandler``; the class itself is stateless.  All
+    per-terminal state lives in ``self._term_sessions`` (owned by the composed
+    handler) for the lifetime of the spawned process, with the id counter in
+    ``self._term_seq`` and the reader tasks tracked in ``self._tasks``.
 
     Invariants:
-
     - Every id handed out is unique for the lifetime of the server process,
       since ``_term_seq`` is only ever incremented.
     - ``_term_sessions`` is pruned in exactly two places: the reader task's
       ``finally`` block when the process exits on its own, and
-      :meth:`_h_terminal_kill`. A write or resize against a dead id must
-      fail quietly rather than raise.
-    - The reader task is the only thing that writes to the connection for a
-      given terminal, so its frames are ordered by construction.
-
-    Args:
-        None. Inherits ``__init__`` from
-        :class:`~encre.protocol.handlers.base.HandlerBase` through the composed
-        handler.
+      ``_h_terminal_kill``.  A write or resize against a dead id must fail
+      quietly rather than raise.
+    - The reader task is the only writer to the connection for a given
+      terminal, so its frames are ordered by construction.
     """
 
     async def _h_terminal_list_shells(self, ws: Any, msg: ClientTerminalListShells) -> None:
-        """Advertise the shells this machine can launch.
+        """Report the shells that exist on this machine to the terminal panel.
 
         Args:
             ws: The connection to answer.
             msg: ``ClientTerminalListShells``; carries no payload.
 
         Returns:
-            None. Sends ``terminal_shells``.
+            None.  Sends ``terminal_shells`` with the probed list.
 
         Note:
-            The list is probed rather than declared, so the panel never
-            offers a shell that is not installed. Windows shells are located
-            by their well-known install paths because they are not on PATH,
-            while Unix shells are found by absolute path and interactive
-            interpreters by ``shutil.which``.
+            The candidates are checked for existence rather than declared
+            blindly, so the panel never offers a shell that is not installed.
+            Windows shells are located by their well-known install paths
+            because they are not on PATH, while Unix shells are found by
+            absolute path and interactive interpreters by ``shutil.which``.
         """
         is_windows = os.name == "nt"
         shells = []
@@ -139,7 +125,7 @@ class TerminalHandlers:
                 ``shell_args``; a sensible default is chosen per platform.
 
         Returns:
-            None. Sends ``terminal_spawned`` with the new terminal id, or an
+            None.  Sends ``terminal_spawned`` with the new terminal id, or an
             ``error`` frame with code ``terminal_error`` when the process
             cannot be created.
 
@@ -147,20 +133,18 @@ class TerminalHandlers:
             Never.
 
         Note:
-            ``stderr`` is merged into ``stdout`` so the panel renders a single
-            interleaved stream, which is what a real terminal shows. The
+            ``stderr`` is merged into ``stdout`` so the panel renders one
+            interleaved stream, which is what a real terminal shows.  The
             process is created with ``hidden_subprocess_kwargs()`` so it does
-            not open a visible console window on Windows. The id is allocated
+            not open a visible console window on Windows.  The id is allocated
             only after the process starts, so a failed spawn never burns a
-            number. The reader task is spawned last and tracked in
+            number.  The reader task is spawned last and tracked in
             ``self._tasks`` so it can be awaited or discarded on shutdown.
         """
         shell = msg.shell or ("powershell.exe" if os.name == "nt" else "/bin/bash")
         shell_args = msg.shell_args or []
         try:
-            from encre.capabilities.process import (
-                hidden_subprocess_kwargs,
-            )
+            from encre import hidden_subprocess_kwargs
             term_kwargs = hidden_subprocess_kwargs()
             proc = await asyncio.create_subprocess_exec(
                 shell, *shell_args,
@@ -178,11 +162,11 @@ class TerminalHandlers:
         self._term_sessions[tid] = term_info
         await self._send(ws, "terminal_spawned", id=tid)
 
-        # The reader runs for the life of the process. It appends to the
+        # The reader runs for the life of the process.  It appends to the
         # buffer for completeness but streams decoded 4 KiB chunks as they
         # arrive, so the panel does not wait for the process to exit.
         async def _read_stdout(*, proc=proc, term_info=term_info, tid=tid):
-            """Stream the spawned shell's stdout into the terminal panel.
+            """Stream one spawned shell's stdout into the terminal panel.
 
             Runs for the whole life of the process, reading 4 KiB chunks,
             appending each to the session buffer, and forwarding a decoded copy
@@ -203,10 +187,10 @@ class TerminalHandlers:
             Note:
                 Output is decoded with the lossy terminal decoder first and
                 falls back to a latin-1 replace decode, so an undecodable byte
-                sequence still renders instead of stalling the stream. The
-                ``finally`` clause pops the terminal from
-                ``self._term_sessions`` and sends one empty ``terminal_data``
-                frame as the EOF marker the panel uses to close the prompt.
+                sequence still renders instead of stalling the stream.  The
+                ``finally`` clause pops the terminal from ``self._term_sessions``
+                and sends one empty ``terminal_data`` frame as the EOF marker the
+                panel uses to close the prompt.
             """
             try:
                 while True:
@@ -225,13 +209,13 @@ class TerminalHandlers:
                 self._term_sessions.pop(tid, None)
                 await self._send(ws, "terminal_data", id=tid, data="")
 
-        # Registered with the loop via the default executor so output
-        # decoding never blocks the event loop.
+        # Spawn the reader as a task so output decoding never blocks the
+        # event loop; it is tracked so shutdown can await or discard it.
         _t = asyncio.ensure_future(_read_stdout())
         self._tasks.add(_t)
 
     async def _h_terminal_write(self, ws: Any, msg: ClientTerminalWrite) -> None:
-        """Forward keystrokes to a running terminal.
+        """Send typed input to a running terminal.
 
         Args:
             ws: The connection to answer.
@@ -239,14 +223,14 @@ class TerminalHandlers:
                 ``data`` to send.
 
         Returns:
-            None. Sends an ``error`` frame with code ``terminal_not_found``
+            None.  Sends an ``error`` frame with code ``terminal_not_found``
             when the id is unknown.
 
         Raises:
             Never.
 
         Note:
-            Writing to a closed stdin is swallowed rather than reported. The
+            Writing to a closed stdin is swallowed rather than reported.  The
             terminal may be in the middle of exiting at exactly this moment,
             and surfacing that as an error would make normal typing flaky.
             The reader task announces an ended terminal separately by sending
@@ -265,32 +249,32 @@ class TerminalHandlers:
                 pass
 
     async def _h_terminal_resize(self, ws: Any, msg: ClientTerminalResize) -> None:
-        """Recorded as accepted but deliberately a no-op.
+        """Acknowledge a resize request but perform no work.
 
         The panel is served by a byte stream over a pipe rather than a real
         PTY, so there is no controlling terminal to inform about a new size.
-        Keeping the message type wired in means the desktop can keep sending
-        resize requests unchanged when the backend does grow a PTY; the frame
-        is simply ignored today.
+        The message type stays wired in so the desktop can keep sending resize
+        requests unchanged when the backend grows a PTY; the frame is simply
+        ignored.
 
         Args:
             ws: The connection to answer.
             msg: ``ClientTerminalResize`` with the new dimensions.
 
         Returns:
-            None. No frame is sent.
+            None.  No frame is sent.
         """
         pass
 
     async def _h_terminal_kill(self, ws: Any, msg: ClientTerminalKill) -> None:
-        """Terminate a terminal, escalating to a hard kill if it hangs.
+        """Stop a terminal, escalating to a hard kill if it hangs.
 
         Args:
             ws: The connection to answer.
             msg: ``ClientTerminalKill`` with the terminal ``id``.
 
         Returns:
-            None. No frame is sent; the reader task announces termination on
+            None.  No frame is sent; the reader task announces termination on
             its own by emitting an empty ``terminal_data`` frame.
 
         Raises:
@@ -298,10 +282,10 @@ class TerminalHandlers:
 
         Note:
             The order is graceful first: ``terminate`` is given three seconds,
-            and only if the process is still alive is ``kill`` used. A shell
-            that exits quickly on terminate is not disturbed further. An id
+            and only if the process is still alive is ``kill`` used.  A shell
+            that exits quickly on terminate is not disturbed further.  An id
             that is already gone is a no-op, since the reader task may have
-            pruned the entry by the time the click arrives. The entry is
+            pruned the entry by the time the click arrives.  The entry is
             removed unconditionally at the end so a later write cannot find a
             dead process.
         """

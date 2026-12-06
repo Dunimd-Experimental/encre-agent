@@ -1,25 +1,23 @@
-# ea-skill-wecom
+# WeCom
 
-EA (Encre Agent) system-default skill package.
+Sends messages to a WeCom (Enterprise WeChat) incoming webhook.
 
-| Field | Value |
-| --- | --- |
-| Skill | `wecom` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A WeCom messaging skill that posts text and markdown messages to a WeCom group via an incoming webhook.
 
-```
-ea-skill-wecom/
-  pyproject.toml
-  ea_skill_wecom/
-    __init__.py
-    plugin.py
-    skills/
-      wecom/   # SKILL.md + references/assets
-```
+- **Tool:** `sendwecommessage` for text + markdown.
+- **Setup:** navigate to the skill directory, install dependencies, build the TypeScript, and set the webhook URL.
+- **Register:** add the tool to `~/.config/claude_code/mcp.json` so it is available.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it on "send a message to WeCom" / "Enterprise WeChat". First run the setup steps (install deps, build, set `WECOM_WEBHOOK_URL`), register the tool, then send.
+
+## Configuration
+
+Required environment variable: `WECOM_WEBHOOK_URL`.
+
+## Requirements
+
+Bundled with Encre Agent; requires the WeCom group webhook URL and a TypeScript build toolchain.

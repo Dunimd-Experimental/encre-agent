@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -89,9 +89,9 @@ from typing import Any, Dict, List, Optional
 # external dependency that would block the plugin from loading.
 import websockets
 from PIL import Image
-from encre.config import get_env_value, save_env_value
-from encre.gateway.config import Platform, PlatformConfig
-from encre.gateway.platforms.base import (
+from encre.pluginapi.system import get_env_value, save_env_value
+from encre.pluginapi import Platform, PlatformConfig
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
     MessageEvent,
     MessageType,
@@ -116,6 +116,7 @@ _CORR_PREFIX = "encre-"
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _parse_comma_list(value: str) -> List[str]:
     """Split a comma-separated string into a stripped list."""
@@ -181,6 +182,7 @@ def _is_audio_ext(ext: str) -> bool:
 # SimpleX Adapter
 # ---------------------------------------------------------------------------
 
+
 class SimplexAdapter(BasePlatformAdapter):
     """SimpleX Chat adapter backed by the simplex-chat daemon WebSocket API.
 
@@ -242,9 +244,7 @@ class SimplexAdapter(BasePlatformAdapter):
         # Group allowlist. Without ``SIMPLEX_GROUP_ALLOWED``, group messages
         # are ignored entirely (safer default -- a bot in a group otherwise
         # processes every member's traffic). Use ``*`` to accept any group.
-        group_allowed_str = os.getenv("SIMPLEX_GROUP_ALLOWED", "") or extra.get(
-            "group_allowed", ""
-        )
+        group_allowed_str = os.getenv("SIMPLEX_GROUP_ALLOWED", "") or extra.get("group_allowed", "")
         self.group_allow_from = set(_parse_comma_list(group_allowed_str))
 
         # Running state
@@ -271,9 +271,7 @@ class SimplexAdapter(BasePlatformAdapter):
 
         # Text message batching -- concatenate rapid-fire messages into one
         # event before dispatching, mirroring Telegram's batching.
-        self._text_batch_delay = float(
-            os.getenv("ENCRE_SIMPLEX_TEXT_BATCH_DELAY", "0.8")
-        )
+        self._text_batch_delay = float(os.getenv("ENCRE_SIMPLEX_TEXT_BATCH_DELAY", "0.8"))
         self._pending_text_batches: Dict[str, MessageEvent] = {}
         self._pending_text_batch_tasks: Dict[str, asyncio.Task] = {}
 
@@ -310,6 +308,7 @@ class SimplexAdapter(BasePlatformAdapter):
         # Quick connectivity check -- try to open and immediately close
         try:
             import websockets as _wsclient
+
             async with _wsclient.connect(self.ws_url, open_timeout=10):
                 pass
         except Exception as e:
@@ -416,13 +415,15 @@ class SimplexAdapter(BasePlatformAdapter):
                 if self._running:
                     logger.warning(
                         "SimpleX WS: connection closed: %s (reconnecting in %.0fs)",
-                        e, backoff,
+                        e,
+                        backoff,
                     )
             except Exception as e:
                 if self._running:
                     logger.warning(
                         "SimpleX WS: unexpected error: %s (reconnecting in %.0fs)",
-                        e, backoff,
+                        e,
+                        backoff,
                     )
             finally:
                 self._ws = None
@@ -501,7 +502,7 @@ class SimplexAdapter(BasePlatformAdapter):
             file_id = rcv_file.get("fileId") if isinstance(rcv_file, dict) else None
             if file_id is not None:
                 logger.debug(
-                    "SimpleX: rcvFileDescrReady for fileId=%s 鈥?sending /freceive",
+                    "SimpleX: rcvFileDescrReady for fileId=%s —sending /freceive",
                     file_id,
                 )
                 await self._send_fire_and_forget(f"/freceive {file_id}")
@@ -536,23 +537,15 @@ class SimplexAdapter(BasePlatformAdapter):
             if file_id is not None and file_id in self._pending_file_transfers:
                 pending = self._pending_file_transfers.pop(file_id)
                 file_source = file_info.get("fileSource", {}) or {}
-                file_path = (
-                    file_source.get("filePath")
-                    if isinstance(file_source, dict)
-                    else None
-                )
+                file_path = file_source.get("filePath") if isinstance(file_source, dict) else None
                 if file_path:
                     pending_item_data = pending.get("chatItem", {}) or {}
-                    pending_item_data.setdefault("file", {})["fileSource"] = {
-                        "filePath": file_path
-                    }
+                    pending_item_data.setdefault("file", {})["fileSource"] = {"filePath": file_path}
                     pending["chatItem"] = pending_item_data
                     try:
                         await self._handle_chat_item(pending)
                     except Exception:
-                        logger.exception(
-                            "SimpleX: error processing deferred file message"
-                        )
+                        logger.exception("SimpleX: error processing deferred file message")
             return
 
         if resp_type:
@@ -571,9 +564,7 @@ class SimplexAdapter(BasePlatformAdapter):
 
         # Filter out our own messages
         item_direction = chat_item_data.get("chatDir", {}) or {}
-        direction_type = (
-            item_direction.get("type", "") if isinstance(item_direction, dict) else ""
-        )
+        direction_type = item_direction.get("type", "") if isinstance(item_direction, dict) else ""
         if direction_type in ("directSnd", "groupSnd"):
             return
 
@@ -584,9 +575,7 @@ class SimplexAdapter(BasePlatformAdapter):
 
         # Text content
         text = ""
-        msg_type_str = (
-            msg_content.get("type", "") if isinstance(msg_content, dict) else ""
-        )
+        msg_type_str = msg_content.get("type", "") if isinstance(msg_content, dict) else ""
         if msg_type_str in ("text", "file", "image", "voice", "link", "video"):
             text = msg_content.get("text", "")
 
@@ -602,9 +591,7 @@ class SimplexAdapter(BasePlatformAdapter):
         if chat_type == "direct":
             contact = chat_info.get("contact", {}) or {}
             sender_id = str(contact.get("contactId", ""))
-            sender_name = contact.get("localDisplayName", "") or contact.get(
-                "profile", {}
-            ).get("displayName", "")
+            sender_name = contact.get("localDisplayName", "") or contact.get("profile", {}).get("displayName", "")
             chat_id = sender_id
         elif chat_type == "group":
             group_info = chat_info.get("groupInfo", {}) or {}
@@ -614,25 +601,18 @@ class SimplexAdapter(BasePlatformAdapter):
 
             member = item_direction.get("groupMember", {}) or {}
             sender_id = str(member.get("memberId", ""))
-            sender_name = member.get("localDisplayName", "") or member.get(
-                "memberProfile", {}
-            ).get("displayName", "")
+            sender_name = member.get("localDisplayName", "") or member.get("memberProfile", {}).get("displayName", "")
 
             # Group allowlist
             if self.group_allow_from:
-                if (
-                    "*" not in self.group_allow_from
-                    and group_id not in self.group_allow_from
-                ):
+                if "*" not in self.group_allow_from and group_id not in self.group_allow_from:
                     logger.debug(
                         "SimpleX: group %s not in allowlist",
                         _redact_id(group_id),
                     )
                     return
             else:
-                logger.debug(
-                    "SimpleX: ignoring group message (no SIMPLEX_GROUP_ALLOWED)"
-                )
+                logger.debug("SimpleX: ignoring group message (no SIMPLEX_GROUP_ALLOWED)")
                 return
         else:
             logger.debug("SimpleX: unhandled chat type: %s", chat_type)
@@ -650,11 +630,7 @@ class SimplexAdapter(BasePlatformAdapter):
 
         if file_info and isinstance(file_info, dict):
             file_source = file_info.get("fileSource", {}) or {}
-            file_path = (
-                file_source.get("filePath")
-                if isinstance(file_source, dict)
-                else None
-            )
+            file_path = file_source.get("filePath") if isinstance(file_source, dict) else None
             file_name = file_info.get("fileName", "")
             file_id = file_info.get("fileId")
 
@@ -678,9 +654,7 @@ class SimplexAdapter(BasePlatformAdapter):
                 return
 
             if file_path:
-                ext = Path(file_path).suffix.lower() or (
-                    Path(file_name).suffix.lower() if file_name else ""
-                )
+                ext = Path(file_path).suffix.lower() or (Path(file_name).suffix.lower() if file_name else "")
                 if _is_image_ext(ext):
                     media_urls.append(file_path)
                     media_types.append(f"image/{ext.lstrip('.')}")
@@ -695,9 +669,7 @@ class SimplexAdapter(BasePlatformAdapter):
         chat_name = sender_name
         if is_group:
             group_info = chat_info.get("groupInfo", {}) or {}
-            chat_name = group_info.get("localDisplayName", "") or group_info.get(
-                "groupProfile", {}
-            ).get("displayName", chat_id)
+            chat_name = group_info.get("localDisplayName", "") or group_info.get("groupProfile", {}).get("displayName", chat_id)
 
         source = self.build_source(
             chat_id=chat_id,
@@ -771,9 +743,7 @@ class SimplexAdapter(BasePlatformAdapter):
             self._pending_text_batches[key] = event
         else:
             if event.text:
-                existing.text = (
-                    f"{existing.text}\n{event.text}" if existing.text else event.text
-                )
+                existing.text = f"{existing.text}\n{event.text}" if existing.text else event.text
             if event.media_urls:
                 existing.media_urls.extend(event.media_urls)
                 existing.media_types.extend(event.media_types)
@@ -781,9 +751,7 @@ class SimplexAdapter(BasePlatformAdapter):
         prior_task = self._pending_text_batch_tasks.get(key)
         if prior_task and not prior_task.done():
             prior_task.cancel()
-        self._pending_text_batch_tasks[key] = asyncio.create_task(
-            self._flush_text_batch(key)
-        )
+        self._pending_text_batch_tasks[key] = asyncio.create_task(self._flush_text_batch(key))
 
     async def _flush_text_batch(self, key: str) -> None:
         """Wait for the quiet period then dispatch the aggregated text."""
@@ -844,9 +812,7 @@ class SimplexAdapter(BasePlatformAdapter):
         except Exception as e:
             logger.warning("SimpleX: WS send error: %s", e)
 
-    async def _send_command(
-        self, command: str, timeout: float = 30.0
-    ) -> Optional[dict]:
+    async def _send_command(self, command: str, timeout: float = 30.0) -> Optional[dict]:
         """Send a command and await the correlated daemon response.
 
         A correlation ID is minted and registered in ``_pending_responses`` so
@@ -881,7 +847,7 @@ class SimplexAdapter(BasePlatformAdapter):
             self._pending_responses.pop(corr_id, None)
             return None
         except Exception as e:
-            logger.warning("SimpleX: command failed: %s 鈥?%s", command[:50], e)
+            logger.warning("SimpleX: command failed: %s —%s", command[:50], e)
             self._pending_responses.pop(corr_id, None)
             return None
 
@@ -947,9 +913,7 @@ class SimplexAdapter(BasePlatformAdapter):
             if chat_id.startswith("group:"):
                 # Structured form: addresses by numeric ID, and json.dumps
                 # escapes newlines + special chars correctly.
-                composed = json.dumps(
-                    [{"msgContent": {"type": "text", "text": content}}]
-                )
+                composed = json.dumps([{"msgContent": {"type": "text", "text": content}}])
                 cmd_str = f"/_send #{chat_id[6:]} json {composed}"
             else:
                 cmd_str = f"@{chat_id} {content}"
@@ -1008,10 +972,7 @@ class SimplexAdapter(BasePlatformAdapter):
 
         buf = io.BytesIO()
         thumb.save(buf, "JPEG", quality=70)
-        thumb_uri = (
-            "data:image/jpg;base64,"
-            + base64.b64encode(buf.getvalue()).decode()
-        )
+        thumb_uri = "data:image/jpg;base64," + base64.b64encode(buf.getvalue()).decode()
 
         return png_path, thumb_uri
 
@@ -1040,7 +1001,7 @@ class SimplexAdapter(BasePlatformAdapter):
             file_path = unquote(image_url[7:])
         else:
             try:
-                from encre.gateway.platforms.base import cache_image_from_url
+                from encre.pluginapi.gateway import cache_image_from_url
 
                 file_path = await cache_image_from_url(image_url)
             except Exception as e:
@@ -1098,9 +1059,7 @@ class SimplexAdapter(BasePlatformAdapter):
         Returns:
             A :class:`SendResult` reporting success or the failure reason.
         """
-        return await self.send_image(
-            chat_id, f"file://{image_path}", caption=caption, **kwargs
-        )
+        return await self.send_image(chat_id, f"file://{image_path}", caption=caption, **kwargs)
 
     async def send_video(
         self,
@@ -1254,6 +1213,7 @@ class SimplexAdapter(BasePlatformAdapter):
 # Plugin entry-point hooks
 # ---------------------------------------------------------------------------
 
+
 def check_requirements() -> bool:
     """Plugin gate: require SIMPLEX_WS_URL AND the websockets package.
 
@@ -1342,18 +1302,14 @@ async def _standalone_send(
     import websockets as _wsclient
 
     extra = getattr(pconfig, "extra", {}) or {}
-    ws_url = os.getenv("SIMPLEX_WS_URL") or extra.get(
-        "ws_url", "ws://127.0.0.1:5225"
-    )
+    ws_url = os.getenv("SIMPLEX_WS_URL") or extra.get("ws_url", "ws://127.0.0.1:5225")
     if not ws_url:
         return {"error": "SimpleX standalone send: SIMPLEX_WS_URL is required"}
 
     try:
         if chat_id.startswith("group:"):
             group_id = chat_id[6:]
-            composed = json.dumps(
-                [{"msgContent": {"type": "text", "text": message}}]
-            )
+            composed = json.dumps([{"msgContent": {"type": "text", "text": message}}])
             cmd_str = f"/_send #{group_id} json {composed}"
         else:
             # Direct contacts are addressed by display name without brackets.
@@ -1364,9 +1320,7 @@ async def _standalone_send(
             "cmd": cmd_str,
         }
 
-        async with _wsclient.connect(
-            ws_url, open_timeout=10, close_timeout=5
-        ) as ws:
+        async with _wsclient.connect(ws_url, open_timeout=10, close_timeout=5) as ws:
             await ws.send(json.dumps(payload))
             # Give the daemon a moment to process the command before closing.
             await asyncio.sleep(0.5)
@@ -1391,7 +1345,7 @@ def interactive_setup() -> None:
     print("  2. Python package `websockets` installed (`pip install websockets`).")
     print()
 
-    from encre.config import get_env_value, save_env_value
+    from encre.pluginapi.system import get_env_value, save_env_value
 
     def _prompt(var: str, prompt: str, *, secret: bool = False) -> None:
         """Read one env-var value from stdin and persist it.
@@ -1417,7 +1371,8 @@ def interactive_setup() -> None:
         suffix = " [keep current]" if existing else ""
         try:
             if secret:
-                from encre.secret_prompt import masked_secret_prompt
+                from encre.pluginapi.system import masked_secret_prompt
+
                 value = masked_secret_prompt(f"{prompt}{suffix}: ")
             else:
                 value = input(f"{prompt}{suffix}: ").strip()
@@ -1438,10 +1393,8 @@ def interactive_setup() -> None:
         "Auto-accept incoming contact requests? (true/false, default true)",
     )
     _prompt("SIMPLEX_HOME_CHANNEL", "Home channel contact/group ID (or empty)")
-    print(
-        "Done. Make sure the simplex-chat daemon is running before starting "
-        "the encre.gateway."
-    )
+    print("Done. Make sure the simplex-chat daemon is running before starting the encre.gateway.")
+
 
 def _build_adapter(config):
     """Registry factory that constructs a :class:`SimplexAdapter`.

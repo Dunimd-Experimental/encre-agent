@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 """
 从分镜拆解结果中提取前三秒分镜数据，构造钩子分析上下文。

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -53,12 +53,11 @@ import asyncio
 import json
 from typing import Any
 
-from encre.task.manager import EncreTaskManager
-from encre.tools.base import build_tool
-from encre.utils.types import TaskStatus
-
+from encre.pluginapi.orchestration import EncreTaskManager, TaskStatus
+from encre.pluginapi.tools import build_tool
 
 # ── Helper: ensure task_id is provided ──────────────────────────────────
+
 
 def _require_task_id(kwargs: dict[str, Any]) -> str | None:
     """Return the task_id or an error message string."""
@@ -69,6 +68,7 @@ def _require_task_id(kwargs: dict[str, Any]) -> str | None:
 
 
 # ── Action: create ───────────────────────────────────────────────────────
+
 
 async def _task_create(**kwargs: Any) -> str:
     """Create a new background task and return its ID."""
@@ -92,6 +92,7 @@ async def _task_create(**kwargs: Any) -> str:
 
 
 # ── Action: list ─────────────────────────────────────────────────────────
+
 
 async def _task_list(**kwargs: Any) -> str:
     """Enumerate tasks and return them as a compact multi-line listing."""
@@ -117,6 +118,7 @@ async def _task_list(**kwargs: Any) -> str:
 
 # ── Action: get ──────────────────────────────────────────────────────────
 
+
 async def _task_get(**kwargs: Any) -> str:
     """Look up a task by ID and return its snapshot as text."""
     task_id = kwargs.get("task_id", "")
@@ -141,6 +143,7 @@ async def _task_get(**kwargs: Any) -> str:
 
 
 # ── Action: output ───────────────────────────────────────────────────────
+
 
 async def _task_output(**kwargs: Any) -> str:
     """Read a task's output, optionally blocking until it finishes."""
@@ -196,6 +199,7 @@ async def _task_output(**kwargs: Any) -> str:
 
 # ── Action: stop ─────────────────────────────────────────────────────────
 
+
 async def _task_stop(**kwargs: Any) -> str:
     """Cancel a background task by task ID (idempotent)."""
     task_id = kwargs.get("task_id", "")
@@ -217,6 +221,7 @@ async def _task_stop(**kwargs: Any) -> str:
 
 # ── Action: update ───────────────────────────────────────────────────────
 
+
 async def _task_update(**kwargs: Any) -> str:
     """Patch one or more fields on an existing task (low-level mutation)."""
     task_id = kwargs.get("task_id", "")
@@ -236,6 +241,7 @@ async def _task_update(**kwargs: Any) -> str:
 
 
 # ── Unified dispatcher ───────────────────────────────────────────────────
+
 
 async def _task_execute(**kwargs: Any) -> str:
     """Dispatch the task action and return the result."""

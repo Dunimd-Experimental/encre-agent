@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,7 +23,7 @@
 
 from __future__ import annotations
 
-"""Tests for encre.autosafety -- ML-based safety classifier for auto permission mode.
+"""Tests for encre.safety.autosafety -- ML-based safety classifier for auto permission mode.
 
 Exercises the AutoDecision enum and the ClassificationResult / UserDecisionRecord data
 records, then the EncreAutoSafetyClassifier state machine, pattern pre-classifier,
@@ -31,7 +31,7 @@ cache-key generation and LLM response parser that gate tool permissions.
 """
 
 import pytest
-from encre.autosafety import (
+from encre.safety.autosafety import (
     AutoDecision,
     ClassificationResult,
     EncreAutoSafetyClassifier,
@@ -54,7 +54,7 @@ class TestAutoDecision:
         """Validate that every AutoDecision member is a non-None enum value.
 
         The test asserts each of the five decision levels is not None, confirming the enum
-        is fully populated and no member was dropped during refactoring.
+        is fully populated and no member is missing.
         """
         assert AutoDecision.SAFE is not None, "SAFE decision level must exist."
         assert AutoDecision.LOW_RISK is not None, "LOW_RISK decision level must exist."

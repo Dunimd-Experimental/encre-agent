@@ -1,4 +1,26 @@
 /**
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
+/**
  * One render scheduler for every surface in the renderer.
  *
  * Surfaces register a keyed render closure instead of running their own
@@ -17,6 +39,7 @@
  */
 
 import { reportUiFault } from "./ui_boundary.js";
+import { noteMotionLoad } from "./motion.js";
 
 interface PendingRender {
   fn: () => void;
@@ -29,16 +52,98 @@ let scheduled = 0;
 let flushing = false;
 let orderSeq = 0;
 let lastSlowReport = 0;
+let cooldownTimer = 0;
+let forceFlush = false;
+
+/**
+ * Per-surface render pacing. A render that took >=24ms earns a cooldown
+ * (2x its own duration, capped at 120ms) during which scheduled repaints
+ * of that surface are collapsed into one at cooldown end. This is what
+ * keeps a heavy surface from running at a 100% duty cycle while data
+ * streams in: the frame still paints at full speed, but the thread gets
+ * real gaps back for input, scrolling and the compositor. Forced paints
+ * (runScheduledRenderNow / flushScheduledRenders) ignore the cooldown.
+ */
+const cooldownUntil = new Map<string, number>();
+const COOLDOWN_MIN_MS = 24;
+const COOLDOWN_CAP_MS = 120;
+
+/**
+ * Surfaces exempt from the cooldown pacing: the chat's structural paint must
+ * never be pushed to a later frame. A deferred structural render is exactly
+ * what reads as "the chat froze / went blank": a session switch clears the
+ * tape and the follow-up paint would wait out up to COOLDOWN_CAP_MS before
+ * the new transcript appears. Coalescing (one render per key per frame) is
+ * enough pacing for this surface; the stream branch — the one that actually
+ * runs at a 100% duty cycle while text arrives — keeps its cooldown.
+ */
+const COOLDOWN_EXEMPT = new Set<string>(["chat"]);
 
 /** Priorities: lower runs first. */
 export const RENDER_PRIORITY = {
   chat: 10,
   sidebar: 20,
+  stream: 25,
   panel: 30,
   tools: 40,
   market: 50,
   automation: 60,
+  decoration: 70,
 } as const;
+
+/**
+ * The render branch table: the one place every surface is declared.
+ *
+ * All frontend rendering goes through this scheduler, split into branches by
+ * purpose and cost. Branches share one priority order, one frame budget, one
+ * keyed-coalescing rule, one cooldown rule and one fault boundary; what
+ * differs per branch is only its position in that order:
+ *
+ *   chat        structural transcript paint (full render / tail append)
+ *   sidebar     session list patches
+ *   stream      incremental streaming text/tool updates — deliberately AFTER
+ *               sidebar/panels so one long markdown parse can never starve
+ *               the rest of the UI
+ *   panel       info/settings/search panels
+ *   tools       tool panels
+ *   market      plugin market
+ *   automation  automation view
+ *   decoration  post-render decoration (icons/media/scroll pinning)
+ */
+export const RENDER_BRANCHES = {
+  chat: { priority: RENDER_PRIORITY.chat },
+  sidebar: { priority: RENDER_PRIORITY.sidebar },
+  stream: { priority: RENDER_PRIORITY.stream },
+  panel: { priority: RENDER_PRIORITY.panel },
+  tools: { priority: RENDER_PRIORITY.tools },
+  market: { priority: RENDER_PRIORITY.market },
+  automation: { priority: RENDER_PRIORITY.automation },
+  decoration: { priority: RENDER_PRIORITY.decoration },
+} as const;
+
+export type RenderBranchKey = keyof typeof RENDER_BRANCHES;
+
+/** Schedule a render on a declared branch (its priority comes from the table). */
+export function scheduleBranch(branch: RenderBranchKey, fn: () => void): void {
+  scheduleRender(branch, fn, RENDER_BRANCHES[branch].priority);
+}
+
+/**
+ * Run one phase of a branch under the shared fault boundary.
+ *
+ * A branch is one task for the scheduler; phases are the steps inside it
+ * (build HTML, swap DOM, hydrate icons, restore scroll, …). Isolating each
+ * phase means a failure in, say, markdown parsing cannot skip the scroll
+ * restoration or abort the rest of the branch — and the fault panel reports
+ * exactly which branch/phase failed.
+ */
+export function runRenderPhase(branch: string, phase: string, fn: () => void): void {
+  try {
+    fn();
+  } catch (e) {
+    reportUiFault(`render:${branch}`, phase, e);
+  }
+}
 
 /**
  * Queue a keyed render for the next animation frame.
@@ -56,7 +161,22 @@ export function scheduleRender(key: string, fn: () => void, priority = 50): void
   } else {
     pending.set(key, { fn, priority, order: orderSeq++ });
   }
-  if (!scheduled && !flushing) scheduled = requestAnimationFrame(flush);
+  if (scheduled || flushing) return;
+  const until = COOLDOWN_EXEMPT.has(key) ? 0 : (cooldownUntil.get(key) ?? 0);
+  const delay = until - performance.now();
+  if (delay > 0) scheduleCooldownFlush(delay);
+  else scheduled = requestAnimationFrame(flush);
+}
+
+/** Bring the (cooling) surface back at cooldown end — one timer total. */
+function scheduleCooldownFlush(delayMs: number): void {
+  if (cooldownTimer || scheduled || flushing) return;
+  cooldownTimer = window.setTimeout(() => {
+    cooldownTimer = 0;
+    if (pending.size > 0 && !scheduled && !flushing) {
+      scheduled = requestAnimationFrame(flush);
+    }
+  }, Math.ceil(delayMs));
 }
 
 /** Drop a queued render for one key (e.g. a forced synchronous repaint). */
@@ -86,12 +206,16 @@ export function flushScheduledRenders(): void {
     cancelAnimationFrame(scheduled);
     scheduled = 0;
   }
-  flush();
+  forceFlush = true;
+  try {
+    flush();
+  } finally {
+    forceFlush = false;
+  }
 }
 
 /** Frame budget for one flush. Boot coalesces many surfaces into one pass;
- *  without slicing that becomes a single 200ms+ frame and startup feels
- *  slower than before unification. */
+ *  slicing keeps that pass from turning into one long frame. */
 const FRAME_BUDGET_MS = 12;
 
 function flush(): void {
@@ -106,11 +230,26 @@ function flush(): void {
   let surfaces = 0;
   for (let i = 0; i < batch.length; i++) {
     const [key, task] = batch[i];
+    // Pacing: a cooling surface is re-queued for its cooldown end instead of
+    // running back-to-back with the render that earned the cooldown. Exempt
+    // surfaces (the chat's structural paint) always run this frame.
+    const until = cooldownUntil.get(key) ?? 0;
+    if (!forceFlush && !COOLDOWN_EXEMPT.has(key) && performance.now() < until) {
+      pending.set(key, task);
+      continue;
+    }
+    const taskStarted = performance.now();
     try {
       task.fn();
     } catch (e) {
       // One broken surface must not stop the others in this frame.
       reportUiFault("surface", key, e);
+    }
+    const taskMs = performance.now() - taskStarted;
+    if (taskMs >= COOLDOWN_MIN_MS) {
+      cooldownUntil.set(key, performance.now() + Math.min(taskMs * 2, COOLDOWN_CAP_MS));
+    } else {
+      cooldownUntil.delete(key);
     }
     surfaces++;
     // Time-slice: park the remaining (lower-priority) surfaces on the next
@@ -122,11 +261,33 @@ function flush(): void {
   }
   flushing = false;
   const elapsed = performance.now() - started;
+  // Slow flushes are main-thread saturation samples: the motion policy uses
+  // them (together with the long-task observer) to drop animation levels
+  // while a surface cannot keep up.
+  if (elapsed >= 16) noteMotionLoad(elapsed);
   if (elapsed >= 50 && performance.now() - lastSlowReport > 1000) {
     lastSlowReport = performance.now();
     console.warn(
       `[perf] render flush ${Math.round(elapsed)}ms surfaces=${batch.slice(0, surfaces).map(([k]) => k).join(",")}`,
     );
   }
-  if (pending.size > 0 && !scheduled) scheduled = requestAnimationFrame(flush);
+  if (pending.size > 0 && !scheduled) {
+    const now = performance.now();
+    let ready = false;
+    let earliest = Infinity;
+    for (const [key] of pending) {
+      if (COOLDOWN_EXEMPT.has(key)) {
+        ready = true;
+        break;
+      }
+      const until = cooldownUntil.get(key) ?? 0;
+      if (until <= now) {
+        ready = true;
+        break;
+      }
+      earliest = Math.min(earliest, until);
+    }
+    if (ready) scheduled = requestAnimationFrame(flush);
+    else if (Number.isFinite(earliest)) scheduleCooldownFlush(earliest - now);
+  }
 }

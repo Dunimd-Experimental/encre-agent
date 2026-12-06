@@ -1,10 +1,35 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
 from __future__ import annotations
 
 """
-Render evolution report HTML from JSON data.
+Render the evolution report HTML from a pure-data JSON report file.
 
-The Agent fills a JSON file (pure data, no logic).
-This script handles all conditional rendering.
+The calling Agent only authors data (a JSON document with no logic); this
+script owns every conditional branch and emits one standalone,
+self-contained HTML document whose CSS is inlined, so the report can be
+opened directly in a browser.
 
 Usage:
   python report-render.py report-data.json
@@ -25,11 +50,11 @@ for stream in [sys.stdout, sys.stderr, sys.stdin]:
 
 
 LAYER_CN = {
-    "identity": "韬唤",
-    "context": "上下文",
-    "protocol": "鍗忚",
-    "capability": "能力",
-    "runtime": "运行时",
+    "identity": "identity",
+    "context": "context",
+    "protocol": "protocol",
+    "capability": "capability",
+    "runtime": "runtime",
 }
 LAYER_CSS = {
     "identity": ("badge-identity", "#faf5ff", "#7c3aed", "#ddd6fe"),
@@ -39,15 +64,15 @@ LAYER_CSS = {
     "runtime": ("badge-runtime", "#f3f4f6", "#6b7280", "#e5e7eb"),
 }
 STATUS_CN = {
-    "applied": "已生效",
-    "approved": "已批准",
-    "proposed": "待审核",
-    "rejected": "已拒绝",
-    "verified": "已验证",
-    "pending": "待验证",
-    "observed": "已观测",
-    "regression": "已回退",
-    "partial": "部分生效",
+    "applied": "applied",
+    "approved": "approved",
+    "proposed": "proposed",
+    "rejected": "rejected",
+    "verified": "verified",
+    "pending": "pending",
+    "observed": "observed",
+    "regression": "regression",
+    "partial": "partial",
 }
 STATUS_COLOR = {
     "applied": "#16a34a",
@@ -61,26 +86,60 @@ STATUS_COLOR = {
     "partial": "#d97706",
 }
 SIGNAL_TYPE_CN = {
-    "correction": "纠正",
-    "negative": "负面",
-    "positive": "正面",
-    "suggestion": "建议",
+    "correction": "correction",
+    "negative": "negative",
+    "positive": "positive",
+    "suggestion": "suggestion",
 }
 
 
 def esc(text):
+    """Escape text for safe insertion into generated HTML.
+
+    Ampersands are replaced first so that the ``&lt;``/``&gt;`` substitutions
+    introduced later are not double-escaped.
+
+    Args:
+        text: Value to escape; may be None or any non-string type.
+
+    Returns:
+        str: HTML-escaped string, or the empty string when text is falsy.
+    """
     if not text:
         return ""
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def badge(layer):
+    """Build the inline HTML pill that labels a report layer.
+
+    Falls back to neutral grey styling and the raw layer key when the layer
+    is unknown, so unexpected data still renders.
+
+    Args:
+        layer: Layer key such as "identity" or "protocol"; may be None.
+
+    Returns:
+        str: HTML ``<span>`` element carrying the layer's label and colors.
+    """
     cn = LAYER_CN.get(layer, layer or "")
     _, bg, fg, border = LAYER_CSS.get(layer, ("", "#f3f4f6", "#6b7280", "#e5e7eb"))
     return f'<span style="display:inline-block;font-size:11px;font-weight:600;padding:1px 6px;border-radius:3px;background:{bg};color:{fg};border:1px solid {border}">{esc(cn)}</span>'
 
 
 def render(data):
+    """Assemble the complete report HTML document from a parsed JSON payload.
+
+    Every report section is conditional on the presence of the data it needs,
+    so a minimal payload produces a minimal page rather than empty sections.
+    Missing keys degrade to safe defaults (today's date, zeroed counters).
+
+    Args:
+        data: Dict decoded from the report JSON.
+
+    Returns:
+        str: Full standalone HTML document as a single string.
+    """
     d = data
     date = d.get("date", datetime.now().strftime("%Y-%m-%d"))
     stats = d.get("stats", {})
@@ -100,13 +159,13 @@ def render(data):
 
     h = []
 
-    # === HEAD ===
+    # Assemble the <head> block: document metadata plus the full inline CSS theme.
     h.append(f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>进化报告 - {date}</title>
+<title>Evolution Report - {date}</title>
 <style>
 :root {{
   --bg:#fafafa;--surface:#fff;--border:#e5e7eb;--text:#1f2937;--muted:#6b7280;
@@ -154,52 +213,52 @@ td{{padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:top}}
 <body>
 """)
 
-    # === GLOSSARY ===
+    # Collapsible glossary describing the report's feedback, change, and layer terminology.
     h.append("""
 <details style="margin-bottom:16px;background:#f8f9fa;border:1px solid var(--border);border-radius:6px;padding:10px 14px">
-  <summary style="font-size:13px;cursor:pointer">📖 快速查（首次阅读建议展开）</summary>
+  <summary style="font-size:13px;cursor:pointer">📖 Quick reference (expand on first read)</summary>
   <table style="margin-top:8px;font-size:12px">
     <tbody>
-      <tr><td style="font-weight:600;width:80px">反馈</td><td>你日常纠正、建议中识别出的改进线索</td></tr>
-      <tr><td style="font-weight:600">变更</td><td>基于反馈设计的具体文件改动</td></tr>
-      <tr><td style="font-weight:600">协议层</td><td>Agent 的行为规则和决策流程</td></tr>
-      <tr><td style="font-weight:600">能力层</td><td>Agent 的技能和方法论</td></tr>
-      <tr><td style="font-weight:600">帕累托检查</td><td>确保改动不会让其他方面变差</td></tr>
-      <tr><td style="font-weight:600">饱和</td><td>连续多次进化产出极少新方案，当前方向已充分优化</td></tr>
-      <tr><td style="font-weight:600">轨迹</td><td>Golden = 做对了的记录；Correction = 做错后修正的记录</td></tr>
+      <tr><td style="font-weight:600;width:80px">Feedback</td><td>Improvement leads drawn from your daily corrections and suggestions</td></tr>
+      <tr><td style="font-weight:600">Changes</td><td>Concrete file edits designed from feedback</td></tr>
+      <tr><td style="font-weight:600">Protocol layer</td><td>The agent's behavioral rules and decision flow</td></tr>
+      <tr><td style="font-weight:600">Capability layer</td><td>The agent's skills and methodologies</td></tr>
+      <tr><td style="font-weight:600">Pareto check</td><td>Ensures the change does not make other aspects worse</td></tr>
+      <tr><td style="font-weight:600">Saturation</td><td>Consecutive evolutions produce very few new plans; the current direction is fully optimized</td></tr>
+      <tr><td style="font-weight:600">Trajectory</td><td>Golden = record of correct decisions; Correction = record of corrections after a mistake</td></tr>
     </tbody>
   </table>
 </details>
 """)
 
-    # === HERO ===
-    h.append(f'<h1>进化报告</h1>\n<div class="meta">{esc(date)}</div>\n')
+    # Hero section: title, report date, and optional executive summary paragraph.
+    h.append(f'<h1>Evolution Report</h1>\n<div class="meta">{esc(date)}</div>\n')
     if summary:
         h.append(
             f'<p style="font-size:15px;line-height:1.6;margin-bottom:16px">{esc(summary)}</p>\n'
         )
 
-    # Stats: 3 pills (if rejected > 0, show rejected; otherwise show 0 in green)
+    # Stat pills: signal count, change count, and rejected count. Rejected shows red when > 0, otherwise a green zero.
     h.append('<div class="stat-row">\n')
     h.append(
-        f'  <div class="stat-pill"><span class="num">{signals}</span><span class="label">条反馈</span></div>\n'
+        f'  <div class="stat-pill"><span class="num">{signals}</span><span class="label">feedback</span></div>\n'
     )
     h.append(
-        f'  <div class="stat-pill"><span class="num">{changes_count}</span><span class="label">条变更</span></div>\n'
+        f'  <div class="stat-pill"><span class="num">{changes_count}</span><span class="label">changes</span></div>\n'
     )
     if rejected > 0:
         h.append(
-            f'  <div class="stat-pill"><span class="num" style="color:var(--red)">{rejected}</span><span class="label">条拒绝</span></div>\n'
+            f'  <div class="stat-pill"><span class="num" style="color:var(--red)">{rejected}</span><span class="label">rejected</span></div>\n'
         )
     else:
         h.append(
-            '  <div class="stat-pill"><span class="num" style="color:var(--green)">0</span><span class="label">条拒绝</span></div>\n'
+            '  <div class="stat-pill"><span class="num" style="color:var(--green)">0</span><span class="label">rejected</span></div>\n'
         )
     h.append("</div>\n")
 
-    # === CHANGES ===
+    # Changes section: one card per proposed change, with status dot, description, and reason.
     if changes:
-        h.append("<h2>变更清单</h2>\n")
+        h.append("<h2>Change list</h2>\n")
         for c in changes:
             status = c.get("status", "applied")
             dot_color = STATUS_COLOR.get(status, "#16a34a")
@@ -209,13 +268,13 @@ td{{padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:top}}
             )
             h.append(f'  <div class="desc">{esc(c.get("description", ""))}</div>\n')
             if c.get("reason"):
-                h.append(f'  <div class="reason">原因：{esc(c["reason"])}</div>\n')
-            # Folded diff
+                h.append(f'  <div class="reason">Reason: {esc(c["reason"])}</div>\n')
+            # Collapsible before/after diff for changes that carry text before/after snapshots.
             before = c.get("before")
             after = c.get("after")
             if before or after:
                 h.append(
-                    '  <details style="margin-top:6px"><summary>查看具体变更</summary>\n'
+                    '  <details style="margin-top:6px"><summary>View specific changes</summary>\n'
                 )
                 h.append('    <div class="ba-grid">\n')
                 h.append(
@@ -227,10 +286,10 @@ td{{padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:top}}
                 h.append("    </div>\n  </details>\n")
             h.append("</div>\n")
 
-        # Rejected changes (only if any)
+        # Separate "rejected changes" list, shown only when at least one change was rejected.
         rejected_changes = [c for c in changes if c.get("status") == "rejected"]
         if rejected_changes:
-            h.append('<h2 style="color:var(--red)">被拒绝的变更</h2>\n')
+            h.append('<h2 style="color:var(--red)">Rejected changes</h2>\n')
             for c in rejected_changes:
                 h.append('<div class="change-item" style="border-color:#fecaca">\n')
                 h.append(
@@ -239,7 +298,7 @@ td{{padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:top}}
                 h.append(f'  <div class="desc">{esc(c.get("description", ""))}</div>\n')
                 if c.get("reject_reason"):
                     h.append(
-                        f'  <div class="reason">拒绝原因：{esc(c["reject_reason"])}</div>\n'
+                        f'  <div class="reason">Rejection reason: {esc(c["reject_reason"])}</div>\n'
                     )
                 h.append("</div>\n")
 
@@ -248,12 +307,12 @@ td{{padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:top}}
         )
     else:
         h.append(
-            '<h2>变更清单</h2>\n<p style="color:var(--muted)">本次分析未产生变更方案。</p>\n'
+            '<h2>Change list</h2>\n<p style="color:var(--muted)">This analysis produced no change plans.</p>\n'
         )
 
-    # === SIGNAL SOURCE ===
+    # Signal source section: per-layer horizontal bars showing where feedback originated.
     if signals_by_layer:
-        h.append("<h2>鍙嶉鏉ユ簮</h2>\n")
+        h.append("<h2>Feedback sources</h2>\n")
         max_count = max(signals_by_layer.values()) if signals_by_layer else 1
         bar_colors = {
             "protocol": "#2563eb",
@@ -269,23 +328,23 @@ td{{padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:top}}
                 f'<div class="bar-row"><div class="bar-label">{badge(layer)}</div><div class="bar" style="width:{w}px;background:{color}"></div><div class="bar-count">{cnt}</div></div>\n'
             )
 
-    # High severity (only if any)
+    # High-severity feedback callouts, shown only when such signals exist.
     if high_signals:
         h.append(
-            '<p style="font-size:13px;color:var(--muted);margin-top:10px;margin-bottom:4px">高优先级反馈：</p>\n'
+            '<p style="font-size:13px;color:var(--muted);margin-top:10px;margin-bottom:4px">High-priority feedback:</p>\n'
         )
         for sig in high_signals:
             h.append(
                 f'<div style="font-size:13px;color:var(--red);font-style:italic;padding:6px 12px;border-left:3px solid var(--red);margin-bottom:6px">&ldquo;{esc(sig.get("text", ""))}&rdquo;</div>\n'
             )
 
-    # All signals (folded)
+    # Collapsible full signal table listing every signal text and its type.
     if all_signals:
         h.append(
-            f'<details style="margin-top:8px"><summary>查看全部 {len(all_signals)} 条反馈</summary>\n'
+            f'<details style="margin-top:8px"><summary>View all {len(all_signals)} feedback</summary>\n'
         )
         h.append(
-            '<table style="margin-top:8px"><thead><tr><th>鍙嶉</th><th>类型</th></tr></thead><tbody>\n'
+            '<table style="margin-top:8px"><thead><tr><th>Feedback</th><th>Type</th></tr></thead><tbody>\n'
         )
         for sig in all_signals:
             stype = SIGNAL_TYPE_CN.get(sig.get("type", ""), sig.get("type", ""))
@@ -295,18 +354,18 @@ td{{padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:top}}
         h.append("</tbody></table></details>\n")
 
     if signals_by_layer or high_signals or all_signals:
-        h.append('<div class="anchor">以上是本次分析的反馈来源</div>\n')
+        h.append('<div class="anchor">The above are the feedback sources for this analysis</div>\n')
 
-    # === NEXT STEPS ===
+    # Next steps section: the agent's verification plan as a bulleted action list.
     if next_steps:
         h.append(
-            '<h2>下一步</h2>\n<div class="action-box">\n<div class="action-title">验证计划</div>\n<ul style="padding-left:18px">\n'
+            '<h2>Next steps</h2>\n<div class="action-box">\n<div class="action-title">Verification plan</div>\n<ul style="padding-left:18px">\n'
         )
         for step in next_steps:
             h.append(f"  <li>{esc(step)}</li>\n")
         h.append("</ul>\n</div>\n")
 
-    # === TRAJECTORY + SATURATION ===
+    # Trajectory and saturation cards: golden/correction counts and saturation assessment.
     golden = traj.get("golden", 0)
     correction = traj.get("correction", 0)
     has_traj = golden > 0 or correction > 0
@@ -316,26 +375,26 @@ td{{padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:top}}
         h.append('<div class="info-pair">\n')
         if has_traj:
             h.append(
-                f'<div class="info-card"><div class="title">轨迹库</div>{golden} golden / {correction} correction</div>\n'
+                f'<div class="info-card"><div class="title">Trajectory library</div>{golden} golden / {correction} correction</div>\n'
             )
         if has_sat:
             if sat.get("is_saturated"):
-                sat_text = '<span style="color:var(--amber)">趋于饱和</span>'
+                sat_text = '<span style="color:var(--amber)">Approaching saturation</span>'
             else:
                 added = sat.get("added", 0)
                 modified = sat.get("modified", 0)
-                sat_text = f'<span style="color:var(--green)">未饱和</span> · {added} 新增 / {modified} 修改'
+                sat_text = f'<span style="color:var(--green)">Not saturated</span> · {added} added / {modified} modified'
             h.append(
-                f'<div class="info-card"><div class="title">饱和评估</div>{sat_text}</div>\n'
+                f'<div class="info-card"><div class="title">Saturation assessment</div>{sat_text}</div>\n'
             )
         h.append("</div>\n")
 
-    # Cost (compact line)
+    # Compact footer line: analysis cost, ROI, and user-direct change count when available.
     analysis_cost = cost.get("analysis_cost", 0)
     roi = cost.get("roi_percent", 0)
     cost_parts = []
     if analysis_cost > 0:
-        cost_parts.append(f"分析成本 ~${analysis_cost:.1f}")
+        cost_parts.append(f"Analysis cost ~${analysis_cost:.1f}")
     if roi > 0:
         cost_parts.append(f"ROI {roi}%")
     if user_direct > 0:
@@ -345,7 +404,7 @@ td{{padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:top}}
             f'<div style="margin-top:10px;font-size:12px;color:var(--muted);text-align:right">{" · ".join(cost_parts)}</div>\n'
         )
 
-    # === FOOTER ===
+    # Footer: horizontal rule, skill version, and report date.
     h.append(f"""
 <hr>
 <p style="color:var(--muted);font-size:12px;text-align:center">
@@ -358,6 +417,16 @@ td{{padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:top}}
 
 
 def main():
+    """Run the renderer from the command line.
+
+    Reads the report JSON from a file path or from stdin when the first
+    argument is ``-``, then writes the rendered HTML to the ``--output`` path
+    (creating parent directories as needed) or to stdout, and prints a JSON
+    status line when an output file was produced.
+
+    Raises:
+        SystemExit: With status 1 when no JSON path argument is supplied.
+    """
     if len(sys.argv) < 2:
         print(
             "Usage: python report-render.py <json-file> [--output <html-file>]",

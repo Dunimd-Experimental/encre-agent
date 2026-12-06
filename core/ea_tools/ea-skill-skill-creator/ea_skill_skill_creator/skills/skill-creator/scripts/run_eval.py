@@ -1,4 +1,26 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
 from __future__ import annotations
 
 """Run trigger evaluation for a skill description.
@@ -24,8 +46,12 @@ from scripts.utils import parse_skill_md
 def find_project_root() -> Path:
     """Find the project root by walking up from cwd looking for .claude/.
 
-    Mimics how Claude Code discovers its project root, so the command file
-    we create ends up where claude -p will look for it.
+    Mimics how Claude Code discovers its project root, so the command file we
+    create ends up where `claude -p` will look for it.
+
+    Returns:
+        The nearest ancestor directory (including cwd) containing a `.claude/`
+        directory, or cwd when none is found.
     """
     current = Path.cwd()
     for parent in [current, *current.parents]:
@@ -44,11 +70,24 @@ def run_single_query(
 ) -> bool:
     """Run a single query and return whether the skill was triggered.
 
-    Creates a command file in .claude/commands/ so it appears in Claude's
-    available_skills list, then runs `claude -p` with the raw query.
-    Uses --include-partial-messages to detect triggering early from
-    stream events (content_block_start) rather than waiting for the
-    full assistant message, which only arrives after tool execution.
+    Creates a command file in `.claude/commands/` so it appears in Claude's
+    `available_skills` list, then runs `claude -p` with the raw query. Uses
+    `--include-partial-messages` to detect triggering early from stream events
+    (`content_block_start`) rather than waiting for the full assistant message,
+    which only arrives after tool execution.
+
+    Args:
+        query: The user query text to test.
+        skill_name: Skill name used to name the temporary command file.
+        skill_description: Description installed into the command file's
+            frontmatter, which is what the skill triggers on.
+        timeout: Per-run wall-clock budget in seconds.
+        project_root: Project root (with `.claude/commands/`) to run in.
+        model: Optional model passed via `--model`.
+
+    Returns:
+        `True` when the skill was read by Claude during the run, `False`
+        otherwise (including a timeout or a run that used another tool).
     """
     unique_id = uuid.uuid4().hex[:8]
     clean_name = f"{skill_name}-skill-{unique_id}"
@@ -79,9 +118,9 @@ def run_single_query(
         if model:
             cmd.extend(["--model", model])
 
-        # Remove CLAUDECODE env var to allow nesting claude -p inside a
-        # Claude Code session. The guard is for interactive terminal conflicts;
-        # programmatic subprocess usage is safe.
+        # Remove CLAUDECODE env var to allow nesting claude -p inside a Claude
+        # Code session; programmatic subprocess usage is safe from the terminal
+        # conflict the guard exists for.
         env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
 
         process = subprocess.Popen(
@@ -194,7 +233,27 @@ def run_eval(
     trigger_threshold: float = 0.5,
     model: str | None = None,
 ) -> dict:
-    """Run the full eval set and return results."""
+    """Run the full eval set and return results.
+
+    Args:
+        eval_set: List of `{"query": str, "should_trigger": bool}` items.
+        skill_name: Skill name installed into each temporary command file.
+        description: Description to test.
+        num_workers: Max parallel `claude -p` subprocesses.
+        timeout: Per-run timeout in seconds.
+        project_root: Project root to run each query in.
+        runs_per_query: Repetitions per query; the trigger rate is computed
+            across them.
+        trigger_threshold: Trigger-rate threshold. A query passes when its
+            rate meets this for `should_trigger` items and falls below it for
+            `should_not_trigger` items.
+        model: Optional model passed to `claude -p`.
+
+    Returns:
+        A dict with `skill_name`, `description`, `results` (one entry per
+        query with trigger rate and pass flag), and a `summary` of
+        total/passed/failed queries.
+    """
     results = []
 
     with ProcessPoolExecutor(max_workers=num_workers) as executor:

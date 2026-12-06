@@ -1,26 +1,48 @@
 /**
- * A category's page: the modules inside one category, drilled into from the
- * home page. Navigation grammar matches the automation sub-pages: the
- * container swaps wholesale, the breadcrumb's root is the way back.
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
+/**
+ * One category's page: the modules inside that category, drilled into from the
+ * home page. Navigation follows the automation sub-pages: the container swaps
+ * wholesale and the breadcrumb's root is the way back.
  *
  * Each row is a plain `.si-home-card` — icon plus name — mirroring the four
  * category tiles on the home page. Nothing else: no file counts, no path
- * strings, no empty-state labels. The rows exist to be clicked; the details
- * live behind them. A module's *records* are the table (see `module.ts`).
+ * strings, no empty-state labels. Rows exist to be clicked; the details live
+ * behind them. A module's *records* are the table (see `module.ts`).
  */
 
 import { t } from "../i18n.js";
 import { renderCrumbs } from "../../ui/crumbs.js";
 import { MODULES, categoryById } from "./registry.js";
-import { guardRender } from "../../core/ui_boundary.js";
 import type { DataProvider } from "./types.js";
+import { runRenderPhase } from "../../core/render_scheduler.js";
 
 export interface CategoryPageOptions {
   provider: DataProvider;
   categoryId: string;
   /** Breadcrumb root — returns to the home page. */
   onBack(): void;
-  /** Activating a module. */
+  /** A module row was activated. */
   onOpenModule(categoryId: string, moduleId: string): void;
 }
 
@@ -38,10 +60,10 @@ export class CategoryPage {
     this.render();
   }
 
-  /** Rebuild the DOM in place — called on locale change and data refresh. */
+  /** Rebuilds the DOM in place — used on locale change and data refresh. */
   render(): void {
-    // Same unified boundary as every other application surface.
-    guardRender("datacenter", `category:${this.categoryId}`, () => this._renderImpl());
+    // Same unified render boundary every other application surface uses.
+    runRenderPhase("datacenter", `category:${this.categoryId}`, () => this._renderImpl());
   }
 
   private _renderImpl(): void {
@@ -53,8 +75,8 @@ export class CategoryPage {
         const meta = MODULES[id];
         if (!meta) return "";
         // Reuse the sidebar home card (`.si-home-card`) so the module list
-        // looks like the four category tiles above it — same background,
-        // border, radius, hover, arrow animation. Only the row layout is
+        // matches the four category tiles above it — same background, border,
+        // radius, hover and arrow animation. Only the row layout is
         // data-center-specific; see `.dc-mod-row.si-home-card` in styles.css.
         return `
         <button type="button" class="dc-mod-row si-home-card" data-mod="${id}">

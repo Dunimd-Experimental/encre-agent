@@ -1,25 +1,24 @@
-# ea-skill-google-docs
+# Google Docs
 
-EA (Encre Agent) system-default skill package.
+Creates and edits Google Docs through the Google Docs API, using managed OAuth via the Maton proxy.
 
-| Field | Value |
-| --- | --- |
-| Skill | `google-docs` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A Google Docs integration that talks to `docs.googleapis.com` through the Maton proxy, which auto-injects the OAuth token so the agent never handles credentials directly. Operations include:
 
-```
-ea-skill-google-docs/
-  pyproject.toml
-  ea_skill_google_docs/
-    __init__.py
-    plugin.py
-    skills/
-      google-docs/   # SKILL.md + references/assets
-```
+- Create documents.
+- Insert text and apply formatting.
+- Manage document content.
+- List, create, and inspect connections (per Maton account).
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Sign in at `maton.ai`, copy your API key into `MATON_API_KEY`, and use the tool's connection-management commands to link a Google account. Then call the document operations as needed.
+
+## Configuration
+
+Required environment variable: `MATON_API_KEY` (from `maton.ai` settings). The base URL is the Maton proxy for `docs.googleapis.com`.
+
+## Requirements
+
+Bundled with Encre Agent; requires a Maton account with an API key and a linked Google account.

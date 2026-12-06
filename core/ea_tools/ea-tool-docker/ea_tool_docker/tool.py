@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -41,8 +41,8 @@ Supported subcommands include ``ps``, ``run``, ``stop``, ``logs``,
 import asyncio
 from typing import Any
 
-from encre.tools.base import build_tool
-from encre.tools._encoding import decode_bytes
+from encre.pluginapi.encoding import decode_bytes
+from encre.pluginapi.tools import build_tool
 
 
 async def _docker_execute(**kwargs: Any) -> str:
@@ -93,9 +93,10 @@ async def _docker_execute(**kwargs: Any) -> str:
     try:
         # Lazy import: the process capability module may not be
         # available at module load time in all deployment contexts.
-        from encre.capabilities.process import (
+        from encre.pluginapi.process import (
             hidden_subprocess_kwargs as _hidden,
         )
+
         proc = await asyncio.create_subprocess_exec(
             *cmd_parts,
             stdout=asyncio.subprocess.PIPE,
@@ -103,9 +104,7 @@ async def _docker_execute(**kwargs: Any) -> str:
             **_hidden(),
         )
         try:
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(), timeout=300
-            )
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=300)
         except TimeoutError:
             # Kill the subprocess immediately on timeout to prevent
             # it from continuing to consume resources.
@@ -135,7 +134,7 @@ docker_tool = build_tool(
         "`pull`, `push`, `stop`, `rm`, `rmi`, or `compose` invocations. "
         "Do NOT use this for Kubernetes orchestration, remote registry browsing, or "
         "long-running service logs - prefer a dedicated k8s/SSH tool. "
-        "Tips: pass flags verbatim through `options` (e.g. \"-d -p 8080:80\"); combine "
+        'Tips: pass flags verbatim through `options` (e.g. "-d -p 8080:80"); combine '
         "with `image_or_container` to target the named image or container. "
         "Pitfalls: the command runs with a 300s timeout so heavy builds/pulls may be "
         "killed; destructive ops (rm, rmi, stop, compose down) are flagged destructive."
@@ -146,7 +145,7 @@ docker_tool = build_tool(
             "command": {
                 "type": "string",
                 "enum": ["ps", "run", "stop", "logs", "build", "pull", "push", "rm", "rmi", "compose"],
-                "description": "The Docker subcommand to execute (e.g. \"ps\" to list containers, \"build\" to build an image, \"compose\" to drive a compose project).",
+                "description": 'The Docker subcommand to execute (e.g. "ps" to list containers, "build" to build an image, "compose" to drive a compose project).',
             },
             "image_or_container": {
                 "type": "string",
@@ -154,7 +153,7 @@ docker_tool = build_tool(
             },
             "options": {
                 "type": "string",
-                "description": "Whitespace-separated CLI flags appended to the subcommand (e.g. \"-d --restart unless-stopped -p 8080:80\").",
+                "description": 'Whitespace-separated CLI flags appended to the subcommand (e.g. "-d --restart unless-stopped -p 8080:80").',
             },
         },
         "required": ["command"],

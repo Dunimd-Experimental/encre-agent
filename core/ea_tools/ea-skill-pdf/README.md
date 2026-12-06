@@ -1,25 +1,24 @@
-# ea-skill-pdf
+# PDF
 
-EA (Encre Agent) system-default skill package.
+Extracts per-page text and metadata from born-digital PDFs using `pdfplumber` (with `PyPDF2` fallback).
 
-| Field | Value |
-| --- | --- |
-| Skill | `pdf` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A read-only PDF reader. `action=read` / `extract_text` extracts text per page; `action=metadata` returns the page count plus title, author, producer, and creation date. It does not render pages and refuses scans, editing, and rendering.
 
-```
-ea-skill-pdf/
-  pyproject.toml
-  ea_skill_pdf/
-    __init__.py
-    plugin.py
-    skills/
-      pdf/   # SKILL.md + references/assets
-```
+- **Pages** are 1-indexed, accept ranges and comma lists, and default to the first 50 pages.
+- **Metadata** ignores the `pages` parameter; there is no password parameter.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+The workflow: (1) `action=metadata` to learn the page count; (2) `action=read` with pages scoped in chunks of 5–15; (3) empty/garbled output means it's a scan — stop and say so; (4) quote page numbers (`p. 12`) so citations are checkable.
+
+## How to use
+
+Trigger it when the user wants to read a PDF. Never extract wholesale — size it with metadata first, then read only the ranges that matter, and don't re-read what you already have. For scanned PDFs, use the terminal `pdftoppm` plus image OCR.
+
+## Configuration
+
+None required; the preferred `pdfplumber` / fallback `PyPDF2` are imported on demand.
+
+## Requirements
+
+Bundled with Encre Agent; requires `pdfplumber` (or `PyPDF2`) installed.

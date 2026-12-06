@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -24,35 +24,34 @@
 from __future__ import annotations
 
 """
-GRPO LoRA training job submission template (GRPOLoRA).
+GRPO LoRA training job submission template (customization type ``GRPOLoRA``).
 
-Usage instructions:
-1. Copy this file to your experiment subdirectory (experiments/exp_xxx/job.py),
-   then adjust the values to match your specific setup.
-2. The ``hyperparameters`` field MUST only contain keys that appear in the
-   ``GRPOLoRA`` section returned by ``ark get foundation-model --model <X>
-   --version <Y> --fields hyperparameters``. Fields not listed in the query
-   output are not permitted.
-3. Submit the job by running ``python job.py`` from within the experiment
-   subdirectory.
-4. ``enable_trajectory`` is strongly recommended (set to True) for
-   trajectory analysis in the console. This requires the TLS log service
-   to be pre-activated.
+How to use this template:
 
-Common pitfalls:
-- ``model_version`` must be a string (e.g. "250615"), never an integer.
-- The GRPO learning rate field is ``lr``, not ``learning_rate``. Do not
-  reuse SFT field names.
-- ``num_generations`` must be one of the discrete values returned by the
-  query (typically {8, 16, 32}).
-- GRPO requires ``custom_rl_pipeline``. SFT must never include this field.
-- Do not add internal fields such as ``loss_name`` from memory.
+1. Copy the file into an experiment directory (``experiments/exp_xxx/job.py``)
+   and adjust every value to match your own setup.
+2. ``hyperparameters`` may only carry keys listed in the ``GRPOLoRA`` section
+   of ``ark get foundation-model --model <X> --version <Y>
+   --fields hyperparameters``; any other key is rejected.
+3. Submit by running ``python job.py`` from inside the experiment directory.
+4. Leave ``enable_trajectory`` set to ``True`` so the console can render
+   trajectories; this needs the TLS log service activated beforehand.
+
+Field naming traps to watch for:
+
+- ``model_version`` is a string (for example ``"250615"``), never an integer.
+- The GRPO learning-rate key is ``lr``; do not reuse the SFT key
+  ``learning_rate`` here.
+- ``num_generations`` must be one of the discrete values the query returns
+  (usually ``{8, 16, 32}``).
+- GRPO requires ``custom_rl_pipeline``; an SFT job must never send it.
+- Do not invent internal keys such as ``loss_name``.
 """
 
 import sys
 import os
 
-# Add working directory to Python path so plugins can be imported
+# Make the current directory importable so the local plugin packages resolve.
 sys.path.insert(0, os.getcwd())
 
 from ark_sdk.resources.model_customization_job import ModelCustomizationJob
@@ -62,7 +61,7 @@ from ark_sdk.types.model_customization_job.model_customization_job import (
     CustomizationType,
 )
 
-# Rollout and grader plugin imports for the RL training pipeline
+# Reward grader and rollout plugins that drive the RL pipeline.
 from plugins.random_reward import random_reward_fn
 from plugins.weather_rollout import demo_rollout
 
@@ -70,24 +69,27 @@ from plugins.weather_rollout import demo_rollout
 if __name__ == "__main__":
     mcj = ModelCustomizationJob(
         name="grpo-lora-demo",
-        # model_reference: specifies which base or previously fine-tuned model
-        # to build the GRPO training on top of.
+        # model_reference selects the base for the GRPO run: either a
+        # foundation model or an earlier fine-tune.
         model_reference={
-            # (a) Foundation model option (use when starting from a base model):
+            # Option (a) -- start from a foundation model. Swap this in and
+            # drop "custom_model_id" when training from the base model:
             # "foundation_model": {
             #     "name": "doubao-seed-1-6-flash",
-            #      "model_version": "250615",  # String, e.g. "250615"
+            #     "model_version": "250615",  # string form, e.g. "250615"
             # },
-            # (b) RFT/SFT (GRPO) option (use when fine-tuning an existing custom model):
+            # Option (b) -- continue from an existing custom model (RFT/SFT
+            # output); this is the branch the template ships with.
             "custom_model_id": "cm-xxxxxxxxxxxxxx-xxxxx",
         },
         customization_type=CustomizationType.GRPOLoRA,
         hyperparameters={
-            # Query reference: ark get foundation-model ... --fields hyperparameters
-            # under the GRPOLoRA section.
+            # Allowed keys: the GRPOLoRA section of
+            # ``ark get foundation-model ... --fields hyperparameters``.
             "num_steps": "20",
-            "batch_size": "32",  # GRPOLoRA batch_size is an enum; minimum is 32
-            "lr": "0.000001",  # GRPO uses 'lr', not 'learning_rate'
+            # GRPOLoRA batch_size is an enum whose smallest value is 32.
+            "batch_size": "32",
+            "lr": "0.000001",  # GRPO spells the learning rate "lr"
             "lr_warmup_steps": "5",
             "num_generations": "8",
             "num_iterations_per_batch": "2",
@@ -111,7 +113,7 @@ if __name__ == "__main__":
                     "./data/rl_train_data.jsonl",
                 ],
             },
-            # Optional: validation set for periodic evaluation during training
+            # Optional: a validation set used for evaluation during training.
             # "validation_set": {"local_files": ["./data/rl_test_data.jsonl"]},
         },
         custom_rl_pipeline=GRPOPipeline(
@@ -127,7 +129,7 @@ if __name__ == "__main__":
                 envs={"foo": "bar"},
             ),
         ),
-        enable_trajectory=True,  # Recommended for RL training (requires TLS log service)
+        enable_trajectory=True,  # Needed for RL console analysis (TLS log service)
         save_model_limit=1,
     )
 

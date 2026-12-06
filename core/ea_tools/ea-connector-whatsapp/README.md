@@ -1,28 +1,25 @@
-# ea-connector-whatsapp
+# WhatsApp
 
-System-default WhatsApp connector plugin for Encre Agent.
+Connects Encre Agent to the WhatsApp Business API to handle customer messages and conversations.
 
-Bridges WhatsApp into the Encre Agent gateway through a Node.js bridge
-subprocess (whatsapp-web.js / Baileys): the bridge runs the WhatsApp Web
-client and forwards messages over HTTP/IPC to the adapter, and outbound
-agent replies travel back through the bridge with WhatsApp-flavored
-markdown formatting. Ships as a plugin so the connector lifecycle
-(registration, start/stop, teardown) follows the plugin system instead of
-being compiled into the core gateway.
+## What it does
+
+A WhatsApp platform adapter. WhatsApp integration is more complex than Telegram or Discord because there is no official bot API for personal accounts, the Business API requires Meta Business verification, and most solutions use web-based automation. The adapter therefore supports multiple backends through a **bridge pattern** with a generic interface:
+
+1. **WhatsApp Business API** — the official business API (requires Meta verification), for customer messages and conversations.
+2. **whatsapp-web.js** — via a Node.js subprocess, for personal accounts.
+3. **Baileys** — via a Node.js subprocess, an alternative for personal accounts.
+
+The bridge picks the backend at runtime and maps inbound messages to the shared `MessageEvent` model, with agent replies sent back through the selected backend.
+
+## How to use
+
+Enable the WhatsApp connector in the gateway config and choose a backend. For the Business API, complete Meta Business verification; for personal accounts, run the chosen Node.js backend (whatsapp-web.js or Baileys).
 
 ## Configuration
 
-Required environment variables:
+Required environment variable: `WHATSAPP_ENABLED`. Optional dependency group `all`: `psutil>=5.9`.
 
-- `WHATSAPP_ENABLED` — set to `true` to opt in (the bridge handles auth)
+## Requirements
 
-Optional extras: `WHATSAPP_MODE`, `WHATSAPP_ALLOWED_USERS`,
-`WHATSAPP_ALLOW_ALL_USERS`, `WHATSAPP_GROUP_POLICY`,
-`WHATSAPP_GROUP_ALLOWED_USERS`, `WHATSAPP_REQUIRE_MENTION`,
-`WHATSAPP_MENTION_PATTERNS`, `WHATSAPP_FREE_RESPONSE_CHATS`,
-`WHATSAPP_REPLY_PREFIX`.
-
-Requires a Node.js runtime for the bridge subprocess (optional `psutil`
-Python package for robust bridge-process cleanup).
-
-Reference: https://developers.facebook.com/docs/whatsapp/
+Bundled with Encre Agent; requires either a Meta-verified WhatsApp Business API account or a Node.js runtime for the web.js / Baileys backend.

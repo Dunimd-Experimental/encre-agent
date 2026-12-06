@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,14 +23,10 @@
 
 from __future__ import annotations
 
-"""
-Inspired by the Hermes Agent project (https://github.com/NousResearch/hermes-agent.git).
-Thanks to Hermes Agent for the inspiration on this module.
+"""QQ Bot platform adapter using the official QQ Bot API v2.
 
-QQ Bot platform adapter using the official QQ Bot API v2.
-
-Connects to the QQ Bot WebSocket Gateway for inbound events and uses the
-REST API (api.sgroup.qq.com) for outbound messages and media uploads.
+Connects to the QQ Bot WebSocket Gateway for inbound events and uses the REST
+API (api.sgroup.qq.com) for outbound messages and media uploads.
 
 Configuration (via settings / env):
     Required env vars:
@@ -61,6 +57,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -73,32 +70,29 @@ import httpx
 import pilk
 import qrcode
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
-from encre.gateway.config import Platform, PlatformConfig
-from encre.gateway.platforms.base import (
+from encre.pluginapi import Platform, PlatformConfig
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
     MessageEvent,
     MessageType,
     SendResult,
 )
-from encre.config import get_data_dir
-from encre.ssrf import EncreSSRFGuard
+from encre.pluginapi.system import get_data_dir
+from encre.pluginapi.web import EncreSSRFGuard
 
 logger = logging.getLogger(__name__)
 
 # --- QR-code bind (agent login) endpoints ------------------------------------
-# QQ's official third-party agent binding flow: a bind task is created with a
+# QQ's official third-party bot-binding flow: a bind task is created with a
 # locally generated AES key, the task id is rendered as a QR code for the
 # mobile QQ app, and the resulting bot credentials come back encrypted with
 # that key -- so no manual AppID/Secret entry is required.
 QQ_BIND_BASE_URL = "https://q.qq.com"
 EP_CREATE_BIND_TASK = "/lite/create_bind_task"
 EP_POLL_BIND_RESULT = "/lite/poll_bind_result"
-QQ_BIND_CONNECT_URL = (
-    "https://q.qq.com/qqbot/openclaw/connect.html?task_id={task_id}&_wv=2"
-)
+QQ_BIND_CONNECT_URL = "https://q.qq.com/qqbot/openclaw/connect.html?task_id={task_id}&_wv=2"
 QQ_BIND_TIMEOUT_SECONDS = 10.0
-# poll_bind_result task status codes.
+# status codes returned by poll_bind_result.
 QQ_BIND_STATUS_NONE = 0
 QQ_BIND_STATUS_PENDING = 1
 QQ_BIND_STATUS_COMPLETED = 2
@@ -106,18 +100,19 @@ QQ_BIND_STATUS_EXPIRED = 3
 
 
 class QQCloseError(Exception):
-    """Raised when QQ WebSocket closes with a specific code.
+    """Raised when the QQ WebSocket closes with a specific code.
 
-    Carries the close code and reason for proper handling in the reconnect loop.
+    The code and reason are preserved so the reconnect loop can decide how to
+    recover from the close.
     """
 
     def __init__(self, code, reason=""):
-        """Capture the WS close frame details for reconnect decisions.
+        """Record the WS close frame so the reconnect loop can classify it.
 
         Args:
-            code: Numeric close code from the QQ gateway, or None/falsy.
-                Codes such as 4004, 4006 and 4008 drive specific recovery
-                paths in ``_listen_loop``.
+            code: Numeric close code from the QQ gateway, or None/falsy. Codes
+                such as 4004, 4006 and 4008 drive specific recovery paths in
+                ``_listen_loop``.
             reason: Human-readable close reason, kept for log output.
 
         Note:
@@ -130,41 +125,37 @@ class QQCloseError(Exception):
 
 
 # ---------------------------------------------------------------------------
-# Constants -- imported from the shared constants module.
+# Constants -- pulled from the shared constants module.
 # ---------------------------------------------------------------------------
 
-from .constants import (
-    API_BASE,
-    TOKEN_URL,
-    GATEWAY_URL_PATH,
-    DEFAULT_API_TIMEOUT,
-    FILE_UPLOAD_TIMEOUT,
-    CONNECT_TIMEOUT_SECONDS,
-    RECONNECT_BACKOFF,
-    MAX_RECONNECT_ATTEMPTS,
-    RATE_LIMIT_DELAY,
-    QUICK_DISCONNECT_THRESHOLD,
-    MAX_QUICK_DISCONNECT_COUNT,
-    MAX_MESSAGE_LENGTH,
-    DEDUP_WINDOW_SECONDS,
-    DEDUP_MAX_SIZE,
-    DEDUP_CONTENT_WINDOW_SECONDS,
-    MSG_TYPE_TEXT,
-    MSG_TYPE_MEDIA,
-    MSG_TYPE_INPUT_NOTIFY,
-    MEDIA_TYPE_IMAGE,
-    MEDIA_TYPE_VIDEO,
-    MEDIA_TYPE_VOICE,
-    MEDIA_TYPE_FILE,
-)
-from .utils import (
-    coerce_list as _coerce_list_impl,
-    build_user_agent,
-)
 from .chunked_upload import (
     ChunkedUploader,
     UploadDailyLimitExceededError,
     UploadFileTooLargeError,
+)
+from .constants import (
+    API_BASE,
+    CONNECT_TIMEOUT_SECONDS,
+    DEDUP_CONTENT_WINDOW_SECONDS,
+    DEDUP_MAX_SIZE,
+    DEDUP_WINDOW_SECONDS,
+    DEFAULT_API_TIMEOUT,
+    FILE_UPLOAD_TIMEOUT,
+    GATEWAY_URL_PATH,
+    MAX_MESSAGE_LENGTH,
+    MAX_QUICK_DISCONNECT_COUNT,
+    MAX_RECONNECT_ATTEMPTS,
+    MEDIA_TYPE_FILE,
+    MEDIA_TYPE_IMAGE,
+    MEDIA_TYPE_VIDEO,
+    MEDIA_TYPE_VOICE,
+    MSG_TYPE_INPUT_NOTIFY,
+    MSG_TYPE_MEDIA,
+    MSG_TYPE_TEXT,
+    QUICK_DISCONNECT_THRESHOLD,
+    RATE_LIMIT_DELAY,
+    RECONNECT_BACKOFF,
+    TOKEN_URL,
 )
 from .keyboards import (
     ApprovalRequest,
@@ -176,16 +167,32 @@ from .keyboards import (
     parse_interaction_event,
     parse_update_prompt_button_data,
 )
+from .utils import (
+    build_user_agent,
+)
+from .utils import (
+    coerce_list as _coerce_list_impl,
+)
 
 
 def _coerce_list(value: Any) -> List[str]:
-    """Coerce config values into a trimmed string list."""
+    """Coerce config values into a trimmed string list.
+
+    Delegates to the package-level helper so callers get the same normalization
+    used across the QQ adapter.
+    """
     return _coerce_list_impl(value)
 
 
 def _cache_image_from_bytes(data: bytes, ext: str) -> str:
-    """Cache image bytes to a temp file and return the path."""
+    """Write image bytes to a temp file and return its path.
+
+    The temp file is created with ``delete=False`` so it survives the call and
+    can be read later by the send/upload path; the caller is responsible for
+    cleaning it up.
+    """
     import tempfile
+
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=ext)
     tmp.write(data)
     tmp.close()
@@ -193,8 +200,13 @@ def _cache_image_from_bytes(data: bytes, ext: str) -> str:
 
 
 def _cache_document_from_bytes(data: bytes, filename: str) -> str:
-    """Cache document bytes to a temp file and return the path."""
+    """Write document bytes to a temp file and return its path.
+
+    ``filename`` is appended to the temp suffix so the stored name hints at the
+    original document name. The caller owns cleanup of the returned path.
+    """
     import tempfile
+
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=f"_{filename}")
     tmp.write(data)
     tmp.close()
@@ -206,39 +218,39 @@ def _cache_document_from_bytes(data: bytes, filename: str) -> str:
 # ---------------------------------------------------------------------------
 """QQ Bot platform adapter.
 
-This module implements the :class:`BasePlatformAdapter` interface for the
-QQ Bot v2 platform. It connects to the QQ Bot WebSocket Gateway for inbound
-message events and uses the QQ Bot REST API for outbound messages, media
-uploads, and inline-keyboard interactions.
+This module implements the :class:`BasePlatformAdapter` interface for the QQ Bot
+v2 platform. It connects to the QQ Bot WebSocket Gateway for inbound message
+events and uses the QQ Bot REST API for outbound messages, media uploads, and
+inline-keyboard interactions.
 
 Architecture overview:
     1. **Authentication** -- OAuth2 client-credentials flow (``_ensure_token``)
-       obtains a short-lived access token (2-hour expiry). Token is cached
-       and refreshed automatically on the next API call.
+       obtains a short-lived access token (2-hour expiry). Token is cached and
+       refreshed automatically on the next API call.
     2. **WebSocket connection** -- ``_open_ws`` establishes a persistent WS
-       connection to the gateway URL returned by the REST API. The client
-       sends periodic heartbeats (op 1) and receives events (op 0).
+       connection to the gateway URL returned by the REST API. The client sends
+       periodic heartbeats (op 1) and receives events (op 0).
     3. **Event dispatch** -- ``_dispatch_payload`` routes incoming events:
        - ``READY`` (op 0, t=READY) -> session_id stored for resume
        - ``*MESSAGE_CREATE`` -> ``_on_message`` -> per-type handler
        - ``INTERACTION_CREATE`` -> ``_on_interaction`` -> button click routing
-    4. **Message sending** -- ``send()`` formats content, splits long
-       messages, then dispatches to ``_send_c2c_text``, ``_send_group_text``,
-       or ``_send_guild_text`` via REST API.
-    5. **Media upload** -- local files use the three-step chunked upload
-       flow (prepare -> PUT parts -> complete); URLs are fetched directly
-       by the QQ platform.
+    4. **Message sending** -- ``send()`` formats content, splits long messages,
+       then dispatches to ``_send_c2c_text``, ``_send_group_text``, or
+       ``_send_guild_text`` via REST API.
+    5. **Media upload** -- local files use the three-step chunked upload flow
+       (prepare -> PUT parts -> complete); URLs are fetched directly by the QQ
+       platform.
     6. **Voice transcription** -- STT priority: QQ built-in ASR -> pre-converted
        WAV -> SILK->WAV conversion -> external STT API (Zhipu/GLM, OpenAI).
 
 Configuration:
-    Set ``QQ_APP_ID`` and ``QQ_CLIENT_SECRET`` environment variables, or
-    provide them in ``config.extra`` under the ``qqbot`` platform section.
+    Set ``QQ_APP_ID`` and ``QQ_CLIENT_SECRET`` environment variables, or provide
+    them in ``config.extra`` under the ``qqbot`` platform section.
 
 Error handling:
-    Close codes from the QQ WebSocket are mapped to specific recovery
-    strategies (token refresh, session clear, fatal error). See
-    ``_listen_loop`` for the full mapping.
+    Close codes from the QQ WebSocket are mapped to specific recovery strategies
+    (token refresh, session clear, fatal error). See ``_listen_loop`` for the
+    full mapping.
 
 Reference: https://bot.q.qq.com/wiki/develop/api-v2/
 """
@@ -247,12 +259,12 @@ Reference: https://bot.q.qq.com/wiki/develop/api-v2/
 class QQAdapter(BasePlatformAdapter):
     """QQ Bot adapter backed by the official QQ Bot WebSocket Gateway + REST API.
 
-    This adapter implements the full message lifecycle for QQ Bot v2:
+    This adapter implements the complete message lifecycle for QQ Bot v2:
 
-    - Inbound: C2C messages, group @-messages, guild/channel messages,
-      guild DM messages, inline-keyboard interactions.
-    - Outbound: text (plain with markdown syntax), images, voice, video, documents,
-      with native media upload (chunked for large files).
+    - Inbound: C2C messages, group @-messages, guild/channel messages, guild DM
+      messages, inline-keyboard interactions.
+    - Outbound: text (plain with markdown syntax), images, voice, video,
+      documents, with native media upload (chunked for large files).
     - Typing indicator: input_notify sent before each response.
     - Approval flows: 3-button keyboard (allow-once / allow-always / deny).
     - Update prompts: Yes/No keyboard for Encre update confirmations.
@@ -262,41 +274,52 @@ class QQAdapter(BasePlatformAdapter):
         _on_message() -> handle_message() -> send() -> disconnect()
 
     Thread safety:
-        All async methods run within the asyncio event loop. The token
-        refresh uses ``asyncio.Lock`` to prevent concurrent token requests
-        (singleflight pattern).
+        All async methods run within the asyncio event loop. The token refresh
+        uses ``asyncio.Lock`` to prevent concurrent token requests (singleflight
+        pattern).
 
     Attributes:
         SUPPORTS_MESSAGE_EDITING: Always False -- QQ Bot API does not support
             editing sent messages.
-        MAX_MESSAGE_LENGTH: Maximum characters per message chunk (from constants).
+        MAX_MESSAGE_LENGTH: Maximum characters per message chunk (from
+            constants).
         _TYPING_INPUT_SECONDS: Duration of typing indicator (60s).
-        _TYPING_DEBOUNCE_SECONDS: Minimum interval between typing indicators (50s).
+        _TYPING_DEBOUNCE_SECONDS: Minimum interval between typing indicators
+            (50s).
     """
 
-    # QQ Bot API does not support editing sent messages.
+    # QQ Bot API cannot edit messages that have already been sent.
     SUPPORTS_MESSAGE_EDITING = False
     MAX_MESSAGE_LENGTH = MAX_MESSAGE_LENGTH
-    _TYPING_INPUT_SECONDS = 60  # input_notify duration reported to QQ
-    _TYPING_DEBOUNCE_SECONDS = 50  # refresh before it expires
+    _TYPING_INPUT_SECONDS = 60  # seconds the typing indicator stays visible
+    _TYPING_DEBOUNCE_SECONDS = 50  # seconds before the indicator may be re-sent
 
     @property
     def _log_tag(self) -> str:
-        """Log prefix including app_id for multi-instance disambiguation."""
+        """Log prefix including app_id for multi-instance disambiguation.
+
+        Returns ``QQBot:<app_id>`` when the app id is known, ``QQBot`` otherwise,
+        so logs from several bot instances can be told apart.
+        """
         app_id = getattr(self, "_app_id", None)
         if app_id:
             return f"QQBot:{app_id}"
         return "QQBot"
 
     def _fail_pending(self, reason: str) -> None:
-        """Fail all pending response futures."""
+        """Fail all pending response futures.
+
+        Sets a ``RuntimeError`` on every future still waiting in
+        ``_pending_responses`` and clears the dict so no caller hangs forever
+        after a transport drop.
+        """
         for fut in self._pending_responses.values():
             if not fut.done():
                 fut.set_exception(RuntimeError(reason))
         self._pending_responses.clear()
 
     def _mark_transport_disconnected(self) -> None:
-        """Mark QQ WS down without stopping the reconnect loop.
+        """Record that the QQ WebSocket is down while leaving the reconnect loop alive.
 
         BasePlatformAdapter uses _running for both process lifecycle and
         connection status. QQBot needs to keep the listener task alive across
@@ -314,14 +337,18 @@ class QQAdapter(BasePlatformAdapter):
 
     @property
     def is_connected(self) -> bool:
-        """Return True only when the QQ WebSocket transport is usable."""
+        """Return True only when the QQ WebSocket transport is usable.
+
+        True when the adapter is running, the socket object exists, and it is
+        not closed -- i.e. a frame can actually be written.
+        """
         return bool(self._running and self._ws and not self._ws.closed)
 
     def __init__(self, config: PlatformConfig):
-        """Initialize the QQ Bot adapter with platform configuration.
+        """Configure the QQ Bot adapter from platform configuration.
 
-        Extracts credentials, ACL policies, and initializes all connection
-        state variables. Does NOT connect -- that happens in ``connect()``.
+        Extracts credentials, ACL policies, and initializes all connection state
+        variables. Does NOT connect -- that happens in ``connect()``.
 
         Args:
             config: Platform configuration containing app_id, client_secret,
@@ -337,27 +364,21 @@ class QQAdapter(BasePlatformAdapter):
         """
         super().__init__(config, Platform.QQ)
 
-        # Extract application credentials from config.extra or environment.
+        # Read application credentials from config.extra or the environment.
         extra = config.extra or {}
         self._app_id = str(extra.get("app_id") or os.getenv("QQ_APP_ID", "")).strip()
-        self._client_secret = str(
-            extra.get("client_secret") or os.getenv("QQ_CLIENT_SECRET", "")
-        ).strip()
+        self._client_secret = str(extra.get("client_secret") or os.getenv("QQ_CLIENT_SECRET", "")).strip()
 
         # --- Auth/ACL policies ---
-        # DM access control: "disabled" | "allowlist" | "pairing" | "open"
+        # DM intake policy: "disabled" | "allowlist" | "pairing" | "open"
         self._dm_policy = str(extra.get("dm_policy", "pairing")).strip().lower()
-        self._allow_from = _coerce_list(
-            extra.get("allow_from") or extra.get("allowFrom")
-        )
-        # Group access control: same policy options as DM.
+        self._allow_from = _coerce_list(extra.get("allow_from") or extra.get("allowFrom"))
+        # Group intake policy: same options as DM.
         self._group_policy = str(extra.get("group_policy", "pairing")).strip().lower()
-        self._group_allow_from = _coerce_list(
-            extra.get("group_allow_from") or extra.get("groupAllowFrom")
-        )
+        self._group_allow_from = _coerce_list(extra.get("group_allow_from") or extra.get("groupAllowFrom"))
 
         # --- Connection state ---
-        # aiohttp session for WebSocket; httpx async client for REST API.
+        # aiohttp session drives the WebSocket; httpx client drives REST calls.
         self._session: Optional[aiohttp.ClientSession] = None
         self._ws: Optional[aiohttp.ClientWebSocketResponse] = None
         self._http_client: Optional[httpx.AsyncClient] = None
@@ -366,60 +387,58 @@ class QQAdapter(BasePlatformAdapter):
         self._heartbeat_task: Optional[asyncio.Task] = None
         # Heartbeat interval received from server via Hello event (default 30s).
         self._heartbeat_interval: float = 30.0  # seconds, updated by Hello
-        # Session state for resume after reconnect (set on READY event).
+        # Session id stored on READY and used to resume after a reconnect.
         self._session_id: Optional[str] = None
-        # Latest sequence number from gateway events (for resume).
+        # Latest gateway sequence number, sent back on Resume.
         self._last_seq: Optional[int] = None
-        # Maps chat_id -> "c2c"|"group"|"guild"|"dm" based on last inbound msg.
+        # chat_id -> "c2c"|"group"|"guild"|"dm" from the last inbound message.
         self._chat_type_map: Dict[str, str] = {}  # chat_id -> "c2c"|"group"|"guild"|"dm"
 
         # --- Request/response correlation ---
-        # Pending HTTP requests waiting for a matching WS event response.
+        # Futures for HTTP requests still waiting on a matching WS reply.
         self._pending_responses: Dict[str, asyncio.Future] = {}
-        # Message dedup window: msg_id -> timestamp (pruned on each check).
+        # Message-id dedup: msg_id -> seen timestamp (pruned on each check).
         self._seen_messages: Dict[str, float] = {}
-        # Content-based dedup (short window, separate from msg_id dedup).
+        # Content dedup: short window, separate from the msg_id dedup.
         self._seen_content: Dict[str, float] = {}
         self._content_dedup_lock: asyncio.Lock = asyncio.Lock()
 
         # --- Typing indicator state ---
-        # Last inbound message ID per chat -- used by send_typing to reference.
+        # chat_id -> id of the last inbound message (reply reference for typing).
         self._last_msg_id: Dict[str, str] = {}
-        # Typing debounce: chat_id -> last send_typing timestamp.
+        # chat_id -> last send_typing timestamp, for debouncing.
         self._typing_sent_at: Dict[str, float] = {}
 
         # --- Token cache ---
-        # OAuth2 access token and its expiry time (Unix timestamp).
+        # OAuth2 access token and its absolute expiry time (Unix seconds).
         self._access_token: Optional[str] = None
         self._token_expires_at: float = 0.0
-        # Lock to prevent concurrent token refresh requests (singleflight).
+        # Serializes token refreshes so only one request runs at a time.
         self._token_lock = asyncio.Lock()
-        # Lock for message dedup (prevents concurrent tasks from all passing the check).
+        # Serializes the msg-id dedup check so concurrent tasks don't all pass.
         self._dedup_lock = asyncio.Lock()
 
         # --- Upload cache ---
-        # Content hash -> {file_info, file_uuid, expires_at} for deduplicating
-        # uploads of the same file within its expiry window.
+        # Content hash -> {file_info, file_uuid, expires_at}; repeated uploads
+        # of the same bytes reuse the prior result within the expiry window.
         self._upload_cache: Dict[str, Dict[str, Any]] = {}
 
         # --- QR bind state ---
-        # task_id -> AES key generated at bind-task creation; the poll step
-        # needs it to decrypt the bot secret returned by the server.
+        # task_id -> AES key minted at bind-task creation; the poll step needs
+        # it to decrypt the bot secret returned by the server.
         self._qr_keys: Dict[str, str] = {}
 
         # --- Inline-keyboard interaction routing ---
         # Callback invoked for every INTERACTION_CREATE event after ACK.
         # Callers register via set_interaction_callback().
-        self._interaction_callback: Optional[
-            Callable[[InteractionEvent], Awaitable[None]]
-        ] = None
+        self._interaction_callback: Optional[Callable[[InteractionEvent], Awaitable[None]]] = None
 
         # Default interaction dispatcher: routes approval-button clicks to
-        # tools.approval.resolve_gateway_approval() and update-prompt clicks
-        # to <data_dir>/.update_response. Set here so the cross-adapter gateway
-        # contract (send_exec_approval / send_update_prompt) works out of the
-        # box; callers can override with set_interaction_callback(None) or
-        # register a custom handler.
+        # tools.approval.resolve_gateway_approval() and update-prompt clicks to
+        # <data_dir>/.update_response. Installed here so the cross-adapter
+        # gateway contract (send_exec_approval / send_update_prompt) works out
+        # of the box; callers can override with set_interaction_callback(None)
+        # or register a custom handler.
         self._interaction_callback = self._default_interaction_dispatch
 
     # ------------------------------------------------------------------
@@ -428,17 +447,17 @@ class QQAdapter(BasePlatformAdapter):
 
     @property
     def name(self) -> str:
-        """Adapter identifier reported to the gateway registry.
+        """Adapter name used as the registry key for this platform.
 
         ``GatewayRunner`` uses this string to look up credentials and
-        config.extra sections, so it must match the platform key in
-        config.yaml exactly.
+        config.extra sections, so it must match the platform key in config.yaml
+        exactly.
         """
         return "QQBot"
 
     @property
     def enforces_own_access_policy(self) -> bool:
-        """QQBot gates DM/group access at intake via dm_policy/group_policy."""
+        """QQBot enforces DM/group access at intake via dm_policy/group_policy."""
         return True
 
     # ------------------------------------------------------------------
@@ -446,7 +465,7 @@ class QQAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
-        """Authenticate, obtain gateway URL, and open the WebSocket.
+        """Authenticate, obtain the gateway URL, and open the WebSocket.
 
         Four-step connection sequence:
             1. Validate dependencies (aiohttp, httpx) and credentials.
@@ -463,8 +482,8 @@ class QQAdapter(BasePlatformAdapter):
         Returns:
             True if connected successfully, False otherwise (fatal error set).
         """
-        # Step 0: Validate credentials before connecting.
-        # aiohttp and httpx are imported at module level -- ImportError on startup if missing.
+        # Step 0: Fail fast when credentials are absent.
+        # aiohttp/httpx are imported at module level -- ImportError on startup if missing.
         if not self._app_id or not self._client_secret:
             message = "QQ startup failed: QQ_APP_ID and QQ_CLIENT_SECRET are required"
             self._set_fatal_error("qq_missing_credentials", message, retryable=True)
@@ -472,23 +491,23 @@ class QQAdapter(BasePlatformAdapter):
             return False
 
         try:
-            # Initialize HTTP client for REST API calls (token fetch, gateway URL).
+            # Build the HTTP client used for token fetch and gateway lookup.
             self._http_client = httpx.AsyncClient(
                 timeout=30.0,
                 follow_redirects=True,
             )
 
-            # Step 1: Obtain OAuth2 access token (cached, refreshed if expired).
+            # Step 1: Obtain the OAuth2 access token (cached, refreshed if expired).
             await self._ensure_token()
 
-            # Step 2: Fetch WebSocket gateway URL from REST API.
+            # Step 2: Resolve the WebSocket gateway URL from the REST API.
             gateway_url = await self._get_gateway_url()
             logger.info("[%s] Gateway URL: %s", self._log_tag, gateway_url)
 
-            # Step 3: Open persistent WebSocket connection.
+            # Step 3: Open the persistent WebSocket connection.
             await self._open_ws(gateway_url)
 
-            # Step 4: Start background tasks for event listening and heartbeat.
+            # Step 4: Spawn the listen and heartbeat background tasks.
             self._listen_task = asyncio.create_task(self._listen_loop())
             self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
             self._mark_connected()
@@ -502,7 +521,11 @@ class QQAdapter(BasePlatformAdapter):
             return False
 
     async def disconnect(self) -> None:
-        """Close all connections and stop listeners."""
+        """Close all connections and stop listeners.
+
+        Cancels the listen and heartbeat tasks, then releases every transport
+        resource (WebSocket, HTTP session, HTTP client).
+        """
         self._running = False
         self._mark_disconnected()
 
@@ -526,7 +549,11 @@ class QQAdapter(BasePlatformAdapter):
         logger.info("[%s] Disconnected", self._log_tag)
 
     async def _cleanup(self) -> None:
-        """Close WebSocket, HTTP session, and client."""
+        """Close the WebSocket, HTTP session, and HTTP client.
+
+        Idempotent: a closed or ``None`` resource is skipped. Also fails any
+        futures still waiting on a response so they don't hang after teardown.
+        """
         if self._ws and not self._ws.closed:
             await self._ws.close()
         self._ws = None
@@ -539,7 +566,7 @@ class QQAdapter(BasePlatformAdapter):
             await self._http_client.aclose()
             self._http_client = None
 
-        # Fail pending
+        # Fail any request still awaiting a WS reply.
         for fut in self._pending_responses.values():
             if not fut.done():
                 fut.set_exception(RuntimeError("Disconnected"))
@@ -554,8 +581,8 @@ class QQAdapter(BasePlatformAdapter):
 
         Uses double-checked locking: checks cache before acquiring the lock,
         then re-checks after acquiring to avoid race conditions during
-        concurrent refresh attempts. Token is refreshed 60 seconds before
-        actual expiry to prevent edge-case failures.
+        concurrent refresh attempts. Token is refreshed 60 seconds before actual
+        expiry to prevent edge-case failures.
 
         Returns:
             Valid access token string.
@@ -587,24 +614,20 @@ class QQAdapter(BasePlatformAdapter):
 
             token = data.get("access_token")
             if not token:
-                raise RuntimeError(
-                    f"QQ Bot token response missing access_token: {data}"
-                )
+                raise RuntimeError(f"QQ Bot token response missing access_token: {data}")
 
             # Cache the token with its expiry time.
             expires_in = int(data.get("expires_in", 7200))
             self._access_token = token
             self._token_expires_at = time.time() + expires_in
-            logger.info(
-                "[%s] Access token refreshed, expires in %ds", self._log_tag, expires_in
-            )
+            logger.info("[%s] Access token refreshed, expires in %ds", self._log_tag, expires_in)
             return self._access_token
 
     async def _get_gateway_url(self) -> str:
         """Fetch the WebSocket gateway URL from the REST API.
 
-        Requires a valid access token (obtained via ``_ensure_token()``).
-        The gateway URL is long-lived but may change across sessions.
+        Requires a valid access token (obtained via ``_ensure_token()``). The
+        gateway URL is long-lived but may change across sessions.
 
         Returns:
             WebSocket gateway URL string.
@@ -640,14 +663,15 @@ class QQAdapter(BasePlatformAdapter):
         """Open a WebSocket connection to the QQ Bot gateway.
 
         Cleans up any existing WS/session resources before opening a new
-        connection. Respects WSS_PROXY / HTTPS_PROXY environment variables
-        for environments behind a corporate proxy.
+        connection. Respects WSS_PROXY / HTTPS_PROXY environment variables for
+        environments behind a corporate proxy.
 
         Args:
             gateway_url: WebSocket URL from the REST API.
 
         Raises:
-            aiohttp.ClientConnectorError: If the connection cannot be established.
+            aiohttp.ClientConnectorError: If the connection cannot be
+                established.
         """
         # Close existing WebSocket and session resources first.
         if self._ws and not self._ws.closed:
@@ -704,7 +728,8 @@ class QQAdapter(BasePlatformAdapter):
         Quick disconnect detection:
             If the connection drops within QUICK_DISCONNECT_THRESHOLD seconds
             more than MAX_QUICK_DISCONNECT_COUNT times in a row, it likely
-            indicates a misconfiguration (wrong credentials, missing permissions).
+            indicates a misconfiguration (wrong credentials, missing
+            permissions).
         """
         backoff_idx = 0
         connect_time = 0.0
@@ -743,13 +768,12 @@ class QQAdapter(BasePlatformAdapter):
                     )
                     if quick_disconnect_count >= MAX_QUICK_DISCONNECT_COUNT:
                         logger.error(
-                            "[%s] Too many quick disconnects. "
-                            "Check: 1) AppID/Secret correct 2) Bot permissions on QQ Open Platform",
+                            "[%s] Too many quick disconnects. Check: 1) AppID/Secret correct 2) Bot permissions on QQ Open Platform",
                             self._log_tag,
                         )
                         self._set_fatal_error(
                             "qq_quick_disconnect",
-                            "Too many quick disconnects 鈥?check bot permissions",
+                            "Too many quick disconnects —check bot permissions",
                             retryable=True,
                         )
                         return
@@ -761,15 +785,15 @@ class QQAdapter(BasePlatformAdapter):
 
                 # Stop reconnecting for fatal codes (unrecoverable errors).
                 if code in {
-                        4001,  # Invalid opcode
-                        4002,  # Invalid payload
-                        4010,  # Invalid shard
-                        4011,  # Sharding required
-                        4012,  # Invalid API version
-                        4013,  # Invalid intent
-                        4014,  # Intent not authorized
-                        4914,  # Offline/sandbox-only
-                        4915,  # Banned
+                    4001,  # Invalid opcode
+                    4002,  # Invalid payload
+                    4010,  # Invalid shard
+                    4011,  # Sharding required
+                    4012,  # Invalid API version
+                    4013,  # Invalid intent
+                    4014,  # Intent not authorized
+                    4914,  # Offline/sandbox-only
+                    4915,  # Banned
                 }:
                     fatal_descriptions = {
                         4001: "invalid opcode",
@@ -783,12 +807,8 @@ class QQAdapter(BasePlatformAdapter):
                         4915: "banned",
                     }
                     desc = fatal_descriptions.get(code, f"fatal error (code={code})")
-                    logger.error(
-                        "[%s] Bot is %s. Check QQ Open Platform.", self._log_tag, desc
-                    )
-                    self._set_fatal_error(
-                        f"qq_{desc}", f"Bot is {desc}", retryable=False
-                    )
+                    logger.error("[%s] Bot is %s. Check QQ Open Platform.", self._log_tag, desc)
+                    self._set_fatal_error(f"qq_{desc}", f"Bot is {desc}", retryable=False)
                     return
 
                 # Rate limited -- wait and attempt reconnect with backoff.
@@ -822,22 +842,22 @@ class QQAdapter(BasePlatformAdapter):
                 # Note: 4009 (connection timeout) is NOT included here -- it is
                 # resumable per the QQ protocol and should preserve session state.
                 if code in {
-                        4006,
-                        4007,
-                        4900,
-                        4901,
-                        4902,
-                        4903,
-                        4904,
-                        4905,
-                        4906,
-                        4907,
-                        4908,
-                        4909,
-                        4910,
-                        4911,
-                        4912,
-                        4913,
+                    4006,
+                    4007,
+                    4900,
+                    4901,
+                    4902,
+                    4903,
+                    4904,
+                    4905,
+                    4906,
+                    4907,
+                    4908,
+                    4909,
+                    4910,
+                    4911,
+                    4912,
+                    4913,
                 }:
                     logger.info(
                         "[%s] Session error (%d), clearing session for re-identify",
@@ -928,7 +948,9 @@ class QQAdapter(BasePlatformAdapter):
                 payload = self._parse_json(msg.data)
                 if payload:
                     self._dispatch_payload(payload)
-            elif msg.type in {aiohttp.WSMsgType.PING,}:
+            elif msg.type in {
+                aiohttp.WSMsgType.PING,
+            }:
                 # aiohttp auto-replies with PONG
                 pass
             elif msg.type == aiohttp.WSMsgType.CLOSE:
@@ -945,7 +967,8 @@ class QQAdapter(BasePlatformAdapter):
         null if no messages have been received yet.
 
         This loop runs until ``_running`` is False or the task is cancelled.
-        Connection errors are silently caught -- the reconnect loop handles recovery.
+        Connection errors are silently caught -- the reconnect loop handles
+        recovery.
         """
         try:
             while self._running:
@@ -964,8 +987,8 @@ class QQAdapter(BasePlatformAdapter):
         """Send op 2 Identify to authenticate the WebSocket connection.
 
         After receiving op 10 Hello, the client must send op 2 Identify with
-        the bot token and intents. On success the server replies with a
-        READY dispatch event.
+        the bot token and intents. On success the server replies with a READY
+        dispatch event.
 
         Reference: https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/interface-framework/reference.html
         """
@@ -975,14 +998,14 @@ class QQAdapter(BasePlatformAdapter):
             "d": {
                 "token": f"QQBot {token}",
                 "intents": (1 << 25)
-                           | (1 << 30)
-                           | (1 << 12)
-                           | (1 << 26),  # C2C_GROUP_AT_MESSAGES + PUBLIC_GUILD_MESSAGES + DIRECT_MESSAGE + INTERACTION
+                | (1 << 30)
+                | (1 << 12)
+                | (1 << 26),  # C2C_GROUP_AT_MESSAGES + PUBLIC_GUILD_MESSAGES + DIRECT_MESSAGE + INTERACTION
                 "shard": [0, 1],
                 "properties": {
                     "$os": "macOS",
-                "$browser": "QQBotAdapter",
-                "$device": "QQBotAdapter",
+                    "$browser": "QQBotAdapter",
+                    "$device": "QQBotAdapter",
                 },
             },
         }
@@ -991,9 +1014,7 @@ class QQAdapter(BasePlatformAdapter):
                 await self._ws.send_json(identify_payload)
                 logger.info("[%s] Identify sent", self._log_tag)
             else:
-                logger.warning(
-                    "[%s] Cannot send Identify: WebSocket not connected", self._log_tag
-                )
+                logger.warning("[%s] Cannot send Identify: WebSocket not connected", self._log_tag)
         except Exception as exc:
             logger.error("[%s] Failed to send Identify: %s", self._log_tag, exc)
 
@@ -1021,9 +1042,7 @@ class QQAdapter(BasePlatformAdapter):
                     self._last_seq,
                 )
             else:
-                logger.warning(
-                    "[%s] Cannot send Resume: WebSocket not connected", self._log_tag
-                )
+                logger.warning("[%s] Cannot send Resume: WebSocket not connected", self._log_tag)
         except Exception as exc:
             logger.error("[%s] Failed to send Resume: %s", self._log_tag, exc)
             # If resume fails, clear session and fall back to identify on next Hello
@@ -1060,7 +1079,8 @@ class QQAdapter(BasePlatformAdapter):
 
         Sequence numbers (``s`` field):
             Monotonically increasing per gateway session. Used for resume after
-            reconnect -- the client sends the last known seq in the Resume payload.
+            reconnect -- the client sends the last known seq in the Resume
+            payload.
 
         Args:
             payload: Parsed JSON dict from a TEXT WebSocket frame.
@@ -1100,11 +1120,11 @@ class QQAdapter(BasePlatformAdapter):
             elif t == "RESUMED":
                 logger.info("[%s] Session resumed", self._log_tag)
             elif t in {
-                    "C2C_MESSAGE_CREATE",
-                    "GROUP_AT_MESSAGE_CREATE",
-                    "DIRECT_MESSAGE_CREATE",
-                    "GUILD_MESSAGE_CREATE",
-                    "GUILD_AT_MESSAGE_CREATE",
+                "C2C_MESSAGE_CREATE",
+                "GROUP_AT_MESSAGE_CREATE",
+                "DIRECT_MESSAGE_CREATE",
+                "GUILD_MESSAGE_CREATE",
+                "GUILD_AT_MESSAGE_CREATE",
             }:
                 # Message events are handled asynchronously to avoid blocking the WS read loop.
                 asyncio.create_task(self._on_message(t, d))
@@ -1161,9 +1181,9 @@ class QQAdapter(BasePlatformAdapter):
     def _parse_json(raw: Any) -> Optional[Dict[str, Any]]:
         """Decode a raw QQ gateway frame into a dict, tolerating bad frames.
 
-        Frames arriving from the WS are already JSON text, but a truncated
-        or garbage frame must not take down the listener loop -- returning
-        None lets the caller drop the frame silently after a warning.
+        Frames arriving from the WS are already JSON text, but a truncated or
+        garbage frame must not take down the listener loop -- returning None
+        lets the caller drop the frame silently after a warning.
 
         Args:
             raw: Frame payload as received from the socket.
@@ -1207,13 +1227,14 @@ class QQAdapter(BasePlatformAdapter):
     async def _on_message(self, event_type: str, d: Any) -> None:
         """Process an inbound QQ Bot message event.
 
-        Extracts common fields (msg_id, content, author, timestamp), checks
-        for duplicates, then dispatches to the appropriate per-type handler
-        based on the event type string.
+        Extracts common fields (msg_id, content, author, timestamp), checks for
+        duplicates, then dispatches to the appropriate per-type handler based on
+        the event type string.
 
         Args:
             event_type: One of "C2C_MESSAGE_CREATE", "GROUP_AT_MESSAGE_CREATE",
-                "DIRECT_MESSAGE_CREATE", "GUILD_MESSAGE_CREATE", "GUILD_AT_MESSAGE_CREATE".
+                "DIRECT_MESSAGE_CREATE", "GUILD_MESSAGE_CREATE",
+                "GUILD_AT_MESSAGE_CREATE".
             d: Raw event data dict from the WebSocket dispatch payload.
         """
         if not isinstance(d, dict):
@@ -1236,15 +1257,15 @@ class QQAdapter(BasePlatformAdapter):
         if author_id and content:
             fingerprint = f"{author_id}:{content}:{timestamp[:16]}"
             if await self._is_content_duplicate(fingerprint):
-                logger.debug(
-                    "[%s] Duplicate content from %s: %s", self._log_tag, author_id, content[:50]
-                )
+                logger.debug("[%s] Duplicate content from %s: %s", self._log_tag, author_id, content[:50])
                 return
 
         # Route by event type to the appropriate handler.
         if event_type == "C2C_MESSAGE_CREATE":
             await self._handle_c2c_message(d, msg_id, content, author, timestamp)
-        elif event_type in {"GROUP_AT_MESSAGE_CREATE",}:
+        elif event_type in {
+            "GROUP_AT_MESSAGE_CREATE",
+        }:
             await self._handle_group_message(d, msg_id, content, author, timestamp)
         elif event_type in {"GUILD_MESSAGE_CREATE", "GUILD_AT_MESSAGE_CREATE"}:
             await self._handle_guild_message(d, msg_id, content, author, timestamp)
@@ -1274,8 +1295,8 @@ class QQAdapter(BasePlatformAdapter):
         Responsibilities:
 
         1. Parse the raw payload into an :class:`InteractionEvent`.
-        2. ACK the interaction (``PUT /interactions/{id}``) so the client
-           stops showing a loading indicator on the button.
+        2. ACK the interaction (``PUT /interactions/{id}``) so the client stops
+           showing a loading indicator on the button.
         3. Dispatch to the registered interaction callback, if any.
         """
         if not isinstance(d, dict):
@@ -1283,15 +1304,11 @@ class QQAdapter(BasePlatformAdapter):
         try:
             event = parse_interaction_event(d)
         except Exception as exc:
-            logger.warning(
-                "[%s] Failed to parse INTERACTION_CREATE: %s", self._log_tag, exc
-            )
+            logger.warning("[%s] Failed to parse INTERACTION_CREATE: %s", self._log_tag, exc)
             return
 
         if not event.id:
-            logger.warning(
-                "[%s] INTERACTION_CREATE missing id, skipping ACK", self._log_tag
-            )
+            logger.warning("[%s] INTERACTION_CREATE missing id, skipping ACK", self._log_tag)
             return
 
         # ACK the interaction promptly -- per the QQ docs the client will show
@@ -1301,20 +1318,25 @@ class QQAdapter(BasePlatformAdapter):
         except Exception as exc:
             logger.warning(
                 "[%s] Failed to ACK interaction %s: %s",
-                self._log_tag, event.id, exc,
+                self._log_tag,
+                event.id,
+                exc,
             )
 
         logger.info(
             "[%s] Interaction: scene=%s button_data=%r operator=%s",
-            self._log_tag, event.scene, event.button_data, event.operator_openid,
+            self._log_tag,
+            event.scene,
+            event.button_data,
+            event.operator_openid,
         )
 
         callback = self._interaction_callback
         if callback is None:
             logger.debug(
-                "[%s] No interaction callback registered; dropping button "
-                "click %r",
-                self._log_tag, event.button_data,
+                "[%s] No interaction callback registered; dropping button click %r",
+                self._log_tag,
+                event.button_data,
             )
             return
         try:
@@ -1322,22 +1344,24 @@ class QQAdapter(BasePlatformAdapter):
         except Exception as exc:
             logger.error(
                 "[%s] Interaction callback raised: %s",
-                self._log_tag, exc, exc_info=True,
+                self._log_tag,
+                exc,
+                exc_info=True,
             )
 
     async def _acknowledge_interaction(
-            self,
-            interaction_id: str,
-            code: int = 0,
+        self,
+        interaction_id: str,
+        code: int = 0,
     ) -> None:
         """ACK a button interaction via ``PUT /interactions/{id}``.
 
-        :param interaction_id: The ``id`` field from the
-            ``INTERACTION_CREATE`` event.
+        :param interaction_id: The ``id`` field from the ``INTERACTION_CREATE``
+            event.
         :param code: Response code (``0`` = success).
         """
         if not self._http_client:
-            raise RuntimeError("HTTP client not initialized 鈥?not connected?")
+            raise RuntimeError("HTTP client not initialized —not connected?")
         token = await self._ensure_token()
         headers = {
             "Authorization": f"QQBot {token}",
@@ -1351,10 +1375,7 @@ class QQAdapter(BasePlatformAdapter):
             timeout=DEFAULT_API_TIMEOUT,
         )
         if resp.status_code >= 400:
-            raise RuntimeError(
-                f"Interaction ACK failed [{resp.status_code}]: "
-                f"{resp.text[:200]}"
-            )
+            raise RuntimeError(f"Interaction ACK failed [{resp.status_code}]: {resp.text[:200]}")
 
     # Mapping from QQ keyboard button decisions -> the ``choice`` vocabulary
     # accepted by ``tools.approval.resolve_gateway_approval``. QQ's 3-button
@@ -1383,9 +1404,9 @@ class QQAdapter(BasePlatformAdapter):
         return parsed
 
     def _is_authorized_interaction_for_session(
-            self,
-            event: InteractionEvent,
-            session_key: str,
+        self,
+        event: InteractionEvent,
+        session_key: str,
     ) -> bool:
         """Authorize approval/update interactions against session + operator."""
         parsed = self._parse_gateway_session_key(session_key)
@@ -1408,8 +1429,8 @@ class QQAdapter(BasePlatformAdapter):
         return False
 
     async def _default_interaction_dispatch(
-            self,
-            event: InteractionEvent,
+        self,
+        event: InteractionEvent,
     ) -> None:
         """Route ``INTERACTION_CREATE`` button clicks to the right subsystem.
 
@@ -1417,14 +1438,13 @@ class QQAdapter(BasePlatformAdapter):
           :func:`tools.approval.resolve_gateway_approval`
           (unblocks the agent thread waiting on a dangerous-command approval).
         - ``update_prompt:<answer>`` ->
-          writes the answer to ``<data_dir>/.update_response`` for the
-          detached Encre update process to consume.
+          writes the answer to ``<data_dir>/.update_response`` for the detached
+          Encre update process to consume.
         - Anything else is logged at DEBUG and ignored.
 
-        Installed as the adapter's default interaction callback in
-        ``__init__``. Callers can replace via
-        :meth:`set_interaction_callback` to route clicks elsewhere (or pass
-        ``None`` to drop them entirely).
+        Installed as the adapter's default interaction callback in ``__init__``.
+        Callers can replace via :meth:`set_interaction_callback` to route clicks
+        elsewhere (or pass ``None`` to drop them entirely).
         """
         button_data = event.button_data
         if not button_data:
@@ -1437,14 +1457,17 @@ class QQAdapter(BasePlatformAdapter):
             if choice is None:
                 logger.warning(
                     "[%s] Unknown approval decision %r (session=%s)",
-                    self._log_tag, decision, session_key,
+                    self._log_tag,
+                    decision,
+                    session_key,
                 )
                 return
             if not self._is_authorized_interaction_for_session(event, session_key):
                 logger.warning(
-                    "[%s] Rejected unauthorized approval click for session %s "
-                    "(operator=%s)",
-                    self._log_tag, session_key, event.operator_openid,
+                    "[%s] Rejected unauthorized approval click for session %s (operator=%s)",
+                    self._log_tag,
+                    session_key,
+                    event.operator_openid,
                 )
                 return
             try:
@@ -1452,13 +1475,17 @@ class QQAdapter(BasePlatformAdapter):
                 # TODO: Implement gateway approval routing for inline keyboards
                 logger.info(
                     "[%s] Button approval for session %s (choice=%s, operator=%s)",
-                    self._log_tag, session_key, choice,
+                    self._log_tag,
+                    session_key,
+                    choice,
                     event.operator_openid,
                 )
             except Exception as exc:
                 logger.error(
                     "[%s] resolve_gateway_approval failed for session %s: %s",
-                    self._log_tag, session_key, exc,
+                    self._log_tag,
+                    session_key,
+                    exc,
                 )
             return
 
@@ -1468,7 +1495,8 @@ class QQAdapter(BasePlatformAdapter):
             if not self._is_authorized_interaction_for_session(event, update_session_key):
                 logger.warning(
                     "[%s] Rejected unauthorized update prompt click (operator=%s)",
-                    self._log_tag, event.operator_openid,
+                    self._log_tag,
+                    event.operator_openid,
                 )
                 return
             self._write_update_response(update_answer, event.operator_openid)
@@ -1476,7 +1504,9 @@ class QQAdapter(BasePlatformAdapter):
 
         logger.debug(
             "[%s] Unrecognised button_data %r from interaction %s",
-            self._log_tag, button_data, event.id,
+            self._log_tag,
+            button_data,
+            event.id,
         )
 
     @staticmethod
@@ -1495,18 +1525,19 @@ class QQAdapter(BasePlatformAdapter):
             tmp.replace(response_path)
             logger.info(
                 "QQ update prompt answered %r by %s",
-                answer, operator or "(unknown)",
+                answer,
+                operator or "(unknown)",
             )
         except Exception as exc:
             logger.error("Failed to write update response: %s", exc)
 
     async def _handle_c2c_message(
-            self,
-            d: Dict[str, Any],
-            msg_id: str,
-            content: str,
-            author: Dict[str, Any],
-            timestamp: str,
+        self,
+        d: Dict[str, Any],
+        msg_id: str,
+        content: str,
+        author: Dict[str, Any],
+        timestamp: str,
     ) -> None:
         """Handle a C2C (private) message event."""
         user_openid = str(author.get("user_openid", ""))
@@ -1522,11 +1553,7 @@ class QQAdapter(BasePlatformAdapter):
             self._log_tag,
             msg_id,
             content[:50] if content else "",
-            (
-                f"{len(attachments_raw) if isinstance(attachments_raw, list) else 0} items"
-                if attachments_raw
-                else "None"
-            ),
+            (f"{len(attachments_raw) if isinstance(attachments_raw, list) else 0} items" if attachments_raw else "None"),
         )
         if attachments_raw and isinstance(attachments_raw, list):
             for _i, _att in enumerate(attachments_raw):
@@ -1550,16 +1577,10 @@ class QQAdapter(BasePlatformAdapter):
         # Append voice transcripts to the text body
         if voice_transcripts:
             voice_block = "\n".join(voice_transcripts)
-            text = (
-                (text + "\n\n" + voice_block).strip() if text.strip() else voice_block
-            )
+            text = (text + "\n\n" + voice_block).strip() if text.strip() else voice_block
         # Append non-media attachment info
         if attachment_info:
-            text = (
-                (text + "\n\n" + attachment_info).strip()
-                if text.strip()
-                else attachment_info
-            )
+            text = (text + "\n\n" + attachment_info).strip() if text.strip() else attachment_info
 
         logger.info(
             "[%s] After processing: images=%d, voice=%d",
@@ -1596,20 +1617,18 @@ class QQAdapter(BasePlatformAdapter):
         await self.handle_message(event)
 
     async def _handle_group_message(
-            self,
-            d: Dict[str, Any],
-            msg_id: str,
-            content: str,
-            author: Dict[str, Any],
-            timestamp: str,
+        self,
+        d: Dict[str, Any],
+        msg_id: str,
+        content: str,
+        author: Dict[str, Any],
+        timestamp: str,
     ) -> None:
         """Handle a group @-message event."""
         group_openid = str(d.get("group_openid", ""))
         if not group_openid:
             return
-        if not self._is_group_allowed(
-                group_openid, str(author.get("member_openid", ""))
-        ):
+        if not self._is_group_allowed(group_openid, str(author.get("member_openid", ""))):
             return
 
         # Strip the @bot mention prefix from content
@@ -1623,15 +1642,9 @@ class QQAdapter(BasePlatformAdapter):
         # Append voice transcripts
         if voice_transcripts:
             voice_block = "\n".join(voice_transcripts)
-            text = (
-                (text + "\n\n" + voice_block).strip() if text.strip() else voice_block
-            )
+            text = (text + "\n\n" + voice_block).strip() if text.strip() else voice_block
         if attachment_info:
-            text = (
-                (text + "\n\n" + attachment_info).strip()
-                if text.strip()
-                else attachment_info
-            )
+            text = (text + "\n\n" + attachment_info).strip() if text.strip() else attachment_info
 
         # Merge any quoted-message context (message_type=103 -> msg_elements[0]).
         quoted = await self._process_quoted_context(d)
@@ -1661,12 +1674,12 @@ class QQAdapter(BasePlatformAdapter):
         await self.handle_message(event)
 
     async def _handle_guild_message(
-            self,
-            d: Dict[str, Any],
-            msg_id: str,
-            content: str,
-            author: Dict[str, Any],
-            timestamp: str,
+        self,
+        d: Dict[str, Any],
+        msg_id: str,
+        content: str,
+        author: Dict[str, Any],
+        timestamp: str,
     ) -> None:
         """Handle a guild/channel message event."""
         channel_id = str(d.get("channel_id", ""))
@@ -1681,7 +1694,9 @@ class QQAdapter(BasePlatformAdapter):
         if not self._is_group_allowed(guild_id or channel_id, author_id):
             logger.debug(
                 "[%s] Guild message blocked by ACL: channel=%s user=%s",
-                self._log_tag, channel_id, author_id,
+                self._log_tag,
+                channel_id,
+                author_id,
             )
             return
 
@@ -1697,15 +1712,9 @@ class QQAdapter(BasePlatformAdapter):
 
         if voice_transcripts:
             voice_block = "\n".join(voice_transcripts)
-            text = (
-                (text + "\n\n" + voice_block).strip() if text.strip() else voice_block
-            )
+            text = (text + "\n\n" + voice_block).strip() if text.strip() else voice_block
         if attachment_info:
-            text = (
-                (text + "\n\n" + attachment_info).strip()
-                if text.strip()
-                else attachment_info
-            )
+            text = (text + "\n\n" + attachment_info).strip() if text.strip() else attachment_info
 
         # Merge any quoted-message context (message_type=103 -> msg_elements[0]).
         quoted = await self._process_quoted_context(d)
@@ -1736,26 +1745,27 @@ class QQAdapter(BasePlatformAdapter):
         await self.handle_message(event)
 
     async def _handle_dm_message(
-            self,
-            d: Dict[str, Any],
-            msg_id: str,
-            content: str,
-            author: Dict[str, Any],
-            timestamp: str,
+        self,
+        d: Dict[str, Any],
+        msg_id: str,
+        content: str,
+        author: Dict[str, Any],
+        timestamp: str,
     ) -> None:
         """Handle a guild DM message event."""
         guild_id = str(d.get("guild_id", ""))
         if not guild_id:
             return
 
-        # Apply dm_policy ACL -- guild DMs were previously unauthenticated.
-        # Without this check any member of any guild the bot is in could
-        # bypass the configured allowlist via direct messages.
+        # Apply dm_policy ACL -- without this check any member of any guild the
+        # bot is in could bypass the configured allowlist via direct messages.
         author_id = str(author.get("id", ""))
         if not self._is_dm_intake_allowed(author_id):
             logger.debug(
                 "[%s] Guild DM blocked by ACL: guild=%s user=%s",
-                self._log_tag, guild_id, author_id,
+                self._log_tag,
+                guild_id,
+                author_id,
             )
             return
 
@@ -1768,15 +1778,9 @@ class QQAdapter(BasePlatformAdapter):
 
         if voice_transcripts:
             voice_block = "\n".join(voice_transcripts)
-            text = (
-                (text + "\n\n" + voice_block).strip() if text.strip() else voice_block
-            )
+            text = (text + "\n\n" + voice_block).strip() if text.strip() else voice_block
         if attachment_info:
-            text = (
-                (text + "\n\n" + attachment_info).strip()
-                if text.strip()
-                else attachment_info
-            )
+            text = (text + "\n\n" + attachment_info).strip() if text.strip() else attachment_info
 
         # Merge any quoted-message context (message_type=103 -> msg_elements[0]).
         quoted = await self._process_quoted_context(d)
@@ -1810,33 +1814,24 @@ class QQAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     async def _process_quoted_context(
-            self,
-            d: Dict[str, Any],
+        self,
+        d: Dict[str, Any],
     ) -> Dict[str, Any]:
         """Process the quoted message a user is replying to.
 
         When a user replies while quoting another message, the platform sets
         ``message_type = 103`` and pushes the referenced message's content and
-        attachments inside ``msg_elements[0]``. The old adapter ignored
-        ``msg_elements`` entirely, so:
-
-        - Quoted text was surfaced only when the user typed something of
-          their own -- bare quote-replies showed nothing.
-        - Quoted attachments (images, voice, files) were never downloaded
-          or described.
-        - Quoted voice messages specifically produced no transcript, so the
-          LLM had no way to see what the user was referring to.
-
-        This method parses ``msg_elements`` and runs the quoted attachments
-        through the same :meth:`_process_attachments` pipeline as the main
-        message body, so quoted voice messages get STT transcripts and
-        quoted images are cached identically.
+        attachments inside ``msg_elements[0]``. This method parses
+        ``msg_elements`` and runs the quoted attachments through the same
+        :meth:`_process_attachments` pipeline as the main message body, so
+        quoted voice messages get STT transcripts and quoted images are cached
+        identically.
 
         :param d: Raw inbound message dict (from the WS dispatch payload).
         :returns: Dict with keys:
 
-            - ``quote_block``: string to prepend to the user's text body
-              (empty when there's nothing quoted).
+            - ``quote_block``: string to prepend to the user's text body (empty
+              when there's nothing quoted).
             - ``image_urls``: list of cached quoted-image paths.
             - ``image_media_types``: parallel list of image MIME types.
         """
@@ -1937,19 +1932,19 @@ class QQAdapter(BasePlatformAdapter):
         return MessageType.TEXT
 
     async def _process_attachments(
-            self,
-            attachments: Any,
+        self,
+        attachments: Any,
     ) -> Dict[str, Any]:
         """Process inbound attachments (all message types).
 
-        Handles images, voice, and
-        other files uniformly.
+        Handles images, voice, and other files uniformly.
 
         Returns a dict with:
         - image_urls: list[str]  -- cached local image paths
         - image_media_types: list[str] -- MIME types of cached images
         - voice_transcripts: list[str] -- STT transcripts for voice messages
-        - attachment_info: str -- text description of non-image, non-voice attachments
+        - attachment_info: str -- text description of non-image, non-voice
+          attachments
         """
         if not isinstance(attachments, list):
             return {
@@ -1989,16 +1984,8 @@ class QQAdapter(BasePlatformAdapter):
 
             if self._is_voice_content_type(ct, filename):
                 # Voice: use QQ's asr_refer_text first, then voice_wav_url, then STT.
-                asr_refer = (
-                    str(att.get("asr_refer_text", "")).strip()
-                    if isinstance(att.get("asr_refer_text"), str)
-                    else ""
-                )
-                voice_wav_url = (
-                    str(att.get("voice_wav_url", "")).strip()
-                    if isinstance(att.get("voice_wav_url"), str)
-                    else ""
-                )
+                asr_refer = str(att.get("asr_refer_text", "")).strip() if isinstance(att.get("asr_refer_text"), str) else ""
+                voice_wav_url = str(att.get("voice_wav_url", "")).strip() if isinstance(att.get("voice_wav_url"), str) else ""
 
                 transcript = await self._stt_voice_attachment(
                     url,
@@ -2050,7 +2037,10 @@ class QQAdapter(BasePlatformAdapter):
         }
 
     async def _download_and_cache(
-            self, url: str, content_type: str, original_name: str = "",
+        self,
+        url: str,
+        content_type: str,
+        original_name: str = "",
     ) -> Optional[str]:
         """Download a URL and cache it locally.
 
@@ -2072,9 +2062,7 @@ class QQAdapter(BasePlatformAdapter):
             resp.raise_for_status()
             data = resp.content
         except Exception as exc:
-            logger.debug(
-                "[%s] Download failed for %s: %s", self._log_tag, url[:80], exc
-            )
+            logger.debug("[%s] Download failed for %s: %s", self._log_tag, url[:80], exc)
             return None
 
         if content_type.startswith("image/"):
@@ -2085,11 +2073,7 @@ class QQAdapter(BasePlatformAdapter):
             # Convert to .wav using ffmpeg so STT engines can process it.
             return await self._convert_audio_to_wav(data, url)
         else:
-            filename = (
-                original_name
-                or Path(urlparse(url).path).name
-                or "qq_attachment"
-            )
+            filename = original_name or Path(urlparse(url).path).name or "qq_attachment"
             return _cache_document_from_bytes(data, filename)
 
     @staticmethod
@@ -2117,22 +2101,22 @@ class QQAdapter(BasePlatformAdapter):
     def _qq_media_headers(self) -> Dict[str, str]:
         """Return Authorization headers for QQ multimedia CDN downloads.
 
-        QQ's multimedia URLs (multimedia.nt.qq.com.cn) require the bot's
-        access token in an Authorization header, otherwise the download
-        returns a non-200 status.
+        QQ's multimedia URLs (multimedia.nt.qq.com.cn) require the bot's access
+        token in an Authorization header, otherwise the download returns a
+        non-200 status.
         """
         if self._access_token:
             return {"Authorization": f"QQBot {self._access_token}"}
         return {}
 
     async def _stt_voice_attachment(
-            self,
-            url: str,
-            content_type: str,
-            filename: str,
-            *,
-            asr_refer_text: Optional[str] = None,
-            voice_wav_url: Optional[str] = None,
+        self,
+        url: str,
+        content_type: str,
+        filename: str,
+        *,
+        asr_refer_text: Optional[str] = None,
+        voice_wav_url: Optional[str] = None,
     ) -> Optional[str]:
         """Download a voice attachment, convert to wav, and transcribe.
 
@@ -2145,9 +2129,7 @@ class QQAdapter(BasePlatformAdapter):
         """
         # 1. Use QQ's built-in ASR text if available
         if asr_refer_text:
-            logger.debug(
-                "[%s] STT: using QQ asr_refer_text: %r", self._log_tag, asr_refer_text[:100]
-            )
+            logger.debug("[%s] STT: using QQ asr_refer_text: %r", self._log_tag, asr_refer_text[:100])
             return asr_refer_text
 
         # Determine which URL to download (prefer voice_wav_url -- already WAV)
@@ -2214,14 +2196,10 @@ class QQAdapter(BasePlatformAdapter):
                     len(audio_data),
                 )
             else:
-                logger.debug(
-                    "[%s] STT: converting to wav, filename=%r", self._log_tag, filename
-                )
+                logger.debug("[%s] STT: converting to wav, filename=%r", self._log_tag, filename)
                 wav_path = await self._convert_audio_to_wav_file(audio_data, filename)
                 if not wav_path or not Path(wav_path).exists():
-                    logger.warning(
-                        "[%s] STT: ffmpeg conversion produced no output", self._log_tag
-                    )
+                    logger.warning("[%s] STT: ffmpeg conversion produced no output", self._log_tag)
                     return None
 
             # 4. Call STT API
@@ -2248,9 +2226,7 @@ class QQAdapter(BasePlatformAdapter):
             )
             return None
 
-    async def _convert_audio_to_wav_file(
-            self, audio_data: bytes, filename: str
-    ) -> Optional[str]:
+    async def _convert_audio_to_wav_file(self, audio_data: bytes, filename: str) -> Optional[str]:
         """Convert audio bytes to a temp .wav file using pilk (SILK) or ffmpeg.
 
         QQ voice messages are typically SILK format which ffmpeg cannot decode.
@@ -2260,11 +2236,7 @@ class QQAdapter(BasePlatformAdapter):
         """
         import tempfile
 
-        ext = (
-            Path(filename).suffix.lower()
-            if Path(filename).suffix
-            else self._guess_ext_from_data(audio_data)
-        )
+        ext = Path(filename).suffix.lower() if Path(filename).suffix else self._guess_ext_from_data(audio_data)
         logger.info(
             "[%s] STT: audio_data size=%d, ext=%r, first_20_bytes=%r",
             self._log_tag,
@@ -2371,8 +2343,8 @@ class QQAdapter(BasePlatformAdapter):
     async def _convert_raw_to_wav(self, audio_data: bytes, wav_path: str) -> Optional[str]:
         """Last resort: try writing audio data as raw PCM 16-bit mono 16kHz WAV.
 
-        This will produce garbage if the data isn't raw PCM, but at least
-        the ASR engine won't crash -- it'll just return empty.
+        This will produce garbage if the data isn't raw PCM, but at least the
+        ASR engine won't crash -- it'll just return empty.
         """
         try:
             import wave
@@ -2436,12 +2408,16 @@ class QQAdapter(BasePlatformAdapter):
         """Resolve STT backend configuration from config/environment.
 
         Priority order for STT configuration lookup:
-            1. Plugin-specific: ``channels.qqbot.stt`` in config.yaml -> ``self.config.extra["stt"]``
-            2. QQ-specific env vars: ``QQ_STT_API_KEY`` / ``QQ_STT_BASE_URL`` / ``QQ_STT_MODEL``
-            3. Return None if nothing is configured (STT will be skipped, QQ built-in ASR still works).
+            1. Plugin-specific: ``channels.qqbot.stt`` in config.yaml ->
+               ``self.config.extra["stt"]``
+            2. QQ-specific env vars: ``QQ_STT_API_KEY`` / ``QQ_STT_BASE_URL`` /
+               ``QQ_STT_MODEL``
+            3. Return None if nothing is configured (STT will be skipped, QQ
+               built-in ASR still works).
 
         Returns:
-            Dict with keys "base_url", "api_key", "model" if configured, else None.
+            Dict with keys "base_url", "api_key", "model" if configured, else
+            None.
         """
         extra = self.config.extra or {}
 
@@ -2471,8 +2447,7 @@ class QQAdapter(BasePlatformAdapter):
                     return {
                         "base_url": base_url,
                         "api_key": api_key,
-                        "model": model
-                                 or ("glm-asr" if provider in {"zai", "glm"} else "whisper-1"),
+                        "model": model or ("glm-asr" if provider in {"zai", "glm"} else "whisper-1"),
                     }
 
         # 2. QQ-specific env vars (set by Encre gateway setup)
@@ -2494,9 +2469,9 @@ class QQAdapter(BasePlatformAdapter):
     async def _call_stt(self, wav_path: str) -> Optional[str]:
         """Call an OpenAI-compatible STT API to transcribe a wav file.
 
-        Uses the provider configured in ``channels.qqbot.stt`` config,
-        falling back to QQ's built-in ``asr_refer_text`` if not configured.
-        Returns None if STT is not configured or the call fails.
+        Uses the provider configured in ``channels.qqbot.stt`` config, falling
+        back to QQ's built-in ``asr_refer_text`` if not configured. Returns None
+        if STT is not configured or the call fails.
         """
         stt_cfg = self._resolve_stt_config()
         if not stt_cfg:
@@ -2542,27 +2517,21 @@ class QQAdapter(BasePlatformAdapter):
             )
             return None
 
-    async def _convert_audio_to_wav(
-            self, audio_data: bytes, source_url: str
-    ) -> Optional[str]:
+    async def _convert_audio_to_wav(self, audio_data: bytes, source_url: str) -> Optional[str]:
         """Convert audio bytes to .wav using pilk (SILK) or ffmpeg, caching the result."""
         import tempfile
 
         # Determine source format from magic bytes or URL
-        ext = (
-            Path(urlparse(source_url).path).suffix.lower()
-            if urlparse(source_url).path
-            else ""
-        )
+        ext = Path(urlparse(source_url).path).suffix.lower() if urlparse(source_url).path else ""
         if not ext or ext not in {
-                ".silk",
-                ".amr",
-                ".mp3",
-                ".wav",
-                ".ogg",
-                ".m4a",
-                ".aac",
-                ".flac",
+            ".silk",
+            ".amr",
+            ".mp3",
+            ".wav",
+            ".ogg",
+            ".m4a",
+            ".aac",
+            ".flac",
         }:
             ext = self._guess_ext_from_data(audio_data)
 
@@ -2608,16 +2577,16 @@ class QQAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     async def _api_request(
-            self,
-            method: str,
-            path: str,
-            body: Optional[Dict[str, Any]] = None,
-            timeout: float = DEFAULT_API_TIMEOUT,
+        self,
+        method: str,
+        path: str,
+        body: Optional[Dict[str, Any]] = None,
+        timeout: float = DEFAULT_API_TIMEOUT,
     ) -> Dict[str, Any]:
         """Make an authenticated REST API request to QQ Bot API.
 
-        Automatically includes the access token in the Authorization header
-        and retries timeout errors. All paths are relative to API_BASE.
+        Automatically includes the access token in the Authorization header and
+        retries timeout errors. All paths are relative to API_BASE.
 
         Args:
             method: HTTP method ("GET", "POST", "PUT", "DELETE").
@@ -2632,7 +2601,7 @@ class QQAdapter(BasePlatformAdapter):
             RuntimeError: If the API returns a non-2xx status or times out.
         """
         if not self._http_client:
-            raise RuntimeError("HTTP client not initialized 鈥?not connected?")
+            raise RuntimeError("HTTP client not initialized —not connected?")
 
         # Ensure we have a valid token before making the request.
         token = await self._ensure_token()
@@ -2652,23 +2621,20 @@ class QQAdapter(BasePlatformAdapter):
             )
             data = resp.json()
             if resp.status_code >= 400:
-                raise RuntimeError(
-                    f"QQ Bot API error [{resp.status_code}] {path}: "
-                    f"{data.get('message', data)}"
-                )
+                raise RuntimeError(f"QQ Bot API error [{resp.status_code}] {path}: {data.get('message', data)}")
             return data
         except httpx.TimeoutException as exc:
             raise RuntimeError(f"QQ Bot API timeout [{path}]: {exc}") from exc
 
     async def _upload_media(
-            self,
-            target_type: str,
-            target_id: str,
-            file_type: int,
-            url: Optional[str] = None,
-            file_data: Optional[str] = None,
-            srv_send_msg: bool = False,
-            file_name: Optional[str] = None,
+        self,
+        target_type: str,
+        target_id: str,
+        file_type: int,
+        url: Optional[str] = None,
+        file_data: Optional[str] = None,
+        srv_send_msg: bool = False,
+        file_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Upload media via the QQ Bot REST API and return file_info.
 
@@ -2677,7 +2643,8 @@ class QQAdapter(BasePlatformAdapter):
             - Data-based: inline base64 data in ``file_data`` (capped at ~10 MB).
 
         Retries transient failures (non-4xx/5xx errors) up to 3 times with
-        exponential backoff. Permanent errors (4xx, timeout) are raised immediately.
+        exponential backoff. Permanent errors (4xx, timeout) are raised
+        immediately.
 
         Args:
             target_type: "c2c" for private chat, "group" for group chat.
@@ -2694,11 +2661,7 @@ class QQAdapter(BasePlatformAdapter):
         Raises:
             RuntimeError: On permanent API errors or all retries exhausted.
         """
-        path = (
-            f"/v2/users/{target_id}/files"
-            if target_type == "c2c"
-            else f"/v2/groups/{target_id}/files"
-        )
+        path = f"/v2/users/{target_id}/files" if target_type == "c2c" else f"/v2/groups/{target_id}/files"
 
         body: Dict[str, Any] = {
             "file_type": file_type,
@@ -2714,16 +2677,11 @@ class QQAdapter(BasePlatformAdapter):
         # Retry transient upload failures (up to 3 attempts).
         for attempt in range(3):
             try:
-                return await self._api_request(
-                    "POST", path, body, timeout=FILE_UPLOAD_TIMEOUT
-                )
+                return await self._api_request("POST", path, body, timeout=FILE_UPLOAD_TIMEOUT)
             except RuntimeError as exc:
                 err_msg = str(exc)
                 # Permanent errors -- don't retry (4xx, auth, invalid, timeout).
-                if any(
-                        kw in err_msg
-                        for kw in ("400", "401", "Invalid", "timeout", "Timeout")
-                ):
+                if any(kw in err_msg for kw in ("400", "401", "Invalid", "timeout", "Timeout")):
                     raise
                 if attempt < 2:
                     await asyncio.sleep(1.5 * (attempt + 1))
@@ -2740,14 +2698,14 @@ class QQAdapter(BasePlatformAdapter):
 
         The listener loop (_listen_loop) auto-reconnects on disconnect, but
         there is a race window where send() is called right after a disconnect
-        and before the reconnect completes.  This method polls is_connected
-        for up to _RECONNECT_WAIT_SECONDS (15s) with _RECONNECT_POLL_INTERVAL (0.5s) steps.
+        and before the reconnect completes.  This method polls is_connected for
+        up to _RECONNECT_WAIT_SECONDS (15s) with _RECONNECT_POLL_INTERVAL (0.5s)
+        steps.
 
         Returns:
             True if reconnected within the timeout, False otherwise.
         """
-        logger.info("[%s] Not connected 鈥?waiting for reconnection (up to %.0fs)",
-                    self._log_tag, self._RECONNECT_WAIT_SECONDS)
+        logger.info("[%s] Not connected —waiting for reconnection (up to %.0fs)", self._log_tag, self._RECONNECT_WAIT_SECONDS)
         waited = 0.0
         while waited < self._RECONNECT_WAIT_SECONDS:
             await asyncio.sleep(self._RECONNECT_POLL_INTERVAL)
@@ -2759,11 +2717,11 @@ class QQAdapter(BasePlatformAdapter):
         return False
 
     async def send(
-            self,
-            chat_id: str,
-            content: str,
-            reply_to: Optional[str] = None,
-            metadata: Optional[Dict[str, Any]] = None,
+        self,
+        chat_id: str,
+        content: str,
+        reply_to: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> SendResult:
         """Send a text or markdown message to a QQ user or group.
 
@@ -2807,10 +2765,10 @@ class QQAdapter(BasePlatformAdapter):
         return last_result
 
     async def _send_chunk(
-            self,
-            chat_id: str,
-            content: str,
-            reply_to: Optional[str] = None,
+        self,
+        chat_id: str,
+        content: str,
+        reply_to: Optional[str] = None,
     ) -> SendResult:
         """Send a single chunk with retry + exponential backoff.
 
@@ -2839,21 +2797,16 @@ class QQAdapter(BasePlatformAdapter):
                 elif chat_type == "guild":
                     return await self._send_guild_text(chat_id, content, reply_to)
                 else:
-                    return SendResult(
-                        success=False, error=f"Unknown chat type for {chat_id}"
-                    )
+                    return SendResult(success=False, error=f"Unknown chat type for {chat_id}")
             except Exception as exc:
                 last_exc = exc
                 err = str(exc).lower()
                 # Permanent errors -- don't retry (invalid, forbidden, not found, bad request).
-                if any(
-                        k in err
-                        for k in ("invalid", "forbidden", "not found", "bad request")
-                ):
+                if any(k in err for k in ("invalid", "forbidden", "not found", "bad request")):
                     break
                 # Transient -- back off and retry with exponential delay.
                 if attempt < 2:
-                    delay = 1.0 * (2 ** attempt)
+                    delay = 1.0 * (2**attempt)
                     logger.warning(
                         "[%s] send retry %d/3 after %.1fs: %s",
                         self._log_tag,
@@ -2865,17 +2818,15 @@ class QQAdapter(BasePlatformAdapter):
 
         error_msg = str(last_exc) if last_exc else "Unknown error"
         logger.error("[%s] Send failed: %s", self._log_tag, error_msg)
-        retryable = not any(
-            k in error_msg.lower() for k in ("invalid", "forbidden", "not found")
-        )
+        retryable = not any(k in error_msg.lower() for k in ("invalid", "forbidden", "not found"))
         return SendResult(success=False, error=error_msg, retryable=retryable)
 
     async def _send_c2c_text(
-            self,
-            openid: str,
-            content: str,
-            reply_to: Optional[str] = None,
-            keyboard: Optional[InlineKeyboard] = None,
+        self,
+        openid: str,
+        content: str,
+        reply_to: Optional[str] = None,
+        keyboard: Optional[InlineKeyboard] = None,
     ) -> SendResult:
         """Send text to a C2C user via REST API.
 
@@ -2893,11 +2844,11 @@ class QQAdapter(BasePlatformAdapter):
         return SendResult(success=True, message_id=msg_id, raw=data)
 
     async def _send_group_text(
-            self,
-            group_openid: str,
-            content: str,
-            reply_to: Optional[str] = None,
-            keyboard: Optional[InlineKeyboard] = None,
+        self,
+        group_openid: str,
+        content: str,
+        reply_to: Optional[str] = None,
+        keyboard: Optional[InlineKeyboard] = None,
     ) -> SendResult:
         """Send text to a group via REST API.
 
@@ -2910,15 +2861,11 @@ class QQAdapter(BasePlatformAdapter):
         if keyboard is not None:
             body["keyboard"] = keyboard.to_dict()
 
-        data = await self._api_request(
-            "POST", f"/v2/groups/{group_openid}/messages", body
-        )
+        data = await self._api_request("POST", f"/v2/groups/{group_openid}/messages", body)
         msg_id = str(data.get("id", uuid.uuid4().hex[:12]))
         return SendResult(success=True, message_id=msg_id, raw=data)
 
-    async def _send_guild_text(
-            self, channel_id: str, content: str, reply_to: Optional[str] = None
-    ) -> SendResult:
+    async def _send_guild_text(self, channel_id: str, content: str, reply_to: Optional[str] = None) -> SendResult:
         """Send text to a guild channel via REST API."""
         body: Dict[str, Any] = {"content": content[: self.MAX_MESSAGE_LENGTH]}
         if reply_to:
@@ -2933,16 +2880,16 @@ class QQAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     async def send_with_keyboard(
-            self,
-            chat_id: str,
-            content: str,
-            keyboard: InlineKeyboard,
-            reply_to: Optional[str] = None,
+        self,
+        chat_id: str,
+        content: str,
+        keyboard: InlineKeyboard,
+        reply_to: Optional[str] = None,
     ) -> SendResult:
         """Send a single text message with an inline keyboard attached.
 
-        Unlike :meth:`send`, this does NOT split long content into chunks --
-        a keyboard message has exactly one interactive surface, and splitting
+        Unlike :meth:`send`, this does NOT split long content into chunks -- a
+        keyboard message has exactly one interactive surface, and splitting
         would orphan the buttons from the first chunk. Callers should keep
         approval/update-prompt bodies short.
 
@@ -2951,9 +2898,7 @@ class QQAdapter(BasePlatformAdapter):
         """
         if not self.is_connected:
             if not await self._wait_for_reconnection():
-                return SendResult(
-                    success=False, error="Not connected", retryable=True
-                )
+                return SendResult(success=False, error="Not connected", retryable=True)
 
         chat_type = self._guess_chat_type(chat_id)
         formatted = self.format_message(content)
@@ -2961,31 +2906,32 @@ class QQAdapter(BasePlatformAdapter):
         try:
             if chat_type == "c2c":
                 return await self._send_c2c_text(
-                    chat_id, truncated, reply_to, keyboard=keyboard,
+                    chat_id,
+                    truncated,
+                    reply_to,
+                    keyboard=keyboard,
                 )
             if chat_type == "group":
                 return await self._send_group_text(
-                    chat_id, truncated, reply_to, keyboard=keyboard,
+                    chat_id,
+                    truncated,
+                    reply_to,
+                    keyboard=keyboard,
                 )
             return SendResult(
                 success=False,
-                error=(
-                    f"Inline keyboards not supported for chat_type "
-                    f"{chat_type!r}"
-                ),
+                error=(f"Inline keyboards not supported for chat_type {chat_type!r}"),
                 retryable=False,
             )
         except Exception as exc:
-            logger.error(
-                "[%s] send_with_keyboard failed: %s", self._log_tag, exc
-            )
+            logger.error("[%s] send_with_keyboard failed: %s", self._log_tag, exc)
             return SendResult(success=False, error=str(exc))
 
     async def send_approval_request(
-            self,
-            chat_id: str,
-            req: ApprovalRequest,
-            reply_to: Optional[str] = None,
+        self,
+        chat_id: str,
+        req: ApprovalRequest,
+        reply_to: Optional[str] = None,
     ) -> SendResult:
         """Send a 3-button approval request (``allow-once / allow-always / deny``).
 
@@ -2997,6 +2943,7 @@ class QQAdapter(BasePlatformAdapter):
         ``button_data`` via :func:`parse_approval_button_data`.
         """
         from .keyboards import build_approval_text
+
         return await self.send_with_keyboard(
             chat_id,
             build_approval_text(req),
@@ -3017,19 +2964,19 @@ class QQAdapter(BasePlatformAdapter):
     # Matrix, and Feishu already implement the same contract.
 
     async def send_exec_approval(
-            self,
-            chat_id: str,
-            command: str,
-            session_key: str,
-            description: str = "dangerous command",
-            metadata: Optional[Dict[str, Any]] = None,
+        self,
+        chat_id: str,
+        command: str,
+        session_key: str,
+        description: str = "dangerous command",
+        metadata: Optional[Dict[str, Any]] = None,
         allow_permanent: bool = True,
         smart_denied: bool = False,
     ) -> SendResult:
         """Send a button-based exec-approval prompt for a dangerous command.
 
-        Called by ``gateway/run.py``'s ``_approval_notify_sync`` when the
-        agent is blocked waiting for approval. Button clicks resolve via
+        Called by ``gateway/run.py``'s ``_approval_notify_sync`` when the agent
+        is blocked waiting for approval. Button clicks resolve via
         :func:`tools.approval.resolve_gateway_approval` -- dispatched by the
         adapter's interaction callback (:meth:`_default_interaction_dispatch`).
         """
@@ -3038,8 +2985,8 @@ class QQAdapter(BasePlatformAdapter):
             description += " Owner override applies to this one operation only."
 
         # Use the reply-to message for passive-message context when we have one.
-        # QQ requires a msg_id on outbound messages to a user we've never
-        # seen; the last inbound msg_id is the natural choice.
+        # QQ requires a msg_id on outbound messages to a user we've never seen;
+        # the last inbound msg_id is the natural choice.
         msg_id = self._last_msg_id.get(chat_id)
 
         req = ApprovalRequest(
@@ -3051,33 +2998,34 @@ class QQAdapter(BasePlatformAdapter):
             allow_permanent=allow_permanent and not smart_denied,
         )
         return await self.send_approval_request(
-            chat_id, req, reply_to=msg_id,
+            chat_id,
+            req,
+            reply_to=msg_id,
         )
 
     _APPROVAL_TIMEOUT_SECONDS = 300  # matches gateway's default gateway_timeout
 
     async def send_update_prompt(
-            self,
-            chat_id: str,
-            prompt: str,
-            default: str = "",
-            session_key: str = "",
-            metadata: Optional[Dict[str, Any]] = None,
+        self,
+        chat_id: str,
+        prompt: str,
+        default: str = "",
+        session_key: str = "",
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> SendResult:
         """Send a Yes/No update-confirmation prompt with inline buttons.
 
-        Matches the cross-adapter contract used by
-        ``gateway/run.py``'s Encre update watcher. Button
-        clicks surface as ``INTERACTION_CREATE`` with
-        ``button_data = 'update_prompt:y'`` or ``'update_prompt:n'``;
-        the adapter's interaction callback writes the answer to
-        ``<data_dir>/.update_response`` so the detached update process
-        can read it.
+        Matches the cross-adapter contract used by ``gateway/run.py``'s Encre
+        update watcher. Button clicks surface as ``INTERACTION_CREATE`` with
+        ``button_data = 'update_prompt:y'`` or ``'update_prompt:n'``; the
+        adapter's interaction callback writes the answer to
+        ``<data_dir>/.update_response`` so the detached update process can read
+        it.
         """
         del session_key, metadata  # present for contract parity only.
 
         default_hint = f" (default: {default})" if default else ""
-        content = f"鈿?**Update Needs Your Input**\n\n{prompt}{default_hint}"
+        content = f"⚠️**Update Needs Your Input**\n\n{prompt}{default_hint}"
         msg_id = self._last_msg_id.get(chat_id)
         return await self.send_with_keyboard(
             chat_id,
@@ -3086,14 +3034,12 @@ class QQAdapter(BasePlatformAdapter):
             reply_to=msg_id,
         )
 
-    def _build_text_body(
-            self, content: str, reply_to: Optional[str] = None
-    ) -> Dict[str, Any]:
+    def _build_text_body(self, content: str, reply_to: Optional[str] = None) -> Dict[str, Any]:
         """Build the message body for C2C/group text sending.
 
-        Always sends as plain text (MSG_TYPE_TEXT) to avoid platform
-        rendering issues -- content carries markdown formatting in the
-        plain-text body for downstream display (e.g. watch rendering).
+        Always sends as plain text (MSG_TYPE_TEXT) to avoid platform rendering
+        issues -- content carries markdown formatting in the plain-text body for
+        downstream display (e.g. watch rendering).
         """
         msg_seq = self._next_msg_seq(reply_to or "default")
 
@@ -3113,17 +3059,17 @@ class QQAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     async def send_image(
-            self,
-            chat_id: str,
-            image_url: str,
-            caption: Optional[str] = None,
-            reply_to: Optional[str] = None,
-            metadata: Optional[Dict[str, Any]] = None,
+        self,
+        chat_id: str,
+        image_url: str,
+        caption: Optional[str] = None,
+        reply_to: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> SendResult:
         """Send an image natively via QQ Bot API upload.
 
-        Attempts native media upload first; if that fails and the source is
-        a URL, falls back to sending the URL as plain text.
+        Attempts native media upload first; if that fails and the source is a
+        URL, falls back to sending the URL as plain text.
 
         Args:
             chat_id: Target chat ID.
@@ -3137,9 +3083,7 @@ class QQAdapter(BasePlatformAdapter):
         """
         del metadata
 
-        result = await self._send_media(
-            chat_id, image_url, MEDIA_TYPE_IMAGE, "image", caption, reply_to
-        )
+        result = await self._send_media(chat_id, image_url, MEDIA_TYPE_IMAGE, "image", caption, reply_to)
         # If native upload succeeded or source is not a URL, return result directly.
         if result.success or not self._is_url(image_url):
             return result
@@ -3154,12 +3098,12 @@ class QQAdapter(BasePlatformAdapter):
         return await self.send(chat_id=chat_id, content=fallback, reply_to=reply_to)
 
     async def send_image_file(
-            self,
-            chat_id: str,
-            image_path: str,
-            caption: Optional[str] = None,
-            reply_to: Optional[str] = None,
-            **kwargs,
+        self,
+        chat_id: str,
+        image_path: str,
+        caption: Optional[str] = None,
+        reply_to: Optional[str] = None,
+        **kwargs,
     ) -> SendResult:
         """Send a local image file natively via QQ Bot API.
 
@@ -3174,17 +3118,15 @@ class QQAdapter(BasePlatformAdapter):
             SendResult with success status and assigned message ID.
         """
         del kwargs
-        return await self._send_media(
-            chat_id, image_path, MEDIA_TYPE_IMAGE, "image", caption, reply_to
-        )
+        return await self._send_media(chat_id, image_path, MEDIA_TYPE_IMAGE, "image", caption, reply_to)
 
     async def send_voice(
-            self,
-            chat_id: str,
-            audio_path: str,
-            caption: Optional[str] = None,
-            reply_to: Optional[str] = None,
-            **kwargs,
+        self,
+        chat_id: str,
+        audio_path: str,
+        caption: Optional[str] = None,
+        reply_to: Optional[str] = None,
+        **kwargs,
     ) -> SendResult:
         """Send a voice message natively via QQ Bot API.
 
@@ -3199,17 +3141,15 @@ class QQAdapter(BasePlatformAdapter):
             SendResult with success status and assigned message ID.
         """
         del kwargs
-        return await self._send_media(
-            chat_id, audio_path, MEDIA_TYPE_VOICE, "voice", caption, reply_to
-        )
+        return await self._send_media(chat_id, audio_path, MEDIA_TYPE_VOICE, "voice", caption, reply_to)
 
     async def send_video(
-            self,
-            chat_id: str,
-            video_path: str,
-            caption: Optional[str] = None,
-            reply_to: Optional[str] = None,
-            **kwargs,
+        self,
+        chat_id: str,
+        video_path: str,
+        caption: Optional[str] = None,
+        reply_to: Optional[str] = None,
+        **kwargs,
     ) -> SendResult:
         """Send a video natively via QQ Bot API.
 
@@ -3224,18 +3164,16 @@ class QQAdapter(BasePlatformAdapter):
             SendResult with success status and assigned message ID.
         """
         del kwargs
-        return await self._send_media(
-            chat_id, video_path, MEDIA_TYPE_VIDEO, "video", caption, reply_to
-        )
+        return await self._send_media(chat_id, video_path, MEDIA_TYPE_VIDEO, "video", caption, reply_to)
 
     async def send_document(
-            self,
-            chat_id: str,
-            file_path: str,
-            caption: Optional[str] = None,
-            file_name: Optional[str] = None,
-            reply_to: Optional[str] = None,
-            **kwargs,
+        self,
+        chat_id: str,
+        file_path: str,
+        caption: Optional[str] = None,
+        file_name: Optional[str] = None,
+        reply_to: Optional[str] = None,
+        **kwargs,
     ) -> SendResult:
         """Send a file/document natively via QQ Bot API.
 
@@ -3262,14 +3200,14 @@ class QQAdapter(BasePlatformAdapter):
         )
 
     async def _send_media(
-            self,
-            chat_id: str,
-            media_source: str,
-            file_type: int,
-            kind: str,
-            caption: Optional[str] = None,
-            reply_to: Optional[str] = None,
-            file_name: Optional[str] = None,
+        self,
+        chat_id: str,
+        media_source: str,
+        file_type: int,
+        kind: str,
+        caption: Optional[str] = None,
+        reply_to: Optional[str] = None,
+        file_name: Optional[str] = None,
     ) -> SendResult:
         """Upload media and send as a native message.
 
@@ -3279,8 +3217,8 @@ class QQAdapter(BasePlatformAdapter):
           with ``url=...``. The QQ platform fetches the URL directly; fastest
           path when the source is already hosted.
         - **Local files** -> three-step chunked upload (prepare / PUT parts /
-          complete). Handles files up to the platform's ~100 MB per-file
-          limit without the ~10 MB inline-base64 cap of the old adapter.
+          complete). Handles files up to the platform's ~100 MB per-file limit
+          without the ~10 MB inline-base64 cap.
 
         Args:
             chat_id: Target chat ID (openid or group_openid).
@@ -3314,11 +3252,7 @@ class QQAdapter(BasePlatformAdapter):
         try:
             if self._is_url(media_source):
                 # URL upload -- let the platform fetch it directly.
-                resolved_name = (
-                    file_name
-                    or Path(urlparse(media_source).path).name
-                    or "media"
-                )
+                resolved_name = file_name or Path(urlparse(media_source).path).name or "media"
                 upload = await self._upload_media(
                     chat_type,
                     chat_id,
@@ -3337,9 +3271,7 @@ class QQAdapter(BasePlatformAdapter):
                     file_name,
                 )
 
-            file_info = upload.get("file_info") or (
-                upload.get("data", {}) or {}
-            ).get("file_info")
+            file_info = upload.get("file_info") or (upload.get("data", {}) or {}).get("file_info")
             if not file_info:
                 return SendResult(
                     success=False,
@@ -3360,44 +3292,39 @@ class QQAdapter(BasePlatformAdapter):
 
             send_data = await self._api_request(
                 "POST",
-                (
-                    f"/v2/users/{chat_id}/messages"
-                    if chat_type == "c2c"
-                    else f"/v2/groups/{chat_id}/messages"
-                ),
+                (f"/v2/users/{chat_id}/messages" if chat_type == "c2c" else f"/v2/groups/{chat_id}/messages"),
                 body,
             )
             return SendResult(
                 success=True,
                 message_id=str(send_data.get("id", uuid.uuid4().hex[:12])),
-                raw_response=send_data,
+                raw=send_data,
             )
         except UploadDailyLimitExceededError as exc:
             # Non-retryable: daily quota hit. Give the caller actionable text
             # so the model can compose a helpful reply.
             logger.warning(
                 "[%s] Daily upload limit exceeded for %s (%s)",
-                self._log_tag, exc.file_name, exc.file_size_human,
+                self._log_tag,
+                exc.file_name,
+                exc.file_size_human,
             )
             return SendResult(
                 success=False,
-                error=(
-                    f"QQ daily upload limit exceeded for {exc.file_name!r} "
-                    f"({exc.file_size_human}). Retry tomorrow."
-                ),
+                error=(f"QQ daily upload limit exceeded for {exc.file_name!r} ({exc.file_size_human}). Retry tomorrow."),
                 retryable=False,
             )
         except UploadFileTooLargeError as exc:
             logger.warning(
                 "[%s] File too large: %s (%s, platform limit %s)",
-                self._log_tag, exc.file_name, exc.file_size_human, exc.limit_human,
+                self._log_tag,
+                exc.file_name,
+                exc.file_size_human,
+                exc.limit_human,
             )
             return SendResult(
                 success=False,
-                error=(
-                    f"{exc.file_name!r} ({exc.file_size_human}) exceeds the "
-                    f"QQ per-file upload limit ({exc.limit_human})."
-                ),
+                error=(f"{exc.file_name!r} ({exc.file_size_human}) exceeds the QQ per-file upload limit ({exc.limit_human})."),
                 retryable=False,
             )
         except Exception as exc:
@@ -3405,17 +3332,17 @@ class QQAdapter(BasePlatformAdapter):
             return SendResult(success=False, error=str(exc))
 
     async def _upload_local_file(
-            self,
-            chat_type: str,
-            chat_id: str,
-            media_source: str,
-            file_type: int,
-            file_name: Optional[str],
+        self,
+        chat_type: str,
+        chat_id: str,
+        media_source: str,
+        file_type: int,
+        file_name: Optional[str],
     ) -> Tuple[str, Dict[str, Any]]:
         """Chunked-upload a local file and return ``(resolved_name, complete_response)``.
 
-        The returned ``complete_response`` contains the ``file_info`` token
-        that goes into the subsequent RichMedia message body.
+        The returned ``complete_response`` contains the ``file_info`` token that
+        goes into the subsequent RichMedia message body.
 
         :raises UploadDailyLimitExceededError: On biz_code 40093002.
         :raises UploadFileTooLargeError: When the file exceeds the platform limit.
@@ -3424,7 +3351,7 @@ class QQAdapter(BasePlatformAdapter):
         :raises RuntimeError: If the HTTP client is not initialized.
         """
         if not self._http_client:
-            raise RuntimeError("HTTP client not initialized 鈥?not connected?")
+            raise RuntimeError("HTTP client not initialized —not connected?")
 
         local_path = Path(media_source).expanduser()
         if not local_path.is_absolute():
@@ -3432,9 +3359,7 @@ class QQAdapter(BasePlatformAdapter):
 
         if not local_path.exists() or not local_path.is_file():
             if media_source.startswith("<") or len(media_source) < 3:
-                raise ValueError(
-                    f"Invalid media source (looks like a placeholder): {media_source!r}"
-                )
+                raise ValueError(f"Invalid media source (looks like a placeholder): {media_source!r}")
             raise FileNotFoundError(f"Media file not found: {local_path}")
 
         resolved_name = file_name or local_path.name
@@ -3452,9 +3377,7 @@ class QQAdapter(BasePlatformAdapter):
         )
         return resolved_name, complete
 
-    async def _load_media(
-            self, source: str, file_name: Optional[str] = None
-    ) -> Tuple[str, str, str]:
+    async def _load_media(self, source: str, file_name: Optional[str] = None) -> Tuple[str, str, str]:
         """Load media from URL or local path. Returns (base64_or_url, content_type, filename)."""
         source = str(source).strip()
         if not source:
@@ -3477,16 +3400,12 @@ class QQAdapter(BasePlatformAdapter):
             # Guard against placeholder paths like "<path>" that the LLM
             # sometimes emits instead of real file paths.
             if source.startswith("<") or len(source) < 3:
-                raise ValueError(
-                    f"Invalid media source (looks like a placeholder): {source!r}"
-                )
+                raise ValueError(f"Invalid media source (looks like a placeholder): {source!r}")
             raise FileNotFoundError(f"Media file not found: {local_path}")
 
         raw = local_path.read_bytes()
         resolved_name = file_name or local_path.name
-        content_type = (
-                mimetypes.guess_type(str(local_path))[0] or "application/octet-stream"
-        )
+        content_type = mimetypes.guess_type(str(local_path))[0] or "application/octet-stream"
         b64 = base64.b64encode(raw).decode("ascii")
         return b64, content_type, resolved_name
 
@@ -3497,8 +3416,8 @@ class QQAdapter(BasePlatformAdapter):
     async def send_typing(self, chat_id: str, metadata=None) -> None:
         """Send an input notify to a C2C user (only supported for C2C).
 
-        Debounced to one request per ~50s (the API sets a 60s indicator).
-        The QQ API requires the originating message ID -- retrieved from
+        Debounced to one request per ~50s (the API sets a 60s indicator). The
+        QQ API requires the originating message ID -- retrieved from
         ``_last_msg_id`` which is populated by ``_on_message``.
         """
         if not self.is_connected:
@@ -3541,10 +3460,10 @@ class QQAdapter(BasePlatformAdapter):
     def format_message(self, content: str) -> str:
         """Format message for QQ.
 
-        Always returns content as-is with markdown formatting preserved
-        in the text body. The message is sent as plain text (MSG_TYPE_TEXT),
-        not QQ's rich markdown (MSG_TYPE_MARKDOWN), to avoid platform
-        rendering issues on watches or when QQ Bot markdown is broken.
+        Always returns content as-is with markdown formatting preserved in the
+        text body. The message is sent as plain text (MSG_TYPE_TEXT), not QQ's
+        rich markdown (MSG_TYPE_MARKDOWN), to avoid platform rendering issues on
+        watches or when QQ Bot markdown is broken.
         """
         return content
 
@@ -3570,8 +3489,8 @@ class QQAdapter(BasePlatformAdapter):
 
         Outbound media handlers branch on this to decide between uploading a
         local file and letting the QQ platform fetch the resource itself.
-        Accepts arbitrary types because callers pass config values that may
-        be None or numbers.
+        Accepts arbitrary types because callers pass config values that may be
+        None or numbers.
 
         Args:
             source: File path, URL, or any value coercible to str.
@@ -3600,8 +3519,8 @@ class QQAdapter(BasePlatformAdapter):
         """Whether an open-policy DM is actually permitted to talk to the bot.
 
         ``dm_policy == "open"`` is a permissive default, not an unconditional
-        allow: QQ Bot servers require users to opt in before the bot may
-        message them. These two env vars override that requirement for local
+        allow: QQ Bot servers require users to opt in before the bot may message
+        them. These two env vars override that requirement for local
         development, where opting in through the QQ client is impractical.
 
         Returns:
@@ -3615,17 +3534,17 @@ class QQAdapter(BasePlatformAdapter):
     def _is_dm_allowed(self, user_id: str) -> bool:
         """Whether the adapter may reply to a DM from ``user_id``.
 
-        Governs the outbound half of the policy: after a message is accepted
-        for intake, send() still consults this before pushing a response back,
-        so a policy change mid-session takes effect immediately.
+        Governs the outbound half of the policy: after a message is accepted for
+        intake, send() still consults this before pushing a response back, so a
+        policy change mid-session takes effect immediately.
 
         Args:
             user_id: QQ openid of the DM counterpart.
 
         Returns:
-            True when the configured dm_policy permits replying. Pairing mode
-            is intentionally excluded -- a paired user must have been
-            confirmed first, which is enforced on the intake side.
+            True when the configured dm_policy permits replying. Pairing mode is
+            intentionally excluded -- a paired user must have been confirmed
+            first, which is enforced on the intake side.
         """
         if self._dm_policy == "disabled":
             return False
@@ -3638,10 +3557,10 @@ class QQAdapter(BasePlatformAdapter):
     def _is_dm_intake_allowed(self, user_id: str) -> bool:
         """Whether an inbound DM from ``user_id`` should be processed at all.
 
-        This is the intake gate, consulted before a message is even parsed.
-        It deliberately permits pairing mode, since a first DM from an
-        unpaired user is exactly what starts the pairing flow -- rejecting it
-        here would make pairing unreachable.
+        This is the intake gate, consulted before a message is even parsed. It
+        deliberately permits pairing mode, since a first DM from an unpaired
+        user is exactly what starts the pairing flow -- rejecting it here would
+        make pairing unreachable.
 
         Args:
             user_id: QQ openid of the sender, possibly empty.
@@ -3675,9 +3594,9 @@ class QQAdapter(BasePlatformAdapter):
             user_id: openid of the member who sent the message.
 
         Returns:
-            False for disabled policy and pairing mode -- group pairing is not
-            a supported flow, so pairing groups must be added to the
-            allowlist manually.
+            False for disabled policy and pairing mode -- group pairing is not a
+            supported flow, so pairing groups must be added to the allowlist
+            manually.
         """
         if self._group_policy == "disabled":
             return False
@@ -3695,8 +3614,8 @@ class QQAdapter(BasePlatformAdapter):
 
         Config files frequently carry stray whitespace and mixed case from
         copy/paste, so both sides are normalized before comparison. A single
-        "*" entry grants access to everyone, which is the documented way to
-        opt out of filtering without switching the whole policy mode.
+        "*" entry grants access to everyone, which is the documented way to opt
+        out of filtering without switching the whole policy mode.
 
         Args:
             entries: Allowlist values from config (allow_from /
@@ -3716,8 +3635,8 @@ class QQAdapter(BasePlatformAdapter):
     def _parse_qq_timestamp(self, raw: str) -> datetime:
         """Parse QQ API timestamp (ISO 8601 string or integer ms).
 
-        The QQ API changed from integer milliseconds to ISO 8601 strings.
-        This handles both formats gracefully.
+        The QQ API changed from integer milliseconds to ISO 8601 strings. This
+        handles both formats gracefully.
         """
         if not raw:
             return datetime.now(tz=timezone.utc)
@@ -3735,9 +3654,9 @@ class QQAdapter(BasePlatformAdapter):
         """Record and report a msg_id seen within the dedup window.
 
         QQ can redeliver the same message after a reconnect or resume, and
-        duplicate deliveries would otherwise produce doubled replies. The
-        dict is pruned whenever it grows past DEDUP_MAX_SIZE rather than on a
-        timer, so memory stays bounded even when pruning is never triggered.
+        duplicate deliveries would otherwise produce doubled replies. The dict
+        is pruned whenever it grows past DEDUP_MAX_SIZE rather than on a timer,
+        so memory stays bounded even when pruning is never triggered.
 
         Args:
             msg_id: QQ message id from the event payload.
@@ -3750,9 +3669,7 @@ class QQAdapter(BasePlatformAdapter):
             now = time.time()
             if len(self._seen_messages) > DEDUP_MAX_SIZE:
                 cutoff = now - DEDUP_WINDOW_SECONDS
-                self._seen_messages = {
-                    key: ts for key, ts in self._seen_messages.items() if ts > cutoff
-                }
+                self._seen_messages = {key: ts for key, ts in self._seen_messages.items() if ts > cutoff}
             if msg_id in self._seen_messages:
                 return True
             self._seen_messages[msg_id] = now
@@ -3824,24 +3741,28 @@ class QQAdapter(BasePlatformAdapter):
         """
         key = base64.b64encode(os.urandom(32)).decode("ascii")
         async with httpx.AsyncClient(
-            timeout=QQ_BIND_TIMEOUT_SECONDS, follow_redirects=True,
+            timeout=QQ_BIND_TIMEOUT_SECONDS,
+            follow_redirects=True,
         ) as client:
             resp = await client.post(
-                f"{QQ_BIND_BASE_URL}{EP_CREATE_BIND_TASK}", json={"key": key},
+                f"{QQ_BIND_BASE_URL}{EP_CREATE_BIND_TASK}",
+                json={"key": key},
             )
             resp.raise_for_status()
             payload = resp.json()
         if payload.get("retcode") != 0 or not payload.get("data", {}).get("task_id"):
-            raise RuntimeError(
-                f"create_bind_task failed: {payload.get('msg') or payload}"
-            )
+            raise RuntimeError(f"create_bind_task failed: {payload.get('msg') or payload}")
         task_id = str(payload["data"]["task_id"])
         # The poll step needs the key to decrypt the secret; keep it indexed
         # by task id (the same adapter instance serves both calls).
         self._qr_keys[task_id] = key
         url = QQ_BIND_CONNECT_URL.format(task_id=task_id)
+        import io
+
         import qrcode
-        import qrcode.image.svg
+        import qrcode.image.styledpil
+        import qrcode.image.styles.colormasks
+        import qrcode.image.styles.moduledrawers.pil
 
         qr = qrcode.QRCode(
             error_correction=qrcode.constants.ERROR_CORRECT_M,
@@ -3849,32 +3770,81 @@ class QQAdapter(BasePlatformAdapter):
             border=2,
         )
         qr.add_data(url)
-        img = qr.make_image(image_factory=qrcode.image.svg.SvgPathImage)
-        svg_data = img.to_string()
-        if isinstance(svg_data, str):
-            svg_data = svg_data.encode("utf-8")
-        url = f"data:image/svg+xml;base64,{base64.b64encode(svg_data).decode('ascii')}"
+        # Styled PIL image (WeChat/QQ "个性"): rounded modules on a clean
+        # white field.  pyzbar-verified: native size, 240×240 downscale and
+        # center-logo occlusion all decode correctly.
+        img = qr.make_image(
+            image_factory=qrcode.image.styledpil.StyledPilImage,
+            module_drawer=qrcode.image.styles.moduledrawers.pil.RoundedModuleDrawer(),
+            color_mask=qrcode.image.styles.colormasks.SolidFillColorMask(back_color=(255, 255, 255), front_color=(0, 0, 0)),
+        )
+        # ── WeChat-style circular finder eyes + centered brand mark ──
+        # Geometry pyzbar-verified: blank the stock 7x7 square corner
+        # blocks, then redraw (outer 3.5m ring / 2.5m hole / 1.5m dot)
+        # keeping the 1:1:3:1:1 ratio scannable. The Encre mark is punched
+        # into the center (white clearance pad + alpha blend) instead of a
+        # DOM overlay, so it travels with every exported copy of the QR.
+        from pathlib import Path
+
+        from PIL import Image, ImageDraw
+
+        eye = (0, 0, 0)
+        blank = (255, 255, 255)
+        pil = img.get_image()
+        module = 10  # box_size
+        border = 2
+        rank = qr.modules_count
+        draw = ImageDraw.Draw(pil)
+        for cx, cy in ((3.5, 3.5), (rank - 3.5, 3.5), (3.5, rank - 3.5)):
+            px, py = (cx + border) * module, (cy + border) * module
+            draw.rectangle(
+                [
+                    (cx - 3.5 + border) * module,
+                    (cy - 3.5 + border) * module,
+                    (cx + 3.5 + border) * module,
+                    (cy + 3.5 + border) * module,
+                ],
+                fill=blank,
+            )
+            draw.ellipse([px - 3.5 * module, py - 3.5 * module, px + 3.5 * module, py + 3.5 * module], fill=eye)
+            draw.ellipse([px - 2.5 * module, py - 2.5 * module, px + 2.5 * module, py + 2.5 * module], fill=blank)
+            draw.ellipse([px - 1.5 * module, py - 1.5 * module, px + 1.5 * module, py + 1.5 * module], fill=eye)
+
+        mark = Image.open(Path(__file__).parent / "assets" / "Encre.ico").convert("RGBA")
+        side = min(8 * module, rank * module // 3)
+        pad = max(4, module * 3 // 4)
+        qx, qy = pil.width // 2, pil.height // 2
+        draw.rounded_rectangle(
+            [qx - side // 2 - pad, qy - side // 2 - pad, qx + side // 2 + pad, qy + side // 2 + pad], radius=pad, fill=blank
+        )
+        fitted = mark.resize((side, side), Image.Resampling.LANCZOS)
+        pil.paste(fitted, (qx - side // 2, qy - side // 2), fitted)
+
+        buffer = io.BytesIO()
+        img.save(buffer, format="PNG")
+        url = f"data:image/png;base64,{base64.b64encode(buffer.getvalue()).decode('ascii')}"
         return url, task_id
 
     async def poll_qrcode_status(self, qrcode_token: str) -> dict | None:
         """Poll the bind task state and return credentials once completed.
 
-        Mirrors ``WeixinAdapter.poll_qrcode_status``: a falsy result means
-        "not finished yet" and the caller keeps polling until its deadline.
+        Mirrors ``WeixinAdapter.poll_qrcode_status``: a falsy result means "not
+        finished yet" and the caller keeps polling until its deadline.
 
         Args:
             qrcode_token: Task id returned by :meth:`get_qrcode_url`.
 
         Returns:
             ``{"app_id", "app_secret", "user_openid"}`` when the bind task is
-            COMPLETED, ``{"expired": True}`` when the task expired
-            server-side, otherwise ``None`` (pending).
+            COMPLETED, ``{"expired": True}`` when the task expired server-side,
+            otherwise ``None`` (pending).
         """
         key = self._qr_keys.get(qrcode_token, "")
         if not key:
             return None
         async with httpx.AsyncClient(
-            timeout=QQ_BIND_TIMEOUT_SECONDS, follow_redirects=True,
+            timeout=QQ_BIND_TIMEOUT_SECONDS,
+            follow_redirects=True,
         ) as client:
             resp = await client.post(
                 f"{QQ_BIND_BASE_URL}{EP_POLL_BIND_RESULT}",
@@ -3900,7 +3870,8 @@ class QQAdapter(BasePlatformAdapter):
         if not app_id:
             return None
         app_secret = self._decrypt_bind_secret(
-            str(data.get("bot_encrypt_secret") or ""), key,
+            str(data.get("bot_encrypt_secret") or ""),
+            key,
         )
         self._qr_keys.pop(qrcode_token, None)
         return {
@@ -3914,11 +3885,12 @@ class QQAdapter(BasePlatformAdapter):
 # Registration
 # ---------------------------------------------------------------------------
 
+
 def check_qq_requirements() -> bool:
     """Check if QQ runtime dependencies are available.
 
-    aiohttp and httpx are imported at module level, so ImportError on startup
-    if missing. This function is kept for interface compatibility with the
+    aiohttp and httpx are imported at module level, so ImportError on startup if
+    missing. This function is kept for interface compatibility with the
     platform_registry.check_fn contract.
     """
     return True
@@ -3928,9 +3900,7 @@ def _validate_qq_config(config: PlatformConfig) -> bool:
     """Validate QQ Bot configuration."""
     extra = config.extra or {}
     app_id = str(extra.get("app_id") or os.getenv("QQ_APP_ID", "")).strip()
-    client_secret = str(
-        extra.get("client_secret") or os.getenv("QQ_CLIENT_SECRET", "")
-    ).strip()
+    client_secret = str(extra.get("client_secret") or os.getenv("QQ_CLIENT_SECRET", "")).strip()
     return bool(app_id and client_secret)
 
 

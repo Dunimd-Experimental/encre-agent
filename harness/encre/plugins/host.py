@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -88,11 +88,21 @@ class PluginHost:
         hook_system: Any = None,
         backend_registry: Any = None,
         permission_registry: Any = None,
+        memory: Any = None,
+        service_registry: Any = None,
     ) -> None:
         self._tool_registry = tool_registry
         self._hook_system = hook_system
         self._backend_registry = backend_registry
         self._permission_registry = permission_registry
+        # Capability seams owned by the running loop.  Plugins reach them
+        # through ``context.services``; ``None`` in a host built outside a
+        # loop, where the surface degrades to a no-op.
+        self._service_registry = service_registry
+        # Host user-memory (identity files).  Supplied by the product layer;
+        # ``None`` in a bare harness embedding, where the plugin memory
+        # surface reports that the host did not provide it.
+        self._memory = memory
 
         # Internal accumulators (always populated, even without real registries).
         self._tools: list[Any] = []
@@ -173,7 +183,10 @@ class PluginHost:
             "ws_handlers": self,
             "http_routes": self,
             "lifecycle": self,
+            "broadcast": self,
+            "services": self._service_registry,
             "llm": self,
+            "memory": self._memory,
         }
 
     # ── tools surface ───────────────────────────────────────────

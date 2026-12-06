@@ -1,25 +1,27 @@
-# ea-skill-image-generation
+# Image Generation
 
-EA (Encre Agent) system-default skill package.
+Generates images from structured JSON prompts using a Python generator script.
 
-| Field | Value |
-| --- | --- |
-| Skill | `image-generation` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A structured-prompt image generation pipeline. It avoids freeform prompt strings in favor of a JSON descriptor that captures style, subject, composition, and mood precisely.
 
-```
-ea-skill-image-generation/
-  pyproject.toml
-  ea_skill_image_generation/
-    __init__.py
-    plugin.py
-    skills/
-      image-generation/   # SKILL.md + references/assets
-```
+Workflow:
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+1. **Understand requirements** — identify style, subject, composition, and mood.
+2. **Create structured JSON** — write a `{descriptive-name}.json` file in `/mnt/user-data/workspace/`.
+3. **Execute** — run the generator, optionally passing reference images.
+
+It ships character-generation examples, common scenarios, and specific templates for reproducible results.
+
+## How to use
+
+Write the structured JSON prompt, then execute the Python script with any reference images. Use the templates for standard scenarios (e.g. character generation) and adapt for custom work.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; requires the configured image-generation backend.

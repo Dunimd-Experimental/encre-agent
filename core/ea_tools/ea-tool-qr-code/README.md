@@ -1,11 +1,23 @@
-# ea-tool-qr-code
+# QR Code
 
-EA (Encre Agent) system-default tool package.
+Generates QR/barcode images from text and optionally decodes QR codes from an image.
 
-| Tool | Factory var | Tier |
-| --- | --- | --- |
-| `qr_code` | qr_code_tool | system-default |
+## What it does
 
-Auto-discovered by `encre.plugins.ea_scan` from `core/ea_tools/` (deployed into the plugin install dir before scanning). The tool
-implementations are verbatim copies of the corresponding `encre.tools.builtin`
-modules, adapted only by renaming the factory variable for the plugin system.
+A QR-code generator and reader with three actions:
+
+- **generate** — create a raster QR code as PNG/JPG/BMP from a text payload.
+- **generate_svg** — create a scalable vector (SVG) QR code.
+- **read** — decode a QR code or barcode from an existing image and return the scanned payload.
+
+## How to use
+
+Call `qr_code` with the `action` and `text` (for generate/generate_svg) or `image_path` (for read). Use `generate` for raster output, `generate_svg` for scalable vector output, and `read` to extract a payload from a scanned code.
+
+## Configuration
+
+Optional dependency group `all`: `qrcode>=7`, `Pillow`, `pyzbar>=0.1`.
+
+## Requirements
+
+Bundled with Encre Agent; `qrcode` + `Pillow` (for generate) and `pyzbar` (for read) must be installed.

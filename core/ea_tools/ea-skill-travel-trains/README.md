@@ -1,25 +1,19 @@
-# ea-skill-travel-trains
+# Travel Trains
 
-EA (Encre Agent) system-default skill package.
+Looks up train tickets, schedules, fares, and rail passes.
 
-| Field | Value |
-| --- | --- |
-| Skill | `travel-trains` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A travel-research skill for rail travel. It searches train schedules, compares fares, and checks rail passes for a route. It uses **search + fetch** against official railway and aggregator sites to get current, accurate data.
 
-```
-ea-skill-travel-trains/
-  pyproject.toml
-  ea_skill_travel_trains/
-    __init__.py
-    plugin.py
-    skills/
-      travel-trains/   # SKILL.md + references/assets
-```
+## How to use
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Trigger it when the user asks about trains, rail schedules, or fares. Run the search workflow against the relevant official/aggregator sources and present the options with times and prices.
+
+## Configuration
+
+None required; relies on the agent's web search and fetch tools.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

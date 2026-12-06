@@ -23,20 +23,22 @@
 """Runtime-support mixin for the agent loop.
 
 Groups the cross-phase helper methods of :class:`~encre.loop.runner.EncreLoop`:
-working-set / task-stage bridges, milestone & turn summaries, delegation
+working-set / task-stage bridges, turn summaries, delegation
 (advisor sub-agents), stuck-loop bookkeeping, cancel handling, cancelled-turn
 finalisation, streaming timeout wrapper, skill bridges and streaming tool
 pre-execution.  Bodies are unchanged from the original monolith.
 """
 
 import asyncio
+import contextlib
 import json
 import time
 from collections.abc import AsyncGenerator, Iterable
 from typing import Any
 
-from encre.backends.retry import RETRY_NOTICE_SINK
+from encre.backends.retry import RETRY_BUDGET_SINK, RETRY_NOTICE_SINK
 from encre.compact.engine import extract_user_requirements
+from encre.contracts.events import new_envelope
 from encre.logging_config import get_logger
 from encre.recovery import RetryableExecutor
 from encre.utils.loop_helpers import _PROMPT_CACHE_TTL_SECONDS
@@ -68,6 +70,102 @@ def _retry_event_to_notice(ev: Any) -> RetryNotice:
 
 class LoopSupportMixin:
     """Cross-phase runtime-support helpers."""
+
+    def _emit_event(
+        self,
+        kind: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        refs: list[str] | None = None,
+    ) -> None:
+        """Publish one observation event on the unified stream.
+
+        Every phase reports through this single exit: the event is appended
+        to the session's backbone by the :class:`~encre.events.port.BusEventPort`
+        adapter, and subscribers (telemetry, transport projections, plugin
+        taps) derive their output from it.  Publishing must never break a
+        turn, so failures are suppressed.
+
+        Args:
+            kind: Event kind (``tool_call``, ``turn_completed``, ...).
+            payload: Event load; kept JSON-native by the bus at persist time.
+            refs: Related ids (tool call ids, memory entries).
+        """
+        port = getattr(self, "events", None)
+        if port is None:
+            return
+        with contextlib.suppress(Exception):
+            port.publish(new_envelope(kind, payload=payload or {}, refs=refs))
+
+    def _emit_tool_call(
+        self,
+        tool_name: str,
+        latency_ms: float,
+        success: bool = True,
+        tokens_used: int = 0,
+        error_message: str = "",
+    ) -> None:
+        """Emit one tool invocation observation (``tool_call``)."""
+        self._emit_event(
+            "tool_call",
+            {
+                "tool_name": tool_name,
+                "latency_ms": latency_ms,
+                "success": success,
+                "tokens_used": tokens_used,
+                "error_message": error_message,
+            },
+        )
+
+    def _emit_permission_decision(
+        self,
+        tool_name: str,
+        effect: str,
+        source: str,
+        matched_rule: str = "",
+    ) -> None:
+        """Emit one permission decision observation (``permission_decision``)."""
+        self._emit_event(
+            "permission_decision",
+            {
+                "tool_name": tool_name,
+                "effect": effect,
+                "source": source,
+                "matched_rule": matched_rule,
+            },
+        )
+
+    def _emit_context_breakdown(self, sections: dict[str, int]) -> None:
+        """Emit the compiled-context section breakdown (``context_breakdown``)."""
+        self._emit_event("context_breakdown", {"sections": dict(sections)})
+
+    def _emit_context_usage(self, usage: dict[str, Any]) -> None:
+        """Emit the per-request context composition (``context_usage``)."""
+        self._emit_event("context_usage", {"usage": dict(usage)})
+
+    def _emit_turn_metrics(
+        self,
+        turn_number: int,
+        event_count: int,
+        latency_ms: float,
+        compact_triggered: bool = False,
+        token_usage: dict[str, int] | None = None,
+        model: str = "",
+        channel: str = "",
+    ) -> None:
+        """Emit one finished turn's measurements (``turn_completed``)."""
+        self._emit_event(
+            "turn_completed",
+            {
+                "turn_number": turn_number,
+                "event_count": event_count,
+                "latency_ms": latency_ms,
+                "compact_triggered": compact_triggered,
+                "token_usage": dict(token_usage or {}),
+                "model": model,
+                "channel": channel,
+            },
+        )
 
     def _cache_fresh(self, built_at: float, ttl: float = _PROMPT_CACHE_TTL_SECONDS) -> bool:
         """Return ``True`` if a cached item built at ``built_at`` is still valid.
@@ -110,30 +208,6 @@ class LoopSupportMixin:
             None.
         """
         self._working_set.set_task_stage(stage, reason)
-
-    # --- P1 milestone summarisation ---
-
-    async def _maybe_write_milestone(
-        self,
-        context_msgs: list[dict[str, Any]],
-    ) -> None:
-        """Write a milestone summary if the working set decides it is due.
-
-        Delegates to the working-set manager, passing the live backend and
-        compaction engine so the manager can summarise context when the session
-        reaches a configured milestone.
-
-        Args:
-            context_msgs: The current context messages to summarise.
-
-        Returns:
-            None.
-        """
-        await self._working_set.maybe_write_milestone(
-            context_msgs,
-            backend=self.backend,
-            compact_engine=self.compact_engine,
-        )
 
     def _update_user_requirements(self, messages: list[dict[str, Any]]) -> None:
         """Persist the user's core requirements after a compaction.
@@ -331,7 +405,7 @@ class LoopSupportMixin:
             "3. What to avoid repeating\n"
         )
         try:
-            result = await self._run_sub_agent(
+            result = await self.delegate(
                 prompt=advisor_prompt,
                 system_prompt=role.system_prompt or "",
                 max_turns=2,
@@ -431,6 +505,19 @@ class LoopSupportMixin:
         """
         # Lazy plugins may listen for the loop lifecycle (``session_end``).
         self._emit_plugin_event("session_end")
+        # The self-evolution engine is a PROCESS-WIDE singleton: this loop
+        # only unbinds its own runtime handle -- it must never stop the
+        # shared engine or the Eok governor heartbeat, which other live
+        # sessions still depend on.
+        engine = getattr(self, "evolution_engine", None)
+        if engine is not None:
+            try:
+                engine.unbind_runtime(self)
+            except Exception:
+                logger.warning("[aclose] engine unbind failed", exc_info=True)
+        # A speculative summary precompute must not outlive the loop (its
+        # backend is about to be closed).
+        self._cancel_summary_precompute()
         if self.backend is not None:
             try:
                 await self.backend.aclose()
@@ -444,6 +531,8 @@ class LoopSupportMixin:
         single Stop click terminates the entire agent tree.
         """
         self._cancel_event.set()
+        # Stop any in-flight speculative summary; the turn is being cancelled.
+        self._cancel_summary_precompute()
         # Snapshot to avoid mutation-during-iteration: a child cancel may
         # synchronously trigger cleanup that touches ``_child_loops``.
         for child in list(self._child_loops):
@@ -523,8 +612,13 @@ class LoopSupportMixin:
                     len(pending_text),
                     len(pending_thinking),
                 )
-            elif last is None or last.get("role") == "user":
-                # No committed assistant for the current turn yet.
+            elif last is None or last.get("role") != "assistant":
+                # No committed assistant for the current turn yet. This also
+                # covers a trailing tool/system result -- the model was
+                # streaming fresh thinking about a tool result when the cancel
+                # landed. Without this branch the pending thinking fell
+                # through both arms and was silently dropped, leaving the
+                # turn as an empty round after a session switch.
                 msg_kwargs: dict[str, Any] = {}
                 segs: list[dict[str, Any]] = []
                 if pending_thinking:
@@ -616,9 +710,9 @@ class LoopSupportMixin:
 
     async def _chat_with_retry_notices(
         self,
-        gen: AsyncGenerator[BackendEvent, None],
+        gen: AsyncGenerator[BackendEvent],
         timeout: float = 120.0,
-    ) -> AsyncGenerator[Any, None]:
+    ) -> AsyncGenerator[Any]:
         """Drive ``gen`` with the ambient retry-notice sink installed.
 
         Retries performed deep inside the request (the layered backoff in
@@ -634,18 +728,20 @@ class LoopSupportMixin:
         """
         notices: asyncio.Queue[Any] = asyncio.Queue()
         token = RETRY_NOTICE_SINK.set(lambda ev: notices.put_nowait(_retry_event_to_notice(ev)))
+        budget_token = RETRY_BUDGET_SINK.set(self.recovery_engine.budget)
         try:
             async for item in self._chat_with_timeout(gen, timeout=timeout, notices=notices):
                 yield item
         finally:
             RETRY_NOTICE_SINK.reset(token)
+            RETRY_BUDGET_SINK.reset(budget_token)
 
     async def _chat_with_timeout(
         self,
-        gen: AsyncGenerator[BackendEvent, None],
+        gen: AsyncGenerator[BackendEvent],
         timeout: float = 120.0,
-        notices: "asyncio.Queue[Any] | None" = None,
-    ) -> AsyncGenerator[Any, None]:
+        notices: asyncio.Queue[Any] | None = None,
+    ) -> AsyncGenerator[Any]:
         """Iterate ``gen`` with a per-iteration timeout so a hanging API call
         (wrong key, no network, overloaded provider) surfaces an error instead
         of freezing the UI indefinitely.
@@ -711,7 +807,7 @@ class LoopSupportMixin:
             prompt: The user prompt used to match skill triggers.
 
         Returns:
-            The ``(skills_block, sources_block)`` tuple from the manager.
+            The ``(skill_prompt, sources_block)`` tuple from the manager.
         """
         return await self._skill_mgr.activate_skills(prompt)
 
@@ -752,14 +848,6 @@ class LoopSupportMixin:
             The rendered doc-skill markdown string.
         """
         return self._skill_mgr.render_active_doc_skills()
-
-    def _render_skill_catalogue(self) -> str:
-        """Render the full skill catalogue block for the prompt.
-
-        Returns:
-            The rendered skill-catalogue markdown string.
-        """
-        return self._skill_mgr.render_skill_catalogue()
 
     def _render_tool_skill_index(self, tool_names: Iterable[str]) -> str:
         """Render the compact index of usage guides for the turn's active tools.

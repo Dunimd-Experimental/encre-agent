@@ -1,25 +1,19 @@
-# ea-skill-upstash-redis-kv
+# Upstash Redis KV
 
-EA (Encre Agent) system-default skill package.
+Reads and writes Redis-compatible key-value data on Upstash over its REST API.
 
-| Field | Value |
-| --- | --- |
-| Skill | `upstash-redis-kv` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A thin client for Upstash's Redis-compatible KV store, accessed over REST. It supports string `get`/`set`, multiple keys in one call, counters, lists, sets, hashes, and sorted sets — covering the common key-value and collection patterns without a persistent connection.
 
-```
-ea-skill-upstash-redis-kv/
-  pyproject.toml
-  ea_skill_upstash_redis_kv/
-    __init__.py
-    plugin.py
-    skills/
-      upstash-redis-kv/   # SKILL.md + references/assets
-```
+## How to use
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Trigger it when the user wants to read or write data in Upstash Redis. The credentials come from `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` environment variables by default, with `--url` / `--token` overrides available.
+
+## Configuration
+
+Required environment variables: `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` (or pass `--url` / `--token`).
+
+## Requirements
+
+Bundled with Encre Agent; requires an Upstash Redis database with REST credentials.

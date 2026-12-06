@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,10 +25,10 @@ from __future__ import annotations
 
 """Tests for encre.native -- the Rust native bridge and its Python fallbacks.
 
-Exercises the Python shim's import surface, the mirrored API of the
-optional Rust extension, and the behavioural contracts of every
-wrapped native operation (files, grep, glob, tokens, diffs, sandbox
-execution, and codebase search).
+Exercises the Python shim's import surface, the mirrored API of the optional
+Rust extension, and the behavioural contracts of every wrapped native
+operation (files, grep, glob, tokens, diffs, sandbox execution, and codebase
+search).
 """
 
 from pathlib import Path
@@ -40,23 +40,23 @@ from encre import native
 class TestNativeImport:
     """Validate the native bridge module import contract.
 
-    Confirms that the encre.native Python shim is always importable
-    regardless of whether the Rust extension is compiled, that every
-    function declared in the ``_native.pyi`` stubs exists and is
-    callable on the shim, and that the actual Rust extension (when
-    present) exposes the same API surface.
+    Confirms that the ``encre.native`` Python shim is always importable
+    regardless of whether the Rust extension is compiled, that every function
+    declared in the ``_native.pyi`` stubs exists and is callable on the shim,
+    and that the actual Rust extension (when present) exposes the same API
+    surface.
     """
 
     def test_verify_native_module_importable(self):
-        """Validate that the native bridge module is always importable regardless of Rust extension availability."""
+        """The native bridge module is importable with or without the Rust ext."""
         assert native is not None
 
     def test_verify_native_has_flag_exists(self):
-        """Validate that _HAS_NATIVE is a bool flag indicating whether the Rust extension loaded."""
+        """_HAS_NATIVE is a bool flag indicating whether the Rust ext loaded."""
         assert isinstance(native._HAS_NATIVE, bool)
 
     def test_verify_native_all_functions_exist(self):
-        """Validate that every function declared in _native.pyi stubs is present and callable on the Python shim."""
+        """Every function declared in _native.pyi exists and is callable on the shim."""
         expected = [
             "read_file",
             "write_file",
@@ -75,7 +75,7 @@ class TestNativeImport:
             assert callable(getattr(native, name)), f"Not callable: {name}"
 
     def test_verify_native_pyi_stubs_match(self):
-        """Validate that the Rust _native extension exposes all functions declared in the .pyi stub file."""
+        """The Rust _native extension exposes all functions from the .pyi stub."""
         try:
             from encre import _native as _rust_native  # type: ignore
         except ImportError:
@@ -102,46 +102,47 @@ class TestNativeImport:
 class TestReadWriteFile:
     """Validate native file read/write operations.
 
-    Tests exercise ``write_file`` and ``read_file`` across normal
-    content, offset-based reads, combined offset+limit windows,
-    missing-file errors, and implicit parent-directory creation.
+    Tests exercise ``write_file`` and ``read_file`` across normal content,
+    offset-based reads, combined offset+limit windows, missing-file errors,
+    and implicit parent-directory creation.
     """
 
     def test_verify_native_write_and_read_file(self, tmp_path: Path):
-        """Validate that write_file and read_file round-trip content correctly."""
+        """write_file and read_file round-trip content correctly."""
         filepath = str(tmp_path / "test_file.txt")
         content = "Hello, encre native tests!\nLine two.\n"
         assert native.write_file(filepath, content) is True
         result = native.read_file(filepath)
-        # Native read may or may not preserve trailing newline depending on impl
+        # Native read may or may not preserve the trailing newline, so assert
+        # only on the stable line content.
         assert "Hello, encre native tests!" in result
         assert "Line two" in result
 
     def test_verify_native_read_file_with_offset(self, tmp_path: Path):
-        """Validate that read_file with offset returns content starting from the specified line."""
+        """read_file with offset returns content starting at the given line."""
         filepath = str(tmp_path / "offset_test.txt")
         lines = "line_1\nline_2\nline_3\nline_4\n"
         native.write_file(filepath, lines)
-        result = native.read_file(filepath, offset=2)  # 1-indexed
+        result = native.read_file(filepath, offset=2)  # offset is 1-indexed
         assert "line_2" in result
 
     def test_verify_native_read_file_with_offset_and_limit(self, tmp_path: Path):
-        """Validate that read_file with offset and limit returns a bounded result."""
+        """read_file with offset and limit returns a bounded result."""
         filepath = str(tmp_path / "limit_test.txt")
         lines = "a\nb\nc\nd\ne\n"
         native.write_file(filepath, lines)
         result = native.read_file(filepath, offset=2, limit=2)
         parts = result.strip().splitlines()
-        assert len(parts) <= 3  # offset=2 starts at line 2
+        assert len(parts) <= 3  # offset=2 starts reading at line 2
 
     def test_verify_native_read_file_not_found(self, tmp_path: Path):
-        """Validate that read_file raises FileNotFoundError for missing paths."""
+        """read_file raises FileNotFoundError for missing paths."""
         filepath = str(tmp_path / "does_not_exist.txt")
         with pytest.raises(FileNotFoundError):
             native.read_file(filepath)
 
     def test_verify_native_write_file_creates_directories(self, tmp_path: Path):
-        """Validate that write_file creates parent directories implicitly."""
+        """write_file creates parent directories implicitly."""
         filepath = str(tmp_path / "deep" / "nested" / "dir" / "file.txt")
         content = "deeply nested content"
         assert native.write_file(filepath, content) is True
@@ -151,14 +152,14 @@ class TestReadWriteFile:
 class TestGrep:
     """Validate the native grep implementation.
 
-    Tests cover basic regex matching, case-insensitive search,
-    no-match empty-result handling, invalid-regex error propagation,
-    multiline mode, and head_limit truncation -- ensuring the grep
-    wrapper mirrors core grep semantics.
+    Tests cover basic regex matching, case-insensitive search, no-match
+    empty-result handling, invalid-regex error propagation, multiline mode,
+    and head_limit truncation -- ensuring the grep wrapper mirrors core grep
+    semantics.
     """
 
     def test_verify_native_grep_finds_matches(self, tmp_path: Path):
-        """Validate that grep returns matching lines with correct structure."""
+        """grep returns matching lines with the expected structure."""
         filepath = str(tmp_path / "grep_test.py")
         native.write_file(filepath, "def foo():\n    return 42\n\ndef bar():\n    return 99\n")
         results = native.grep(r"def \w+", filepath)
@@ -167,14 +168,14 @@ class TestGrep:
         assert any("def bar" in r["line_content"] for r in results)
 
     def test_verify_native_grep_case_insensitive(self, tmp_path: Path):
-        """Validate that case_insensitive=True matches across letter cases."""
+        """case_insensitive=True matches across letter cases."""
         filepath = str(tmp_path / "case_test.txt")
         native.write_file(filepath, "HELLO world\nhello WORLD\n")
         results = native.grep("hello", filepath, case_insensitive=True)
         assert len(results) == 2
 
     def test_verify_native_grep_no_match(self, tmp_path: Path):
-        """Validate that grep returns an empty list when there are no matches."""
+        """grep returns an empty list when there are no matches."""
         filepath = str(tmp_path / "no_match.txt")
         native.write_file(filepath, "just some text\n")
         results = native.grep("NOTFOUND", filepath)
@@ -182,14 +183,14 @@ class TestGrep:
         assert len(results) == 0
 
     def test_verify_native_grep_invalid_regex(self, tmp_path: Path):
-        """Validate that grep raises on invalid regex patterns."""
+        """grep raises on invalid regex patterns."""
         filepath = str(tmp_path / "bad_regex.txt")
         native.write_file(filepath, "content\n")
         with pytest.raises(Exception):
             native.grep("[invalid", filepath)
 
     def test_verify_native_grep_multiline(self, tmp_path: Path):
-        """Validate that multiline mode matches across line boundaries."""
+        """multiline mode matches across line boundaries."""
         filepath = str(tmp_path / "multiline.txt")
         native.write_file(filepath, "foo\nbar\nbaz\n")
         results = native.grep(r"foo\nbar", filepath, multiline=True)

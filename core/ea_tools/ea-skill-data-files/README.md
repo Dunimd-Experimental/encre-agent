@@ -1,25 +1,27 @@
-# ea-skill-data-files
+# Data Files
 
-EA (Encre Agent) system-default skill package.
+Reads, writes, converts, validates, and reshapes structured data files: CSV, JSON, JSONL, XML, YAML, and TSV.
 
-| Field | Value |
-| --- | --- |
-| Skill | `data-files` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A structured-data file toolkit. It handles the six common formats and the operations between them:
 
-```
-ea-skill-data-files/
-  pyproject.toml
-  ea_skill_data_files/
-    __init__.py
-    plugin.py
-    skills/
-      data-files/   # SKILL.md + references/assets
-```
+- **Identify the format** before touching the file.
+- **Check size before loading content** — avoid reading huge files into context.
+- **Convert** between formats (CSV → JSON → YAML → ...).
+- **Validate** structure and required fields.
+- **Reshape** — pivot, flatten, or transform nested structures.
+- **Preserve types** so numbers and booleans don't get coerced to strings.
+- **Verify output** after writing, by re-reading and checking.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger on any data-file task. Identify the format and size first, then perform the read/convert/validate/reshape operation, and verify the written output.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; stdlib parsing plus `PyYAML`/`openpyxl` where needed.

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -47,9 +47,9 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from encre.gateway.config import Platform, PlatformConfig
-from encre.gateway.platforms.helpers import MessageDeduplicator
-from encre.gateway.platforms.base import (
+from encre.pluginapi import Platform, PlatformConfig
+from encre.pluginapi.gateway import MessageDeduplicator
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
     MessageEvent,
     MessageType,
@@ -70,15 +70,10 @@ MAX_POST_LENGTH = 4000
 # Channel type codes returned by the Mattermost API.
 
 _CHANNEL_TYPE_MAP = {
-
     "D": "dm",
-
     "G": "group",
-
-    "P": "group",   # private channel -> treat as group
-
+    "P": "group",  # private channel -> treat as group
     "O": "channel",
-
 }
 
 
@@ -92,14 +87,12 @@ _RECONNECT_JITTER = 0.2
 
 
 def check_mattermost_requirements() -> bool:
-
     """Return True if the Mattermost adapter runtime dependency is available."""
 
     return True
 
 
 def validate_mattermost_config(config: PlatformConfig) -> bool:
-
     """Return True when Mattermost has enough config to connect."""
 
     extra = getattr(config, "extra", {}) or {}
@@ -109,13 +102,11 @@ def validate_mattermost_config(config: PlatformConfig) -> bool:
     url = (extra.get("url", "") or os.getenv("MATTERMOST_URL", "")).strip()
 
     if not token:
-
         logger.debug("Mattermost: MATTERMOST_TOKEN not set")
 
         return False
 
     if not url:
-
         logger.warning("Mattermost: MATTERMOST_URL not set")
 
         return False
@@ -124,13 +115,11 @@ def validate_mattermost_config(config: PlatformConfig) -> bool:
 
 
 class MattermostAdapter(BasePlatformAdapter):
-
     """Gateway adapter for Mattermost (self-hosted or cloud)."""
 
     splits_long_messages = True  # send() chunks via truncate_message(MAX_POST_LENGTH)
 
     def __init__(self, config: PlatformConfig):
-
         """Initialise the Mattermost adapter from its platform configuration.
 
         Resolves the server URL and bearer token from ``config.extra`` or the
@@ -148,13 +137,7 @@ class MattermostAdapter(BasePlatformAdapter):
 
         super().__init__(config, Platform.MATTERMOST)
 
-        self._base_url: str = (
-
-            config.extra.get("url", "")
-
-            or os.getenv("MATTERMOST_URL", "")
-
-        ).rstrip("/")
+        self._base_url: str = (config.extra.get("url", "") or os.getenv("MATTERMOST_URL", "")).rstrip("/")
 
         self._token: str = config.token or os.getenv("MATTERMOST_TOKEN", "")
 
@@ -166,7 +149,7 @@ class MattermostAdapter(BasePlatformAdapter):
 
         self._session: Any = None  # aiohttp.ClientSession
 
-        self._ws: Any = None       # aiohttp.ClientWebSocketResponse
+        self._ws: Any = None  # aiohttp.ClientWebSocketResponse
 
         self._ws_task: Optional[asyncio.Task] = None
 
@@ -176,13 +159,7 @@ class MattermostAdapter(BasePlatformAdapter):
 
         # Reply mode: "thread" to nest replies, "off" for flat messages.
 
-        self._reply_mode: str = (
-
-            config.extra.get("reply_mode", "")
-
-            or os.getenv("MATTERMOST_REPLY_MODE", "off")
-
-        ).lower()
+        self._reply_mode: str = (config.extra.get("reply_mode", "") or os.getenv("MATTERMOST_REPLY_MODE", "off")).lower()
 
         self._last_post_status: Optional[int] = None
 
@@ -199,7 +176,6 @@ class MattermostAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     def _headers(self) -> Dict[str, str]:
-
         """Build the shared HTTP headers for every Mattermost REST call.
 
         Mattermost authenticates with a bearer token issued to the bot
@@ -213,19 +189,14 @@ class MattermostAdapter(BasePlatformAdapter):
         """
 
         return {
-
             "Authorization": f"Bearer {self._token}",
-
             "Content-Type": "application/json",
-
         }
 
     async def _api_get(self, path: str) -> Dict[str, Any]:
-
         """GET /api/v4/{path}."""
 
         if ".." in path:
-
             logger.error("MM API path traversal blocked: %s", path)
 
             return {}
@@ -233,35 +204,25 @@ class MattermostAdapter(BasePlatformAdapter):
         url = f"{self._base_url}/api/v4/{path.lstrip('/')}"
 
         try:
-
             async with self._session.get(url, headers=self._headers(), timeout=aiohttp.ClientTimeout(total=30)) as resp:
-
                 if resp.status >= 400:
-
                     body = await resp.text()
 
-                    logger.error("MM API GET %s 鈫?%s: %s", path, resp.status, body[:200])
+                    logger.error("MM API GET %s →%s: %s", path, resp.status, body[:200])
 
                     return {}
 
                 return await resp.json()
 
         except aiohttp.ClientError as exc:
-
             logger.error("MM API GET %s network error: %s", path, exc)
 
             return {}
 
-    async def _api_post(
-
-        self, path: str, payload: Dict[str, Any]
-
-    ) -> Dict[str, Any]:
-
+    async def _api_post(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         """POST /api/v4/{path} with JSON body."""
 
         if ".." in path:
-
             logger.error("MM API path traversal blocked: %s", path)
 
             return {}
@@ -273,31 +234,21 @@ class MattermostAdapter(BasePlatformAdapter):
         self._last_post_error = ""
 
         try:
-
-            async with self._session.post(
-
-                url, headers=self._headers(), json=payload,
-
-                timeout=aiohttp.ClientTimeout(total=30)
-
-            ) as resp:
-
+            async with self._session.post(url, headers=self._headers(), json=payload, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                 self._last_post_status = resp.status
 
                 if resp.status >= 400:
-
                     body = await resp.text()
 
                     self._last_post_error = body or ""
 
-                    logger.error("MM API POST %s 鈫?%s: %s", path, resp.status, body[:200])
+                    logger.error("MM API POST %s →%s: %s", path, resp.status, body[:200])
 
                     return {}
 
                 return await resp.json()
 
         except aiohttp.ClientError as exc:
-
             self._last_post_error = str(exc)
 
             logger.error("MM API POST %s network error: %s", path, exc)
@@ -305,45 +256,34 @@ class MattermostAdapter(BasePlatformAdapter):
             return {}
 
     async def _thread_root_for_send(
-
         self,
-
         reply_to: Optional[str],
-
         metadata: Optional[Dict[str, Any]],
-
     ) -> Optional[str]:
-
         """Resolve the Mattermost root_id from reply_to or metadata."""
 
         if self._reply_mode != "thread":
-
             return None
 
         candidate = reply_to
 
         if not candidate and isinstance(metadata, dict):
-
             candidate = metadata.get("thread_id") or metadata.get("root_id")
 
         if not candidate:
-
             return None
 
         return await self._resolve_root_id(str(candidate))
 
     def _last_post_failure_is_broken_thread_root(self) -> bool:
-
         """Return True only for clear invalid/missing Mattermost thread roots."""
 
         if self._last_post_status not in {400, 404}:
-
             return False
 
         body = (self._last_post_error or "").lower()
 
         if not body:
-
             return False
 
         rootish = any(marker in body for marker in ("root_id", "rootid", "root id", "thread", "post"))
@@ -353,31 +293,22 @@ class MattermostAdapter(BasePlatformAdapter):
         return rootish and broken
 
     async def _post_preserving_thread(
-
         self,
-
         chat_id: str,
-
         payload: Dict[str, Any],
-
         metadata: Optional[Dict[str, Any]],
-
     ) -> Dict[str, Any]:
-
         """Post once, optionally falling back flat for final notify content."""
 
         data = await self._api_post("posts", payload)
 
         if data or "root_id" not in payload:
-
             return data
 
         if not (isinstance(metadata, dict) and metadata.get("notify")):
-
             return data
 
         if not self._last_post_failure_is_broken_thread_root():
-
             return data
 
         flat_payload = dict(payload)
@@ -386,34 +317,19 @@ class MattermostAdapter(BasePlatformAdapter):
 
         original = str(flat_payload.get("message") or "")
 
-        flat_payload["message"] = (
-
-            "鈿狅笍 Mattermost thread delivery failed; posting final reply in channel.\n\n"
-
-            + original
-
-        ).strip()
+        flat_payload["message"] = ("⚠️ Mattermost thread delivery failed; posting final reply in channel.\n\n" + original).strip()
 
         logger.warning(
-
             "Mattermost: falling back to flat channel delivery for notify-worthy post in %s",
-
             chat_id,
-
         )
 
         return await self._api_post("posts", flat_payload)
 
-    async def _api_put(
-
-        self, path: str, payload: Dict[str, Any]
-
-    ) -> Dict[str, Any]:
-
+    async def _api_put(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         """PUT /api/v4/{path} with JSON body."""
 
         if ".." in path:
-
             logger.error("MM API path traversal blocked: %s", path)
 
             return {}
@@ -421,35 +337,24 @@ class MattermostAdapter(BasePlatformAdapter):
         url = f"{self._base_url}/api/v4/{path.lstrip('/')}"
 
         try:
-
-            async with self._session.put(
-
-                url, headers=self._headers(), json=payload
-
-            ) as resp:
-
+            async with self._session.put(url, headers=self._headers(), json=payload) as resp:
                 if resp.status >= 400:
-
                     body = await resp.text()
 
-                    logger.error("MM API PUT %s 鈫?%s: %s", path, resp.status, body[:200])
+                    logger.error("MM API PUT %s →%s: %s", path, resp.status, body[:200])
 
                     return {}
 
                 return await resp.json()
 
         except aiohttp.ClientError as exc:
-
             logger.error("MM API PUT %s network error: %s", path, exc)
 
             return {}
 
     async def _upload_file(
-
         self, channel_id: str, file_data: bytes, filename: str, content_type: str = "application/octet-stream"
-
     ) -> Optional[str]:
-
         """Upload a file and return its file ID, or None on failure."""
 
         url = f"{self._base_url}/api/v4/files"
@@ -459,26 +364,19 @@ class MattermostAdapter(BasePlatformAdapter):
         form.add_field("channel_id", channel_id)
 
         form.add_field(
-
             "files",
-
             file_data,
-
             filename=filename,
-
             content_type=content_type,
-
         )
 
         headers = {"Authorization": f"Bearer {self._token}"}
 
         async with self._session.post(url, headers=headers, data=form, timeout=aiohttp.ClientTimeout(total=60)) as resp:
-
             if resp.status >= 400:
-
                 body = await resp.text()
 
-                logger.error("MM file upload 鈫?%s: %s", resp.status, body[:200])
+                logger.error("MM file upload →%s: %s", resp.status, body[:200])
 
                 return None
 
@@ -495,20 +393,14 @@ class MattermostAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
-
         """Connect to Mattermost and start the WebSocket listener."""
 
         if not self._base_url or not self._token:
-
             logger.error("Mattermost: URL or token not configured")
 
             return False
 
-        self._session = aiohttp.ClientSession(
-
-            timeout=aiohttp.ClientTimeout(total=30)
-
-        )
+        self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
 
         self._closing = False
 
@@ -517,8 +409,7 @@ class MattermostAdapter(BasePlatformAdapter):
         me = await self._api_get("users/me")
 
         if not me or "id" not in me:
-
-            logger.error("Mattermost: failed to authenticate 鈥?check MATTERMOST_TOKEN and MATTERMOST_URL")
+            logger.error("Mattermost: failed to authenticate —check MATTERMOST_TOKEN and MATTERMOST_URL")
 
             await self._session.close()
 
@@ -529,15 +420,10 @@ class MattermostAdapter(BasePlatformAdapter):
         self._bot_username = me.get("username", "")
 
         logger.info(
-
             "Mattermost: authenticated as @%s (%s) on %s",
-
             self._bot_username,
-
             self._bot_user_id,
-
             self._base_url,
-
         )
 
         # Start WebSocket in background.
@@ -549,41 +435,33 @@ class MattermostAdapter(BasePlatformAdapter):
         return True
 
     async def disconnect(self) -> None:
-
         """Disconnect from Mattermost."""
 
         self._closing = True
 
         if self._ws_task and not self._ws_task.done():
-
             self._ws_task.cancel()
 
             try:
-
                 await self._ws_task
 
             except (asyncio.CancelledError, Exception):
-
                 pass
 
         if self._reconnect_task and not self._reconnect_task.done():
-
             self._reconnect_task.cancel()
 
         if self._ws:
-
             await self._ws.close()
 
             self._ws = None
 
         if self._session and not self._session.closed:
-
             await self._session.close()
 
         logger.info("Mattermost: disconnected")
 
     async def _resolve_root_id(self, post_id: str) -> str:
-
         """Resolve a post_id to the thread root_id for Mattermost.
 
 
@@ -599,7 +477,6 @@ class MattermostAdapter(BasePlatformAdapter):
         """
 
         if not post_id:
-
             return post_id
 
         # Check if this post has a root_id (meaning it's a reply)
@@ -607,29 +484,20 @@ class MattermostAdapter(BasePlatformAdapter):
         data = await self._api_get(f"posts/{post_id}")
 
         if data and data.get("root_id"):
-
             return data["root_id"]
 
         return post_id
 
     async def send(
-
         self,
-
         chat_id: str,
-
         content: str,
-
         reply_to: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
-
         """Send a message (or multiple chunks) to a channel."""
 
         if not content:
-
             return SendResult(success=True)
 
         formatted = self.format_message(content)
@@ -639,13 +507,9 @@ class MattermostAdapter(BasePlatformAdapter):
         last_id = None
 
         for chunk in chunks:
-
             payload: Dict[str, Any] = {
-
                 "channel_id": chat_id,
-
                 "message": chunk,
-
             }
 
             # Thread support: reply_to or metadata["thread_id"] is the root post ID.
@@ -653,13 +517,11 @@ class MattermostAdapter(BasePlatformAdapter):
             resolved_root = await self._thread_root_for_send(reply_to, metadata)
 
             if resolved_root:
-
                 payload["root_id"] = resolved_root
 
             data = await self._post_preserving_thread(chat_id, payload, metadata)
 
             if not data or "id" not in data:
-
                 return SendResult(success=False, error="Failed to create post")
 
             last_id = data["id"]
@@ -667,13 +529,11 @@ class MattermostAdapter(BasePlatformAdapter):
         return SendResult(success=True, message_id=last_id)
 
     async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
-
         """Return channel name and type."""
 
         data = await self._api_get(f"channels/{chat_id}")
 
         if not data:
-
             return {"name": chat_id, "type": "channel"}
 
         ch_type = _CHANNEL_TYPE_MAP.get(data.get("type", "O"), "channel")
@@ -688,170 +548,91 @@ class MattermostAdapter(BasePlatformAdapter):
 
     # ------------------------------------------------------------------
 
-    async def send_typing(
-
-        self, chat_id: str, metadata: Optional[Dict[str, Any]] = None
-
-    ) -> None:
-
+    async def send_typing(self, chat_id: str, metadata: Optional[Dict[str, Any]] = None) -> None:
         """Send a typing indicator."""
 
         await self._api_post(
-
             f"users/{self._bot_user_id}/typing",
-
             {"channel_id": chat_id},
-
         )
 
-    async def edit_message(
-
-        self, chat_id: str, message_id: str, content: str, *, finalize: bool = False
-
-    ) -> SendResult:
-
+    async def edit_message(self, chat_id: str, message_id: str, content: str, *, finalize: bool = False) -> SendResult:
         """Edit an existing post."""
 
         formatted = self.format_message(content)
 
         data = await self._api_put(
-
             f"posts/{message_id}/patch",
-
             {"message": formatted},
-
         )
 
         if not data or "id" not in data:
-
             return SendResult(success=False, error="Failed to edit post")
 
         return SendResult(success=True, message_id=data["id"])
 
     async def send_image(
-
         self,
-
         chat_id: str,
-
         image_url: str,
-
         caption: Optional[str] = None,
-
         reply_to: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
-
         """Download an image and upload it as a file attachment."""
 
-        return await self._send_url_as_file(
-
-            chat_id, image_url, caption, reply_to, "image", metadata
-
-        )
+        return await self._send_url_as_file(chat_id, image_url, caption, reply_to, "image", metadata)
 
     async def send_image_file(
-
         self,
-
         chat_id: str,
-
         image_path: str,
-
         caption: Optional[str] = None,
-
         reply_to: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
-
         """Upload a local image file."""
 
-        return await self._send_local_file(
-
-            chat_id, image_path, caption, reply_to, metadata=metadata
-
-        )
+        return await self._send_local_file(chat_id, image_path, caption, reply_to, metadata=metadata)
 
     async def send_document(
-
         self,
-
         chat_id: str,
-
         file_path: str,
-
         caption: Optional[str] = None,
-
         file_name: Optional[str] = None,
-
         reply_to: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
-
         """Upload a local file as a document."""
 
-        return await self._send_local_file(
-
-            chat_id, file_path, caption, reply_to, file_name, metadata
-
-        )
+        return await self._send_local_file(chat_id, file_path, caption, reply_to, file_name, metadata)
 
     async def send_voice(
-
         self,
-
         chat_id: str,
-
         audio_path: str,
-
         caption: Optional[str] = None,
-
         reply_to: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
-
         """Upload an audio file."""
 
-        return await self._send_local_file(
-
-            chat_id, audio_path, caption, reply_to, metadata=metadata
-
-        )
+        return await self._send_local_file(chat_id, audio_path, caption, reply_to, metadata=metadata)
 
     async def send_video(
-
         self,
-
         chat_id: str,
-
         video_path: str,
-
         caption: Optional[str] = None,
-
         reply_to: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
-
         """Upload a video file."""
 
-        return await self._send_local_file(
-
-            chat_id, video_path, caption, reply_to, metadata=metadata
-
-        )
+        return await self._send_local_file(chat_id, video_path, caption, reply_to, metadata=metadata)
 
     def format_message(self, content: str) -> str:
-
         """Mattermost uses standard Markdown -- mostly pass through.
 
 
@@ -875,29 +656,19 @@ class MattermostAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     async def _send_url_as_file(
-
         self,
-
         chat_id: str,
-
         url: str,
-
         caption: Optional[str],
-
         reply_to: Optional[str],
-
         kind: str = "file",
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
-
         """Download a URL and upload it as a file attachment."""
 
         from tools.url_safety import is_safe_url
 
         if not is_safe_url(url):
-
             logger.warning("Mattermost: blocked unsafe URL (SSRF protection)")
 
             return await self.send(chat_id, f"{caption or ''}\n{url}".strip(), reply_to, metadata=metadata)
@@ -909,25 +680,17 @@ class MattermostAdapter(BasePlatformAdapter):
         fname = url.rsplit("/", 1)[-1].split("?")[0] or f"{kind}.png"
 
         for attempt in range(3):
-
             try:
-
                 async with self._session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-
                     if resp.status >= 500 or resp.status == 429:
-
                         if attempt < 2:
-
-                            logger.debug("Mattermost download retry %d/2 for %s (status %d)",
-
-                                         attempt + 1, url[:80], resp.status)
+                            logger.debug("Mattermost download retry %d/2 for %s (status %d)", attempt + 1, url[:80], resp.status)
 
                             await asyncio.sleep(1.5 * (attempt + 1))
 
                             continue
 
                     if resp.status >= 400:
-
                         return await self.send(chat_id, f"{caption or ''}\n{url}".strip(), reply_to, metadata=metadata)
 
                     file_data = await resp.read()
@@ -937,9 +700,7 @@ class MattermostAdapter(BasePlatformAdapter):
                     break
 
             except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-
                 if attempt < 2:
-
                     await asyncio.sleep(1.5 * (attempt + 1))
 
                     continue
@@ -949,7 +710,6 @@ class MattermostAdapter(BasePlatformAdapter):
                 return await self.send(chat_id, f"{caption or ''}\n{url}".strip(), reply_to, metadata=metadata)
 
         if file_data is None:
-
             logger.warning("Mattermost: download returned no data for %s", url)
 
             return await self.send(chat_id, f"{caption or ''}\n{url}".strip(), reply_to, metadata=metadata)
@@ -957,51 +717,35 @@ class MattermostAdapter(BasePlatformAdapter):
         file_id = await self._upload_file(chat_id, file_data, fname, ct)
 
         if not file_id:
-
             return await self.send(chat_id, f"{caption or ''}\n{url}".strip(), reply_to, metadata=metadata)
 
         payload: Dict[str, Any] = {
-
             "channel_id": chat_id,
-
             "message": caption or "",
-
             "file_ids": [file_id],
-
         }
 
         resolved_root = await self._thread_root_for_send(reply_to, metadata)
 
         if resolved_root:
-
             payload["root_id"] = resolved_root
 
         data = await self._post_preserving_thread(chat_id, payload, metadata)
 
         if not data or "id" not in data:
-
             return SendResult(success=False, error="Failed to post with file")
 
         return SendResult(success=True, message_id=data["id"])
 
     async def _send_local_file(
-
         self,
-
         chat_id: str,
-
         file_path: str,
-
         caption: Optional[str],
-
         reply_to: Optional[str],
-
         file_name: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
-
         """Upload a local file and attach it to a post."""
 
         import mimetypes
@@ -1009,12 +753,7 @@ class MattermostAdapter(BasePlatformAdapter):
         p = Path(file_path)
 
         if not p.exists():
-
-            logger.warning(
-
-                "Mattermost: local file not found, skipping: %s", file_path
-
-            )
+            logger.warning("Mattermost: local file not found, skipping: %s", file_path)
 
             return SendResult(success=True, message_id=None)
 
@@ -1027,47 +766,33 @@ class MattermostAdapter(BasePlatformAdapter):
         file_id = await self._upload_file(chat_id, file_data, fname, ct)
 
         if not file_id:
-
             return SendResult(success=False, error="File upload failed")
 
         payload: Dict[str, Any] = {
-
             "channel_id": chat_id,
-
             "message": caption or "",
-
             "file_ids": [file_id],
-
         }
 
         resolved_root = await self._thread_root_for_send(reply_to, metadata)
 
         if resolved_root:
-
             payload["root_id"] = resolved_root
 
         data = await self._post_preserving_thread(chat_id, payload, metadata)
 
         if not data or "id" not in data:
-
             return SendResult(success=False, error="Failed to post with file")
 
         return SendResult(success=True, message_id=data["id"])
 
     async def send_multiple_images(
-
         self,
-
         chat_id: str,
-
         images: List[Tuple[str, str]],
-
         metadata: Optional[Dict[str, Any]] = None,
-
         human_delay: float = 0.0,
-
     ) -> None:
-
         """Send a batch of images as a single Mattermost post with multiple attachments.
 
 
@@ -1085,7 +810,6 @@ class MattermostAdapter(BasePlatformAdapter):
         """
 
         if not images:
-
             return
 
         import mimetypes
@@ -1094,12 +818,10 @@ class MattermostAdapter(BasePlatformAdapter):
 
         CHUNK = 5  # Mattermost post file_ids cap
 
-        chunks = [images[i:i + CHUNK] for i in range(0, len(images), CHUNK)]
+        chunks = [images[i : i + CHUNK] for i in range(0, len(images), CHUNK)]
 
         for chunk_idx, chunk in enumerate(chunks):
-
             if human_delay > 0 and chunk_idx > 0:
-
                 await asyncio.sleep(human_delay)
 
             file_ids: List[str] = []
@@ -1107,21 +829,16 @@ class MattermostAdapter(BasePlatformAdapter):
             caption_parts: List[str] = []
 
             try:
-
                 for image_url, alt_text in chunk:
-
                     if alt_text:
-
                         caption_parts.append(alt_text)
 
                     if image_url.startswith("file://"):
-
                         local_path = _unquote(image_url[7:])
 
                         p = Path(local_path)
 
                         if not p.exists():
-
                             logger.warning("Mattermost: skipping missing image %s", local_path)
 
                             continue
@@ -1133,31 +850,20 @@ class MattermostAdapter(BasePlatformAdapter):
                         file_data = p.read_bytes()
 
                     else:
-
                         from tools.url_safety import is_safe_url
 
                         if not is_safe_url(image_url):
-
                             logger.warning("Mattermost: blocked unsafe image URL in batch")
 
                             continue
 
                         try:
-
-                            async with self._session.get(
-
-                                image_url, timeout=aiohttp.ClientTimeout(total=30)
-
-                            ) as resp:
-
+                            async with self._session.get(image_url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                                 if resp.status >= 400:
-
                                     logger.warning(
-
                                         "Mattermost: failed to download image (HTTP %d): %s",
-
-                                        resp.status, image_url[:80],
-
+                                        resp.status,
+                                        image_url[:80],
                                     )
 
                                     continue
@@ -1167,7 +873,6 @@ class MattermostAdapter(BasePlatformAdapter):
                                 ct = resp.content_type or "image/png"
 
                         except Exception as dl_err:
-
                             logger.warning("Mattermost: download failed for %s: %s", image_url[:80], dl_err)
 
                             continue
@@ -1177,53 +882,43 @@ class MattermostAdapter(BasePlatformAdapter):
                     fid = await self._upload_file(chat_id, file_data, fname, ct)
 
                     if fid:
-
                         file_ids.append(fid)
 
                 if not file_ids:
-
                     continue
 
                 payload: Dict[str, Any] = {
-
                     "channel_id": chat_id,
-
                     "message": "\n".join(caption_parts),
-
                     "file_ids": file_ids,
-
                 }
 
                 resolved_root = await self._thread_root_for_send(None, metadata)
 
                 if resolved_root:
-
                     payload["root_id"] = resolved_root
 
                 logger.info(
-
                     "Mattermost: sending %d image(s) as single post (chunk %d/%d)",
-
-                    len(file_ids), chunk_idx + 1, len(chunks),
-
+                    len(file_ids),
+                    chunk_idx + 1,
+                    len(chunks),
                 )
 
                 data = await self._post_preserving_thread(chat_id, payload, metadata)
 
                 if not data or "id" not in data:
-
                     logger.warning("Mattermost: multi-image post failed, falling back")
 
                     await super().send_multiple_images(chat_id, chunk, metadata, human_delay=human_delay)
 
             except Exception as e:
-
                 logger.warning(
-
                     "Mattermost: multi-image send failed (chunk %d/%d), falling back: %s",
-
-                    chunk_idx + 1, len(chunks), e, exc_info=True,
-
+                    chunk_idx + 1,
+                    len(chunks),
+                    e,
+                    exc_info=True,
                 )
 
                 await super().send_multiple_images(chat_id, chunk, metadata, human_delay=human_delay)
@@ -1235,15 +930,12 @@ class MattermostAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     async def _ws_loop(self) -> None:
-
         """Connect to the WebSocket and listen for events, reconnecting on failure."""
 
         delay = _RECONNECT_BASE_DELAY
 
         while not self._closing:
-
             try:
-
                 await self._ws_connect_and_listen()
 
                 # Clean disconnect -- reset delay.
@@ -1251,13 +943,10 @@ class MattermostAdapter(BasePlatformAdapter):
                 delay = _RECONNECT_BASE_DELAY
 
             except asyncio.CancelledError:
-
                 return
 
             except Exception as exc:
-
                 if self._closing:
-
                     return
 
                 # Detect permanent auth/permission failures that will never
@@ -1267,21 +956,18 @@ class MattermostAdapter(BasePlatformAdapter):
                 err_str = str(exc).lower()
 
                 if isinstance(exc, aiohttp.WSServerHandshakeError) and exc.status in {401, 403}:
-
-                    logger.error("Mattermost WS auth failed (HTTP %d) 鈥?stopping reconnect", exc.status)
+                    logger.error("Mattermost WS auth failed (HTTP %d) —stopping reconnect", exc.status)
 
                     return
 
                 if "401" in err_str or "403" in err_str or "unauthorized" in err_str:
-
-                    logger.error("Mattermost WS permanent error: %s 鈥?stopping reconnect", exc)
+                    logger.error("Mattermost WS permanent error: %s —stopping reconnect", exc)
 
                     return
 
-                logger.warning("Mattermost WS error: %s 鈥?reconnecting in %.0fs", exc, delay)
+                logger.warning("Mattermost WS error: %s —reconnecting in %.0fs", exc, delay)
 
             if self._closing:
-
                 return
 
             # Exponential backoff with jitter.
@@ -1295,7 +981,6 @@ class MattermostAdapter(BasePlatformAdapter):
             delay = min(delay * 2, _RECONNECT_MAX_DELAY)
 
     async def _ws_connect_and_listen(self) -> None:
-
         """Single WebSocket session: connect, authenticate, process events."""
 
         # Build WS URL: https:// -> wss://, http:// -> ws://
@@ -1309,13 +994,9 @@ class MattermostAdapter(BasePlatformAdapter):
         # Authenticate via the WebSocket.
 
         auth_msg = {
-
             "seq": 1,
-
             "action": "authentication_challenge",
-
             "data": {"token": self._token},
-
         }
 
         await self._ws.send_json(auth_msg)
@@ -1323,53 +1004,37 @@ class MattermostAdapter(BasePlatformAdapter):
         logger.info("Mattermost: WebSocket connected and authenticated")
 
         async for raw_msg in self._ws:
-
             if self._closing:
-
                 return
 
             if raw_msg.type in {
-
                 raw_msg.type.TEXT,
-
                 raw_msg.type.BINARY,
-
             }:
-
                 try:
-
                     event = json.loads(raw_msg.data)
 
                 except (json.JSONDecodeError, TypeError):
-
                     continue
 
                 await self._handle_ws_event(event)
 
             elif raw_msg.type in {
-
                 raw_msg.type.ERROR,
-
                 raw_msg.type.CLOSE,
-
                 raw_msg.type.CLOSING,
-
                 raw_msg.type.CLOSED,
-
             }:
-
                 logger.info("Mattermost: WebSocket closed (%s)", raw_msg.type)
 
                 break
 
     async def _handle_ws_event(self, event: Dict[str, Any]) -> None:
-
         """Process a single WebSocket event."""
 
         event_type = event.get("event")
 
         if event_type != "posted":
-
             return
 
         data = event.get("data", {})
@@ -1377,27 +1042,22 @@ class MattermostAdapter(BasePlatformAdapter):
         raw_post_str = data.get("post")
 
         if not raw_post_str:
-
             return
 
         try:
-
             post = json.loads(raw_post_str)
 
         except (json.JSONDecodeError, TypeError):
-
             return
 
         # Ignore own messages.
 
         if post.get("user_id") == self._bot_user_id:
-
             return
 
         # Ignore system posts.
 
         if post.get("type"):
-
             return
 
         post_id = post.get("id", "")
@@ -1405,7 +1065,6 @@ class MattermostAdapter(BasePlatformAdapter):
         # Dedup.
 
         if self._dedup.is_duplicate(post_id):
-
             return
 
         # Build message event.
@@ -1431,7 +1090,6 @@ class MattermostAdapter(BasePlatformAdapter):
         #   allowed_channels / MATTERMOST_ALLOWED_CHANNELS: If set, bot ONLY responds in these channels (whitelist)
 
         if channel_type_raw != "D":
-
             # allowed_channels check (whitelist -- must pass before other gating).
 
             # When set, messages from channels NOT in this list are silently
@@ -1441,38 +1099,23 @@ class MattermostAdapter(BasePlatformAdapter):
             allowed_raw = self.config.extra.get("allowed_channels") if self.config.extra else None
 
             if allowed_raw is None:
-
                 allowed_raw = os.getenv("MATTERMOST_ALLOWED_CHANNELS", "")
 
             if isinstance(allowed_raw, list):
-
                 allowed_channels = {str(c).strip() for c in allowed_raw if str(c).strip()}
 
             else:
-
-                allowed_channels = {
-
-                    c.strip() for c in str(allowed_raw).split(",") if c.strip()
-
-                }
+                allowed_channels = {c.strip() for c in str(allowed_raw).split(",") if c.strip()}
 
             if allowed_channels and channel_id not in allowed_channels:
-
                 logger.debug(
-
                     "Mattermost: ignoring message in non-allowed channel: %s",
-
                     channel_id,
-
                 )
 
                 return
 
-            require_mention = os.getenv(
-
-                "MATTERMOST_REQUIRE_MENTION", "true"
-
-            ).lower() not in {"false", "0", "no"}
+            require_mention = os.getenv("MATTERMOST_REQUIRE_MENTION", "true").lower() not in {"false", "0", "no"}
 
             free_channels_raw = os.getenv("MATTERMOST_FREE_RESPONSE_CHANNELS", "")
 
@@ -1481,29 +1124,16 @@ class MattermostAdapter(BasePlatformAdapter):
             is_free_channel = channel_id in free_channels
 
             mention_patterns = [
-
                 f"@{self._bot_username}",
-
                 f"@{self._bot_user_id}",
-
             ]
 
-            has_mention = any(
-
-                pattern.lower() in message_text.lower()
-
-                for pattern in mention_patterns
-
-            )
+            has_mention = any(pattern.lower() in message_text.lower() for pattern in mention_patterns)
 
             if require_mention and not is_free_channel and not has_mention:
-
                 logger.debug(
-
                     "Mattermost: skipping non-DM message without @mention (channel=%s)",
-
                     channel_id,
-
                 )
 
                 return
@@ -1511,14 +1141,8 @@ class MattermostAdapter(BasePlatformAdapter):
             # Strip @mention from the message text so the agent sees clean input.
 
             if has_mention:
-
                 for pattern in mention_patterns:
-
-                    message_text = re.sub(
-
-                        re.escape(pattern), "", message_text, flags=re.IGNORECASE
-
-                    ).strip()
+                    message_text = re.sub(re.escape(pattern), "", message_text, flags=re.IGNORECASE).strip()
 
         # Resolve sender info.
 
@@ -1532,18 +1156,7 @@ class MattermostAdapter(BasePlatformAdapter):
 
         thread_id = post.get("root_id") or None
 
-        if (
-
-            not thread_id
-
-            and self._reply_mode == "thread"
-
-            and channel_type_raw != "D"
-
-            and post_id
-
-        ):
-
+        if not thread_id and self._reply_mode == "thread" and channel_type_raw != "D" and post_id:
             thread_id = post_id
 
         # Determine message type.
@@ -1553,11 +1166,9 @@ class MattermostAdapter(BasePlatformAdapter):
         msg_type = MessageType.TEXT
 
         if message_text[:1].isspace() and message_text.lstrip().startswith("/"):
-
             message_text = message_text.lstrip()
 
         if message_text.startswith("/"):
-
             msg_type = MessageType.COMMAND
 
         # Download file attachments immediately (URLs require auth headers
@@ -1569,9 +1180,7 @@ class MattermostAdapter(BasePlatformAdapter):
         media_types: List[str] = []
 
         for fid in file_ids:
-
             try:
-
                 file_info = await self._api_get(f"files/{fid}/info")
 
                 fname = file_info.get("name", f"file_{fid}")
@@ -1583,23 +1192,16 @@ class MattermostAdapter(BasePlatformAdapter):
                 dl_url = f"{self._base_url}/api/v4/files/{fid}"
 
                 async with self._session.get(
-
                     dl_url,
-
                     headers={"Authorization": f"Bearer {self._token}"},
-
                     timeout=aiohttp.ClientTimeout(total=30),
-
                 ) as resp:
-
                     if resp.status < 400:
-
                         file_data = await resp.read()
 
-                        from encre.gateway.platforms.base import cache_image_from_bytes, cache_document_from_bytes
+                        from encre.pluginapi.gateway import cache_image_from_bytes, cache_document_from_bytes
 
                         if mime.startswith("image/"):
-
                             local_path = cache_image_from_bytes(file_data, ext or ".png")
 
                             media_urls.append(local_path)
@@ -1607,8 +1209,7 @@ class MattermostAdapter(BasePlatformAdapter):
                             media_types.append(mime)
 
                         elif mime.startswith("audio/"):
-
-                            from encre.gateway.platforms.base import cache_audio_from_bytes
+                            from encre.pluginapi.gateway import cache_audio_from_bytes
 
                             local_path = cache_audio_from_bytes(file_data, ext or ".ogg")
 
@@ -1617,7 +1218,6 @@ class MattermostAdapter(BasePlatformAdapter):
                             media_types.append(mime)
 
                         else:
-
                             local_path = cache_document_from_bytes(file_data, fname)
 
                             media_urls.append(local_path)
@@ -1625,73 +1225,51 @@ class MattermostAdapter(BasePlatformAdapter):
                             media_types.append(mime)
 
                     else:
-
                         logger.warning("Mattermost: failed to download file %s: HTTP %s", fid, resp.status)
 
             except Exception as exc:
-
                 logger.warning("Mattermost: error downloading file %s: %s", fid, exc)
 
         # Set message type based on downloaded media types.
 
         if media_types and msg_type == MessageType.TEXT:
-
             if any(m.startswith("image/") for m in media_types):
-
                 msg_type = MessageType.PHOTO
 
             elif any(m.startswith("audio/") for m in media_types):
-
                 msg_type = MessageType.VOICE
 
             elif media_types:
-
                 msg_type = MessageType.DOCUMENT
 
         source = self.build_source(
-
             chat_id=channel_id,
-
             chat_type=chat_type,
-
             user_id=sender_id,
-
             user_name=sender_name,
-
             thread_id=thread_id,
-
             message_id=post_id,
-
         )
 
         # Per-channel ephemeral prompt
 
-        from encre.gateway.platforms.base import resolve_channel_prompt
+        from encre.pluginapi.gateway import resolve_channel_prompt
 
         _channel_prompt = resolve_channel_prompt(
-
-            self.config.extra, channel_id, None,
-
+            self.config.extra,
+            channel_id,
+            None,
         )
 
         msg_event = MessageEvent(
-
             text=message_text,
-
             message_type=msg_type,
-
             source=source,
-
             raw_message=post,
-
             message_id=post_id,
-
             media_urls=media_urls if media_urls else None,
-
             media_types=media_types if media_types else None,
-
             channel_prompt=_channel_prompt,
-
         )
 
         await self.handle_message(msg_event)
@@ -1705,23 +1283,14 @@ class MattermostAdapter(BasePlatformAdapter):
 
 
 async def _standalone_send(
-
     pconfig,
-
     chat_id: str,
-
     message: str,
-
     *,
-
     thread_id: Optional[str] = None,
-
     media_files: Optional[list] = None,
-
     force_document: bool = False,
-
 ) -> Dict[str, Any]:
-
     """Send via the Mattermost v4 REST API without a live gateway adapter.
 
 
@@ -1760,36 +1329,16 @@ async def _standalone_send(
 
     """
 
-    base_url = (
-
-        (getattr(pconfig, "extra", {}) or {}).get("url")
-
-        or os.getenv("MATTERMOST_URL", "")
-
-    ).rstrip("/")
+    base_url = ((getattr(pconfig, "extra", {}) or {}).get("url") or os.getenv("MATTERMOST_URL", "")).rstrip("/")
 
     token = (getattr(pconfig, "token", None) or os.getenv("MATTERMOST_TOKEN", "")).strip()
 
     if not base_url or not token:
-
-        return {
-
-            "error": (
-
-                "Mattermost standalone send: MATTERMOST_URL and "
-
-                "MATTERMOST_TOKEN must both be set"
-
-            )
-
-        }
+        return {"error": ("Mattermost standalone send: MATTERMOST_URL and MATTERMOST_TOKEN must both be set")}
 
     headers = {
-
         "Authorization": f"Bearer {token}",
-
         "Content-Type": "application/json",
-
     }
 
     upload_headers = {"Authorization": f"Bearer {token}"}
@@ -1797,35 +1346,28 @@ async def _standalone_send(
     media_files = media_files or []
 
     try:
-
         # Resolve proxy + session kwargs once so a single ClientSession can
 
         # cover the optional file uploads + final post.
 
-        from encre.gateway.platforms.base import resolve_proxy_url, proxy_kwargs_for_aiohttp
+        from encre.pluginapi.gateway import resolve_proxy_url, proxy_kwargs_for_aiohttp
 
         _proxy = resolve_proxy_url(platform_env_var="MATTERMOST_PROXY")
 
         _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(_proxy)
 
         async with aiohttp.ClientSession(
-
             timeout=aiohttp.ClientTimeout(total=60),
-
             **_sess_kw,
-
         ) as session:
-
             # 1. Upload media (if any) and collect file_ids.
 
             file_ids: List[str] = []
 
             for media in media_files:
-
                 file_path = media.get("path") if isinstance(media, dict) else media
 
                 if not file_path or not os.path.exists(file_path):
-
                     continue
 
                 form = aiohttp.FormData()
@@ -1837,119 +1379,66 @@ async def _standalone_send(
                 form.add_field("channel_id", chat_id)
 
                 with open(file_path, "rb") as fh:
-
                     form.add_field(
-
                         "files",
-
                         fh.read(),
-
                         filename=os.path.basename(file_path),
-
                     )
 
                 async with session.post(
-
                     f"{base_url}/api/v4/files",
-
                     data=form,
-
                     headers=upload_headers,
-
                     **_req_kw,
-
                 ) as upload_resp:
-
                     if upload_resp.status not in {200, 201}:
-
                         body = await upload_resp.text()
 
-                        return {
-
-                            "error": (
-
-                                f"Mattermost file upload failed "
-
-                                f"({upload_resp.status}): {body[:400]}"
-
-                            )
-
-                        }
+                        return {"error": (f"Mattermost file upload failed ({upload_resp.status}): {body[:400]}")}
 
                     upload_data = await upload_resp.json()
 
                     for info in upload_data.get("file_infos", []):
-
                         if info.get("id"):
-
                             file_ids.append(info["id"])
 
             # 2. Post the message (with thread root + attached file_ids).
 
             payload: Dict[str, Any] = {
-
                 "channel_id": chat_id,
-
                 "message": message,
-
             }
 
             if thread_id:
-
                 payload["root_id"] = thread_id
 
             if file_ids:
-
                 payload["file_ids"] = file_ids
 
             async with session.post(
-
                 f"{base_url}/api/v4/posts",
-
                 headers=headers,
-
                 json=payload,
-
                 **_req_kw,
-
             ) as resp:
-
                 if resp.status not in {200, 201}:
-
                     body = await resp.text()
 
-                    return {
-
-                        "error": (
-
-                            f"Mattermost API error ({resp.status}): "
-
-                            f"{body[:400]}"
-
-                        )
-
-                    }
+                    return {"error": (f"Mattermost API error ({resp.status}): {body[:400]}")}
 
                 data = await resp.json()
 
             return {
-
                 "success": True,
-
                 "platform": "mattermost",
-
                 "chat_id": chat_id,
-
                 "message_id": data.get("id"),
-
             }
 
     except aiohttp.ClientError as exc:
-
         return {"error": f"Mattermost send failed (network): {exc}"}
 
     except Exception as exc:  # noqa: BLE001
-
         return {"error": f"Mattermost send failed: {exc}"}
 
 
@@ -1961,7 +1450,6 @@ async def _standalone_send(
 
 
 def interactive_setup() -> None:
-
     """Guide the user through Mattermost bot setup.
 
 
@@ -1980,20 +1468,14 @@ def interactive_setup() -> None:
 
     """
 
-    from encre.config import get_env_value, save_env_value
+    from encre.pluginapi.system import get_env_value, save_env_value
 
-    from encre.setup import (
-
+    from encre.pluginapi.system import (
         prompt,
-
         prompt_yes_no,
-
         print_header,
-
         print_info,
-
         print_success,
-
     )
 
     print_header("Mattermost")
@@ -2001,16 +1483,14 @@ def interactive_setup() -> None:
     existing = get_env_value("MATTERMOST_TOKEN")
 
     if existing:
-
         print_info("Mattermost: already configured")
 
         if not prompt_yes_no("Reconfigure Mattermost?", False):
-
             return
 
     print_info("Works with any self-hosted Mattermost instance.")
 
-    print_info("   1. In Mattermost: Integrations 鈫?Bot Accounts 鈫?Add Bot Account")
+    print_info("   1. In Mattermost: Integrations →Bot Accounts →Add Bot Account")
 
     print_info("   2. Copy the bot token")
 
@@ -2019,13 +1499,11 @@ def interactive_setup() -> None:
     mm_url = prompt("Mattermost server URL (e.g. https://mm.example.com)")
 
     if mm_url:
-
         save_env_value("MATTERMOST_URL", mm_url.rstrip("/"))
 
     token = prompt("Bot token", password=True)
 
     if not token:
-
         return
 
     save_env_value("MATTERMOST_TOKEN", token)
@@ -2034,9 +1512,9 @@ def interactive_setup() -> None:
 
     print()
 
-    print_info("馃敀 Security: Restrict who can use your bot")
+    print_info("🔒 Security: Restrict who can use your bot")
 
-    print_info("   To find your user ID: click your avatar 鈫?Profile")
+    print_info("   To find your user ID: click your avatar →Profile")
 
     print_info("   or use the API: GET /api/v4/users/me")
 
@@ -2045,27 +1523,24 @@ def interactive_setup() -> None:
     allowed_users = prompt("Allowed user IDs (comma-separated, leave empty for open access)")
 
     if allowed_users:
-
         save_env_value("MATTERMOST_ALLOWED_USERS", allowed_users.replace(" ", ""))
 
         print_success("Mattermost allowlist configured")
 
     else:
-
-        print_info("鈿狅笍  No allowlist set - anyone who can message the bot can use it!")
+        print_info("⚠️  No allowlist set - anyone who can message the bot can use it!")
 
     print()
 
-    print_info("馃摤 Home Channel: where Encre delivers cron job results and notifications.")
+    print_info("📬 Home Channel: where Encre delivers cron job results and notifications.")
 
-    print_info("   To get a channel ID: click channel name 鈫?View Info 鈫?copy the ID")
+    print_info("   To get a channel ID: click channel name →View Info →copy the ID")
 
     print_info("   You can also set this later by typing /set-home in a Mattermost channel.")
 
     home_channel = prompt("Home channel ID (leave empty to set later with /set-home)")
 
     if home_channel:
-
         save_env_value("MATTERMOST_HOME_CHANNEL", home_channel)
 
     print_info("   Open config in your editor:  encre config edit")
@@ -2079,7 +1554,6 @@ def interactive_setup() -> None:
 
 
 def _apply_yaml_config(yaml_cfg: dict, mattermost_cfg: dict) -> dict | None:
-
     """Translate ``config.yaml`` ``mattermost:`` keys into env vars.
 
 
@@ -2119,15 +1593,12 @@ def _apply_yaml_config(yaml_cfg: dict, mattermost_cfg: dict) -> dict | None:
     """
 
     if "require_mention" in mattermost_cfg and not os.getenv("MATTERMOST_REQUIRE_MENTION"):
-
         os.environ["MATTERMOST_REQUIRE_MENTION"] = str(mattermost_cfg["require_mention"]).lower()
 
     frc = mattermost_cfg.get("free_response_channels")
 
     if frc is not None and not os.getenv("MATTERMOST_FREE_RESPONSE_CHANNELS"):
-
         if isinstance(frc, list):
-
             frc = ",".join(str(v) for v in frc)
 
         os.environ["MATTERMOST_FREE_RESPONSE_CHANNELS"] = str(frc)
@@ -2137,9 +1608,7 @@ def _apply_yaml_config(yaml_cfg: dict, mattermost_cfg: dict) -> dict | None:
     ac = mattermost_cfg.get("allowed_channels")
 
     if ac is not None and not os.getenv("MATTERMOST_ALLOWED_CHANNELS"):
-
         if isinstance(ac, list):
-
             ac = ",".join(str(v) for v in ac)
 
         os.environ["MATTERMOST_ALLOWED_CHANNELS"] = str(ac)
@@ -2155,7 +1624,6 @@ def _apply_yaml_config(yaml_cfg: dict, mattermost_cfg: dict) -> dict | None:
 
 
 def _is_connected(config) -> bool:
-
     """Mattermost is considered connected when BOTH MATTERMOST_TOKEN and
 
     MATTERMOST_URL are set.
@@ -2172,15 +1640,9 @@ def _is_connected(config) -> bool:
 
     """
 
-    import encre.gateway as gateway_mod
+    from encre.pluginapi.system import get_env_value
 
-    return bool(
-
-        (gateway_mod.get_env_value("MATTERMOST_TOKEN") or "").strip()
-
-        and (gateway_mod.get_env_value("MATTERMOST_URL") or "").strip()
-
-    )
+    return bool((get_env_value("MATTERMOST_TOKEN") or "").strip() and (get_env_value("MATTERMOST_URL") or "").strip())
 
 
 # ---------------------------------------------------------------------------
@@ -2191,14 +1653,12 @@ def _is_connected(config) -> bool:
 
 
 def _build_adapter(config):
-
     """Factory wrapper that constructs MattermostAdapter from a PlatformConfig."""
 
     return MattermostAdapter(config)
 
 
 def _build_adapter(config):
-
     """Registry factory that constructs :class:`MattermostAdapter`.
 
     Wired into the platform registry as the adapter factory, so the runner
@@ -2214,4 +1674,3 @@ def _build_adapter(config):
     """
 
     return MattermostAdapter(config)
-

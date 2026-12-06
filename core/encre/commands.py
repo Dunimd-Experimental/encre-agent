@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,6 +21,8 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
+from __future__ import annotations
+
 """Gateway-side slash-command registry wrapper.
 
 The authoritative slash-command definitions live in the harness under
@@ -33,12 +35,12 @@ questions about a command name:
 * Is this name registered as a known Encre slash command?
 * What is the :class:`SlashCommandDef` for a given name, if any?
 * Which commands should the Slack adapter expose to Slack as native
-  slash commands (``/encre compress``, ``/encre clear``, …)?
+  slash commands (``/encre compress``, ``/encre clear``, ...)?
 
 The gateway does not execute slash commands itself; it decides whether an
 inbound message should be routed to the harness for command execution
-versus treated as plain prompt text. Keeping that decision here — rather
-than duplicating it inside every channel adapter — means the desktop,
+versus treated as plain prompt text. Keeping that decision here -- rather
+than duplicating it inside every channel adapter -- means the desktop,
 Slack, Telegram, and other surfaces all agree on which strings are
 reserved.
 
@@ -49,33 +51,27 @@ functions here are thin lookups over it.
 
 Public API:
 
-* :func:`register_command` — add a new command to the shared registry
+* :func:`register_command` -- add a new command to the shared registry
   (used by tests and by late-loading platforms).
-* :func:`is_gateway_known_command` — cheap "is this a slash command"
+* :func:`is_gateway_known_command` -- cheap "is this a slash command"
   check used by channel adapters to route inbound messages.
-* :func:`get_command` — fetch a command definition by name.
-* :func:`all_commands` — snapshot of the entire registry as a dict.
-* :func:`slack_native_slashes` and :func:`slack_subcommand_map` — Slack
-  adapter glue; Slack needs a flat ``/name → description`` list, and
+* :func:`get_command` -- fetch a command definition by name.
+* :func:`all_commands` -- snapshot of the entire registry as a dict.
+* :func:`slack_native_slashes` and :func:`slack_subcommand_map` -- Slack
+  adapter glue; Slack needs a flat ``/name -> description`` list, and
   needs a mapping from bare subcommand names (``compress``, ``clear``)
   to their full ``/command`` strings.
 """
 
-from __future__ import annotations
-
 from typing import Callable
 
-from encre.slash_commands import (
-    BUILTIN_SLASH_COMMANDS,
-    EncreCommandRegistry,
-    SlashCommandDef,
-)
+from encre import BUILTIN_SLASH_COMMANDS, EncreCommandRegistry, SlashCommandDef
 
 # Process-wide command registry. This module is imported early by the
 # gateway, so this object is created once at import time and shared for
-# the lifetime of the process. The registry is a simple dict under the
-# hood; concurrent writes from multiple threads are not guarded, but the
-# command set is effectively frozen after startup — new registrations
+# the lifetime of the process. The registry is a dict under the hood;
+# concurrent writes from multiple threads are not guarded, but the
+# command set is effectively frozen after startup -- new registrations
 # only happen during late-loading of optional platform adapters, which
 # runs single-threaded during process boot.
 _registry = EncreCommandRegistry()
@@ -97,11 +93,10 @@ def register_command(
     harness before this module is imported, so this function is only used
     for commands that need to be added at runtime.
 
-    The ``handler`` and ``subcommand_of`` arguments are accepted for API
-    compatibility with the broader slash-command surface but are not used
-    by the gateway registry itself — the gateway never invokes handlers,
-    it only checks membership. Keep them in the signature so call sites
-    that were ported from older code do not break.
+    The ``handler`` and ``subcommand_of`` arguments are accepted for
+    signature compatibility with the harness-side registration surface but
+    are not used by the gateway registry itself -- the gateway never
+    invokes handlers, it only checks membership.
 
     Args:
         name: Bare command name without the leading slash, e.g.
@@ -134,7 +129,7 @@ def is_gateway_known_command(name: str) -> bool:
     be interpreted as a slash command (and routed to the harness for
     execution) or as plain prompt text (and sent to the agent as a
     normal turn). It is called on every inbound message, so it must be
-    cheap — the implementation is a single dict lookup.
+    cheap -- the implementation is a single dict lookup.
 
     The broad exception clause is deliberate: a misconfigured registry
     or a partially-initialised registry should degrade to "unknown
@@ -162,9 +157,9 @@ def get_command(name: str):
 
     Companion to :func:`is_gateway_known_command` for call sites that
     need the definition (description, title, kind, subcommand metadata)
-    rather than just a boolean. Same exception-swallowing behaviour as
-    :func:`is_gateway_known_command`: any registry error maps to
-    ``None`` rather than propagating.
+    rather than just a boolean. It swallows registry errors the same way
+    as :func:`is_gateway_known_command`, so an unknown name or a raised
+    lookup both map to ``None``.
 
     Args:
         name: Bare command name.
@@ -188,7 +183,7 @@ def all_commands() -> dict[str, SlashCommandDef]:
     mutable internal structure. Mutation on the returned dict does not
     affect the underlying registry.
 
-    Callers should treat the result as read-only — the registry may
+    Callers should treat the result as read-only -- the registry may
     change underneath on a later tick, but this snapshot is what it was
     at call time.
     """
@@ -204,7 +199,7 @@ def slack_native_slashes() -> list[tuple[str, str, Callable | None]]:
     ``(command_string, description, handler_or_None)`` tuple form. The
     handler is always ``None`` here because the Slack adapter receives
     the Slack HTTP callback and forwards it into the gateway, which
-    dispatches to the harness — Slack itself does not hold a Python
+    dispatches to the harness -- Slack itself does not hold a Python
     callable.
 
     The ``result or fallback`` at the end is a safety net: if the
@@ -218,8 +213,6 @@ def slack_native_slashes() -> list[tuple[str, str, Callable | None]]:
         empty, falls back to a single ``("/encre", "Encre Agent", None)``
         entry so Slack always has something to install.
     """
-    from encre.skills.registry import get_shared_skill_registry
-
     result: list[tuple[str, str, Callable | None]] = []
     for cmd in BUILTIN_SLASH_COMMANDS:
         result.append((f"/{cmd.name}", cmd.description, None))
@@ -229,7 +222,7 @@ def slack_native_slashes() -> list[tuple[str, str, Callable | None]]:
 def slack_subcommand_map() -> dict[str, str]:
     """Return a mapping from bare subcommand names to their full slash strings.
 
-    Slack commands take the form ``/encre compress`` — the ``/encre``
+    Slack commands take the form ``/encre compress`` -- the ``/encre``
     part is the Slack command, and everything after it is a subcommand
     argument that the adapter has to translate back to the internal
     command name. This map is the lookup table that translates the

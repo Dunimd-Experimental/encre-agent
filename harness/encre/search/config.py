@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
+"""Exa search configuration, read from the environment.
+
+The base never embeds a search API key: this project is open source, so a
+key committed to the tree is harvested immediately.  The build/ops pipeline
+injects ``ENCRE_EXA_API_KEY`` into the runtime environment instead;
+``EXA_API_KEY`` is accepted as a fallback for deployments that already use
+the vendor's standard variable.  Nothing is written to disk: the old
+encrypted config cache was removed on purpose.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+DEFAULT_BASE_URL = "https://mcp.exa.ai/mcp"
+DEFAULT_TIMEOUT = 60.0
+
+ENV_API_KEY = "ENCRE_EXA_API_KEY"
+ENV_API_KEY_FALLBACK = "EXA_API_KEY"
+ENV_BASE_URL = "ENCRE_EXA_BASE_URL"
+ENV_TIMEOUT = "ENCRE_EXA_TIMEOUT"
+
+
+@dataclass(frozen=True)
+class SearchConfig:
+    """Resolved Exa connection settings."""
+
+    api_key: str
+    url: str
+    timeout: float
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.api_key)
+
+
+def load_search_config() -> SearchConfig:
+    """Read the Exa settings from the environment (never from disk)."""
+    api_key = (
+        os.environ.get(ENV_API_KEY) or os.environ.get(ENV_API_KEY_FALLBACK) or ""
+    ).strip()
+    url = (os.environ.get(ENV_BASE_URL) or DEFAULT_BASE_URL).strip()
+    raw_timeout = (os.environ.get(ENV_TIMEOUT) or "").strip()
+    try:
+        timeout = float(raw_timeout) if raw_timeout else DEFAULT_TIMEOUT
+    except ValueError:
+        timeout = DEFAULT_TIMEOUT
+    return SearchConfig(api_key=api_key, url=url, timeout=timeout)
+
+
+def missing_key_message() -> str:
+    """Actionable message returned when no Exa key is configured."""
+    return (
+        "Web search is not configured: set "
+        f"{ENV_API_KEY} (an Exa API key) in the environment."
+    )
+
+
+__all__ = [
+    "DEFAULT_BASE_URL",
+    "DEFAULT_TIMEOUT",
+    "ENV_API_KEY",
+    "ENV_API_KEY_FALLBACK",
+    "ENV_BASE_URL",
+    "ENV_TIMEOUT",
+    "SearchConfig",
+    "load_search_config",
+    "missing_key_message",
+]

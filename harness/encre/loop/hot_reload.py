@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -92,8 +92,9 @@ traceback -- surfaced, never swallowed silently, never fatal.
 import hashlib
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 from encre.logging_config import get_logger
 
@@ -342,8 +343,10 @@ def _rescan_skills(loop: Any) -> int:
     if registry is None:
         return 0
 
-    from encre.kernel.services import PROJECT_SKILLS_CANDIDATE_DIRS as _PROJECT_SKILLS_CANDIDATE_DIRS
     from encre.config import get_data_dir
+    from encre.kernel.services import (
+        PROJECT_SKILLS_CANDIDATE_DIRS as _PROJECT_SKILLS_CANDIDATE_DIRS,
+    )
     from encre.skills.types import SkillSource
 
     workspace = getattr(loop.config, "workspace", "") or ""

@@ -1,25 +1,26 @@
-# ea-skill-iris-development
+# Iris: Redis Agent Memory
 
-EA (Encre Agent) system-default skill package.
+Integrates with the Iris Redis Agent Memory (RAM) data plane on Redis Cloud — recording session events for an AI agent, creating or searching long-term memories, configuring a memory store, or tuning background memory promotion.
 
-| Field | Value |
-| --- | --- |
-| Skill | `iris-development` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Redis Agent Memory exposes a REST/JSON data-plane API with **two memory tiers**: session memory (events) and long-term memory (durable facts). A background **promotion** worker — managed by Redis Cloud — extracts durable facts from session events and writes them into long-term memory. The skill organizes the integration into prioritized rule categories:
 
-```
-ea-skill-iris-development/
-  pyproject.toml
-  ea_skill_iris_development/
-    __init__.py
-    plugin.py
-    skills/
-      iris-development/   # SKILL.md + references/assets
-```
+- **Setup & Cloud Service (HIGH)** — configure the store.
+- **Session Memory / Events (HIGH)** — record agent session events.
+- **Long-Term Memory (HIGH)** — create and search durable memories.
+- **Memory Promotion (MEDIUM)** — tune the background promotion.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Code examples use the official `redis-agent-memory` (Python) and `@redis-iris/agent-memory` (TypeScript) SDKs.
+
+## How to use
+
+Trigger it when an agent needs persistent memory on Redis Cloud. Follow the rule categories by priority, using the official SDK for your language.
+
+## Configuration
+
+Requires Redis Cloud credentials and the Redis Agent Memory store/endpoint.
+
+## Requirements
+
+Bundled with Encre Agent; a Redis Cloud instance with Agent Memory enabled and the official SDK installed.

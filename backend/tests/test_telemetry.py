@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -43,7 +43,7 @@ from encre.telemetry import EncreTelemetry, RetryRecord, ToolCallRecord, TurnRec
 _test_telemetry_dir = tempfile.mkdtemp(prefix="encre_test_telemetry_")
 os.environ["ENCRE_DATA_DIR"] = _test_telemetry_dir
 
-# ---- Edge Cases: Empty Telemetry ------------------------------------------
+# Edge Cases: Empty Telemetry
 
 
 class TestEmptyTelemetry:
@@ -91,7 +91,7 @@ class TestEmptyTelemetry:
         assert result["total_tool_calls"] == 0
 
 
-# ---- Tool Call Records ----------------------------------------------------
+# Tool Call Records
 
 
 class TestToolCallRecordFields:
@@ -157,7 +157,7 @@ class TestToolCallRecordFields:
         assert rec.success is False
 
 
-# ---- Turn Records ---------------------------------------------------------
+# Turn Records
 
 
 class TestTurnRecordFields:
@@ -224,7 +224,7 @@ class TestTurnRecordFields:
         assert rec.compact_triggered is True
 
 
-# ---- Retry Records --------------------------------------------------------
+# Retry Records
 
 
 class TestRetryRecordFields:
@@ -269,7 +269,7 @@ class TestRetryRecordFields:
         assert rec.delay_s == 5.0
 
 
-# ---- Comprehensive Summary Tests ------------------------------------------
+# Comprehensive Summary Tests
 
 
 class TestSummaryComprehensive:
@@ -400,7 +400,7 @@ class TestSummaryComprehensive:
         assert summary["total_retries"] == 3
 
 
-# ---- Reset Behavior -------------------------------------------------------
+# Reset Behavior
 
 
 class TestReset:
@@ -464,7 +464,7 @@ class TestReset:
         assert summary["total_retries"] == 0
 
 
-# ---- Disabled Telemetry ---------------------------------------------------
+# Disabled Telemetry
 
 
 class TestDisabledTelemetry:
@@ -547,7 +547,7 @@ class TestDisabledTelemetry:
         assert result["total_tool_calls"] == 0
 
 
-# ---- Timestamp Consistency ------------------------------------------------
+# Timestamp Consistency
 
 
 class TestTimestampConsistency:

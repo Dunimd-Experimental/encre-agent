@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,30 +23,49 @@
 
 from __future__ import annotations
 
-import math
 import os
 import re
 import time
-from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
-from encre.memdir.judgment import _fingerprint, _tokenize
-
-
-
 from encre.logging_config import get_logger
+from encre.memdir.judgment import (  # noqa: F401  (re-export)
+    _fingerprint,
+    _lexicon_list,
+    _lexicon_tokenize,
+)
+
 logger = get_logger(__name__)
 
-"""Local, dependency-free semantic memory retrieval and consolidation.
+# ----------------------------------------------------------------------
+# Native memmath kernels (Encre Agent Core, via the _native extension)
+# ----------------------------------------------------------------------
+
+#: The compiled extension is mandatory: every kernel below is the native
+#: implementation (import-time reexport; missing symbols raise on call).
+from encre import native as _native_bridge
+
+_MEMMATH_BUILD_IDF = _native_bridge.memmath_build_idf
+_MEMMATH_TF_IDF_VECTORIZE = _native_bridge.memmath_tf_idf_vectorize
+_MEMMATH_COSINE_SIMILARITY = _native_bridge.memmath_cosine_similarity
+_MEMMATH_JACCARD_SIMILARITY = _native_bridge.memmath_jaccard_similarity
+
+"""The single lexical index: TF-IDF cosine scoring over memories.
 
 Retrieval is intentionally modelled with classical TF-IDF weighting plus a
-Jaccard-similarity fallback instead of downloading an embedding model. The
-higher-level prompt construction (see :mod:`encre.memdir.system`) may still
+Jaccard-similarity fallback instead of downloading an embedding model.  This
+module owns the one lexical scorer in the tree: the memory graph
+(:class:`~encre.memdir.layers.MemoryLayerStore`) indexes its visible entries
+through :class:`SemanticMemorySearch`, and associative recall
+(:class:`~encre.memdir.recall.RecallEngine`) asks the store for its seeds, so
+there is exactly one index implementation and one retrieval path.
+
+The higher-level prompt construction (see :mod:`encre.memdir.system`) may still
 ask the active session backend to rerank results, but no internal model is
-initialised here. This module also provides a lightweight :class:`WorkingMemory`
-scratchpad and a :class:`MemoryConsolidator` that detects duplicate,
-conflicting, and stale memory files.
+initialised here. This module also provides a lightweight
+:class:`WorkingMemory` scratchpad and a :class:`MemoryConsolidator` that
+detects duplicate, conflicting, and stale memory files.
 """
 
 
@@ -62,19 +81,7 @@ def _build_idf(corpus: list[str]) -> dict[str, float]:
     Returns:
         Mapping from term to its IDF weight. Empty for an empty corpus.
     """
-    n = len(corpus)
-    if n == 0:
-        return {}
-    df: dict[str, int] = {}
-    for doc in corpus:
-        seen: set[str] = set()
-        # Count document frequency: each term counts at most once per doc
-        for token in _tokenize(doc):
-            if token not in seen:
-                df[token] = df.get(token, 0) + 1
-                seen.add(token)
-    # Smoothed IDF keeps a small positive weight for ubiquitous terms
-    return {term: math.log((n + 1) / (count + 1)) + 1.0 for term, count in df.items()}
+    return _MEMMATH_BUILD_IDF(list(corpus), _lexicon_list())
 
 
 def _tf_idf_vectorize(doc: str, idf: dict[str, float], vocabulary: set[str]) -> dict[str, float]:
@@ -88,16 +95,7 @@ def _tf_idf_vectorize(doc: str, idf: dict[str, float], vocabulary: set[str]) -> 
     Returns:
         Sparse mapping from term to its TF-IDF weight.
     """
-    tokens = _tokenize(doc)
-    if not tokens:
-        return {}
-    tf = Counter(tokens)
-    total = len(tokens)
-    out: dict[str, float] = {}
-    for term, count in tf.items():
-        if term in vocabulary:
-            out[term] = (count / total) * idf.get(term, 1.0)
-    return out
+    return _MEMMATH_TF_IDF_VECTORIZE(doc, idf, set(vocabulary), _lexicon_list())
 
 
 def _cosine_similarity(a: dict[str, float], b: dict[str, float]) -> float:
@@ -111,15 +109,7 @@ def _cosine_similarity(a: dict[str, float], b: dict[str, float]) -> float:
         Cosine similarity in ``[0, 1]``; ``0.0`` if either vector is empty
         or has zero magnitude.
     """
-    if not a or not b:
-        return 0.0
-    keys = set(a) & set(b)
-    dot = sum(a[k] * b[k] for k in keys)
-    na = math.sqrt(sum(v * v for v in a.values()))
-    nb = math.sqrt(sum(v * v for v in b.values()))
-    if na == 0 or nb == 0:
-        return 0.0
-    return dot / (na * nb)
+    return _MEMMATH_COSINE_SIMILARITY(dict(a), dict(b))
 
 
 def _jaccard_similarity(a: str, b: str) -> float:
@@ -134,11 +124,7 @@ def _jaccard_similarity(a: str, b: str) -> float:
     Returns:
         Jaccard coefficient in ``[0, 1]``; ``0.0`` if either side is empty.
     """
-    sa = set(_tokenize(a))
-    sb = set(_tokenize(b))
-    if not sa or not sb:
-        return 0.0
-    return len(sa & sb) / len(sa | sb)
+    return _MEMMATH_JACCARD_SIMILARITY(a, b, _lexicon_list())
 
 
 @dataclass
@@ -151,11 +137,63 @@ class SearchResult:
     description: str = ""
 
 
+#: Character window used to build a query-centred excerpt.
+SNIPPET_WINDOW = 240
+
+
+def _query_window(text: str, terms: list[str], window: int = SNIPPET_WINDOW) -> str:
+    """Return the excerpt of ``text`` holding the most query-term hits.
+
+    The whole document is searchable, but only the window around the densest
+    cluster of query terms is shown, so a hit deep inside a long memory is
+    still recognisable to a human reader.
+
+    Args:
+        text: Document text.
+        terms: Query terms (already tokenised).
+        window: Maximum excerpt length in characters.
+
+    Returns:
+        The best window, or the document prefix when no term occurs.
+    """
+    if not text:
+        return ""
+    lowered = text.lower()
+    positions: list[int] = []
+    for term in terms:
+        start = 0
+        while True:
+            hit = lowered.find(term, start)
+            if hit < 0:
+                break
+            positions.append(hit)
+            start = hit + 1
+    if not positions:
+        return text[:window]
+    positions.sort()
+    best_start, best_hits = 0, 0
+    left = 0
+    for right, pos in enumerate(positions):
+        while pos - positions[left] >= window:
+            left += 1
+        hits = right - left + 1
+        if hits > best_hits:
+            best_hits = hits
+            best_start = max(0, positions[left] - 20)
+    excerpt = text[best_start:best_start + window].strip()
+    prefix = "..." if best_start > 0 else ""
+    suffix = "..." if best_start + window < len(text) else ""
+    return prefix + excerpt + suffix
+
+
 class SemanticMemorySearch:
-    """Pure local memory retrieval.
+    """The single local lexical index over id -> text documents.
 
     This module intentionally does not initialize or download any separate
-    embedding model. Retrieval is based on tf-idf with Jaccard fallback.
+    embedding model. Retrieval is based on tf-idf with Jaccard fallback.  The
+    memory graph calls :meth:`index` with its visible entries (ids as keys) and
+    uses the returned scores as recall seeds; the memory-directory facade is a
+    thin corpus adapter over the same scorer.
     Higher-level LLM reranking, if needed, should use the current session
     backend chosen by the user rather than an internal model.
     """
@@ -199,6 +237,7 @@ class SemanticMemorySearch:
         if not self._corpus:
             return []
 
+        terms = _lexicon_tokenize(query)
         results: list[SearchResult] = []
         q_vec = _tf_idf_vectorize(query, self._idf, self._vocabulary)
         if q_vec:
@@ -206,14 +245,22 @@ class SemanticMemorySearch:
                 d_vec = _tf_idf_vectorize(text, self._idf, self._vocabulary)
                 score = _cosine_similarity(q_vec, d_vec)
                 if score >= min_score:
-                    results.append(SearchResult(file_name=name, score=score, snippet=text[:200]))
+                    results.append(SearchResult(
+                        file_name=name,
+                        score=score,
+                        snippet=_query_window(text, terms),
+                    ))
 
         if not results:
             # Fall back to token-overlap similarity when TF-IDF finds nothing
             for name, text in self._corpus.items():
                 score = _jaccard_similarity(query, text)
                 if score >= min_score:
-                    results.append(SearchResult(file_name=name, score=score, snippet=text[:200]))
+                    results.append(SearchResult(
+                        file_name=name,
+                        score=score,
+                        snippet=_query_window(text, terms),
+                    ))
 
         results.sort(key=lambda r: r.score, reverse=True)
         # Return only the top_k highest-scoring results
@@ -224,39 +271,32 @@ class SemanticMemorySearch:
         return self.search(query, top_k=top_k, min_score=0.10)
 
     def _rebuild_from_disk(self) -> None:
-        """Scan the memory directory and (re)index every ``.md`` file.
+        """Index the memory directory through the canonical graph store.
 
-        Skips ``MEMORY.md``, dotfiles, underscore-prefixed internals, and
-        non-markdown files, then delegates to :meth:`index`.
-        Memory files are encrypted at rest; they are decrypted before indexing.
+        The directory is not scanned here: :class:`MemoryLayerStore` is the
+        single storage front door, and :meth:`MemoryLayerStore.ingest_memory_dir`
+        already owns the skip rules (``MEMORY.md`` entrypoint, dotfiles,
+        underscore-prefixed internals, non-markdown) and the decryption path.
+        This adapter only renames the ingested nodes back to their file names,
+        which is what this facade's results expose.
+
+        A store failure degrades to an empty corpus, keeping retrieval
+        best-effort rather than raising into the caller.
         """
-        from encre.crypto import decrypt
+        from encre.memdir.layers import MemoryLayerStore
 
-        files: dict[str, str] = {}
         try:
-            with os.scandir(self._memory_dir) as entries:
-                for entry in entries:
-                    if not entry.is_file(follow_symlinks=False):
-                        continue
-                    if entry.name == "MEMORY.md" or entry.name.startswith(".") or not entry.name.endswith(".md"):
-                        continue
-                    try:
-                        with open(entry.path, encoding="utf-8") as f:
-                            raw = f.read().strip()
-                    except (OSError, UnicodeDecodeError):
-                        continue
-                    if not raw:
-                        continue
-                    # Legacy plaintext (starts with YAML frontmatter)
-                    if raw.startswith("---"):
-                        files[entry.name] = raw
-                        continue
-                    try:
-                        files[entry.name] = decrypt(raw)
-                    except Exception:
-                        files[entry.name] = raw  # plaintext fallback (legacy / test)
-        except OSError:
-            logger.debug("exception suppressed", exc_info=True)
+            store = MemoryLayerStore(self._memory_dir)
+            store.ingest_memory_dir()
+            files: dict[str, str] = {}
+            for entry in store.visible_entries():
+                source = str(entry.source or "")
+                if not source.startswith("md:"):
+                    continue
+                files[source[3:]] = str(entry.content or "")
+        except Exception:
+            logger.debug("[memdir.semantic] rebuild from disk failed", exc_info=True)
+            files = {}
         self.index(files)
 
 
@@ -369,7 +409,7 @@ class WorkingMemory:
         }
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "WorkingMemory":
+    def from_dict(cls, d: dict[str, Any]) -> WorkingMemory:
         """Reconstruct a :class:`WorkingMemory` from a dict (see :meth:`to_dict`)."""
         wm = cls()
         wm.current_goal = d.get("current_goal", "")
@@ -389,6 +429,10 @@ class ConsolidationAction:
     file_b: str = ""
     reason: str = ""
     merged_content: str = ""
+
+
+# Precompiled backticked file-reference pattern (staleness scan per file).
+_BACKTICK_FILE_REF_RE = re.compile(r"`([\w./-]+\.[\w]+):\d+`|`([\w./-]+\.[\w]+)`")
 
 
 class MemoryConsolidator:
@@ -558,7 +602,7 @@ class MemoryConsolidator:
             days = age_days.get(name, 0)
             if days < stale_threshold_days:
                 continue
-            refs = re.findall(r"`([\w./-]+\.[\w]+):\d+`|`([\w./-]+\.[\w]+)`", text)
+            refs = _BACKTICK_FILE_REF_RE.findall(text)
             missing: list[str] = []
             for ref_tuple in refs:
                 path = ref_tuple[0] or ref_tuple[1]

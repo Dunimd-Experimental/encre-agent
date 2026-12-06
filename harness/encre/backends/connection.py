@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -53,13 +53,12 @@ Typical usage::
 import asyncio
 import contextlib
 import logging
-import re
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from time import time
-from typing import Any, AsyncIterator
-
+from typing import Any
 
 logger = logging.getLogger("encre.backends.connection")
 
@@ -489,7 +488,7 @@ class HeartbeatSession:
         self._label = label
         self._on_heartbeat = on_heartbeat
 
-    async def __aenter__(self) -> "HeartbeatSession":
+    async def __aenter__(self) -> HeartbeatSession:
         return self
 
     async def __aexit__(self, *args: Any) -> None:

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,14 +23,23 @@
 
 from __future__ import annotations
 
+from encre.memdir.arbitration import (
+    ArbitrationExecutor,
+    ArbitrationQueue,
+    ArbitrationTask,
+)
+from encre.memdir.competence import CompetenceTracker
+from encre.memdir.consolidation import evolution_snapshot
 from encre.memdir.layers import (
     DecayState,
     LinkRelation,
     MemoryEntry,
     MemoryLayerStore,
     MemoryLink,
+    MemorySearchHit,
     MemoryType,
 )
+from encre.memdir.observe import EnvironmentObserver, SessionStyleTracker
 from encre.memdir.recall import EmbeddingBackend, RecallEngine, RecallHit
 from encre.memdir.semantic import (
     ConsolidationAction,
@@ -42,21 +51,29 @@ from encre.memdir.semantic import (
 from encre.memdir.system import EncreMemorySystem, EntrypointResult, MemoryHeader
 
 __all__ = [
+    "ArbitrationExecutor",
+    "ArbitrationQueue",
+    "ArbitrationTask",
+    "CompetenceTracker",
     "ConsolidationAction",
     "DecayState",
     "EmbeddingBackend",
     "EncreMemorySystem",
     "EntrypointResult",
+    "EnvironmentObserver",
     "LinkRelation",
     "MemoryConsolidator",
     "MemoryEntry",
     "MemoryHeader",
     "MemoryLayerStore",
     "MemoryLink",
+    "MemorySearchHit",
     "MemoryType",
     "RecallEngine",
     "RecallHit",
     "SearchResult",
     "SemanticMemorySearch",
+    "SessionStyleTracker",
     "WorkingMemory",
+    "evolution_snapshot",
 ]

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,14 +21,19 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-from __future__ import annotations
+"""Standalone task layer.
 
-# Public surface of the task package.
-#
-# A "task" is a single unit of work (a bash command, an agent subtask, or a
-# multi-step workflow) tracked by an in-memory ``EncreTaskManager`` and run by
-# ``EncreTaskExecutor``.  The lightweight task layer is used by workflow /
-# automation features that do not need the full swarm/DAG machinery.
+Orchestration boundary (see ``encre.loop.runner``): every agent loop is an
+:class:`encre.loop.runner.EncreLoop` instance -- the single loop entry.  A
+"task" is a single unit of work (a bash command, an agent subtask, or a
+multi-step workflow) tracked by an in-memory ``EncreTaskManager`` and run by
+``EncreTaskExecutor`` -- the single-node executor for workflow / automation
+features that do not need the full swarm/DAG machinery.  ``bash`` tasks run
+through the unified spawn seam (``capabilities.process.run_oneshot``);
+``agent`` tasks build a child ``EncreLoop`` (no loop of their own).
+"""
+
+from __future__ import annotations
 
 from encre.task.executor import EncreTaskExecutor
 from encre.task.manager import EncreTaskManager

@@ -43,7 +43,7 @@ Applies a real unified diff (the `git diff` format) to the working tree. Every f
 
 ```json
 {
-  "root": "D:\\encre",
+  "root": "/home/user/project",
   "dry_run": true,
   "patch": "--- a/harness/encre/loop_skills.py\n+++ b/harness/encre/loop_skills.py\n@@ -150,6 +150,12 @@ class SkillManager:\n     def render_skill_catalogue(self) -> str:\n-        skills = [s for s in self.registry.list_all() if s.user_invocable and not s.name.startswith(\"tool-\")]\n+        skills = [\n+            s\n+            for s in self.registry.list_all()\n+            if s.user_invocable and not s.name.startswith(\"tool-\")\n+        ]\n         return self._format(skills)\n"
 }

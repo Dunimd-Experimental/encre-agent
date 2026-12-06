@@ -1,14 +1,36 @@
 /**
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
+/**
  * Data-center domain types.
  *
  * The data center is a first-class Encre Agent Desktop Subwindow (ESD) page (same tier as the browser tab), not
  * a webview. It is split into halves that must stay separate:
  *
  * - **registry** (`registry.ts`) — what data *can* exist: the four categories and
- *   (later) the modules inside them. Static, hand-maintained schema.
+ *   the modules inside them. Static, hand-maintained schema.
  * - **provider** (`provider.ts`) — what data *does* exist right now: per-module
- *   record counts and rows. Backed by a stub until the backend serves the real
- *   data tree, so no page imports data directly.
+ *   record counts and rows, served by core over the unified WebSocket protocol,
+ *   so no page imports data directly.
  *
  * Every user-visible string in the registry is an **i18n key**, never a literal:
  * the schema is static but the labels are not.
@@ -90,6 +112,31 @@ export interface ModuleStat {
   bytes: number;
 }
 
+/** One module entry of a survey category (the survey counts files and bytes
+ *  only -- directory stores count entries, not files). */
+export interface SurveyModule {
+  id: string;
+  files: number;
+  bytes: number;
+}
+
+/** One category of the survey payload. */
+export interface SurveyCategory {
+  id: string;
+  files: number;
+  bytes: number;
+  modules: SurveyModule[];
+}
+
+/** The full `datacenter_survey` payload core reports: the data root it
+ *  scanned plus per-category / per-module statistics. */
+export interface SurveyPayload {
+  root: string;
+  generated_at?: number;
+  total_bytes: number;
+  categories: SurveyCategory[];
+}
+
 /** One module's records, fetched from core. */
 export interface ModuleRows {
   rows: Row[];
@@ -116,9 +163,90 @@ export interface ModuleMeta {
   filter?: string;
 }
 
+/** One `tool_calls` entry of a trace message, verbatim from the turn file
+ *  (`arguments` keeps the model's raw string form; core clips only length). */
+export interface TraceToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+/** One message of a turn's detail payload. `blocks` is present only when
+ *  the on-disk content was a block list; image payloads are omitted there
+ *  (stated by `omitted: true`) rather than shipped to the renderer. */
+export interface TraceMessage {
+  role: string;
+  name: string;
+  tool_call_id: string;
+  /** Message timestamp in milliseconds when the turn file recorded one. */
+  ts: number;
+  /** Plain text of the body (joined text blocks), length-clipped by core. */
+  text: string;
+  /** Display-only failure flag on tool results (`Error…` / traceback). */
+  error: boolean;
+  tool_calls: TraceToolCall[];
+  blocks?: Array<Record<string, unknown>>;
+}
+
+/** One turn summary of the overview payload. */
+export interface TraceTurnSummary {
+  index: number;
+  file: string;
+  count: number;
+  tools: string[];
+  tool_count: number;
+  preview: string;
+  ts: number;
+  error: boolean;
+  /** True when the turn carries the assembled system prompt. */
+  has_system: boolean;
+}
+
+/** One row of the overview's flat event stream. `kind: "call"` carries the
+ *  paired tool result (matched server-side by `tool_call_id`); `call` is the
+ *  call's index within its assistant message (detail lookup), -1 for msgs. */
+export interface TraceEvent {
+  kind: "msg" | "call";
+  role?: string;
+  name?: string;
+  turn: number;
+  step: number;
+  call: number;
+  ts: number;
+  end: number;
+  preview?: string;
+  args?: string;
+  result?: string;
+  error: boolean;
+}
+
+/**
+ * Whatever the `datacenter_session` wire message returned. Overview mode
+ * fills `turns`; detail mode fills `turn` + `entries`; the `error` field
+ * carries core's verdict (`not_found` / `bad_turn` / `no_turns` / `""`).
+ */
+export interface SessionTracePayload {
+  id: string;
+  error: string;
+  name?: string;
+  channel?: string;
+  created?: number;
+  updated?: number;
+  messages?: number;
+  turn_count?: number;
+  truncated?: boolean;
+  turns?: TraceTurnSummary[];
+  events?: TraceEvent[];
+  events_truncated?: boolean;
+  turn?: number;
+  /** Detail mode only: the turn file the entries came from. */
+  file?: string;
+  entries?: TraceMessage[];
+}
+
 /**
  * Supplies the dynamic half of the page. The numbers come from the core
- * server's `GET /datacenter/survey` endpoint; `load()` must be awaited
+ * server's `datacenter_survey` wire message; `load()` must be awaited
  * once before the synchronous getters return real values.
  */
 export interface DataProvider {
@@ -134,6 +262,8 @@ export interface DataProvider {
   statOf(moduleId: string): ModuleStat;
   /** Records for one module, fetched live from core. */
   fetchRows(moduleId: string): Promise<ModuleRows>;
+  /** One session's conversation trace: overview, or one turn's detail. */
+  fetchSessionTrace(sid: string, turn?: number): Promise<SessionTracePayload | null>;
   /** File count across every module. */
   total(): number;
 }

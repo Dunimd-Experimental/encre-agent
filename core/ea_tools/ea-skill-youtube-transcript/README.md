@@ -1,25 +1,23 @@
-# ea-skill-youtube-transcript
+# YouTube Transcript
 
-EA (Encre Agent) system-default skill package.
+Extracts transcripts from YouTube videos using `youtube-transcript-api`.
 
-| Field | Value |
-| --- | --- |
-| Skill | `youtube-transcript` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A transcript-extraction skill that pulls the caption track for a YouTube video and returns it as text.
 
-```
-ea-skill-youtube-transcript/
-  pyproject.toml
-  ea_skill_youtube_transcript/
-    __init__.py
-    plugin.py
-    skills/
-      youtube-transcript/   # SKILL.md + references/assets
-```
+- **Input:** a URL (`youtube.com/watch?v=...` or `youtu.be/...`) or a bare video ID.
+- **With or without timestamps** (default is with timestamps).
+- Runs the bundled extraction script and returns the transcript.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it on "get the transcript of this YouTube video". Pass the URL or video ID, choose whether timestamps are wanted, and run the script.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; `youtube-transcript-api` installed on demand.

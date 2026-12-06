@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -35,7 +35,7 @@ experience. It is composed of three collaborating components:
 * :class:`~encre.learning.skill_generator.SkillGenerator` -- given a
   detected tool pattern, synthesises a structured skill definition (its
   trigger, the steps, and metadata) and registers it with the skill store.
-* :class:`~encre.learning.consolidator.MemoryConsolidator` -- periodically
+* :class:`~encre.learning.consolidator.LearningConsolidator` -- periodically
   drives the agent's memory system to merge, deduplicate, and summarise
   stored memories so that long-running sessions do not grow without bound.
 
@@ -49,7 +49,7 @@ from encre.improve.learning.engine import LearningEngine
 from encre.improve.learning.skill_generator import SkillGenerator
 
 __all__ = [
+    "LearningConsolidator",
     "LearningEngine",
-    "MemoryConsolidator",
     "SkillGenerator",
 ]

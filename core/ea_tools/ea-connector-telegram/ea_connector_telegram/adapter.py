@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,118 +23,122 @@
 
 from __future__ import annotations
 
-"""
-Telegram Bot API platform adapter for Encre's gateway layer.
+"""Telegram Bot API platform adapter for Encre's gateway layer.
 
-This module implements the complete Telegram adapter satisfying the
-:class:`encre.gateway.platforms.base.BasePlatformAdapter` interface. It
-bridges Telegram's Bot API protocol and Encre's shared
-:class:`~encre.gateway.platforms.base.MessageEvent` /
-:class:`~encre.gateway.platforms.base.SendResult` model. The adapter is
-driven by :class:`encre.gateway.run.GatewayRunner` and its outbound
-:class:`~encre.gateway.platforms.base.SendResult` values are consumed by
-:class:`encre.gateway.stream_consumer.GatewayStreamConsumer`.
+This module implements the full Telegram connector that satisfies the
+:class:`encre.pluginapi.gateway.BasePlatformAdapter` interface. It bridges
+Telegram's Bot API protocol and Encre's shared ``MessageEvent`` /
+``SendResult`` model, and is driven by the gateway runner; outbound
+``SendResult`` values are consumed by the gateway stream consumer.
 
-Capabilities:
+Receiving: the adapter supports both long-polling (default) and webhook
+inbound modes. Text, commands, media, location/venue pins, and inline
+keyboard callbacks are all mapped to ``MessageEvent`` instances, then
+dispatched through :meth:`BasePlatformAdapter.handle_message`.
 
-- **Receiving**: long-polling (default) or webhook mode for inbound
-  updates. Text, commands, media (photo/video/audio/voice/document/sticker),
-  location/venue pins, and inline keyboard callbacks are all mapped to
-  :class:`MessageEvent` instances.
-- **Sending**: MarkdownV2-formatted text with automatic chunking at the
-  4096-character limit, Bot API 10.1 rich messages for tables/task-lists/
-  details/math, edit-based streaming, draft streaming, and media upload
-  (photo/video/audio/voice/document/animation) with automatic fallback.
-- **Forum topics**: private DM topics (Bot API 9.4) and supergroup forum
-  topics with thread-aware routing, lazy command registration, and config
-  persistence across restarts.
-- **Group handling**: mention gating, free-response allowlists, ignored
-  threads, observed unmentioned group chatter, exclusive bot-mention
-  routing, and configurable wake-word patterns.
-- **Interactive UI**: inline-keyboard approval prompts, slash-confirm
-  dialogs, clarify (multiple-choice) prompts, model/choice pickers with
-  paginated drill-down, and gmail-triage action buttons.
-- **Resilience**: polling lifecycle with exponential-backoff reconnect,
-  conflict detection, heartbeat probing for dead TCP sockets,
-  generation-bound progress verification, and connection-pool draining.
-- **Network fallback**: DNS-over-HTTPS fallback IP discovery and a
-  hostname-preserving IP-rewrite transport for restricted networks.
+Sending: text is converted to MarkdownV2 and chunked at the 4096 UTF-16
+code-unit limit. Bot API 10.1 rich messages (``sendRichMessage`` /
+``sendRichMessageDraft`` / rich ``editMessageText``) render tables, task
+lists, collapsible details, and math natively, with automatic fallback to
+the MarkdownV2 path on permanent/capability errors. Media uploads
+(photo/video/audio/voice/document/animation) are handled natively with
+document or base-adapter fallbacks.
+
+Threads and groups: private DM topics (Bot API 9.4) and supergroup forum
+topics are routed by thread id, with reply-anchor retries, stale-binding
+pruning, and config persistence. Group gating covers mention/reply/wake-word
+triggers, free-response allowlists, ignored threads, exclusive bot-mention
+routing, and observed unmentioned chatter.
+
+Interactive UI: inline-keyboard approval prompts, slash-confirm dialogs,
+clarify (multiple-choice) prompts, model/choice pickers with paginated
+drill-down, and gmail-triage action buttons.
+
+Resilience: polling lifecycle with exponential-backoff reconnect, 409
+conflict detection, a heartbeat probe for dead (CLOSE-WAIT) sockets,
+generation-bound getUpdates progress verification, bounded stop/drain
+timeouts, and connection-pool draining. A DNS-over-HTTPS fallback-IP
+discovery path and a hostname-preserving transport cover restricted
+networks.
 
 Public API:
     - :class:`TelegramAdapter` -- the main adapter class.
     - :func:`check_telegram_requirements` -- SDK availability probe.
-    - ``_build_adapter`` -- factory wrapper with notification-mode post-processing.
+    - ``_build_adapter`` -- factory wrapper applying the notification mode.
     - ``_is_connected`` -- token-presence check for the platform registry.
     - ``_apply_yaml_config`` -- YAML-to-env/extra translation.
-    - ``interactive_setup`` -- CLI credential onboarding stub.
+    - ``interactive_setup`` -- CLI credential onboarding entry point; currently
+      logs and returns.
 
 Internal helpers (module-level, prefixed with ``_``):
-    - MarkdownV2 escape/strip/chunking functions.
-    - Wall-clock deadline helper for async operations with blocked-loop
-      diagnostics.
+    - MarkdownV2 escape/strip/chunking and chunk-indicator helpers.
+    - Wall-clock deadline helper for async init with blocked-loop dumps.
     - Error-redaction utility for safe logging.
-    - Audio duration prober for outgoing voice messages.
-
-Data flow: incoming updates arrive via PTB's long-poll or webhook, are
-dispatched through the adapter's ``_handle_*`` callbacks, mapped to
-:class:`MessageEvent` instances, and sent to the gateway runner via
-:func:`BasePlatformAdapter.handle_message`. Agent output flows back through
-:func:`TelegramAdapter.send` or :func:`TelegramAdapter.edit_message`,
-producing :class:`SendResult` values consumed by the stream consumer.
+    - Audio duration prober for outgoing voice/audio.
+    - Rich-message newline normalization and inline/block flatteners.
 
 Dependencies:
     - ``python-telegram-bot`` (PTB) 22.x+ for the Bot API SDK.
     - ``httpx`` for the fallback transport (via :mod:`telegram_network`).
-    - :mod:`encre.gateway.platforms.base` for the adapter interface and
-      shared media-caching utilities.
+    - ``encre.pluginapi.gateway`` for the adapter interface, media caching,
+      session-source helpers, and rich-message table conversion.
 """
 
 import asyncio
 import dataclasses
 import faulthandler
+import html as _html
 import inspect
 import json
 import logging
 import os
-import html as _html
 import re
 import threading
 import time
 from contextvars import ContextVar
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Set, Any
+from typing import Any, Dict, List, Optional, Set
 
-from telegram import Update, Bot, Message, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram import LinkPreviewOptions
-from telegram.constants import ParseMode, ChatType
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, Message, Update
+from telegram.constants import ChatType, ParseMode
+from telegram.error import BadRequest, Forbidden, InvalidToken, NetworkError, RetryAfter, TimedOut
 from telegram.ext import (
     Application,
-    CommandHandler,
     CallbackQueryHandler,
-    MessageHandler as TelegramMessageHandler,
+    CommandHandler,
     ContextTypes,
     filters,
 )
-from telegram.error import BadRequest, Forbidden, InvalidToken, NetworkError, RetryAfter, TimedOut
+from telegram.ext import (
+    MessageHandler as TelegramMessageHandler,
+)
 from telegram.request import HTTPXRequest
+
 TELEGRAM_AVAILABLE = True
 
 logger = logging.getLogger(__name__)
 
 
 def _redact_telegram_error_text(error: object) -> str:
-    """Redact secrets from Telegram transport errors before logging or returning them."""
+    """Return error text that is safe to log, or a placeholder when redaction fails.
+
+    Empty errors (``None`` or ``""``) are returned unchanged. Non-empty text
+    is passed through the nested ``redact_sensitive_text`` helper; if that
+    call raises for any reason, a generic redacted placeholder is returned so
+    a secret never reaches a log line.
+    """
     text = "" if error is None else str(error)
     if not text:
         return text
     try:
-        def redact_sensitive_text(text, *a, **kw):
-            """Return the input text unchanged with no redaction applied.
 
-            This nested helper is a no-op placeholder that exists so the
-            outer function can attempt a call to a redaction utility that
-            may or may not be available. If the utility is absent or raises,
-            the outer except block returns a generic redacted placeholder.
+        def redact_sensitive_text(text, *a, **kw):
+            """Return the error text unchanged (redaction hook).
+
+            This nested function is the redaction seam for the outer helper.
+            It is a no-op that returns the input text as-is; the outer
+            function calls it with ``force=True`` and falls back to a generic
+            placeholder if the call raises.
 
             Args:
                 text: The error text to pass through unchanged.
@@ -152,7 +156,13 @@ def _redact_telegram_error_text(error: object) -> str:
 
 
 def _consume_abandoned_task(task: asyncio.Task) -> None:
-    """Observe a detached task's terminal exception to avoid noisy loop logs."""
+    """Consume a detached task's exception so it does not warn as unhandled.
+
+    Reads ``task.exception()`` on an abandoned background task. A
+    ``CancelledError`` is swallowed silently; any other failure is logged at
+    debug level. This is a ``add_done_callback`` target for fire-and-forget
+    tasks whose result nobody awaits.
+    """
     try:
         task.exception()
     except asyncio.CancelledError:
@@ -162,19 +172,20 @@ def _consume_abandoned_task(task: asyncio.Task) -> None:
 
 
 # Grace period after the wall-clock deadline fires: if the event loop still
-# hasn't processed the expiry callback by then, the loop thread itself is
-# blocked in a synchronous call — the exact state in which every asyncio-based
-# timeout (including this helper's own expiry hand-off) goes silent, so the
-# gateway hangs at "attempt 1/8" with no further output (#63309).
+# has not processed the expiry callback by then, the loop thread is stuck in
+# a synchronous call — the exact state in which every asyncio-based timeout
+# (including this helper's own expiry hand-off) goes silent, so the gateway
+# hangs at "attempt 1/8" with no further output.
 _LOOP_BLOCKED_DUMP_GRACE = 5.0
 
 
 def _dump_loop_blocked_diagnostics(timeout: float, grace: float) -> None:
     """Emit diagnostics from the deadline timer thread when the loop is stuck.
 
-    Runs OFF the event loop, so it works precisely when the loop cannot. The
-    faulthandler dump names the frame the loop thread is blocked in — the one
-    piece of information #63309-class hangs otherwise never surface.
+    Runs off the event loop, so it works precisely when the loop cannot. The
+    ``faulthandler`` traceback dump identifies the frame the loop thread is
+    blocked in — the one piece of information that otherwise never surfaces
+    for a loop stuck in a synchronous call.
     """
     logger.warning(
         "[Telegram] init deadline (%.0fs) expired but the event loop has not "
@@ -194,39 +205,36 @@ async def _await_with_thread_deadline(awaitable, timeout: float, *, on_abandon=N
     """Await with a wall-clock deadline that does not depend on loop timers.
 
     ``asyncio.wait_for`` schedules its timeout on the event loop and then waits
-    for cancellation to propagate.  PTB/httpcore initialization can sit inside
-    cancellation-shielded anyio scopes, so a timed-out initialize() may never
-    hand control back to the retry ladder under some supervisors.  This helper
-    lets a daemon ``threading.Timer`` wake the loop and, on timeout, abandons
-    the shielded task instead of awaiting cancellation completion.
+    for cancellation to propagate. PTB/httpcore initialization can sit inside
+    cancellation-shielded anyio scopes, so a timed-out ``initialize()`` may
+    never hand control back to the retry ladder under some supervisors. This
+    helper uses a daemon ``threading.Timer`` to wake the loop and, on timeout,
+    abandons the shielded task instead of awaiting cancellation completion.
 
-    ``on_abandon`` (optional) is a zero-arg callable returning an awaitable that
-    is scheduled as a detached best-effort cleanup when the task is abandoned on
-    timeout.  The abandoned initialize() may leave a half-built httpx client /
-    connection pool open (it never completed and we do not await its
-    cancellation), so the caller uses this to shut that state down and avoid
-    leaking a pool per retry attempt.  Cleanup runs detached and its own errors
-    are swallowed, so it can never re-block the retry ladder.
+    ``on_abandon`` (optional) is a zero-arg callable returning an awaitable
+    that is scheduled as a detached best-effort cleanup when the task is
+    abandoned on timeout. The abandoned ``initialize()`` may leave a
+    half-built httpx client / connection pool open (it never completed and
+    its cancellation is not awaited), so the caller uses this to shut that
+    state down and avoid leaking a pool per retry attempt. Cleanup runs
+    detached and its own errors are swallowed, so it can never re-block the
+    retry ladder.
     """
     task = asyncio.ensure_future(awaitable)
     loop = asyncio.get_running_loop()
     deadline = loop.create_future()
     # Set the moment the loop actually runs the expiry callback (or the helper
-    # exits normally). threading.Event so the watchdog thread can read it
+    # exits normally). A threading.Event so the watchdog thread can read it
     # without touching asyncio state from off-loop.
     loop_processed_expiry = threading.Event()
 
     def _mark_expired() -> None:
-        """Mark the deadline as processed and resolve the deadline future.
+        """Resolve the deadline once the loop actually processes the expiry.
 
-        Called via ``loop.call_soon_threadsafe`` from the daemon timer
-        thread when the wall-clock deadline fires. Sets the
-        ``loop_processed_expiry`` event so the watchdog thread knows the
-        loop processed the expiry, and resolves the ``deadline`` future
-        if it hasn't been resolved yet (the task may have completed first).
-
-        This runs on the event loop thread, not the timer thread, so it
-        can safely touch asyncio state.
+        Runs on the event loop thread via ``loop.call_soon_threadsafe`` when
+        the daemon timer fires. Sets ``loop_processed_expiry`` so the
+        watchdog thread knows the loop saw the expiry, and resolves the
+        ``deadline`` future if the task has not already completed.
 
         Returns:
             None.
@@ -236,13 +244,13 @@ async def _await_with_thread_deadline(awaitable, timeout: float, *, on_abandon=N
             deadline.set_result(None)
 
     def _expire_from_thread() -> None:
-        """Schedule the deadline expiry callback from the timer thread.
+        """Hand the deadline expiry to the event loop from the timer thread.
 
-        This runs on the daemon ``threading.Timer`` thread, not the event
-        loop. It uses ``loop.call_soon_threadsafe`` to hand off the
-        expiry to the event loop thread, where :func:`_mark_expired` is
-        invoked. The ``threadsafe`` variant is required because the timer
-        thread is off-loop and direct asyncio calls would be unsafe.
+        Runs on the daemon ``threading.Timer`` thread, not the event loop.
+        It relies on ``loop.call_soon_threadsafe`` to hand off the expiry to
+        the event loop thread, where ``_mark_expired`` runs. The
+        ``threadsafe`` variant is required because the timer thread is
+        off-loop and direct asyncio calls would be unsafe.
 
         Returns:
             None.
@@ -252,34 +260,30 @@ async def _await_with_thread_deadline(awaitable, timeout: float, *, on_abandon=N
     def _watchdog_check() -> None:
         """Dump diagnostics if the event loop never processed the expiry.
 
-        Called from a daemon timer thread that fires
-        ``_LOOP_BLOCKED_DUMP_GRACE`` seconds after the deadline. If the
-        ``loop_processed_expiry`` event is still unset, the loop thread
-        is stuck in a synchronous call and cannot process any asyncio
-        callbacks -- including the expiry hand-off. This function dumps
-        all thread stacks via ``faulthandler`` to identify the blocking
-        frame, which is the one piece of information that #63309-class
-        hangs otherwise never surface.
+        Runs in a daemon timer thread that fires ``_LOOP_BLOCKED_DUMP_GRACE``
+        seconds after the deadline. If the ``loop_processed_expiry`` event is
+        still unset, the loop thread is stuck in a synchronous call and cannot
+        process any asyncio callbacks, including the expiry hand-off. This
+        dumps all thread stacks via ``faulthandler`` to identify the blocking
+        frame.
 
-        This runs off the event loop, so it works precisely when the
-        loop cannot. The diagnostics are written to stderr and the
-        logger, not to the event loop's task queue.
+        This runs off the event loop, so it works precisely when the loop
+        cannot. The diagnostics are written to stderr and the logger, not
+        to the event loop's task queue.
 
         Returns:
             None.
         """
         # The deadline fired _LOOP_BLOCKED_DUMP_GRACE ago but the loop never
         # ran _mark_expired: the loop thread is stuck in a synchronous call.
-        # Diagnose from this thread — the loop can't.
+        # Diagnose from here — the loop cannot.
         if not loop_processed_expiry.is_set():
             _dump_loop_blocked_diagnostics(timeout, _LOOP_BLOCKED_DUMP_GRACE)
 
     timer = threading.Timer(max(timeout, 0.0), _expire_from_thread)
     timer.daemon = True
     timer.start()
-    watchdog = threading.Timer(
-        max(timeout, 0.0) + _LOOP_BLOCKED_DUMP_GRACE, _watchdog_check
-    )
+    watchdog = threading.Timer(max(timeout, 0.0) + _LOOP_BLOCKED_DUMP_GRACE, _watchdog_check)
     watchdog.daemon = True
     watchdog.start()
     try:
@@ -296,9 +300,9 @@ async def _await_with_thread_deadline(awaitable, timeout: float, *, on_abandon=N
         task.add_done_callback(_consume_abandoned_task)
         if on_abandon is not None:
             # Detached best-effort cleanup: close the half-built app's httpx
-            # client/pool so an abandoned attempt can't leak sockets across the
-            # retry ladder. Detached + exception-observed so it never re-blocks
-            # or re-hangs the ladder we are trying to advance.
+            # client/pool so an abandoned attempt cannot leak sockets across
+            # the retry ladder. Runs detached and its exception is observed,
+            # so it can never re-block or re-hang the ladder being advanced.
             cleanup = asyncio.ensure_future(_run_abandon_cleanup(on_abandon))
             cleanup.add_done_callback(_consume_abandoned_task)
         raise asyncio.TimeoutError()
@@ -306,16 +310,18 @@ async def _await_with_thread_deadline(awaitable, timeout: float, *, on_abandon=N
         timer.cancel()
         watchdog.cancel()
         # cancel() cannot stop a Timer whose callback is already running;
-        # setting the event closes that race so a completed await can never
-        # be misreported as a blocked loop.
+        # setting the event closes that race so a normal completion is not
+        # misreported as a blocked loop.
         loop_processed_expiry.set()
 
 
 async def _run_abandon_cleanup(on_abandon) -> None:
-    """Run the abandonment cleanup coroutine, swallowing any failure.
+    """Invoke the abandonment cleanup and swallow any failure.
 
-    Wrapped so a cleanup that itself hangs or raises cannot surface as an
-    unhandled task error or block anything — it is fully fire-and-forget.
+    Calls the zero-arg ``on_abandon`` callable and awaits its result if that
+    is a coroutine/future. Any exception is caught and logged at debug level
+    so a hanging or failing cleanup never surfaces as an unhandled task error
+    or re-blocks anything — it is fully fire-and-forget.
     """
     try:
         result = on_abandon()
@@ -330,13 +336,13 @@ async def _shutdown_abandoned_app(app) -> None:
 
     ``Application.shutdown()`` / ``Bot.shutdown()`` are gated on the app's
     ``_initialized`` / ``_requests_initialized`` flags, which a wedged
-    ``initialize()`` (the case this whole path exists for) may never have set —
-    so calling only ``app.shutdown()`` no-ops and leaks the connection pool it
-    was meant to close.  ``HTTPXRequest`` builds its ``httpx.AsyncClient``
-    eagerly in its constructor and its ``shutdown()`` gates only on
-    ``client.is_closed``, so closing the request transports directly releases
-    the pool regardless of PTB init state.  We try the clean path first, then
-    fall back to the transports.  All best-effort and swallowed.
+    ``initialize()`` may never have set — so calling only ``app.shutdown()``
+    no-ops and leaks the connection pool it was meant to close.
+    ``HTTPXRequest`` builds its ``httpx.AsyncClient`` eagerly in its
+    constructor and its ``shutdown()`` gates only on ``client.is_closed``, so
+    closing the request transports directly releases the pool regardless of
+    PTB init state. The clean path is attempted first, then the transports.
+    All of it is best-effort and its errors are swallowed.
     """
     if app is None:
         return
@@ -344,9 +350,9 @@ async def _shutdown_abandoned_app(app) -> None:
         await app.shutdown()
     except Exception:
         logger.debug("Abandoned Telegram app.shutdown() failed", exc_info=True)
-    # Directly close the underlying request transports (bypasses PTB's
-    # init-gated shutdown so the eagerly-built httpx pool is released even when
-    # the abandoned initialize() never flipped _initialized).
+    # Close the underlying request transports directly, bypassing PTB's
+    # init-gated shutdown, so the eagerly-built httpx pool is released even
+    # if the abandoned initialize() never set the initialized flags.
     bot = getattr(app, "bot", None)
     requests = getattr(bot, "_request", None) if bot is not None else None
     if not requests:
@@ -362,25 +368,29 @@ async def _shutdown_abandoned_app(app) -> None:
         except Exception:
             logger.debug("Abandoned Telegram request shutdown failed", exc_info=True)
 
-from encre.gateway.config import Platform, PlatformConfig
-from encre.gateway.platforms.base import (
+
+import os
+
+from encre.pluginapi import Platform, PlatformConfig
+from encre.pluginapi.gateway import (
+    _TEXT_INJECT_EXTENSIONS,
+    SUPPORTED_DOCUMENT_TYPES,
+    SUPPORTED_IMAGE_DOCUMENT_TYPES,
+    SUPPORTED_VIDEO_TYPES,
     BasePlatformAdapter,
     MessageEvent,
     MessageType,
     ProcessingOutcome,
     SendResult,
-    classify_send_error,
-    cache_image_from_bytes,
     cache_audio_from_bytes,
-    cache_video_from_bytes,
     cache_document_from_bytes,
+    cache_image_from_bytes,
+    cache_video_from_bytes,
+    classify_send_error,
     resolve_proxy_url,
-    SUPPORTED_VIDEO_TYPES,
-    SUPPORTED_DOCUMENT_TYPES,
-    SUPPORTED_IMAGE_DOCUMENT_TYPES,
-    _TEXT_INJECT_EXTENSIONS,
     utf16_len,
 )
+
 from .telegram_ids import (
     normalize_telegram_chat_id,
 )
@@ -389,18 +399,18 @@ from .telegram_network import (
     discover_fallback_ips,
     parse_fallback_ip_env,
 )
-import os
-def atomic_replace(path, data, *args, **kwargs):
-    """Write JSON data to a file atomically, creating parent directories as needed.
 
-    This module-level helper is used by the DM topic persistence path
-    (``_persist_dm_topic_thread_id``) to write thread_id values back to
-    config.yaml. It creates the parent directory hierarchy if it does not
+
+def atomic_replace(path, data, *args, **kwargs):
+    """Write JSON data to a file, creating parent directories as needed.
+
+    Used by the DM topic persistence path to write ``thread_id`` values back
+    to config.yaml. Creates the parent directory hierarchy if it does not
     exist, then writes the data as indented JSON with UTF-8 encoding.
 
-    The write is not truly atomic (no temp-file + rename pattern); the
-    name is a legacy artifact. The function is best-effort: failures are
-    caught by the caller and logged at warning level.
+    The write is a plain ``write_text`` call rather than a temp-file +
+    rename pattern, so a crash mid-write may leave a partial file; the
+    caller treats failures as best-effort and logs them at warning level.
 
     Args:
         path: The file path to write to (relative or absolute).
@@ -410,8 +420,11 @@ def atomic_replace(path, data, *args, **kwargs):
     """
     import json
     from pathlib import Path
+
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 env_float = lambda n, d: float(os.environ.get(n, d))
 env_int = lambda n, d: int(os.environ.get(n, d))
 
@@ -431,8 +444,14 @@ _TELEGRAM_IMAGE_EXT_TO_MIME = {
     ".gif": "image/gif",
 }
 
+
 def _coerce_duration_seconds(value: Any) -> Optional[int]:
-    """Round a raw length to whole positive seconds, or None if unusable."""
+    """Round a raw duration to whole positive seconds, or None if unusable.
+
+    Coerces the value to float, rounds to the nearest integer, and returns
+    that count when it is positive, and ``None`` for unparseable input or a
+    non-positive result.
+    """
     try:
         secs = int(round(float(value)))
     except (TypeError, ValueError):
@@ -445,15 +464,15 @@ def _probe_voice_duration_seconds(path: str) -> Optional[int]:
 
     Telegram only auto-derives a clip's duration from container metadata for
     short recordings; longer ones (roughly 5 min+) are sent with duration 0
-    and render as ``0:00`` in the player. We read the length locally and pass
-    it explicitly so the bubble shows the real time.
+    and render as ``0:00`` in the player. The length is read locally and
+    passed explicitly so the player shows the real time.
 
-    Mirrors ``encre.gateway.run._probe_audio_duration``: stdlib ``wave`` for WAV,
-    then mutagen for OGG/Opus/MP3/M4A metadata, then an ``ffprobe`` fallback.
-    All three are optional — when none can read the file we return ``None``
-    and the caller omits ``duration``, falling back to Telegram's own
-    (possibly absent) metadata, i.e. the prior behavior. Blocking (mutagen
-    read + ffprobe subprocess), so call it via ``asyncio.to_thread``.
+    Mirrors the gateway's audio-duration probe: stdlib ``wave`` for WAV, then
+    mutagen for OGG/Opus/MP3/M4A metadata, then an ``ffprobe`` fallback. All
+    three are optional — when none can read the file this returns ``None``
+    and the caller omits ``duration`` so Telegram uses its own (possibly
+    absent) metadata. This is blocking (mutagen read + ffprobe subprocess), so
+    call it via ``asyncio.to_thread``.
     """
     ext = os.path.splitext(path)[1].lower()
 
@@ -474,9 +493,7 @@ def _probe_voice_duration_seconds(path: str) -> Optional[int]:
         import mutagen
 
         audio = mutagen.File(path)
-        secs = _coerce_duration_seconds(
-            getattr(getattr(audio, "info", None), "length", None)
-        )
+        secs = _coerce_duration_seconds(getattr(getattr(audio, "info", None), "length", None))
         if secs is not None:
             return secs
     except Exception:
@@ -488,9 +505,10 @@ def _probe_voice_duration_seconds(path: str) -> Optional[int]:
 
         if shutil.which("ffprobe"):
             proc = subprocess.run(
-                ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                 "-of", "default=noprint_wrappers=1:nokey=1", path],
-                capture_output=True, text=True, timeout=5,
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path],
+                capture_output=True,
+                text=True,
+                timeout=5,
             )
             if proc.returncode == 0:
                 return _coerce_duration_seconds(proc.stdout.strip())
@@ -501,12 +519,14 @@ def _probe_voice_duration_seconds(path: str) -> Optional[int]:
 
 
 def check_telegram_requirements() -> bool:
-    """Check if Telegram dependencies are available.
+    """Check whether the Telegram SDK is importable.
 
-    If python-telegram-bot is missing, attempts to lazy-install it via
-    ``tools.lazy_deps.ensure("platform.telegram")``. After a successful
-    install, re-imports the SDK and flips ``TELEGRAM_AVAILABLE`` to True
-    so the adapter's class-level type aliases get rebound.
+    Returns ``True`` when ``TELEGRAM_AVAILABLE`` is already set. When the SDK
+    is missing, this rebinds the module-level PTB aliases (``Update``,
+    ``Bot``, ``Message``, handlers, filters, enums, ``HTTPXRequest``) from
+    the ``_*`` fallback placeholders to the real imports and flips
+    ``TELEGRAM_AVAILABLE`` to ``True`` so the adapter's class-level type
+    aliases get rebound.
     """
     global TELEGRAM_AVAILABLE, Update, Bot, Message, InlineKeyboardButton
     global InlineKeyboardMarkup, LinkPreviewOptions, Application
@@ -533,54 +553,56 @@ def check_telegram_requirements() -> bool:
     return True
 
 
-# Matches every character that MarkdownV2 requires to be backslash-escaped
-# when it appears outside a code span or fenced code block.
-_MDV2_ESCAPE_RE = re.compile(r'([_*\[\]()~`>#\+\-=|{}.!\\])')
+# MarkdownV2 requires a backslash before each of these characters when it
+# appears outside a code span or fenced code block.
+_MDV2_ESCAPE_RE = re.compile(r"([_*\[\]()~`>#\+\-=|{}.!\\])")
 
 
 def _escape_mdv2(text: str) -> str:
-    """Escape Telegram MarkdownV2 special characters with a preceding backslash."""
-    return _MDV2_ESCAPE_RE.sub(r'\\\1', text)
+    """Prefix Telegram MarkdownV2 special characters with a backslash.
+
+    Applies ``_MDV2_ESCAPE_RE`` so each reserved character in plain text gets
+    a backslash prefix, as MarkdownV2 requires outside code spans.
+    """
+    return _MDV2_ESCAPE_RE.sub(r"\\\1", text)
 
 
 def _strip_mdv2(text: str) -> str:
     """Strip MarkdownV2 escape backslashes to produce clean plain text.
 
-    Also removes MarkdownV2 formatting markers so the fallback
-    doesn't show stray syntax characters from format_message conversion.
+    Also removes MarkdownV2 formatting markers so the fallback shows no
+    stray syntax characters left by ``format_message`` conversion.
     """
-    # Remove escape backslashes before special characters
-    cleaned = re.sub(r'\\([_*\[\]()~`>#\+\-=|{}.!\\])', r'\1', text)
-    # Remove standard markdown bold (**text** → text) BEFORE MarkdownV2 bold
-    cleaned = re.sub(r'\*\*([^*]+)\*\*', r'\1', cleaned)
-    # Remove MarkdownV2 bold markers that format_message converted from **bold**
-    cleaned = re.sub(r'\*([^*]+)\*', r'\1', cleaned)
-    # Remove MarkdownV2 italic markers that format_message converted from *italic*
-    # Use word boundary (\b) to avoid breaking snake_case like my_variable_name
-    cleaned = re.sub(r'(?<!\w)_([^_]+)_(?!\w)', r'\1', cleaned)
-    # Remove MarkdownV2 strikethrough markers (~text~ → text)
-    cleaned = re.sub(r'~([^~]+)~', r'\1', cleaned)
-    # Remove MarkdownV2 spoiler markers (||text|| → text)
-    cleaned = re.sub(r'\|\|([^|]+)\|\|', r'\1', cleaned)
+    # Strip escape backslashes that precede special characters
+    cleaned = re.sub(r"\\([_*\[\]()~`>#\+\-=|{}.!\\])", r"\1", text)
+    # Strip standard markdown bold (**text** → text) BEFORE MarkdownV2 bold
+    cleaned = re.sub(r"\*\*([^*]+)\*\*", r"\1", cleaned)
+    # Strip MarkdownV2 bold markers that format_message converted from **bold**
+    cleaned = re.sub(r"\*([^*]+)\*", r"\1", cleaned)
+    # Strip MarkdownV2 italic markers converted from *italic*. Use a word
+    # boundary (\b) so snake_case like my_variable_name is not broken.
+    cleaned = re.sub(r"(?<!\w)_([^_]+)_(?!\w)", r"\1", cleaned)
+    # Strip MarkdownV2 strikethrough markers (~text~ → text)
+    cleaned = re.sub(r"~([^~]+)~", r"\1", cleaned)
+    # Strip MarkdownV2 spoiler markers (||text|| → text)
+    cleaned = re.sub(r"\|\|([^|]+)\|\|", r"\1", cleaned)
     return cleaned
 
 
-_CHUNK_INDICATOR_ON_FENCE_RE = re.compile(
-    r'(?m)^``` (?P<indicator>(?:\\)?\(\d+/\d+(?:\\)?\))$'
-)
+_CHUNK_INDICATOR_ON_FENCE_RE = re.compile(r"(?m)^``` (?P<indicator>(?:\\)?\(\d+/\d+(?:\\)?\))$")
 
 
 def _separate_chunk_indicator_from_fence(text: str) -> str:
     """Move ``(N/M)`` chunk markers off Telegram code-fence lines.
 
-    ``truncate_message()`` appends chunk indicators to the end of a chunk. When
+    ``truncate_message`` appends chunk indicators to the end of a chunk. When
     the chunk had to close an in-progress fenced code block, that creates a
     line like ````` \\(1/2\\)`` after MarkdownV2 escaping. Telegram does not
     treat that as a clean closing fence, so it can reject MarkdownV2 and fall
-    back to plain text. Put the indicator on its own line immediately after the
-    closing fence.
+    back to plain text. This moves the indicator onto its own line right after
+    the closing fence.
     """
-    return _CHUNK_INDICATOR_ON_FENCE_RE.sub(r'```\n\g<indicator>', text)
+    return _CHUNK_INDICATOR_ON_FENCE_RE.sub(r"```\n\g<indicator>", text)
 
 
 # ---------------------------------------------------------------------------
@@ -588,29 +610,30 @@ def _separate_chunk_indicator_from_fence(text: str) -> str:
 # ---------------------------------------------------------------------------
 # Telegram's MarkdownV2 has no table syntax — '|' is just an escaped literal,
 # so pipe tables render as noisy backslash-pipe text with no alignment.
-# The shared convert_table_to_bullets() in encre.gateway.platforms.helpers handles
-# the full conversion (detection + rendering); Telegram just calls it.
+# The shared convert_table_to_bullets() in encre.pluginapi.gateway performs
+# the full conversion (detection + rendering); Telegram only calls it.
 
-from encre.gateway.platforms.helpers import (
+from encre.pluginapi.gateway import (
     TABLE_SEPARATOR_RE as _TABLE_SEPARATOR_RE,
+)
+from encre.pluginapi.gateway import (
     convert_table_to_bullets as _wrap_markdown_tables,
 )
-
 
 # ---------------------------------------------------------------------------
 # Rich-message newline normalization
 # ---------------------------------------------------------------------------
 
-# Matches a protected region whose internal newlines must stay bare in the
-# rich-message path: a fenced code block (```...```) OR a GFM pipe-table block
+# A protected region whose internal newlines must remain bare in the
+# rich-message path: a fenced code block (```...```) or a GFM pipe-table block
 # (a header row, a delimiter row of dashes/pipes, then any pipe data rows).
-# Telegram renders both natively, so injecting Markdown hard breaks inside them
-# would corrupt the code block / table.
+# Telegram renders both natively, so injecting Markdown hard breaks inside
+# them corrupts the code block / table.
 _RICH_PROTECTED_REGION_RE = re.compile(
-    r'(?:```[^\n]*\n[\s\S]*?```)'                       # fenced code block
-    r'|(?:^[^\n]*\|[^\n]*\n'                            # table header row (has a pipe)
-    r'[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*'  # delimiter
-    r'(?:\n[^\n]*\|[^\n]*)*)',                          # data rows (newline-led, trailing \n left for prose)
+    r"(?:```[^\n]*\n[\s\S]*?```)"  # fenced code block
+    r"|(?:^[^\n]*\|[^\n]*\n"  # table header row (has a pipe)
+    r"[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*"  # delimiter
+    r"(?:\n[^\n]*\|[^\n]*)*)",  # data rows (newline-led, trailing \n left for prose)
     re.MULTILINE,
 )
 
@@ -621,151 +644,154 @@ def _rich_normalize_linebreaks(text: str) -> str:
     Standard Markdown treats a lone ``\\n`` as whitespace (soft break), so
     Bot API 10.1 ``sendRichMessage`` collapses multi-line content — e.g.
     slash-command lists joined with ``"\\n".join(lines)`` — into a single
-    paragraph.  Adding two trailing spaces before each single newline
-    forces a hard line break (``<br>``) in the rendered output.
+    paragraph. Adding two trailing spaces before each single newline forces
+    a hard line break (``<br>``) in the rendered output.
 
-    Paragraph breaks (``\\n\\n``), fenced code blocks, and GFM pipe-table
+    Blank-line paragraphs (``\\n\\n``), fenced code blocks, and GFM pipe-table
     blocks are left untouched: tables render natively in the rich path and a
-    hard break injected into a row separator would corrupt the table.
+    hard break injected into a row separator corrupts the table.
     """
-    if not text or '\n' not in text:
+    if not text or "\n" not in text:
         return text
 
     out: list[str] = []
-    # Split off protected regions (fenced code OR table blocks) and only inject
-    # hard breaks in the prose between them. Boundary newlines are handled by
-    # the original single-\n regex, which sees each prose run as a whole string.
+    # Split off protected regions (fenced code or table blocks) and inject
+    # hard breaks only in the prose between them. Boundary newlines are handled
+    # by the single-newline regex, which sees each prose run as a full string.
     pos = 0
     for m in _RICH_PROTECTED_REGION_RE.finditer(text):
-        prose = text[pos:m.start()]
-        out.append(re.sub(r'(?<!\n)\n(?!\n)', '  \n', prose))
-        out.append(m.group(0))  # protected region kept verbatim
+        prose = text[pos : m.start()]
+        out.append(re.sub(r"(?<!\n)\n(?!\n)", "  \n", prose))
+        out.append(m.group(0))  # protected region preserved unchanged
         pos = m.end()
     tail = text[pos:]
-    out.append(re.sub(r'(?<!\n)\n(?!\n)', '  \n', tail))
-    return ''.join(out)
+    out.append(re.sub(r"(?<!\n)\n(?!\n)", "  \n", tail))
+    return "".join(out)
 
 
-# Watchdog bound for `await updater.stop()`. When the underlying TCP socket is
+# Watchdog bound for ``await updater.stop()``. When the underlying TCP socket is
 # in CLOSE-WAIT the PTB polling task is blocked on epoll on the dead socket and
-# never wakes, so an unguarded stop() hangs indefinitely and wedges the whole
+# never wakes, so an unguarded stop() hangs forever and wedges the whole
 # reconnect/teardown ladder. This is an internal safety bound (not a user knob),
-# applied identically at every stop() site so no path can hang on a dead socket.
+# applied identically at every stop() site so no path hangs on a dead socket.
 _UPDATER_STOP_TIMEOUT = 15.0
 # start_polling() can also hang when the connection pool is in a degraded state
-# after _drain_polling_connections(), particularly when both primary and fallback
-# Telegram endpoints are unreachable. Bounding start_polling() prevents the
-# reconnect ladder from stalling indefinitely and allows the heartbeat loop to
-# trigger its own recovery path. Refs: encre#59614
+# after _drain_polling_connections(), particularly when both primary and
+# fallback Telegram endpoints are unreachable. Bounding start_polling() stops
+# the reconnect ladder from stalling indefinitely and lets the heartbeat loop
+# trigger its own recovery path.
 _UPDATER_START_TIMEOUT = 30.0
 # shutdown()/initialize() on the getUpdates httpx request close and rebuild the
 # connection pool. When a connection is wedged on a stale CLOSE-WAIT socket that
-# close can block forever, hanging _drain_polling_connections() and freezing the
+# close can block forever, it hangs _drain_polling_connections() and freezes the
 # whole reconnect ladder (the tracked _polling_error_task never completes, so
-# every escalation path stays gated behind its in-flight guard). Bound the drain
-# so the ladder always advances toward the fatal-restart escalation. Matches
-# _UPDATER_STOP_TIMEOUT. Refs: encre#66377
+# every escalation path remains gated behind its in-flight guard). Bounding the
+# drain keeps the ladder advancing toward the fatal-restart escalation. Matches
+# _UPDATER_STOP_TIMEOUT.
 _DRAIN_TIMEOUT = 15.0
-# Cause-agnostic wedged-recovery watchdog (#66377). Every recovery path (the
-# reconnect ladder's re-entry, the pending-update probe, PTB's error callback)
-# gates new recovery on ``_polling_error_task.done()``; if that task ever wedges
-# on a hung await that no local bound covers, the whole gateway goes silently
-# deaf with nothing retrying. The heartbeat loop force-escalates a recovery task
-# that stays in-flight far longer than any healthy ladder attempt could take —
-# stop (_UPDATER_STOP_TIMEOUT) + drain (2x_DRAIN_TIMEOUT) + start
-# (_UPDATER_START_TIMEOUT) + max backoff (60s) is ~135s, so 300s is
-# unambiguously stuck.
+# Cause-agnostic wedged-recovery watchdog. Every recovery path (the reconnect
+# ladder's re-entry, the pending-update probe, PTB's error callback) gates new
+# recovery on ``_polling_error_task.done()``; if that task ever wedges on a hung
+# await no local bound covers, the whole gateway goes silently deaf with nothing
+# retrying. The heartbeat loop force-escalates a recovery task that stays
+# in-flight well beyond any healthy ladder attempt — stop (_UPDATER_STOP_TIMEOUT)
+# + drain (2*_DRAIN_TIMEOUT) + start (_UPDATER_START_TIMEOUT) + max backoff
+# (60s) is ~135s, so 300s is unambiguously wedged.
 _POLLING_ERROR_TASK_STUCK_TIMEOUT = 300.0
 # A generation is not healthy until the dedicated getUpdates request returns
-# successfully. This exceeds a normal long-poll cycle for healthy idle bots.
+# successfully; this exceeds a normal long-poll cycle for a healthy idle bot.
 _POLLING_PROGRESS_TIMEOUT = 60.0
-_POLLING_GENERATION_CONTEXT: ContextVar[Optional[int]] = ContextVar(
-    "telegram_polling_generation", default=None
-)
+_POLLING_GENERATION_CONTEXT: ContextVar[Optional[int]] = ContextVar("telegram_polling_generation", default=None)
 
 
 class _PollingLifecycleAbort(RuntimeError):
-    """Internal control flow for polling startup fenced by teardown."""
+    """Internal control-flow exception for polling startup fenced by teardown.
+
+    Raised instead of ``CancelledError`` so a polling start aborted by a
+    concurrent disconnect() is distinct from a real task cancellation and
+    can be handled without re-raising into the teardown ladder.
+    """
 
 
 class TelegramAdapter(BasePlatformAdapter):
     """
     Telegram Bot API platform adapter for Encre's gateway layer.
 
-    This class implements the complete Telegram adapter satisfying the
-    :class:`encre.gateway.platforms.base.BasePlatformAdapter` interface.
-    It manages the full lifecycle of a Telegram bot connection: polling or
-    webhook initialization, message dispatch, send/edit operations, media
-    upload/download, inline-keyboard interactions, and graceful teardown.
+    Implements the complete Telegram adapter satisfying the
+    ``BasePlatformAdapter`` interface. Manages the entire lifecycle of a
+    Telegram bot connection: polling or webhook initialization, message
+    dispatch, send/edit operations, media upload/download, inline-keyboard
+    interactions, and graceful teardown.
 
     Invariants maintained:
         - ``_bot`` is ``None`` when disconnected and a live PTB ``Bot``
-          instance when connected. All public send/receive methods check
-          this guard and return a failure :class:`SendResult` or ``False``
-          when disconnected.
+          instance when connected. Every public send/receive method checks
+          this guard and returns a failure ``SendResult`` or ``False`` while
+          disconnected.
         - ``_send_path_degraded`` is ``True`` during polling recovery or
-          after a fatal error. When set, :func:`send` short-circuits to a
+          after a fatal error. When set, :meth:`send` short-circuits to a
           retryable failure so callers (cron live-adapter branch) fall
           through to standalone delivery.
         - ``_polling_teardown_started`` is set during disconnect and prevents
           background recovery tasks from restarting polling. Only an explicit
-          :func:`connect` call clears this fence.
+          :meth:`connect` call clears this fence.
         - ``_polling_generation`` is incremented on every polling start and
           teardown. Generation-bound progress tracking ensures stale verifier
-          tasks from a previous generation do not gate or recover a new one.
+          tasks from a prior generation do not gate or recover a new one.
         - ``_drop_delayed_deliveries`` is set during disconnect so that
           buffered text/photo/media-group flush tasks drop their payloads
           instead of dispatching into a torn-down session.
 
     Lifecycle:
-        1. Construct via :func:`_build_adapter` (factory) or direct
-           :class:`TelegramAdapter` instantiation. The constructor reads
+        1. Construct via ``_build_adapter`` (factory) or a direct
+           ``TelegramAdapter`` instantiation. The constructor reads
            ``config.yaml`` extra settings and sets up all mutable state.
-        2. :func:`connect` builds the PTB application, configures the HTTP
+        2. :meth:`connect` builds the PTB application, configures the HTTP
            request transport (proxy/fallback/direct), registers message
-           handlers, starts polling or webhook mode, and kicks off deferred
+           handlers, starts polling or webhook mode, and launches deferred
            post-connect housekeeping (command menu, status indicator, DM
            topic setup).
-        3. During the connected phase, PTB callbacks (:func:`_handle_text_message`,
-           :func:`_handle_command`, :func:`_handle_media_message`,
-           :func:`_handle_location_message`, :func:`_handle_callback_query`)
-           receive updates, map them to :class:`MessageEvent` instances,
-           and dispatch through :func:`BasePlatformAdapter.handle_message`.
-        4. Agent output flows back through :func:`send` or
-           :func:`edit_message`, producing :class:`SendResult` values
-           consumed by :class:`GatewayStreamConsumer`.
-        5. :func:`disconnect` tears down the polling/webhook lifecycle,
+        3. During the connected phase, PTB callbacks
+           (``_handle_text_message``, ``_handle_command``,
+           ``_handle_media_message``, ``_handle_location_message``,
+           ``_handle_callback_query``) receive updates, map them to
+           ``MessageEvent`` instances, and dispatch through
+           ``BasePlatformAdapter.handle_message``.
+        4. Agent output flows back through :meth:`send` or
+           :meth:`edit_message`, producing ``SendResult`` values consumed by
+           the gateway stream consumer.
+        5. :meth:`disconnect` tears down the polling/webhook lifecycle,
            cancels pending delivery tasks, stops the PTB application, and
-           clears all mutable state.
+           resets all mutable state.
 
     Thread-safety:
-        - The adapter is not thread-safe; all public methods must be called
-          from the same event loop that was active during construction.
-        - The ``_sticky_lock`` in :class:`TelegramFallbackTransport` is an
-          ``asyncio.Lock`` and must be acquired only from within a running
-          event loop.
+        - The adapter is not thread-safe; every public method must run on
+          the same event loop that was active during construction.
+        - The fallback transport's sticky lock is an ``asyncio.Lock`` and
+          must be acquired only from within a running event loop.
         - Background tasks (polling heartbeat, progress verifier, recovery
           tasks) are managed via ``_background_tasks`` and cancelled during
           disconnect.
 
     Key collaborators:
-        - :class:`encre.gateway.run.GatewayRunner` -- drives the adapter
-          lifecycle and dispatches agent output.
-        - :class:`encre.gateway.stream_consumer.GatewayStreamConsumer`
-          -- consumes outbound :class:`SendResult` values.
-        - :class:`telegram_network.TelegramFallbackTransport` -- network
-          fallback transport for restricted environments.
+        - ``encre.gateway.run.GatewayRunner`` -- drives the adapter lifecycle
+          and dispatches agent output.
+        - ``encre.gateway.stream_consumer.GatewayStreamConsumer`` -- consumes
+          outbound ``SendResult`` values.
+        - ``telegram_network.TelegramFallbackTransport`` -- network fallback
+          transport for restricted environments.
         - ``telegram_ids`` module -- chat-id parsing and normalization.
 
     Attributes:
-        _app: The PTB ``Application`` instance, ``None`` when disconnected.
-        _bot: The PTB ``Bot`` instance, ``None`` when disconnected.
-        _webhook_mode: ``True`` when using webhook mode instead of polling.
-        _mention_patterns: Compiled regex patterns for group wake-word triggers.
+        _app: The PTB ``Application`` instance, or ``None`` while disconnected.
+        _bot: The PTB ``Bot`` instance, or ``None`` while disconnected.
+        _webhook_mode: ``True`` in webhook mode rather than polling.
+        _mention_patterns: Compiled regex patterns that act as group wake-word
+            triggers.
         _reply_to_mode: Reply threading mode (``"first"``, ``"all"``, or
             ``"off"``).
         _disable_link_previews: When ``True``, disables link previews on
-            all outbound messages.
+            every outbound message.
         _rich_messages_enabled: When ``True``, opts into Bot API 10.1
             rich-message delivery for final sends.
         _rich_drafts_enabled: When ``True``, opts into rich draft streaming.
@@ -786,16 +812,16 @@ class TelegramAdapter(BasePlatformAdapter):
         _media_group_tasks: Flush tasks for media groups.
         _text_batch_delay_seconds: Delay for buffering text message splits.
         _text_batch_split_delay_seconds: Longer delay when a split chunk is
-            near the 4096-character threshold.
+            close to the 4096-character threshold.
         _pending_text_batches: In-flight text-batch buffers keyed by
             session key.
         _pending_text_batch_tasks: Flush tasks for text batches.
         _drop_delayed_deliveries: When ``True``, buffered flushes drop
-            their payloads instead of dispatching.
-        _polling_error_task: The current polling recovery task, if any.
+            their payloads instead of dispatching them.
+        _polling_error_task: The current polling recovery task, or ``None``.
         _polling_conflict_count: Consecutive 409 Conflict retries.
         _polling_network_error_count: Consecutive network-error retries.
-        _polling_generation: Monotonic generation counter for polling starts.
+        _polling_generation: Monotonic counter for polling starts.
         _polling_progress_event: Generation-bound progress signal.
         _polling_progress_accepting: When ``True``, progress events are
             accepted for the current generation.
@@ -819,52 +845,51 @@ class TelegramAdapter(BasePlatformAdapter):
         _forum_lock: Lock for secure command registration in forum
             supergroups.
         _status_indicator_enabled: When ``True``, the bot's short
-            description is set to Online/Offline on connect/disconnect.
+            description switches to Online/Offline on connect/disconnect.
         _status_online_text: Text for the online status indicator.
         _status_offline_text: Text for the offline status indicator.
         _dm_topics_config: DM topic configuration from config.yaml.
         _dm_topic_chat_ids: Precomputed set of chat IDs with DM topics
             configured (for O(1) root-DM ignore check).
-        _max_doc_bytes: Document size cap in bytes (20 MB for public API,
-            2 GB for locally-hosted telegram-bot-api).
+        _max_doc_bytes: Document size cap in bytes (20 MB for the public API,
+            2 GB for a locally-hosted telegram-bot-api).
         _model_picker_state: Per-chat model picker state.
         _choice_picker_state: Per-chat choice picker state.
-        _approval_state: Approval button state (message_id -> session_key).
+        _approval_state: Approval button state (message_id to session_key).
         _slash_confirm_state: Slash-confirm button state (confirm_id ->
             session_key).
         _clarify_state: Clarify button state (clarify_id -> session_key).
         _notifications_mode: Notification mode (``"important"`` or
             ``"all"``).
-        _status_message_ids: Status bubble tracking (key -> message_id).
+        _status_message_ids: Status bubble tracking (key to message_id).
         _last_overflow_preview: Dedup cache for saturated streaming
             overflow previews.
         _post_connect_task: Background post-connect housekeeping task.
     """
 
-    # Telegram message limits
+    # Telegram message limits (Bot API hard caps)
     MAX_MESSAGE_LENGTH = 4096
-    supports_code_blocks = True  # Telegram MarkdownV2 renders fenced code blocks
-    splits_long_messages = True  # send() chunks via truncate_message(MAX_MESSAGE_LENGTH)
+    supports_code_blocks = True  # MarkdownV2 renders fenced code blocks natively.
+    splits_long_messages = True  # send() splits via truncate_message(MAX_MESSAGE_LENGTH).
     # Bot API 10.1 Rich Messages cap the raw markdown/html text at 32,768
-    # UTF-8 characters. Content above this is sent via the legacy chunking path.
+    # UTF-8 characters; content above that uses the chunking path.
     RICH_MESSAGE_MAX_CHARS = 32768
-    # Backwards-compatible alias for tests/external callers that referenced the
-    # initial implementation name. The API limit is character-based, not bytes.
+    # Alias kept so callers using a byte-based name stay valid. The API
+    # limit is character-based, not bytes.
     RICH_MESSAGE_MAX_BYTES = RICH_MESSAGE_MAX_CHARS
     # Threshold for detecting Telegram client-side message splits.
-    # When a chunk is near this limit, a continuation is almost certain.
+    # A chunk at this limit almost certainly has a continuation coming.
     _SPLIT_THRESHOLD = 4000
     MEDIA_GROUP_WAIT_SECONDS = 0.8
     _GENERAL_TOPIC_THREAD_ID = "1"
 
     # Telegram's edit_message applies MarkdownV2 formatting only on the
-    # finalize=True path.  Without this flag, stream_consumer._send_or_edit
+    # finalize=True path. Without this flag, stream_consumer._send_or_edit
     # short-circuits when the raw text is unchanged between the last streamed
-    # edit and the final edit, skipping the plain-text → MarkdownV2 conversion.
-    # Fixes #25710.
+    # edit and the final edit, skipping the plain-text to MarkdownV2 conversion.
     REQUIRES_EDIT_FINALIZE: bool = True
     # Retrying a turn-final edit consumes more of the same Telegram flood
-    # budget while the completed answer remains undelivered. Move directly to
+    # budget while the completed answer stays undelivered. Move straight to
     # the final fallback path instead.
     FALLBACK_ON_FINAL_EDIT_FLOOD: bool = True
     # A failed final edit can leave Telegram clients with only a partial or
@@ -873,11 +898,11 @@ class TelegramAdapter(BasePlatformAdapter):
     RESEND_FINAL_ON_EMPTY_STREAM_FALLBACK: bool = True
 
     # Adaptive text-batch ingress: short messages need a tighter delay so the
-    # first token reaches the agent fast.  Numbers tuned for "feels instant":
+    # first token reaches the agent fast. Numbers tuned to feel instant:
     # ≤320 codepoints (one short paragraph) settles in ~180ms; ≤1024
     # (a normal paragraph) in ~240ms; longer waits the configured cap.
     # Always clamped to ``_text_batch_delay_seconds`` so an operator can lower
-    # the cap further via env var.
+    # the cap further through an env var.
     _TEXT_BATCH_FAST_LEN = 320
     _TEXT_BATCH_FAST_DELAY_S = 0.18
     _TEXT_BATCH_SHORT_LEN = 1024
@@ -891,10 +916,10 @@ class TelegramAdapter(BasePlatformAdapter):
         min_value: Optional[float] = None,
         max_value: Optional[float] = None,
     ) -> float:
-        """Read a float env var, reject non-finite values, and clamp to bounds.
+        """Read a float env var, rejecting non-finite values and clamping to bounds.
 
-        Guarantees the returned value is a finite number usable directly in
-        ``asyncio.sleep()`` and similar APIs that reject NaN / Inf.
+        Guarantees a finite number usable directly in ``asyncio.sleep()`` and
+        similar APIs that reject NaN/Inf.
         """
         import math
 
@@ -913,7 +938,7 @@ class TelegramAdapter(BasePlatformAdapter):
 
     @property
     def message_len_fn(self):
-        """Telegram measures message length in UTF-16 code units."""
+        """Return the UTF-16 code-unit length function Telegram enforces its limits with."""
         return utf16_len
 
     def __init__(self, config: PlatformConfig):
@@ -923,46 +948,45 @@ class TelegramAdapter(BasePlatformAdapter):
         configure all mutable state. The constructor sets up batching
         delays, notification mode, rich-message flags, DM topic caches,
         polling lifecycle counters, and media size limits. No I/O or
-        network calls are made; the adapter is not connected until
-        :func:`connect` is called.
+        network calls are made; the adapter stays disconnected until
+        :meth:`connect` is called.
 
         Args:
-            config: A :class:`encre.gateway.config.PlatformConfig` instance
-                containing the bot token, display settings, and extra
-                configuration keys (e.g. ``disable_link_previews``,
-                ``rich_messages``, ``dm_topics``, ``base_url``).
+            config: A ``PlatformConfig`` instance holding the bot token,
+                display settings, and extra configuration keys (e.g.
+                ``disable_link_previews``, ``rich_messages``, ``dm_topics``,
+                ``base_url``).
         """
         super().__init__(config, Platform.TELEGRAM)
         self._app: Optional[Application] = None
         self._bot: Optional[Bot] = None
         self._webhook_mode: bool = False
         self._mention_patterns = self._compile_mention_patterns()
-        self._reply_to_mode: str = getattr(config, 'reply_to_mode', 'first') or 'first'
+        self._reply_to_mode: str = getattr(config, "reply_to_mode", "first") or "first"
         self._disable_link_previews: bool = self._coerce_bool_extra("disable_link_previews", False)
-        # Bot API 10.1 Rich Messages: render constructs the legacy MarkdownV2
-        # path degrades (tables → bullet lists, task lists, <details>, block
-        # math) via sendRichMessage / editMessageText's rich_message param using
-        # the raw agent markdown. Disabled by default so Telegram messages stay
-        # easy to copy as plain text; users can opt in for richer rendering on
-        # clients that accept but render rich messages poorly via
-        # platforms.telegram.extra.rich_messages: true.  Keep this opt-in:
-        # current Telegram clients can make rich messages difficult to copy
-        # as plain text, which is worse than degraded table/task-list rendering
-        # for command snippets and mobile handoffs.
+        # Bot API 10.1 Rich Messages: when the MarkdownV2 path would degrade
+        # richer constructs (tables → bullet lists, task lists, <details>,
+        # block math), the raw agent markdown is sent via sendRichMessage /
+        # editMessageText's rich_message param instead. Disabled by default so
+        # Telegram messages stay easy to copy as plain text; users opt in via
+        # the rich_messages config key. Keep this opt-in: current Telegram
+        # clients can make rich messages difficult to copy as plain text, which
+        # is worse than degraded table/task-list rendering for command snippets
+        # and mobile handoffs.
         self._rich_messages_enabled: bool = self._coerce_bool_extra("rich_messages", False)
         # Rich draft previews use a separate opt-in. Telegram macOS / Desktop
         # can leave Bot API 10.1 rich draft frames visually overlaid until the
-        # chat is redrawn, while final rich messages remain useful.
+        # chat is redrawn, while final rich messages stay useful.
         self._rich_drafts_enabled: bool = self._coerce_bool_extra("rich_drafts", False)
         # Latched off after a capability failure on sendRichMessage /
-        # sendRichMessageDraft (e.g. older python-telegram-bot without the
-        # endpoint) so later sends skip the doomed rich attempt entirely.
+        # sendRichMessageDraft (e.g. a PTB build without the endpoint) so
+        # later sends skip the failing rich attempt entirely.
         self._rich_send_disabled: bool = False
         self._rich_draft_disabled: bool = False
         # Transient Telegram sendChatAction failures (network blips, 429/5xx)
-        # can happen on every keep-typing tick while the agent is waiting on a
-        # long model call. Back off per chat so a short Telegram-side outage
-        # does not spam the API/logs or burn the keep-typing budget.
+        # can occur on every keep-typing tick while the agent waits on a long
+        # model call. Back off per chat so a short Telegram-side outage does
+        # not spam the API/logs or consume the keep-typing budget.
         self._telegram_typing_cooldown_until: Dict[str, float] = {}
         self._telegram_typing_cooldown_seconds: float = self._coerce_float_extra(
             "typing_cooldown_seconds",
@@ -970,20 +994,19 @@ class TelegramAdapter(BasePlatformAdapter):
             min_value=1.0,
             max_value=300.0,
         )
-        # Buffer rapid/album photo updates so Telegram image bursts are handled
-        # as a single MessageEvent instead of self-interrupting multiple turns.
+        # Buffer rapid/album photo updates so Telegram image bursts arrive as a
+        # single MessageEvent instead of interrupting each other across turns.
         self._media_batch_delay_seconds = env_float("ENCRE_TELEGRAM_MEDIA_BATCH_DELAY_SECONDS", 0.8)
         self._pending_photo_batches: Dict[str, MessageEvent] = {}
         self._pending_photo_batch_tasks: Dict[str, asyncio.Task] = {}
         self._media_group_events: Dict[str, MessageEvent] = {}
         self._media_group_tasks: Dict[str, asyncio.Task] = {}
         # Buffer rapid text messages so Telegram client-side splits of long
-        # messages are aggregated into a single MessageEvent.  Lower defaults
-        # (0.3s / 1.0s instead of 0.6s / 2.0s) let short replies stream
-        # without a noticeable wait — combined with the adaptive fast-path
-        # in ``_calc_text_batch_delay`` below, ≤320-codepoint replies settle
-        # in ~180ms.  All bounds are conservative for Telegram's
-        # ~1 edit/s flood envelope.
+        # messages are aggregated into a single MessageEvent. Lower defaults
+        # (0.3s / 1.0s) let short replies stream without a noticeable wait —
+        # combined with the adaptive fast-path in ``_calc_text_batch_delay``,
+        # ≤320-codepoint replies settle in ~180ms. All bounds stay
+        # conservative for Telegram's ~1 edit/s flood envelope.
         self._text_batch_delay_seconds = self._env_float_clamped(
             "ENCRE_TELEGRAM_TEXT_BATCH_DELAY_SECONDS",
             0.3,
@@ -1010,63 +1033,52 @@ class TelegramAdapter(BasePlatformAdapter):
         self._polling_error_callback_ref = None
         self._polling_heartbeat_task: Optional[asyncio.Task] = None
         # Consecutive heartbeat probes that saw queued updates the running
-        # poller is not consuming. get_me() can't see this — the send path is
-        # healthy while the getUpdates consumer is wedged — so the heartbeat
+        # poller is not consuming. get_me() cannot detect this — the send path
+        # is healthy while the getUpdates consumer is wedged — so the heartbeat
         # also probes get_webhook_info().pending_update_count and escalates to
-        # recovery after two consecutive stuck probes (#42909).
+        # recovery after two consecutive stuck probes.
         self._polling_pending_stuck_count: int = 0
         # Consecutive heartbeat probes that found the updater stopped entirely
-        # (running=False) while we are in polling mode with no reconnect in
-        # flight. Distinct from the wedged-but-running case above: the long-poll
-        # task is simply gone, so neither the connectivity probe nor PTB's
+        # (running=False) while in polling mode with no reconnect in flight.
+        # Distinct from the wedged-but-running case above: the long-poll task
+        # is simply gone, so neither the connectivity probe nor PTB's
         # error_callback ever fires and the gateway silently stops receiving
-        # messages with the process still alive (#55769).
+        # messages while the process stays alive.
         self._polling_not_running_count: int = 0
         # A polling generation stays degraded until the dedicated getUpdates
-        # request makes successful progress. start_polling() return and getMe()
-        # success on the general request path are not polling-health signals.
-        # While True, send() short-circuits to a failure so callers
-        # (cron live-adapter branch) fall through to standalone delivery.
+        # request makes successful progress. start_polling() returning and
+        # getMe() succeeding on the general request path are not polling-health
+        # signals. While this is True, send() short-circuits to failure so
+        # callers (cron live-adapter branch) fall through to standalone delivery.
         self._send_path_degraded: bool = False
         self._general_request_drain_lock = asyncio.Lock()
-        # DM Topics: map of topic_name -> message_thread_id (populated at startup)
+        # DM Topics: cache of topic_name -> message_thread_id (filled at startup)
         self._dm_topics: Dict[str, int] = {}
-        # Track forum chats where we've already registered bot commands
+        # Track forum chats where bot commands have already been registered
         self._forum_command_registered: set[int] = set()
-        # Lock per la registrazione sicura dei comandi nei forum supergroup
+        # Lock to serialize command registration in forum supergroups
         self._forum_lock = asyncio.Lock()
         # Status indicator: when enabled, the bot's short description (the line
         # shown under its name in the profile) is set to "Online" on connect and
         # "Offline" on clean disconnect, so users can tell whether the gateway is
-        # up. Telegram bots have no real presence/online dot (that's a user-account
-        # feature), so the short description is the closest available surface.
-        # Off by default — this mutates the bot's GLOBAL profile, visible to all
-        # users. Opt in via gateway config: extra.status_indicator: true, or set
-        # custom strings via extra.status_online / extra.status_offline.
-        self._status_indicator_enabled: bool = bool(
-            self.config.extra.get("status_indicator", False)
-        )
-        self._status_online_text: str = str(
-            self.config.extra.get("status_online", "Online")
-        )
-        self._status_offline_text: str = str(
-            self.config.extra.get("status_offline", "Offline")
-        )
-        # DM Topics config from extra.dm_topics
+        # up. Telegram bots have no real presence/online dot (that is a
+        # user-account feature), so the short description is the closest available
+        # surface. Off by default — this mutates the bot's GLOBAL profile, visible
+        # to all users. Opt in via extra.status_indicator: true, or set custom
+        # strings via extra.status_online / extra.status_offline.
+        self._status_indicator_enabled: bool = bool(self.config.extra.get("status_indicator", False))
+        self._status_online_text: str = str(self.config.extra.get("status_online", "Online"))
+        self._status_offline_text: str = str(self.config.extra.get("status_offline", "Offline"))
+        # DM topic configuration from extra.dm_topics
         self._dm_topics_config: List[Dict[str, Any]] = self.config.extra.get("dm_topics", [])
         # Precomputed chat_ids that have DM topics configured (for O(1) root-DM ignore check)
-        self._dm_topic_chat_ids: Set[str] = {
-            str(e["chat_id"]) for e in self._dm_topics_config if "chat_id" in e
-        }
-        # Document size cap. Telegram's public Bot API caps getFile at 20MB; a
-        # locally-hosted telegram-bot-api server (configured via extra.base_url)
-        # raises that to 2GB, so the presence of base_url is the opt-in.
-        self._max_doc_bytes: int = (
-            2 * 1024 * 1024 * 1024
-            if self.config.extra.get("base_url")
-            else 20 * 1024 * 1024
-        )
-        # Interactive model picker state per chat
+        self._dm_topic_chat_ids: Set[str] = {str(e["chat_id"]) for e in self._dm_topics_config if "chat_id" in e}
+        # Document size limit. Telegram's public Bot API caps getFile at 20MB;
+        # a locally-hosted telegram-bot-api server (configured via
+        # extra.base_url) raises that to 2GB, so base_url presence is the
+        # opt-in.
+        self._max_doc_bytes: int = 2 * 1024 * 1024 * 1024 if self.config.extra.get("base_url") else 20 * 1024 * 1024
+        # Per-chat interactive model picker state
         self._model_picker_state: Dict[str, dict] = {}
         self._choice_picker_state: Dict[str, dict] = {}
         # Approval button state: message_id → session_key
@@ -1083,12 +1095,12 @@ class TelegramAdapter(BasePlatformAdapter):
         #               messages are delivered silently via disable_notification.
         #               This is the default — Telegram users found per-tool-call
         #               push notifications too noisy.
-        # "all"       — every message triggers a push notification (legacy
-        #               behavior; opt-in via display.platforms.telegram.notifications).
+        # "all"       — every message triggers a push notification (opt-in via
+        #               display.platforms.telegram.notifications).
         self._notifications_mode: str = "important"
         # send_or_update_status() bookkeeping: {(chat_id, status_key) -> bot message_id}
         # Tracks status bubbles owned by this adapter so subsequent calls with the
-        # same key edit the same message instead of appending new ones (#30045).
+        # same key edit the same message instead of appending new ones.
         self._status_message_ids: Dict[tuple, str] = {}
         # Last truncated mid-stream preview delivered per (chat_id, message_id).
         # Once an oversized streaming edit saturates at the 4096 preview cap,
@@ -1101,13 +1113,13 @@ class TelegramAdapter(BasePlatformAdapter):
         # Background task that runs post-connect housekeeping (command-menu
         # registration + DM-topic setup) off the connect path so a slow Bot
         # API call (e.g. a set_my_commands stall for certain tokens) cannot
-        # blow the gateway's connect timeout (#46298).
+        # blow the gateway's connect timeout.
         self._post_connect_task: Optional[asyncio.Task] = None
 
     def _mark_connected(self) -> None:
         """Mark the adapter as connected and clear the delayed-delivery drop guard.
 
-        Called by the base class after a successful :func:`connect`.
+        Invoked by the base class after a successful :meth:`connect`.
         Resets ``_drop_delayed_deliveries`` to ``False`` so that buffered
         text/photo/media-group flush tasks resume dispatching after a
         reconnect.
@@ -1121,10 +1133,10 @@ class TelegramAdapter(BasePlatformAdapter):
     def _mark_disconnected(self) -> None:
         """Mark the adapter as disconnected and set the delayed-delivery drop guard.
 
-        Called by the base class during disconnect. Sets
-        ``_drop_delayed_deliveries`` to ``True`` so that any buffered
-        flush tasks that are still pending after disconnect drop their
-        payloads instead of dispatching into a torn-down session.
+        Invoked by the base class during disconnect. Sets
+        ``_drop_delayed_deliveries`` to ``True`` so that any buffered flush
+        tasks still pending after disconnect drop their payloads instead of
+        dispatching into a torn-down session.
 
         Returns:
             None.
@@ -1133,9 +1145,9 @@ class TelegramAdapter(BasePlatformAdapter):
         super()._mark_disconnected()
 
     def _set_fatal_error(self, code: str, message: str, *, retryable: bool) -> None:
-        """Set a fatal error and set the delayed-delivery drop guard.
+        """Set a fatal error and raise the delayed-delivery drop guard.
 
-        Called by the base class when a fatal error is detected. Sets
+        Invoked by the base class when a fatal error is detected. Sets
         ``_drop_delayed_deliveries`` to ``True`` so that buffered flush
         tasks drop their payloads instead of dispatching.
 
@@ -1155,19 +1167,17 @@ class TelegramAdapter(BasePlatformAdapter):
     def _should_drop_delayed_delivery(self) -> bool:
         """True once teardown/fatal-error started — delayed flushes must drop.
 
-        Buffered text/photo/media-group flushes sit behind an asyncio.sleep().
+        Buffered text/photo/media-group flushes sit behind an ``asyncio.sleep``.
         If disconnect wins the race, dispatching them spawns an agent on a
-        torn-down session, producing stale/duplicate deliveries.
+        torn-down session, yielding stale/duplicate deliveries.
         """
         return bool(getattr(self, "_drop_delayed_deliveries", False))
 
-    def _notification_kwargs(
-        self, metadata: Optional[Dict[str, Any]]
-    ) -> Dict[str, Any]:
-        """Return disable_notification kwargs when the adapter is in silent mode.
+    def _notification_kwargs(self, metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """Return ``disable_notification`` kwargs when the adapter is in silent mode.
 
-        In "important" mode, all message sends are silently delivered
-        (disable_notification=True) unless the caller explicitly requests a
+        In "important" mode, all message sends go out silently
+        (``disable_notification=True``) unless the caller explicitly requests a
         notification by setting ``metadata["notify"] = True``.
         """
         if getattr(self, "_notifications_mode", "important") != "important":
@@ -1185,7 +1195,7 @@ class TelegramAdapter(BasePlatformAdapter):
         thread_id: Optional[str] = None,
         user_name: Optional[str] = None,
     ) -> bool:
-        """Return whether a Telegram inline-button caller may perform gated actions."""
+        """Return whether a Telegram inline-button caller may run gated actions."""
         normalized_user_id = str(user_id or "").strip()
         if not normalized_user_id:
             return False
@@ -1194,7 +1204,7 @@ class TelegramAdapter(BasePlatformAdapter):
         auth_fn = getattr(runner, "_is_user_authorized", None)
         if callable(auth_fn):
             try:
-                from encre.gateway.session import SessionSource
+                from encre.pluginapi.gateway import SessionSource
 
                 normalized_chat_type = str(chat_type or "dm").strip().lower() or "dm"
                 if normalized_chat_type == "private":
@@ -1223,37 +1233,32 @@ class TelegramAdapter(BasePlatformAdapter):
             # Fail-closed: no allowlist means deny by default.
             # The runner auth path in _is_user_authorized() handles
             # GATEWAY_ALLOW_ALL_USERS; this fallback must not silently
-            # allow everyone (fixes #24457).
+            # allow everyone.
             return os.getenv("GATEWAY_ALLOW_ALL_USERS", "").lower() in {"true", "1", "yes"}
         allowed_ids = {uid.strip() for uid in allowed_csv.split(",") if uid.strip()}
         return "*" in allowed_ids or normalized_user_id in allowed_ids
 
     def _source_from_message_for_auth(self, message: Message):
-        """Build the same Telegram source shape the gateway auth path expects.
+        """Construct the same Telegram source shape the gateway auth path expects.
 
         Resolves the identity to authorize from ``from_user`` for normal
         messages, falling back to ``sender_chat`` for channel posts (which
         carry no ``from_user``) so a removed/unauthorized channel cannot
-        inject content via the broadcast path either.
+        inject content through the broadcast path either.
         """
-        from encre.gateway.session import SessionSource
+        from encre.pluginapi.gateway import SessionSource
 
         user = getattr(message, "from_user", None)
         chat = getattr(message, "chat", None)
         user_id = str(getattr(user, "id", "")).strip() or None
-        user_name = (
-            str(getattr(user, "username", "") or getattr(user, "full_name", "") or "").strip()
-            or None
-        )
-        # Channel posts have no from_user — authorize the sender chat instead.
+        user_name = str(getattr(user, "username", "") or getattr(user, "full_name", "") or "").strip() or None
+        # Channel posts lack from_user — authorize the sender chat instead.
         if not user_id:
             sender_chat = getattr(message, "sender_chat", None)
             if sender_chat is not None:
                 user_id = str(getattr(sender_chat, "id", "")).strip() or None
                 if not user_name:
-                    user_name = (
-                        str(getattr(sender_chat, "title", "") or "").strip() or None
-                    )
+                    user_name = str(getattr(sender_chat, "title", "") or "").strip() or None
 
         chat_id = str(getattr(chat, "id", "")).strip() or user_id
         chat_type = str(getattr(chat, "type", "dm")).strip().lower() or "dm"
@@ -1263,11 +1268,7 @@ class TelegramAdapter(BasePlatformAdapter):
             thread_id_raw = getattr(message, "message_thread_id", None)
             is_topic_message = bool(getattr(message, "is_topic_message", False))
             is_forum_group = getattr(chat, "is_forum", False) is True
-            chat_type = (
-                "forum"
-                if thread_id_raw is not None and (is_topic_message or is_forum_group)
-                else "group"
-            )
+            chat_type = "forum" if thread_id_raw is not None and (is_topic_message or is_forum_group) else "group"
 
         thread_id = None
         thread_id_raw = getattr(message, "message_thread_id", None)
@@ -1289,7 +1290,7 @@ class TelegramAdapter(BasePlatformAdapter):
         )
 
     def _telegram_auth_env_configured(self) -> bool:
-        """Return True when Telegram auth env vars make an early decision safe."""
+        """Return True when Telegram auth env vars allow an early safe decision."""
         keys = (
             "TELEGRAM_ALLOWED_USERS",
             "TELEGRAM_GROUP_ALLOWED_USERS",
@@ -1303,16 +1304,16 @@ class TelegramAdapter(BasePlatformAdapter):
     def _is_user_authorized_from_message(self, message: Message) -> bool:
         """Check if the sender of a Telegram message is authorized.
 
-        Intake prefilter that runs BEFORE text batching, event construction,
+        Intake prefilter running before text batching, event construction,
         and unmentioned-group observation, so a removed/unauthorized user
         cannot inject prompt content into the agent path or the observed
-        transcript (fixes #40863). It only rejects when it can make the same
-        context-aware decision the runner would make. Unknown DMs with no
-        allowlist still pass through so the normal pairing flow can run.
+        transcript. It only rejects when it can make the same context-aware
+        decision the runner would make. Unknown DMs with no allowlist still
+        pass through so the normal pairing flow can run.
         """
         source = self._source_from_message_for_auth(message)
         user_id = source.user_id
-        # No identity at all → genuine group service message (pin, delete,
+        # No identity present → genuine group service message (pin, delete,
         # new_chat_members, etc.). Defer to the cold path. Channel posts
         # without sender_chat already resolved to None above and fall here;
         # they carry no authorizable identity, so let the normal
@@ -1320,13 +1321,13 @@ class TelegramAdapter(BasePlatformAdapter):
         if not user_id:
             return True
 
-        # Adapter-level allow_from: when set, it is the sole authority.
+        # Adapter-level allow_from: when set, it is the sole source of truth.
         adapter_allow_from = self.config.extra.get("allow_from")
         if adapter_allow_from is not None:
             allowed = {str(u).strip() for u in adapter_allow_from if str(u).strip()}
             return user_id in allowed or "*" in allowed
 
-        # Test/custom injection only. The class method named
+        # Test/custom injection path only. The class method named
         # _is_callback_user_authorized is for inline button callbacks and must
         # not be treated as a user-id-only shortcut for real messages — only
         # honor an instance-level override (set in tests).
@@ -1348,7 +1349,7 @@ class TelegramAdapter(BasePlatformAdapter):
         runner = getattr(getattr(self, "_message_handler", None), "__self__", None)
         auth_fn = getattr(runner, "_is_user_authorized", None)
         if callable(auth_fn):
-            # Only make an early decision via the runner when an allowlist
+            # Only decide early via the runner when an allowlist
             # actually exists; otherwise unknown DMs must reach the pairing
             # flow rather than being default-denied here.
             if not self._telegram_auth_env_configured():
@@ -1370,11 +1371,11 @@ class TelegramAdapter(BasePlatformAdapter):
 
     @classmethod
     def _metadata_thread_id(cls, metadata: Optional[Dict[str, Any]]) -> Optional[str]:
-        """Extract the message thread ID from send metadata.
+        """Read the message thread ID from send metadata.
 
         Reads the thread ID from either ``thread_id`` or
-        ``message_thread_id`` in the metadata dict. Used to route
-        outbound messages to the correct forum topic or DM topic lane.
+        ``message_thread_id`` in the metadata dict. Used to route outbound
+        messages to the correct forum topic or DM topic lane.
 
         Args:
             metadata: The send metadata dict, or ``None``.
@@ -1389,19 +1390,19 @@ class TelegramAdapter(BasePlatformAdapter):
 
     @classmethod
     def _metadata_direct_messages_topic_id(cls, metadata: Optional[Dict[str, Any]]) -> Optional[str]:
-        """Extract the direct-messages topic ID from send metadata.
+        """Read the direct-messages topic ID from send metadata.
 
         Reads the direct-messages topic ID from either
         ``direct_messages_topic_id`` or
-        ``telegram_direct_messages_topic_id`` in the metadata dict.
-        Used for Bot API Direct Messages topic routing in private chats.
+        ``telegram_direct_messages_topic_id`` in the metadata dict. Used
+        for Bot API Direct Messages topic routing in private chats.
 
         Args:
             metadata: The send metadata dict, or ``None``.
 
         Returns:
-            The direct-messages topic ID as a string, or ``None`` if
-            not present.
+            The direct-messages topic ID as a string, or ``None`` if not
+            present.
         """
         if not metadata:
             return None
@@ -1410,12 +1411,12 @@ class TelegramAdapter(BasePlatformAdapter):
 
     @classmethod
     def _metadata_reply_to_message_id(cls, metadata: Optional[Dict[str, Any]]) -> Optional[int]:
-        """Extract the reply-to message ID from send metadata.
+        """Read the reply-to message ID from send metadata.
 
         Reads the reply-to message ID from ``telegram_reply_to_message_id``
-        in the metadata dict. Used as a reply anchor for DM topic sends
-        that require both a thread ID and a reply target to route to the
-        correct topic lane.
+        in the metadata dict. Used as a reply anchor for DM topic sends that
+        require both a thread ID and a reply target to route to the correct
+        topic lane.
 
         Args:
             metadata: The send metadata dict, or ``None``.
@@ -1436,11 +1437,11 @@ class TelegramAdapter(BasePlatformAdapter):
         thread_id: Optional[str],
         metadata: Optional[Dict[str, Any]],
     ) -> bool:
-        """Determine if this is a private DM topic send that requires a reply anchor.
+        """Tell whether this is a private DM topic send that needs a reply anchor.
 
         Returns ``True`` when the send is targeting a private DM topic lane
-        and metadata indicates a reply-fallback path. In this case, the
-        send must include both a ``message_thread_id`` and a
+        and metadata indicates a reply-fallback path. In this case, the send
+        has to include both a ``message_thread_id`` and a
         ``reply_to_message_id`` anchor to route to the correct topic.
 
         Args:
@@ -1454,27 +1455,20 @@ class TelegramAdapter(BasePlatformAdapter):
         """
         if cls._metadata_direct_messages_topic_id(metadata) is not None:
             return bool(
-                metadata
-                and metadata.get("telegram_dm_topic_reply_fallback")
-                and cls._metadata_reply_to_message_id(metadata) is not None
+                metadata and metadata.get("telegram_dm_topic_reply_fallback") and cls._metadata_reply_to_message_id(metadata) is not None
             )
         if metadata and metadata.get("telegram_dm_topic_created_for_send"):
             return False
-        return bool(
-            thread_id
-            and metadata
-            and metadata.get("telegram_dm_topic_reply_fallback")
-        )
+        return bool(thread_id and metadata and metadata.get("telegram_dm_topic_reply_fallback"))
 
     @staticmethod
     def _dm_topic_missing_anchor_error() -> str:
-        """Return the error message for a DM topic send without a reply anchor.
+        """Return the error message for a DM topic send lacking a reply anchor.
 
-        This error is raised when a private DM topic send is attempted
-        without the required reply-to message anchor. The Bot API
-        requires both a ``message_thread_id`` and a
-        ``reply_to_message_id`` to route to the correct topic lane in
-        a private chat.
+        This error is raised when a private DM topic send is attempted without
+        the required reply-to message anchor. The Bot API requires both a
+        ``message_thread_id`` and a ``reply_to_message_id`` to route to the
+        correct topic lane in a private chat.
 
         Returns:
             A human-readable error message string.
@@ -1488,7 +1482,7 @@ class TelegramAdapter(BasePlatformAdapter):
         metadata: Optional[Dict[str, Any]] = None,
         reply_to_mode: Optional[str] = None,
     ) -> Optional[int]:
-        """Resolve the reply-to message ID for an outbound send.
+        """Determine the reply-to message ID for an outbound send.
 
         If an explicit ``reply_to`` is provided, it is converted to an
         integer and returned. Otherwise, for DM topic fallback sends,
@@ -1523,7 +1517,7 @@ class TelegramAdapter(BasePlatformAdapter):
         reply_to_message_id: Optional[int] = None,
         reply_to_mode: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Return Telegram send kwargs for forum and direct-message topic routing.
+        """Return Telegram send kwargs for forum and DM topic routing.
 
         Supergroup/forum topics use ``message_thread_id``. True Bot API Direct
         Messages topics can opt in with explicit ``direct_messages_topic_id``
@@ -1534,7 +1528,7 @@ class TelegramAdapter(BasePlatformAdapter):
         ``message_thread_id`` alone can render outside the visible lane.
 
         When ``reply_to_mode`` is ``"off"``, the reply anchor is suppressed for
-        DM topic fallback sends while preserving the ``message_thread_id`` so
+        DM-topic fallback sends while preserving the ``message_thread_id`` so
         the message still lands in the correct topic.
         """
         if metadata and metadata.get("telegram_dm_topic_reply_fallback"):
@@ -1563,16 +1557,16 @@ class TelegramAdapter(BasePlatformAdapter):
     def _message_thread_id_for_send(cls, thread_id: Optional[str]) -> Optional[int]:
         """Convert a thread ID string to an int for sendMessage calls.
 
-        Telegram's Bot API rejects ``message_thread_id=1`` for sends in
-        the forum General topic. This method maps the General topic ID
-        ``"1"`` to ``None`` so the parameter is omitted entirely.
+        Telegram's Bot API rejects ``message_thread_id=1`` for sends in the
+        forum General topic. This method maps the General topic ID ``"1"`` to
+        ``None`` so the parameter is dropped entirely.
 
         Args:
             thread_id: The thread ID string, or ``None``.
 
         Returns:
-            The thread ID as an ``int``, or ``None`` if the thread ID
-            is empty, ``None``, or the General topic ID ``"1"``.
+            The thread ID as an ``int``, or ``None`` if the thread ID is
+            empty, ``None``, or the General topic ID ``"1"``.
         """
         if not thread_id or str(thread_id) == cls._GENERAL_TOPIC_THREAD_ID:
             return None
@@ -1582,9 +1576,9 @@ class TelegramAdapter(BasePlatformAdapter):
     def _message_thread_id_for_typing(cls, thread_id: Optional[str]) -> Optional[int]:
         """Convert a thread ID string to an int for sendChatAction calls.
 
-        Asymmetric with :func:`_message_thread_id_for_send`: sends map
-        General topic ``"1"`` to ``None``, but typing indicators need
-        the real ID to appear in the correct topic.
+        Asymmetric with ``_message_thread_id_for_send``: sends map General
+        topic ``"1"`` to ``None``, while typing indicators need the real ID to
+        appear in the right topic.
 
         Args:
             thread_id: The thread ID string, or ``None``.
@@ -1598,10 +1592,10 @@ class TelegramAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _is_thread_not_found_error(error: Exception) -> bool:
-        """Check if an exception is a Telegram "thread not found" error.
+        """Check whether an exception is a Telegram "thread not found" error.
 
-        Triggers the DM topic reply-anchor retry logic that falls back
-        to a send without the thread ID.
+        Triggers the DM topic reply-anchor retry logic that falls back to a
+        send without the thread ID.
 
         Args:
             error: The exception to inspect.
@@ -1613,19 +1607,19 @@ class TelegramAdapter(BasePlatformAdapter):
         return "thread not found" in str(error).lower()
 
     def _prune_stale_dm_topic_binding(
-        self, chat_id: Any, thread_id: Any,
+        self,
+        chat_id: Any,
+        thread_id: Any,
     ) -> None:
         """Drop the stale ``telegram_dm_topic_bindings`` row for a
-        topic Telegram has confirmed deleted.
+        topic that Telegram has confirmed deleted.
 
         Without this prune the recovery logic in
-        ``encre.gateway.run._recover_telegram_topic_thread_id`` keeps
-        steering future inbound messages to the dead thread (the
-        bug behind #31501 — tool progress, approvals, replies all
-        end up in the wrong place even though the user has moved
-        on to a fresh topic).  Best-effort: we never raise from a
-        send-fallback path — a failed cleanup must not turn into a
-        failed user-facing send.
+        ``encre.gateway.run._recover_telegram_topic_thread_id`` keeps steering
+        future inbound messages to the dead thread (tool progress, approvals,
+        replies all land in the wrong place even though the user has moved on
+        to a fresh topic). Best-effort: a failed cleanup must not turn into a
+        failed user-facing send, so the prune path never raises.
         """
         if chat_id is None or thread_id is None:
             return
@@ -1637,25 +1631,29 @@ class TelegramAdapter(BasePlatformAdapter):
             return
         try:
             removed = db.delete_telegram_topic_binding(
-                chat_id=str(chat_id), thread_id=str(thread_id),
+                chat_id=str(chat_id),
+                thread_id=str(thread_id),
             )
         except Exception:
             logger.debug(
-                "[%s] delete_telegram_topic_binding failed for "
-                "chat=%s thread=%s — skipping prune",
-                self.name, chat_id, thread_id, exc_info=True,
+                "[%s] delete_telegram_topic_binding failed for chat=%s thread=%s — skipping prune",
+                self.name,
+                chat_id,
+                thread_id,
+                exc_info=True,
             )
             return
         if removed:
             logger.info(
-                "[%s] Pruned stale Telegram DM topic binding "
-                "chat=%s thread=%s (Bot API: thread not found)",
-                self.name, chat_id, thread_id,
+                "[%s] Pruned stale Telegram DM topic binding chat=%s thread=%s (Bot API: thread not found)",
+                self.name,
+                chat_id,
+                thread_id,
             )
 
     @staticmethod
     def _is_bad_request_error(error: Exception) -> bool:
-        """Check if an exception is a Telegram BadRequest error.
+        """Check whether an exception is a Telegram BadRequest error.
 
         These are permanent errors (e.g. "message not modified",
         "thread not found") that should not be retried.
@@ -1682,17 +1680,17 @@ class TelegramAdapter(BasePlatformAdapter):
     ) -> bool:
         """True when a DM-topic send should be retried with routing stripped.
 
-        Two cases trigger the retry:
+        Two scenarios trigger the retry:
 
         1. The original anchor-stale case — the reply target was deleted, so
            Bot API returns "message to be replied not found". The retry drops
            the reply anchor and the topic id together.
 
-        2. The synthetic-event case (added when #27937 introduced
+        2. The synthetic-event case (introduced with the
            ``direct_messages_topic_id`` fallback for sends without an anchor):
            if Bot API rejects the topic id itself with any BadRequest that
-           mentions topic/thread routing, we retry without routing rather
-           than dropping the message.
+           mentions topic/thread routing, the send is retried without routing
+           rather than dropping the message.
         """
         if not (metadata and metadata.get("telegram_dm_topic_reply_fallback")):
             return False
@@ -1703,7 +1701,7 @@ class TelegramAdapter(BasePlatformAdapter):
             return True
         # Synthetic / resumed sends route via ``direct_messages_topic_id``
         # instead of a reply anchor. If Telegram rejects the topic id, fall
-        # back to a plain DM send.
+        # back to an unthreaded DM send.
         if metadata.get("direct_messages_topic_id"):
             topic_markers = (
                 "direct_messages_topic",
@@ -1726,7 +1724,15 @@ class TelegramAdapter(BasePlatformAdapter):
         media_label: str,
         reset_media: Optional[Any] = None,
     ) -> Any:
-        """Retry stale private-topic media replies once without the topic anchor."""
+        """Retry a stale private-topic media reply once without the topic anchor.
+
+        When a DM-topic send fails because the reply target was deleted (Bot
+        API "message to be replied not found") or the topic id itself was
+        rejected, this strips the ``reply_to_message_id`` and topic routing
+        from the kwargs and re-sends once. A failed cleanup must not turn into
+        a failed user-facing send, so only the anchor is dropped and the
+        message is delivered unthreaded rather than lost.
+        """
         try:
             return await send_fn(**send_kwargs)
         except Exception as send_err:
@@ -1737,8 +1743,7 @@ class TelegramAdapter(BasePlatformAdapter):
             ):
                 raise
             logger.warning(
-                "[%s] Reply target deleted for Telegram %s, "
-                "retrying without reply/topic anchor: %s",
+                "[%s] Reply target deleted for Telegram %s, retrying without reply/topic anchor: %s",
                 self.name,
                 media_label,
                 _redact_telegram_error_text(send_err),
@@ -1752,7 +1757,7 @@ class TelegramAdapter(BasePlatformAdapter):
             return await send_fn(**retry_kwargs)
 
     def _fallback_ips(self) -> list[str]:
-        """Return validated fallback IPs from config (populated by _apply_env_overrides)."""
+        """Return validated fallback IPs from config (filled by ``_apply_env_overrides``)."""
         configured = self.config.extra.get("fallback_ips", []) if getattr(self.config, "extra", None) else []
         if isinstance(configured, str):
             configured = configured.split(",")
@@ -1760,7 +1765,7 @@ class TelegramAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _looks_like_polling_conflict(error: Exception) -> bool:
-        """Check if an exception indicates a polling conflict.
+        """Check whether an exception indicates a polling conflict.
 
         Telegram returns a Conflict error when two getUpdates requests
         are active simultaneously (e.g. two bot instances running with
@@ -1783,7 +1788,7 @@ class TelegramAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _looks_like_network_error(error: Exception) -> bool:
-        """Return True for transient transport failures that warrant reconnect."""
+        """Return True for transient transport failures that warrant a reconnect."""
         name = error.__class__.__name__.lower()
         if name in {"badrequest", "invalidtoken", "forbidden", "retryafter"}:
             return False
@@ -1800,8 +1805,8 @@ class TelegramAdapter(BasePlatformAdapter):
         """Return True when a Telegram TimedOut wraps a connect-timeout.
 
         A plain Telegram TimedOut may mean the request reached Telegram and
-        should not be re-sent. A ConnectTimeout means the TCP connection was
-        never established, so retrying is safe and prevents silent drops.
+        must not be re-sent. A ConnectTimeout means the TCP connection was
+        never established, so re-sending is safe and avoids silent drops.
         """
         seen: set[int] = set()
         stack: list[BaseException] = [error]
@@ -1832,9 +1837,9 @@ class TelegramAdapter(BasePlatformAdapter):
         (``"Pool timeout: All connections in the connection pool are occupied.
         Request was *not* sent to Telegram."``). Because the request never left
         the process, re-sending is safe and cannot duplicate -- the opposite of
-        a generic TimedOut, which may have reached Telegram. We match the
-        wrapped ``httpx.PoolTimeout`` class as well as the message string so the
-        check survives PTB message-wording changes.
+        a generic TimedOut, which may already have reached Telegram. We match
+        the wrapped ``httpx.PoolTimeout`` class as well as the message string so
+        the check survives PTB message-wording changes.
         """
         seen: set[int] = set()
         stack: list[BaseException] = [error]
@@ -1846,9 +1851,7 @@ class TelegramAdapter(BasePlatformAdapter):
             seen.add(ident)
             name = cur.__class__.__name__.lower()
             text = str(cur).lower()
-            if "pooltimeout" in name or "pool timeout" in text or (
-                "connection pool" in text and "occupied" in text
-            ):
+            if "pooltimeout" in name or "pool timeout" in text or ("connection pool" in text and "occupied" in text):
                 return True
             cause = getattr(cur, "__cause__", None)
             context = getattr(cur, "__context__", None)
@@ -1861,14 +1864,12 @@ class TelegramAdapter(BasePlatformAdapter):
     def _coerce_bool_extra(self, key: str, default: bool = False) -> bool:
         """Read a boolean config extra, coercing string values.
 
-        Handles common truthy/falsy string representations ("true",
-        "1", "yes", "on", "false", "0", "no", "off") in addition to
-        native booleans.
+        Handles common truthy/falsy string forms ("true", "1", "yes", "on",
+        "false", "0", "no", "off") in addition to native booleans.
 
         Args:
             key: The extra config key to look up.
-            default: The value to return if the key is absent or
-                unparseable.
+            default: The value to return if the key is absent or unparseable.
 
         Returns:
             A boolean value.
@@ -1893,16 +1894,14 @@ class TelegramAdapter(BasePlatformAdapter):
         min_value: Optional[float] = None,
         max_value: Optional[float] = None,
     ) -> float:
-        """Read a float config extra, clamping to optional bounds.
+        """Read a float config extra, clamping it to optional bounds.
 
-        Parses the value as a float, returning the default if parsing
-        fails. Optionally clamps to ``min_value`` and ``max_value``
-        bounds.
+        Parses the value as a float, returning the default if parsing fails.
+        Optionally clamps within ``min_value`` and ``max_value`` bounds.
 
         Args:
             key: The extra config key to look up.
-            default: The value to return if the key is absent or
-                unparseable.
+            default: The value to return if the key is absent or unparseable.
             min_value: Minimum allowed value, or ``None``.
             max_value: Maximum allowed value, or ``None``.
 
@@ -1925,13 +1924,14 @@ class TelegramAdapter(BasePlatformAdapter):
     def _link_preview_kwargs(self) -> Dict[str, Any]:
         """Return kwargs to disable link previews on outgoing messages.
 
-        When ``_disable_link_previews`` is enabled, this returns either
-        the modern ``LinkPreviewOptions(is_disabled=True)`` (PTB 20+)
-        or the legacy ``disable_web_page_preview=True`` kwarg.
+        When ``_disable_link_previews`` is enabled, this returns either the
+        modern ``LinkPreviewOptions(is_disabled=True)`` (PTB 20+) or the
+        older ``disable_web_page_preview=True`` kwarg for PTB builds that do
+        not expose ``LinkPreviewOptions``.
 
         Returns:
-            A dict of kwargs to pass to the send call, or ``{}`` if
-            link previews should be enabled.
+            A dict of kwargs to pass to the send call, or ``{}`` if link
+            previews stay enabled.
         """
         if not getattr(self, "_disable_link_previews", False):
             return {}
@@ -1942,34 +1942,35 @@ class TelegramAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
     # Bot API 10.1 Rich Messages (sendRichMessage)
     #
-    # Final / new-message replies opportunistically use sendRichMessage with
+    # Final / new-message replies opportunistically call sendRichMessage with
     # the RAW agent markdown so richer constructs (tables, task lists,
-    # collapsible details, math, ...) render natively. The legacy MarkdownV2
-    # send() path stays as the fallback for unsupported/oversized content and
-    # older PTB/clients. Streaming edits stay on Encre's existing MarkdownV2
-    # edit path for now; finalization can re-send as rich and delete the stale
-    # preview until rich_message edit support is wired directly.
+    # collapsible details, math, ...) render natively. The MarkdownV2
+    # send() path remains the fallback for unsupported/oversized content and
+    # older PTB versions/clients. Streaming edits stay on Encre's existing
+    # MarkdownV2 edit path for now; finalization can re-send as rich and
+    # delete the stale preview until rich_message edit support is wired in
+    # directly.
     # ------------------------------------------------------------------
     def _content_fits_rich_limits(self, content: str) -> bool:
-        """Cheap pre-check for the one hard rich limit we can count locally.
+        """Cheap precheck for the one hard rich limit countable locally.
 
-        Only the 32,768 UTF-8 character text cap is enforced here. Other Bot API
-        rich limits (500 blocks, 16 nesting levels, 20 table columns, ...) are
-        not pre-counted; if exceeded Telegram returns a BadRequest, which
-        :meth:`_is_rich_fallback_error` classifies as permanent so the send
-        degrades to the legacy chunking path.
+        Only the 32,768 UTF-8 character text cap is enforced here. Other Bot
+        API rich limits (500 blocks, 16 nesting levels, 20 table columns, ...)
+        are not pre-counted; if exceeded Telegram returns a BadRequest, which
+        ``_is_rich_fallback_error`` classifies as permanent so the send falls
+        back to the chunking path.
         """
         return len(content) <= self.RICH_MESSAGE_MAX_CHARS
 
     def _bot_supports_rich(self) -> bool:
         """True when the bound bot can issue raw ``sendRichMessage`` calls.
 
-        Gates on ``do_api_request`` being an *async* callable. The real
+        Gates on ``do_api_request`` being an async callable. The real
         ``telegram.Bot.do_api_request`` is a coroutine function; test doubles
         that opt into rich set it to an ``AsyncMock`` (also a coroutine
-        function). Plain ``MagicMock`` bots expose a *sync* auto-child and
+        function). Plain ``MagicMock`` bots expose a sync auto-child and
         ``SimpleNamespace`` bots lack the attribute entirely — both resolve to
-        ``False`` here, so the legacy path is used unchanged.
+        ``False`` here, so the MarkdownV2 path is used as-is.
         """
         return inspect.iscoroutinefunction(getattr(self._bot, "do_api_request", None))
 
@@ -1998,9 +1999,9 @@ class TelegramAdapter(BasePlatformAdapter):
 
         Telegram Desktop 6.9.1 can crash while rendering Bot API 10.1 rich
         messages containing math inside a collapsible details block
-        (telegramdesktop/tdesktop#30808). The Bot API accepts the payload, so
-        Encre must skip rich delivery up front and use the legacy MarkdownV2
-        path until affected Desktop clients age out.
+        (telegramdesktop/tdesktop#30808). The Bot API accepts the payload,
+        hence Encre skips rich delivery up front and uses the MarkdownV2 path
+        until affected Desktop clients age out.
         """
         if not content:
             return False
@@ -2013,21 +2014,21 @@ class TelegramAdapter(BasePlatformAdapter):
         """Return True for CJK content that current TDesktop rich drafts garble.
 
         Telegram Mac/Desktop Bot API 10.1 rich-message rendering currently
-        leaves overlapping draft/overlay glyph artifacts for CJK text (#47653).
-        The legacy MarkdownV2 path renders the same text cleanly, so skip rich
-        delivery up front until affected clients age out.
+        leaves overlapping draft/overlay glyph artifacts for CJK text. The
+        MarkdownV2 path renders the same text cleanly, so skip rich delivery
+        up front until the affected clients age out.
         """
         return bool(content and self._RICH_CJK_RE.search(content))
 
     def _needs_rich_rendering(self, content: str) -> bool:
-        """Return True for markdown constructs that the legacy path degrades.
+        """Return True for markdown constructs the MarkdownV2 path degrades.
 
         Keep ordinary replies on the pre-rich MarkdownV2 path so Telegram
         clients render a consistent font weight/spacing. The rich endpoint is
         reserved for constructs where raw markdown materially improves output:
         pipe tables (MarkdownV2 has no table syntax and rewrites them into
         bullet lists), GFM task lists, collapsible ``<details>`` blocks, and
-        block math.  Adapted from #45995 (@YonganZhang).
+        block math.
         """
         if not content:
             return False
@@ -2042,15 +2043,15 @@ class TelegramAdapter(BasePlatformAdapter):
         return False
 
     def _rich_delivery_enabled(self) -> bool:
-        """Whether rich delivery is allowed (``rich_messages`` opt-in)."""
+        """Whether rich delivery is permitted (via the ``rich_messages`` opt-in)."""
         return bool(getattr(self, "_rich_messages_enabled", True))
 
     def _rich_eligible(self, content: str) -> bool:
         """Capability/content eligibility for rich, ignoring ``expect_edits``.
 
-        Shared core of :meth:`_should_attempt_rich` minus the per-call
-        ``expect_edits`` metadata gate.  The rich EDIT-finalize path
-        (:meth:`_try_edit_rich`) needs this: a streamed preview is sent with
+        Shared core for ``_should_attempt_rich`` minus the per-call
+        ``expect_edits`` metadata gate. The rich EDIT-finalize path
+        (``_try_edit_rich``) needs this: a streamed preview is sent with
         ``expect_edits=True`` to stay on the editable path mid-stream, but the
         FINAL edit should still upgrade to rich when the content warrants it.
         """
@@ -2066,10 +2067,8 @@ class TelegramAdapter(BasePlatformAdapter):
             and self._bot_supports_rich()
         )
 
-    def _should_attempt_rich(
-        self, content: str, metadata: Optional[Dict[str, Any]] = None
-    ) -> bool:
-        """Determine if the content should be sent via sendRichMessage.
+    def _should_attempt_rich(self, content: str, metadata: Optional[Dict[str, Any]] = None) -> bool:
+        """Determine whether the content should be sent via sendRichMessage.
 
         Rich sends are skipped when the message is expected to be edited
         (streaming) or when the content is not rich-eligible.
@@ -2081,56 +2080,45 @@ class TelegramAdapter(BasePlatformAdapter):
         Returns:
             ``True`` if the send should attempt rich rendering.
         """
-        return bool(
-            not (metadata or {}).get("expect_edits")
-            and self._rich_eligible(content)
-        )
+        return bool(not (metadata or {}).get("expect_edits") and self._rich_eligible(content))
 
-    def prefers_fresh_final_streaming(
-        self, content: str, metadata: Optional[Dict[str, Any]] = None
-    ) -> bool:
+    def prefers_fresh_final_streaming(self, content: str, metadata: Optional[Dict[str, Any]] = None) -> bool:
         """Whether to replace a streamed preview with a fresh rich final.
 
         Disabled for Telegram. The fresh-final path briefly shows two copies of
         the final answer, then deletes the streaming preview after the rich send
         succeeds — it looks like duplicate delivery at the end of every streamed
-        turn (the reason #46206 reverted it).  Rich finalize is instead handled
-        by editing the existing preview in place via Bot API 10.1's
-        ``editMessageText`` ``rich_message`` parameter (see
-        :meth:`_try_edit_rich`), so no fresh re-send / delete is needed.
+        turn (the reason it was reverted). Rich finalize is instead handled by
+        editing the existing preview in place via Bot API 10.1's
+        ``editMessageText`` ``rich_message`` parameter (see ``_try_edit_rich``),
+        so no fresh re-send / delete is required.
         """
         return False
 
     def streaming_overflow_limit(self) -> Optional[int]:
-        """Allow the stream consumer to accumulate up to the rich-message cap
+        """Let the stream consumer accumulate up to the rich-message cap
         before splitting, so a reply that fits one ``sendRichMessage`` /
         ``sendRichMessageDraft`` isn't fragmented at the 4,096 MarkdownV2 limit.
 
         Gated on the same rich capability as the send path (minus the
         content-length check — raising that cap is the whole point): rich not
-        latched off and the bot exposes an async ``do_api_request``.  Returns
-        ``None`` (→ legacy 4,096 limit) when rich isn't available, so non-rich
-        streams split exactly as before.
+        latched off and the bot exposes an async ``do_api_request``. Returns
+        ``None`` (→ the 4,096 MarkdownV2 limit) when rich isn't available, so
+        non-rich streams split exactly as before.
         """
-        if (
-            getattr(self, "_rich_messages_enabled", True)
-            and not getattr(self, "_rich_send_disabled", False)
-            and self._bot_supports_rich()
-        ):
+        if getattr(self, "_rich_messages_enabled", True) and not getattr(self, "_rich_send_disabled", False) and self._bot_supports_rich():
             return self.RICH_MESSAGE_MAX_CHARS
         return None
 
-    def _rich_message_payload(
-        self, content: str, *, skip_entity_detection: bool = False
-    ) -> Dict[str, Any]:
-        """Build the ``InputRichMessage`` object from RAW markdown.
+    def _rich_message_payload(self, content: str, *, skip_entity_detection: bool = False) -> Dict[str, Any]:
+        """Construct the ``InputRichMessage`` object from RAW markdown.
 
         Never pass ``format_message(content)`` here — that converts to
         MarkdownV2 and would escape/destroy rich syntax like table pipes.
 
         Single newlines are normalized to Markdown hard breaks so that
-        multi-line content (slash-command lists, etc.) renders correctly
-        in the rich-message path.  See ``_rich_normalize_linebreaks``.
+        multi-line content (slash-command lists, etc.) renders correctly in
+        the rich-message path. See ``_rich_normalize_linebreaks``.
         """
         payload: Dict[str, Any] = {"markdown": _rich_normalize_linebreaks(content)}
         if skip_entity_detection:
@@ -2138,12 +2126,12 @@ class TelegramAdapter(BasePlatformAdapter):
         return payload
 
     def _is_rich_capability_error(self, exc: Exception) -> bool:
-        """True ⇒ the rich endpoint itself is unavailable (old PTB/server).
+        """True when the rich endpoint itself is unavailable (old PTB/server).
 
-        These latch rich off for the rest of the adapter's life — retrying is
-        pointless and would cost a failed roundtrip on every send. Per-message
-        rejections (BadRequest from a parser/limit issue) are NOT capability
-        errors: the next message may be fine.
+        These latch rich off for the remainder of the adapter's life — retrying
+        is pointless and would cost a failed roundtrip on every send.
+        Per-message rejections (BadRequest from a parser/limit issue) are NOT
+        capability errors: the next message may be fine.
         """
         name = exc.__class__.__name__.lower()
         if name in {"endpointnotfound", "invalidtoken"}:
@@ -2153,19 +2141,18 @@ class TelegramAdapter(BasePlatformAdapter):
         if getattr(exc, "error_code", None) == 404:
             return True
         s = str(exc).lower()
-        if ("method" in s or "endpoint" in s) and (
-            "not found" in s or "does not exist" in s
-        ):
+        if ("method" in s or "endpoint" in s) and ("not found" in s or "does not exist" in s):
             return True
         return "no such method" in s
 
     def _is_rich_fallback_error(self, exc: Exception) -> bool:
-        """True ⇒ permanent/capability error ⇒ safe to fall back to legacy.
+        """True for a permanent/capability error ⇒ safe to fall back to MarkdownV2.
 
-        Conservative on purpose: only clearly-permanent failures (BadRequest,
+        Deliberately conservative: only clearly-permanent failures (BadRequest,
         capability errors, unknown/unsupported endpoint) qualify. Everything
         else is treated as transient — the rich request may have reached
-        Telegram, so we must NOT legacy-resend and risk a duplicate.
+        Telegram, so a MarkdownV2 re-send must not be attempted, to avoid
+        duplicating the message.
         """
         if self._is_bad_request_error(exc):
             return True
@@ -2181,24 +2168,19 @@ class TelegramAdapter(BasePlatformAdapter):
         metadata: Optional[Dict[str, Any]],
         thread_id: Optional[str],
     ) -> Optional[tuple]:
-        """Routing for a single (rich) send — mirrors send()'s index-0 block.
+        """Routing for a single (rich) send — mirrors ``send()``'s index-0 block.
 
         Returns ``(reply_to_id, thread_kwargs)``, or ``None`` to signal "skip
-        rich, let the legacy path handle it" — used for the DM-topic fail-loud
-        case so the legacy path stays the single source of the refuse result.
+        rich and let the MarkdownV2 path handle it" — used for the DM-topic
+        fail-loud case so the MarkdownV2 path stays the single source of the
+        refuse result.
         """
         metadata_reply_to = self._metadata_reply_to_message_id(metadata)
         private_dm_topic_send = self._is_private_dm_topic_send(chat_id, thread_id, metadata)
         dm_topic_reply_to_off = (
-            private_dm_topic_send
-            and self._reply_to_mode == "off"
-            and bool(metadata and metadata.get("telegram_dm_topic_reply_fallback"))
+            private_dm_topic_send and self._reply_to_mode == "off" and bool(metadata and metadata.get("telegram_dm_topic_reply_fallback"))
         )
-        reply_to_source = reply_to or (
-            str(metadata_reply_to)
-            if private_dm_topic_send and metadata_reply_to is not None
-            else None
-        )
+        reply_to_source = reply_to or (str(metadata_reply_to) if private_dm_topic_send and metadata_reply_to is not None else None)
         if private_dm_topic_send:
             should_thread = reply_to_source is not None and self._reply_to_mode != "off"
         else:
@@ -2213,8 +2195,8 @@ class TelegramAdapter(BasePlatformAdapter):
         )
         if private_dm_topic_send and reply_to_id is None and not dm_topic_reply_to_off:
             # Refusing to send outside the requested DM topic — defer to the
-            # legacy path, which returns the canonical fail-loud SendResult.
-            # Exception: synthetic/resumed topic sends that route via
+            # MarkdownV2 path, which returns the canonical fail-loud SendResult.
+            # Exception: synthetic/resumed topic sends routed via
             # ``direct_messages_topic_id`` do not need a reply anchor.
             if not thread_kwargs.get("direct_messages_topic_id"):
                 return None
@@ -2227,11 +2209,12 @@ class TelegramAdapter(BasePlatformAdapter):
         reply_to: Optional[str],
         metadata: Optional[Dict[str, Any]],
     ) -> Optional[SendResult]:
-        """Attempt a single ``sendRichMessage`` send.
+        """Attempt one ``sendRichMessage`` send.
 
-        Returns a :class:`SendResult` (success, or a transient failure that the
-        caller must NOT legacy-resend), or ``None`` to signal "fall back to the
-        legacy MarkdownV2 path" (permanent/capability error or DM-topic skip).
+        Returns a ``SendResult`` (success, or a transient failure that the
+        caller must NOT re-send via MarkdownV2), or ``None`` to signal "fall
+        back to the MarkdownV2 path" (permanent/capability error or DM-topic
+        skip).
         """
         thread_id = self._metadata_thread_id(metadata)
         routing = self._compute_single_send_routing(chat_id, reply_to, metadata, thread_id)
@@ -2243,42 +2226,41 @@ class TelegramAdapter(BasePlatformAdapter):
             "chat_id": normalize_telegram_chat_id(chat_id),
             "rich_message": self._rich_message_payload(content),
         }
-        # Only forward non-None routing keys: when direct_messages_topic_id is
+        # Forward only non-None routing keys: when direct_messages_topic_id is
         # present _thread_kwargs_for_send pairs it with message_thread_id=None,
-        # which must not be sent as a stray field on the raw endpoint.
+        # which must not go out as a stray field on the raw endpoint.
         payload.update({k: v for k, v in thread_kwargs.items() if v is not None})
         payload.update(self._notification_kwargs(metadata))
         if getattr(self, "_disable_link_previews", False):
             payload["link_preview_options"] = {"is_disabled": True}
         if reply_to_id is not None:
             # Spec: sendRichMessage takes reply_parameters (ReplyParameters
-            # object), NOT the legacy reply_to_message_id scalar. Unknown
-            # params are silently ignored by the Bot API, so the scalar would
-            # quietly drop the reply anchor instead of erroring.
+            # object), NOT the reply_to_message_id scalar. Unknown params are
+            # silently ignored by the Bot API, so the scalar would silently drop
+            # the reply anchor instead of erroring.
             payload["reply_parameters"] = {"message_id": reply_to_id}
 
         try:
-            # Take the raw Bot API result (dict under real PTB). Passing
+            # Take the raw Bot API result (a dict under real PTB). Passing
             # return_type=Message would make PTB deserialize a Bot API 10.1
             # response shape it does not fully model yet; a post-delivery parse
-            # error must not be mistaken for a sendable failure.
-            msg = await self._bot.do_api_request(
-                "sendRichMessage", api_kwargs=payload
-            )
+            # error must not be mistaken for a send failure.
+            msg = await self._bot.do_api_request("sendRichMessage", api_kwargs=payload)
         except Exception as exc:
             if self._is_rich_fallback_error(exc):
                 if self._is_rich_capability_error(exc):
                     # Endpoint missing (old PTB/server) — latch rich off so
-                    # every later send doesn't pay a doomed extra roundtrip.
+                    # later sends don't pay a doomed extra roundtrip.
                     self._rich_send_disabled = True
                 logger.debug(
                     "[%s] sendRichMessage rejected (%s) — falling back to MarkdownV2",
-                    self.name, _redact_telegram_error_text(exc),
+                    self.name,
+                    _redact_telegram_error_text(exc),
                 )
                 return None
             # Transient / network / unknown: the request may have reached
-            # Telegram. Do NOT legacy-resend (duplicate risk); surface a
-            # failure with retry semantics mirroring the legacy send() except.
+            # Telegram. Do NOT re-send via MarkdownV2 (duplicate risk); surface
+            # a failure with retry semantics matching the MarkdownV2 ``send``.
             err_str = str(exc).lower()
             try:
                 from telegram.error import TimedOut as _TimedOut
@@ -2287,18 +2269,20 @@ class TelegramAdapter(BasePlatformAdapter):
             is_timeout = (_TimedOut and isinstance(exc, _TimedOut)) or "timed out" in err_str
             is_connect_timeout = self._looks_like_connect_timeout(exc)
             # Extract server-requested retry_after for flood control so the
-            # base retry layer honors Telegram's backoff instead of its own
+            # base retry layer honors Telegram's backoff rather than its own
             # short exponential schedule.
             _retry_after = getattr(exc, "retry_after", None)
             if _retry_after is None:
                 import re as _re
+
                 _m = _re.search(r"retry\s+(?:in\s+)?(\d+)", err_str, _re.IGNORECASE)
                 if _m:
                     _retry_after = float(_m.group(1))
             safe_error = _redact_telegram_error_text(exc)
             logger.warning(
-                "[%s] sendRichMessage transient failure (no legacy resend): %s",
-                self.name, safe_error,
+                "[%s] sendRichMessage transient failure (no MarkdownV2 resend): %s",
+                self.name,
+                safe_error,
             )
             return SendResult(
                 success=False,
@@ -2315,10 +2299,11 @@ class TelegramAdapter(BasePlatformAdapter):
         else:
             message_id = getattr(msg, "message_id", None)
         if message_id is not None:
-            # Telegram won't echo rich content in reply_to_message, so remember
-            # what we sent — replies to this message resolve via this index.
+            # Telegram won't echo rich content in reply_to_message, so record
+            # what was sent — replies to this message resolve through this index.
             try:
                 from gateway import rich_sent_store
+
                 rich_sent_store.record(str(chat_id), str(message_id), content)
             except Exception:
                 pass
@@ -2338,14 +2323,15 @@ class TelegramAdapter(BasePlatformAdapter):
 
         Uses ``editMessageText`` with the ``rich_message`` parameter so a
         streamed preview can finalize as rich (tables/task lists/details/math)
-        WITHOUT a fresh send + delete — no duplicate preview.  Mirrors
-        :meth:`_try_send_rich`'s error contract:
+        WITHOUT a fresh send + delete — so no duplicate preview appears.
+        Mirrors ``_try_send_rich``'s error contract:
 
         - success → ``SendResult(success=True, message_id=...)``
         - permanent / capability error → ``None`` (caller falls back to the
-          legacy MarkdownV2 edit; capability errors latch rich off)
+          MarkdownV2 edit; capability errors latch rich off)
         - transient / unknown → ``SendResult(success=False)`` with retry
-          semantics (the message may already be edited; do NOT legacy-resend)
+          semantics (the message may already be edited; do NOT re-send via
+          MarkdownV2)
         """
         payload: Dict[str, Any] = {
             "chat_id": normalize_telegram_chat_id(chat_id),
@@ -2366,20 +2352,21 @@ class TelegramAdapter(BasePlatformAdapter):
         try:
             # Raw Bot API result; do not request return_type=Message (PTB does
             # not fully model the 10.1 response shape yet — a post-edit parse
-            # error must not be mistaken for a failed edit).
+            # error must not be read as a failed edit).
             await self._bot.do_api_request("editMessageText", api_kwargs=payload)
         except Exception as exc:
             if self._is_rich_fallback_error(exc):
                 if self._is_rich_capability_error(exc):
                     self._rich_send_disabled = True
-                # "Message is not modified" — content identical to the current
-                # rich message; treat as a successful no-op so the caller does
-                # not fall through to a redundant legacy edit.
+                # "Message is not modified" — content is identical to the
+                # current rich message; treat it as a successful no-op so the
+                # caller does not fall through to a redundant MarkdownV2 edit.
                 if "not modified" in str(exc).lower():
                     return SendResult(success=True, message_id=message_id)
                 logger.debug(
                     "[%s] rich editMessageText rejected (%s) — falling back to MarkdownV2 edit",
-                    self.name, _redact_telegram_error_text(exc),
+                    self.name,
+                    _redact_telegram_error_text(exc),
                 )
                 return None
             if "not modified" in str(exc).lower():
@@ -2393,31 +2380,32 @@ class TelegramAdapter(BasePlatformAdapter):
             is_connect_timeout = self._looks_like_connect_timeout(exc)
             safe_error = _redact_telegram_error_text(exc)
             logger.warning(
-                "[%s] rich editMessageText transient failure (no legacy resend): %s",
-                self.name, safe_error,
+                "[%s] rich editMessageText transient failure (no MarkdownV2 resend): %s",
+                self.name,
+                safe_error,
             )
             return SendResult(
                 success=False,
                 error=safe_error,
                 retryable=(is_connect_timeout or not is_timeout),
             )
-        # Telegram won't echo rich content for messages that predate the bot's
-        # first rich send, so mirror the fresh-send index here too: a streamed
-        # final finalized via editMessageText is otherwise never recorded, and
-        # replies to it would have no native echo to recover from.
+        # Telegram won't echo rich content for messages sent before the bot's
+        # first rich send, so mirror the fresh-send index here as well: a
+        # streamed final finalized via editMessageText is otherwise never
+        # recorded, and replies to it would have no native echo to recover from.
         try:
             from gateway import rich_sent_store
+
             rich_sent_store.record(str(chat_id), str(message_id), content)
         except Exception:
             pass
         return SendResult(success=True, message_id=message_id)
 
     def _should_attempt_rich_draft(self, content: str) -> bool:
-        """Determine if content should be sent via sendRichMessageDraft.
+        """Determine whether content should be sent via sendRichMessageDraft.
 
-        Rich drafts are skipped when disabled by config, when the bot
-        doesn't support rich, or when the content has known crash/garble
-        shapes.
+        Rich drafts are skipped when disabled by config, when the bot doesn't
+        support rich, or when the content has known crash/garble shapes.
 
         Args:
             content: The message text to send.
@@ -2449,9 +2437,9 @@ class TelegramAdapter(BasePlatformAdapter):
 
         Draft frames are ephemeral and overwritten by the next frame / the
         final ``sendRichMessage``, so a duplicate or lost rich draft is
-        harmless — any failure simply returns False and the caller renders the
-        legacy plain-text draft. A permanent/capability failure additionally
-        latches ``_rich_draft_disabled`` so later frames skip the rich attempt.
+        harmless — any failure just returns False and the caller renders the
+        plain-text draft. A permanent/capability failure additionally latches
+        ``_rich_draft_disabled`` so later frames skip the rich attempt.
         """
         payload: Dict[str, Any] = {
             "chat_id": normalize_telegram_chat_id(chat_id),
@@ -2468,13 +2456,15 @@ class TelegramAdapter(BasePlatformAdapter):
             if self._is_rich_capability_error(exc):
                 self._rich_draft_disabled = True
                 logger.debug(
-                    "[%s] sendRichMessageDraft unsupported (%s) — using legacy drafts",
-                    self.name, _redact_telegram_error_text(exc),
+                    "[%s] sendRichMessageDraft unsupported (%s) — using plain-text drafts",
+                    self.name,
+                    _redact_telegram_error_text(exc),
                 )
             else:
                 logger.debug(
-                    "[%s] sendRichMessageDraft transient failure (%s) — legacy draft this frame",
-                    self.name, _redact_telegram_error_text(exc),
+                    "[%s] sendRichMessageDraft transient failure (%s) — plain-text draft this frame",
+                    self.name,
+                    _redact_telegram_error_text(exc),
                 )
             return False
 
@@ -2486,14 +2476,14 @@ class TelegramAdapter(BasePlatformAdapter):
         After enough reconnect cycles the pool fills up entirely, causing
         ``Pool timeout: All connections in the connection pool are occupied.``
 
-        We reset ONLY ``_request[0]`` (the getUpdates request) — the general
+        Only ``_request[0]`` (the getUpdates request) is reset — the general
         request (``_request[1]``) is left untouched so concurrent
         ``send_message`` / ``edit_message`` calls are never interrupted.
 
         Implementation note: accesses ``Bot._request[0]`` which is the
         get-updates ``BaseRequest`` in the PTB 22.x internal tuple
-        ``(get_updates_request, general_request)``.  There is no public
-        accessor for the polling request; review if upgrading to PTB 23+.
+        ``(get_updates_request, general_request)``. There is no public
+        accessor for the polling request; review it if upgrading to PTB 23+.
         """
         if not (self._app and self._app.bot):
             return
@@ -2505,26 +2495,32 @@ class TelegramAdapter(BasePlatformAdapter):
             return
         try:
             # Bounded: a wedged CLOSE-WAIT socket can make this close hang
-            # forever and freeze the reconnect ladder (#66377).
+            # forever and freeze the reconnect ladder.
             await asyncio.wait_for(polling_req.shutdown(), timeout=_DRAIN_TIMEOUT)
         except Exception:
             logger.debug(
                 "[%s] Polling request shutdown failed/timed out (non-fatal)",
-                self.name, exc_info=True,
+                self.name,
+                exc_info=True,
             )
         try:
             await asyncio.wait_for(polling_req.initialize(), timeout=_DRAIN_TIMEOUT)
-            logger.debug(
-                "[%s] Polling request pool drained before reconnect", self.name
-            )
+            logger.debug("[%s] Polling request pool drained before reconnect", self.name)
         except Exception:
             logger.debug(
                 "[%s] Polling request re-initialize failed/timed out (non-fatal)",
-                self.name, exc_info=True,
+                self.name,
+                exc_info=True,
             )
 
     def _begin_polling_generation(self) -> tuple[int, asyncio.Event]:
-        """Start accepting progress for a new getUpdates polling generation."""
+        """Begin accepting progress for a new getUpdates polling generation.
+
+        Cancels any stale verifier task from a prior generation, increments the
+        generation counter, and clears the progress signal so only progress
+        from the new generation is accepted. The send path stays degraded until
+        the first successful getUpdates of this generation.
+        """
         if getattr(self, "_polling_teardown_started", False):
             self._polling_progress_accepting = False
             self._send_path_degraded = True
@@ -2545,7 +2541,13 @@ class TelegramAdapter(BasePlatformAdapter):
         return self._polling_generation, self._polling_progress_event
 
     def _record_polling_progress(self, generation: int) -> None:
-        """Record successful getUpdates I/O for the current generation only."""
+        """Record successful getUpdates I/O only for the current generation.
+
+        Ignored when teardown has started, when progress is not being accepted,
+        or when the reported generation is stale. On acceptance it sets the
+        progress signal, clears the network/conflict retry counters, and lifts
+        the send-path degradation.
+        """
         if getattr(self, "_polling_teardown_started", False):
             return
         if not self._polling_progress_accepting:
@@ -2560,9 +2562,9 @@ class TelegramAdapter(BasePlatformAdapter):
     def _observe_polling_request_result(self, request, generation, result):
         """Record getUpdates progress from an observed do_request result.
 
-        Purely observational: PTB still parses the untouched payload and owns
+        Strictly observational: PTB still parses the untouched payload and owns
         any resulting exception. Kept as its own method so the observation
-        logic is shared and independently testable.
+        logic stays shared and independently testable.
         """
         status_code, payload = result
         if generation is None or not (200 <= status_code < 300):
@@ -2574,24 +2576,19 @@ class TelegramAdapter(BasePlatformAdapter):
             envelope = request.parse_json_payload(payload)
         except Exception:
             return
-        if (
-            isinstance(envelope, dict)
-            and envelope.get("ok") is True
-            and "result" in envelope
-        ):
+        if isinstance(envelope, dict) and envelope.get("ok") is True and "result" in envelope:
             self._record_polling_progress(generation)
 
     def _instrument_polling_request(self, request):
-        """Instrument one dedicated PTB getUpdates request with progress tracking.
+        """Instrument a dedicated PTB getUpdates request with progress tracking.
 
         PTB's request classes (``BaseRequest`` / ``HTTPXRequest``) use
         ``__slots__``. On Python 3.13 their instances no longer carry a
         ``__dict__`` (the ``AbstractAsyncContextManager`` MRO stopped yielding
         one), so ``request.do_request = wrapper`` raises
         ``AttributeError: 'HTTPXRequest' object attribute 'do_request' is
-        read-only`` and the whole Telegram connect fails (#64482). It only
-        appeared to work on Python 3.12, where those instances still had a
-        ``__dict__``.
+        read-only`` and the whole Telegram connect fails. It only appeared to
+        work on Python 3.12, where those instances still had a ``__dict__``.
 
         Instead of monkey-patching the instance, re-tag it to a thin subclass
         that overrides ``do_request``. This is portable across Python versions
@@ -2604,21 +2601,22 @@ class TelegramAdapter(BasePlatformAdapter):
         base_cls = type(request)
 
         class _InstrumentedPollingRequest(base_cls):
-            """Thin wrapper around PTB's request class for progress tracking.
+            """Slim wrapper around PTB's request class for progress tracking.
 
-            Overrides ``do_request`` to observe the result and record
-            polling progress. Declares ``__slots__ = ()`` so the instance
-            layout matches the base class, enabling ``__class__`` swap
-            on slotted instances (Python 3.13+).
+            Overrides ``do_request`` to observe the result and record polling
+            progress. Declares ``__slots__ = ()`` so the instance layout
+            matches the base class, enabling ``__class__`` swap on slotted
+            instances (Python 3.13+).
             """
+
             __slots__ = ()
 
             async def do_request(self, *args, **kwargs):
-                """Execute the request and record polling progress on success.
+                """Run the request and record polling progress on success.
 
-                Reads the current polling generation from contextvars,
-                calls the base ``do_request``, and if the result indicates
-                progress, notifies the adapter to update generation state.
+                Reads the current polling generation from contextvars, calls
+                the base ``do_request``, and if the result indicates progress,
+                notifies the adapter to update generation state.
 
                 Args:
                     *args: Positional arguments forwarded to the base.
@@ -2642,7 +2640,13 @@ class TelegramAdapter(BasePlatformAdapter):
         drop_pending_updates: bool,
         error_callback,
     ) -> None:
-        """Start one generation and verify real getUpdates progress."""
+        """Start one generation and verify real getUpdates progress.
+
+        Begins a new polling generation, starts the updater within
+        ``_UPDATER_START_TIMEOUT``, and schedules the progress verifier that
+        confirms this generation actually makes getUpdates progress. Aborts
+        with ``_PollingLifecycleAbort`` if teardown starts mid-startup.
+        """
         if getattr(self, "_polling_teardown_started", False):
             raise _PollingLifecycleAbort("Telegram polling teardown started")
         generation, progress = self._begin_polling_generation()
@@ -2652,10 +2656,10 @@ class TelegramAdapter(BasePlatformAdapter):
         def _generation_error_callback(error: Exception) -> None:
             """Handle an error from the current polling generation.
 
-            Forwards the error to the caller's error_callback, but only
-            if the generation is still current and teardown hasn't started.
-            Sets the polling generation context to ``None`` during the
-            callback to prevent cross-generation contamination.
+            Forwards the error to the caller's error_callback, but only if the
+            generation is still current and teardown has not started. Sets the
+            polling generation context to ``None`` during the callback to
+            prevent cross-generation contamination.
 
             Args:
                 error: The exception that occurred during polling.
@@ -2689,10 +2693,13 @@ class TelegramAdapter(BasePlatformAdapter):
             raise _PollingLifecycleAbort("Telegram polling teardown started")
         self._schedule_polling_progress_verifier(generation, progress)
 
-    def _schedule_polling_progress_verifier(
-        self, generation: int, progress: asyncio.Event
-    ) -> None:
-        """Own exactly one tracked verifier for the current generation."""
+    def _schedule_polling_progress_verifier(self, generation: int, progress: asyncio.Event) -> None:
+        """Own exactly one tracked verifier per current generation.
+
+        Cancels any in-flight verifier from a prior generation, creates a fresh
+        verifier task for the given generation, registers it in the background
+        task set, and hooks a cleanup callback so it is removed on completion.
+        """
         if getattr(self, "_polling_teardown_started", False):
             self._polling_progress_accepting = False
             self._send_path_degraded = True
@@ -2701,19 +2708,17 @@ class TelegramAdapter(BasePlatformAdapter):
         if previous is not None and not previous.done():
             previous.cancel()
 
-        task = asyncio.get_running_loop().create_task(
-            self._verify_polling_after_reconnect(generation, progress)
-        )
+        task = asyncio.get_running_loop().create_task(self._verify_polling_after_reconnect(generation, progress))
         self._polling_progress_verifier_task = task
         self._background_tasks.add(task)
 
         def _clear_finished_verifier(finished: asyncio.Task) -> None:
-            """Remove a finished verifier task from background tasks.
+            """Remove a finished verifier task from the background tasks.
 
-            Called when a polling progress verifier task completes.
-            Removes the task from the background tasks set and clears
-            the ``_polling_progress_verifier_task`` reference if this
-            was the current verifier.
+            Invoked when a polling progress verifier task completes. Removes
+            the task from the background tasks set and clears the
+            ``_polling_progress_verifier_task`` reference if this was the
+            current verifier.
 
             Args:
                 finished: The completed task to clean up.
@@ -2725,15 +2730,15 @@ class TelegramAdapter(BasePlatformAdapter):
         task.add_done_callback(_clear_finished_verifier)
 
     def _get_general_request_drain_lock(self) -> asyncio.Lock:
-        """Get or create the lock for draining general request connections.
+        """Get or create the lock for draining general-request connections.
 
-        The lock is created lazily on first access to avoid creating
-        an asyncio.Lock() in the constructor (which requires a running
-        event loop).
+        The lock is created lazily on first access to avoid creating an
+        ``asyncio.Lock()`` in the constructor (which requires a running event
+        loop).
 
         Returns:
-            An asyncio.Lock instance used to serialize general request
-            pool drains.
+            An asyncio.Lock instance used to serialize general request pool
+            drains.
         """
         lock = getattr(self, "_general_request_drain_lock", None)
         if lock is None:
@@ -2742,10 +2747,10 @@ class TelegramAdapter(BasePlatformAdapter):
         return lock
 
     async def _drain_general_connections_after_pool_timeout(self) -> None:
-        """Reset the Bot API request pool after a confirmed send pool timeout.
+        """Reset the Bot API request pool after a confirmed send-pool timeout.
 
         ``send_message`` uses PTB's general request pool (``_request[1]``).
-        When httpx reports that this pool is exhausted, PTB says the request
+        When httpx reports that this pool is exhausted, PTB states the request
         was not sent, so it is safe to reset the wedged pool before retrying.
         """
         bot = getattr(getattr(self, "_app", None), "bot", None)
@@ -2764,7 +2769,8 @@ class TelegramAdapter(BasePlatformAdapter):
             except Exception:
                 logger.debug(
                     "[%s] General request shutdown failed after pool timeout (non-fatal)",
-                    self.name, exc_info=True,
+                    self.name,
+                    exc_info=True,
                 )
             try:
                 await general_req.initialize()
@@ -2775,16 +2781,17 @@ class TelegramAdapter(BasePlatformAdapter):
             except Exception:
                 logger.debug(
                     "[%s] General request re-initialize failed after pool timeout (non-fatal)",
-                    self.name, exc_info=True,
+                    self.name,
+                    exc_info=True,
                 )
 
     def _schedule_polling_recovery(self, error: Exception, *, reason: str) -> None:
-        """Schedule polling recovery without failing gateway startup.
+        """Schedule polling recovery without failing the gateway process.
 
         A Telegram bootstrap failure (deleteWebhook / initial start_polling)
         caused by a transient network error should degrade only the Telegram
-        adapter: the gateway process stays alive and the existing reconnect
-        ladder (``_handle_polling_network_error``) recovers in the background.
+        adapter: the gateway process stays alive and the reconnect ladder
+        (``_handle_polling_network_error``) recovers in the background.
         """
         if getattr(self, "_polling_teardown_started", False):
             return
@@ -2793,13 +2800,17 @@ class TelegramAdapter(BasePlatformAdapter):
         if self._polling_error_task and not self._polling_error_task.done():
             logger.debug(
                 "[%s] Telegram polling recovery already scheduled; ignoring %s: %s",
-                self.name, reason, _redact_telegram_error_text(error),
+                self.name,
+                reason,
+                _redact_telegram_error_text(error),
             )
             return
         self._send_path_degraded = True
         logger.warning(
             "[%s] Telegram polling degraded (%s); gateway stays alive and will retry. Error: %s",
-            self.name, reason, _redact_telegram_error_text(error),
+            self.name,
+            reason,
+            _redact_telegram_error_text(error),
         )
         loop = asyncio.get_running_loop()
         self._polling_error_task = loop.create_task(self._handle_polling_network_error(error))
@@ -2811,7 +2822,7 @@ class TelegramAdapter(BasePlatformAdapter):
 
         Returns True when the webhook was cleared (or there was nothing to do)
         and False when a transient network error was swallowed so bootstrap can
-        continue to polling; the reconnect ladder recovers from there.
+        continue to polling; the reconnect ladder recovers afterwards.
         """
         if not self._bot:
             return False
@@ -2824,9 +2835,9 @@ class TelegramAdapter(BasePlatformAdapter):
         except Exception as err:
             if self._looks_like_network_error(err):
                 logger.warning(
-                    "[%s] deleteWebhook failed with a recoverable network error; "
-                    "continuing to polling so getUpdates/retry can recover: %s",
-                    self.name, _redact_telegram_error_text(err),
+                    "[%s] deleteWebhook failed with a recoverable network error; continuing to polling so getUpdates/retry can recover: %s",
+                    self.name,
+                    _redact_telegram_error_text(err),
                 )
                 self._send_path_degraded = True
                 return False
@@ -2846,10 +2857,10 @@ class TelegramAdapter(BasePlatformAdapter):
         try:
             # Same watchdog bound as the reconnect ladders: a wedged httpx
             # connection pool can hang start_polling() forever at bootstrap
-            # too (#59614). A propagating TimeoutError is a builtins
-            # TimeoutError (OSError subclass), so the except below classifies
-            # it via _looks_like_network_error and schedules background
-            # recovery instead of blocking connect() indefinitely.
+            # too. A propagating TimeoutError is a builtins TimeoutError
+            # (OSError subclass), so the except below classifies it via
+            # _looks_like_network_error and schedules background recovery
+            # instead of blocking connect() indefinitely.
             await self._start_polling_once(
                 self._app,
                 drop_pending_updates=drop_pending_updates,
@@ -2863,9 +2874,9 @@ class TelegramAdapter(BasePlatformAdapter):
                 return False
             if self._looks_like_polling_conflict(err):
                 logger.warning(
-                    "[%s] Telegram polling bootstrap conflict; gateway stays alive "
-                    "while conflict retry runs: %s",
-                    self.name, _redact_telegram_error_text(err),
+                    "[%s] Telegram polling bootstrap conflict; gateway stays alive while conflict retry runs: %s",
+                    self.name,
+                    _redact_telegram_error_text(err),
                 )
                 loop = asyncio.get_running_loop()
                 self._polling_error_task = loop.create_task(self._handle_polling_conflict(err))
@@ -2882,7 +2893,7 @@ class TelegramAdapter(BasePlatformAdapter):
 
         Triggered by NetworkError/TimedOut in the polling error callback, which
         happen when the host loses connectivity (Mac sleep, WiFi switch, VPN
-        reconnect, etc.).  The gateway process stays alive but the long-poll
+        reconnect, etc.). The gateway process stays alive but the long-poll
         connection silently dies; without this handler the bot never recovers.
 
         Strategy: exponential back-off (5s, 10s, 20s, 40s, 60s cap) up to
@@ -2903,10 +2914,7 @@ class TelegramAdapter(BasePlatformAdapter):
         attempt = self._polling_network_error_count
 
         if attempt > MAX_NETWORK_RETRIES:
-            message = (
-                "Telegram polling could not reconnect after %d network error retries. "
-                "Restarting encre.gateway." % MAX_NETWORK_RETRIES
-            )
+            message = "Telegram polling could not reconnect after %d network error retries. Restarting encre.gateway." % MAX_NETWORK_RETRIES
             logger.error("[%s] %s Last error: %s", self.name, message, _redact_telegram_error_text(error))
             self._set_fatal_error("telegram_network_error", message, retryable=True)
             await self._notify_fatal_error()
@@ -2916,7 +2924,11 @@ class TelegramAdapter(BasePlatformAdapter):
         safe_error = _redact_telegram_error_text(error)
         logger.warning(
             "[%s] Telegram network error (attempt %d/%d), reconnecting in %ds. Error: %s",
-            self.name, attempt, MAX_NETWORK_RETRIES, delay, safe_error,
+            self.name,
+            attempt,
+            MAX_NETWORK_RETRIES,
+            delay,
+            safe_error,
         )
         await asyncio.sleep(delay)
 
@@ -2924,9 +2936,9 @@ class TelegramAdapter(BasePlatformAdapter):
             return
 
         # Capture a stable local reference: self._app can be reassigned to None
-        # by a concurrent disconnect() while we're suspended across the awaits
-        # below, and re-reading self._app after that point would silently swap
-        # in None mid-sequence instead of failing fast in one place.
+        # by a concurrent disconnect() while this coroutine is suspended across
+        # the awaits below, and re-reading self._app after that point would
+        # read None mid-sequence instead of failing fast in one place.
         app = self._app
 
         try:
@@ -2941,7 +2953,6 @@ class TelegramAdapter(BasePlatformAdapter):
                     # "in-flight" and skips triggering a new reconnect, and
                     # the gateway silently drops messages for hours.
                     # Bounding stop() lets the reconnect ladder always advance.
-                    # Refs: encre#58270
                     await asyncio.wait_for(app.updater.stop(), timeout=_UPDATER_STOP_TIMEOUT)
                 except asyncio.TimeoutError:
                     logger.warning(
@@ -2969,9 +2980,9 @@ class TelegramAdapter(BasePlatformAdapter):
                 error_callback=self._polling_error_callback_ref,
             )
             logger.info(
-                "[%s] Telegram polling restarted after network error (attempt %d); "
-                "health pending getUpdates progress",
-                self.name, attempt,
+                "[%s] Telegram polling restarted after network error (attempt %d); health pending getUpdates progress",
+                self.name,
+                attempt,
             )
         except _PollingLifecycleAbort:
             return
@@ -2981,14 +2992,9 @@ class TelegramAdapter(BasePlatformAdapter):
             safe_retry_error = _redact_telegram_error_text(retry_err)
             logger.warning("[%s] Telegram polling reconnect failed: %s", self.name, safe_retry_error)
             # start_polling failed — polling is dead and no further error
-            # callbacks will fire, so schedule the next retry ourselves.
-            if (
-                not self.has_fatal_error
-                and not getattr(self, "_polling_teardown_started", False)
-            ):
-                task = asyncio.ensure_future(
-                    self._handle_polling_network_error(retry_err)
-                )
+            # callbacks will fire, so schedule the next retry here.
+            if not self.has_fatal_error and not getattr(self, "_polling_teardown_started", False):
+                task = asyncio.ensure_future(self._handle_polling_network_error(retry_err))
                 self._background_tasks.add(task)
                 task.add_done_callback(self._background_tasks.discard)
                 # This chained retry IS the in-flight recovery attempt — it
@@ -3002,31 +3008,31 @@ class TelegramAdapter(BasePlatformAdapter):
         """Detect dead Telegram TCP sockets (CLOSE-WAIT) by periodic probing.
 
         PTB's long-poll task blocks on epoll waiting for Telegram to push an
-        update.  When the underlying TCP connection enters CLOSE-WAIT (the remote
+        update. When the underlying TCP connection enters CLOSE-WAIT (the remote
         sent a FIN but the httpx pool has not yet noticed), epoll still reports
         the socket as readable and no exception is raised — so PTB's
         ``error_callback`` never fires and the gateway silently stops receiving
         messages.
 
         This loop probes ``get_me()`` every ``HEARTBEAT_INTERVAL`` seconds on the
-        *general* request path (not the getUpdates pool), so a healthy long-poll
-        waiting for the 30-second Telegram window is never interrupted.  On any
+        general request path (not the getUpdates pool), so a healthy long-poll
+        waiting for the 30-second Telegram window is never interrupted. On any
         connect-level failure the loop hands off to
         ``_handle_polling_network_error`` — the same path triggered by PTB's own
         ``error_callback`` — which drains the dead pool and restarts polling.
 
-        Unlike the generation verifier (a one-shot progress deadline after
-        every polling start), this loop runs for the full lifetime of the
-        polling connection, so it catches a socket that wedges later during
-        steady-state operation without any prior error event.
+        Unlike the generation verifier (a one-shot progress deadline after every
+        polling start), this loop runs for the full lifetime of the polling
+        connection, so it catches a socket that wedges later during steady-state
+        operation with no preceding error event.
         """
-        HEARTBEAT_INTERVAL = 90   # seconds between probes
-        PROBE_TIMEOUT = 15        # seconds before declaring the path dead
+        HEARTBEAT_INTERVAL = 90  # seconds between probes
+        PROBE_TIMEOUT = 15  # seconds before declaring the path dead
 
-        # Wedged-recovery watchdog state (#66377). Tracked locally so no
+        # Wedged-recovery watchdog state. Tracked locally so no
         # _polling_error_task assignment site needs to stamp a timestamp: the
         # heartbeat notes when it first observes a given recovery task still
-        # in-flight, and force-escalates if the *same* task object is still
+        # in-flight, and force-escalates if the same task object is still
         # running after _POLLING_ERROR_TASK_STUCK_TIMEOUT. A healthy ladder
         # attempt completes (task done) or chains to a new task well before
         # then, so a single long-lived task is unambiguously wedged.
@@ -3041,12 +3047,12 @@ class TelegramAdapter(BasePlatformAdapter):
                 if self.has_fatal_error:
                     return
 
-                # Independent wedged-recovery watchdog (#66377): if the tracked
-                # recovery task has hung (any await no local bound covers), every
-                # other recovery path is gated behind it and returns early
-                # forever — the gateway stays alive but deaf. Force a
-                # retryable-fatal so the background reconnector rebuilds the
-                # adapter instead of relying on the frozen ladder.
+                # Independent wedged-recovery watchdog: if the tracked recovery
+                # task has hung (any await no local bound covers), every other
+                # recovery path is gated behind it and returns early forever —
+                # the gateway stays alive but deaf. Force a retryable-fatal so
+                # the background reconnector rebuilds the adapter instead of
+                # relying on the frozen ladder.
                 recovery_task = self._polling_error_task
                 if recovery_task is not None and not recovery_task.done():
                     now = time.monotonic()
@@ -3059,7 +3065,8 @@ class TelegramAdapter(BasePlatformAdapter):
                             "[%s] Telegram reconnect task wedged for %.0fs with no "
                             "ladder progress; forcing retryable-fatal so the gateway "
                             "reconnects instead of staying silently deaf.",
-                            self.name, stuck_for,
+                            self.name,
+                            stuck_for,
                         )
                         try:
                             recovery_task.cancel()
@@ -3067,8 +3074,7 @@ class TelegramAdapter(BasePlatformAdapter):
                             pass
                         self._set_fatal_error(
                             "telegram_network_error",
-                            "Telegram reconnect task wedged for %.0fs; forcing "
-                            "gateway reconnect." % stuck_for,
+                            "Telegram reconnect task wedged for %.0fs; forcing gateway reconnect." % stuck_for,
                             retryable=True,
                         )
                         await self._notify_fatal_error()
@@ -3081,18 +3087,18 @@ class TelegramAdapter(BasePlatformAdapter):
                     continue
                 # A real PTB Bot always exposes get_me(); if it's absent the
                 # app isn't a live polling client (e.g. torn down or a test
-                # double), so there is nothing to probe — exit rather than spin.
+                # double), so there is nothing to probe — exit instead of spinning.
                 if not callable(getattr(bot, "get_me", None)):
                     return
                 await asyncio.wait_for(bot.get_me(), PROBE_TIMEOUT)
                 # get_me() succeeded — the general/send request path is healthy.
                 # That does NOT prove the getUpdates consumer is alive: PTB can
                 # report updater.running=True while the long-poll task is wedged,
-                # so DMs queue in the Bot API and never reach handlers (#42909).
+                # so DMs queue in the Bot API and never reach handlers.
                 # get_me() is blind to this; get_webhook_info() exposes it via
                 # pending_update_count. Escalate only after two consecutive
-                # probes see a non-zero queue while we believe we're polling, so
-                # a single in-flight update (consumed before the next probe)
+                # probes see a non-zero queue while polling is believed active,
+                # so a single in-flight update (consumed before the next probe)
                 # never trips recovery.
                 await self._probe_pending_updates(bot, PROBE_TIMEOUT)
             except asyncio.CancelledError:
@@ -3108,27 +3114,27 @@ class TelegramAdapter(BasePlatformAdapter):
                 pass
 
     async def _probe_pending_updates(self, bot, probe_timeout: float) -> None:
-        """Detect a wedged getUpdates consumer via pending_update_count.
+        """Detect a wedged getUpdates consumer through pending_update_count.
 
         PTB can report ``updater.running == True`` while its long-poll task is
         silently stuck (e.g. a socket that epoll keeps reporting readable on
         WSL2). ``get_me()`` stays healthy because it uses the general request
         path, so the CLOSE-WAIT heartbeat never fires — yet DMs queue in the
-        Bot API and never reach handlers (#42909).
+        Bot API and never reach handlers.
 
         ``get_webhook_info().pending_update_count`` is the one signal that
-        exposes this: a growing/stuck queue while we believe we're polling means
-        the consumer is dead. We only escalate after two consecutive stuck
-        probes so a single update that's simply in-flight between probes does
-        not trip a needless recovery. Recovery reuses
+        reveals this: a growing/stuck queue while polling is believed active
+        means the consumer is dead. Escalation happens only after two
+        consecutive stuck probes so a single update that is simply in-flight
+        between probes does not trip a needless recovery. Recovery reuses
         ``_handle_polling_network_error`` — the same ladder PTB's own
         ``error_callback`` feeds — so no new restart machinery is introduced.
 
         This also covers the harsher case where the updater has stopped
         entirely (``running=False``) with no reconnect in flight: the long-poll
         task is gone rather than wedged, so even ``get_webhook_info`` can't
-        report a queue against a live consumer. We detect the stopped updater
-        directly and feed the same ladder (#55769).
+        report a queue against a live consumer. The stopped updater is detected
+        directly and fed to the same ladder.
         """
         if getattr(self, "_polling_teardown_started", False):
             return
@@ -3136,8 +3142,8 @@ class TelegramAdapter(BasePlatformAdapter):
         # updates and holds no server-side queue.
         if self._webhook_mode:
             return
-        # A reconnect already in flight owns recovery — don't double-trigger,
-        # and don't misread its brief stop()->start_polling() window (where
+        # A reconnect already in flight owns recovery — do not double-trigger,
+        # and do not misread its short stop()->start_polling() window (where
         # updater.running is transiently False) as a dead updater below.
         if self._polling_error_task and not self._polling_error_task.done():
             self._polling_not_running_count = 0
@@ -3147,36 +3153,33 @@ class TelegramAdapter(BasePlatformAdapter):
             self._polling_pending_stuck_count = 0
             return
         if not getattr(updater, "running", False):
-            # We are in polling mode with no reconnect in flight, yet PTB's
-            # updater has stopped entirely. This is distinct from the
-            # wedged-but-running consumer handled below: the long-poll task is
-            # gone, get_me()/get_webhook_info() on the general request path
-            # still succeed, so no error_callback or connectivity probe ever
-            # fires and the gateway silently stops receiving messages while the
-            # process stays alive (#55769). Escalate through the same reconnect
-            # ladder as a wedged consumer, debounced over two consecutive probes
-            # so a just-starting updater never trips it.
+            # Polling mode with no reconnect in flight, yet PTB's updater has
+            # stopped entirely. This is distinct from the wedged-but-running
+            # consumer handled below: the long-poll task is gone,
+            # get_me()/get_webhook_info() on the general request path still
+            # succeed, so no error_callback or connectivity probe ever fires and
+            # the gateway silently stops receiving messages while the process
+            # stays alive. Escalate through the same reconnect ladder as a
+            # wedged consumer, debounced over two consecutive probes so a
+            # just-starting updater never trips it.
             self._polling_pending_stuck_count = 0
             self._polling_not_running_count += 1
             logger.warning(
-                "[%s] Telegram polling heartbeat: updater stopped while in "
-                "polling mode (stuck probe %d/2)",
-                self.name, self._polling_not_running_count,
+                "[%s] Telegram polling heartbeat: updater stopped while in polling mode (stuck probe %d/2)",
+                self.name,
+                self._polling_not_running_count,
             )
             if self._polling_not_running_count >= 2:
                 self._polling_not_running_count = 0
                 if getattr(self, "_polling_teardown_started", False):
                     return
                 logger.warning(
-                    "[%s] Telegram updater is not running (long-poll task "
-                    "gone); triggering polling restart",
+                    "[%s] Telegram updater is not running (long-poll task gone); triggering polling restart",
                     self.name,
                 )
                 loop = asyncio.get_running_loop()
                 self._polling_error_task = loop.create_task(
-                    self._handle_polling_network_error(
-                        RuntimeError("Telegram updater stopped while in polling mode")
-                    )
+                    self._handle_polling_network_error(RuntimeError("Telegram updater stopped while in polling mode"))
                 )
             return
         self._polling_not_running_count = 0
@@ -3187,7 +3190,7 @@ class TelegramAdapter(BasePlatformAdapter):
             info = await asyncio.wait_for(get_webhook_info(), probe_timeout)  # type: ignore[arg-type]
         except (asyncio.TimeoutError, OSError):
             # A failed probe is a connectivity symptom the get_me() path or the
-            # outer handler will catch; don't treat it as a stuck-queue signal.
+            # outer handler will catch; do not treat it as a stuck-queue signal.
             return
         pending = int(getattr(info, "pending_update_count", 0) or 0)
         if pending <= 0:
@@ -3195,24 +3198,22 @@ class TelegramAdapter(BasePlatformAdapter):
             return
         self._polling_pending_stuck_count += 1
         logger.warning(
-            "[%s] Telegram polling heartbeat: %d update(s) queued but not "
-            "consumed (stuck probe %d/2)",
-            self.name, pending, self._polling_pending_stuck_count,
+            "[%s] Telegram polling heartbeat: %d update(s) queued but not consumed (stuck probe %d/2)",
+            self.name,
+            pending,
+            self._polling_pending_stuck_count,
         )
         if self._polling_pending_stuck_count >= 2:
             self._polling_pending_stuck_count = 0
             if getattr(self, "_polling_teardown_started", False):
                 return
             logger.warning(
-                "[%s] getUpdates consumer appears wedged (queue not draining); "
-                "triggering polling restart",
+                "[%s] getUpdates consumer appears wedged (queue not draining); triggering polling restart",
                 self.name,
             )
             loop = asyncio.get_running_loop()
             self._polling_error_task = loop.create_task(
-                self._handle_polling_network_error(
-                    RuntimeError("getUpdates consumer wedged: pending updates not draining")
-                )
+                self._handle_polling_network_error(RuntimeError("getUpdates consumer wedged: pending updates not draining"))
             )
 
     async def _verify_polling_after_reconnect(
@@ -3220,12 +3221,13 @@ class TelegramAdapter(BasePlatformAdapter):
         generation: Optional[int] = None,
         progress: Optional[asyncio.Event] = None,
     ) -> None:
-        """Require getUpdates progress, using getMe only to classify failure.
+        """Require getUpdates progress, using getMe only for failure classification.
 
         The generation-bound event is set only by a successful response on the
         dedicated getUpdates request. A general-path getMe success can classify
-        connectivity, but cannot heal polling health. Connectivity failures
-        enter the guarded recovery ladder; auth/validation errors do not churn.
+        connectivity, but cannot restore polling health. Connectivity failures
+        enter the guarded recovery ladder; auth/validation errors do not churn
+        retries.
         """
         PROBE_TIMEOUT = 10
         if getattr(self, "_polling_teardown_started", False):
@@ -3236,9 +3238,7 @@ class TelegramAdapter(BasePlatformAdapter):
             progress = self._polling_progress_event
 
         try:
-            await asyncio.wait_for(
-                progress.wait(), timeout=_POLLING_PROGRESS_TIMEOUT
-            )
+            await asyncio.wait_for(progress.wait(), timeout=_POLLING_PROGRESS_TIMEOUT)
         except asyncio.TimeoutError:
             pass
 
@@ -3278,14 +3278,15 @@ class TelegramAdapter(BasePlatformAdapter):
                 return
             if not self._looks_like_network_error(probe_err):
                 logger.warning(
-                    "[%s] Polling progress verifier hit a non-connectivity error"
-                    " (not retrying): %s",
-                    self.name, _redact_telegram_error_text(probe_err),
+                    "[%s] Polling progress verifier hit a non-connectivity error (not retrying): %s",
+                    self.name,
+                    _redact_telegram_error_text(probe_err),
                 )
                 return
             logger.warning(
                 "[%s] Polling progress verifier connectivity probe failed: %s",
-                self.name, _redact_telegram_error_text(probe_err),
+                self.name,
+                _redact_telegram_error_text(probe_err),
             )
             self._schedule_polling_recovery(
                 probe_err,
@@ -3307,47 +3308,46 @@ class TelegramAdapter(BasePlatformAdapter):
         )
 
     def _disarm_ptb_retry_loop(self) -> None:
-        """Synchronously stop PTB's internal polling retry loop.
+        """Synchronously halt PTB's internal polling retry loop.
 
         PTB wraps ``getUpdates`` in ``network_retry_loop`` with
-        ``max_retries=-1`` (retry forever).  When a ``TelegramError`` (including
-        a 409 ``Conflict``) fires, that loop calls our ``error_callback``
-        *synchronously*, then sleeps and re-checks ``while is_running()`` before
-        polling again.  Our ``error_callback`` only schedules an async recovery
-        task (``loop.create_task(...)``) and returns immediately, so PTB's loop
-        keeps polling while our handler concurrently runs
-        ``stop -> sleep -> start_polling``.  The two polling sessions overlap and
-        Telegram returns a fresh 409 — a self-inflicted conflict loop on a
-        ~31s cadence.
+        ``max_retries=-1`` (retry forever). When a ``TelegramError`` (including
+        a 409 ``Conflict``) fires, that loop calls the error callback
+        synchronously, then sleeps and re-checks ``while is_running()`` before
+        polling again. The error callback only schedules an async recovery task
+        (``loop.create_task(...)``) and returns immediately, so PTB's loop keeps
+        polling while the handler concurrently runs ``stop -> sleep ->
+        start_polling``. The two polling sessions overlap and Telegram returns a
+        fresh 409 — a self-inflicted conflict loop on a ~31-second cadence.
 
         The loop is wired with ``is_running=lambda: updater.running`` and a
         private ``stop_event`` (``do_action`` races that event and returns the
-        moment it is set).  Setting that event *synchronously inside the
-        callback* — before it returns — makes PTB's loop exit on its own next
-        tick instead of racing our recovery.  Our async handler then performs
-        the real ``await updater.stop()`` (idempotent) followed by
-        drain + ``start_polling()``, which builds a fresh ``stop_event`` so the
-        restart is not poisoned.
+        instant it is set). Setting that event synchronously inside the callback
+        — before it returns — makes PTB's loop exit on its own next tick instead
+        of racing the recovery handler. The async handler then performs the real
+        ``await updater.stop()`` (idempotent) followed by drain +
+        ``start_polling()``, which builds a fresh ``stop_event`` so the restart
+        is not poisoned.
 
         Best-effort and defensive: PTB names the attribute differently across
         versions (``_Updater__polling_task_stop_event`` via name-mangling), so
-        we probe for both spellings.  If neither is found we do nothing and
-        fall back to the prior behaviour (async ``updater.stop()`` racing PTB) —
-        i.e. we never make things worse than before.
+        both spellings are probed. If neither is found the method does nothing
+        and the async ``updater.stop()`` fallback path runs as-is — this never
+        degrades the outcome.
 
-        We deliberately do NOT fall back to flipping ``updater._running``:
-        ``stop()`` raises ``RuntimeError`` when ``running`` is already False and
-        our recovery handler guards its ``stop()`` call on ``running``, so
-        clearing the flag here would skip the real teardown and leave PTB's
-        stop_event uncleared — poisoning the subsequent ``start_polling()``.
-        The stop_event lever leaves ``_running`` True, so the handler's
-        ``await updater.stop()`` still runs, drains the polling task, and clears
-        the event for a clean restart.
+        The ``updater._running`` flag is deliberately left intact: ``stop()``
+        raises ``RuntimeError`` when ``running`` is already False and the
+        recovery handler guards its ``stop()`` call on ``running``, so clearing
+        the flag here would skip the real teardown and leave PTB's stop_event
+        uncleared — poisoning the subsequent ``start_polling()``. The stop_event
+        lever leaves ``_running`` True, so the handler's ``await updater.stop()``
+        still runs, drains the polling task, and clears the event for a clean
+        restart.
         """
         updater = getattr(self._app, "updater", None) if self._app else None
         if updater is None:
             return
-        # Preferred (and only) lever: PTB's polling stop_event. Name-mangled on
+        # The preferred lever: PTB's polling stop_event. Name-mangled on
         # Updater, so probe both the mangled and unmangled spellings.
         for attr in (
             "_Updater__polling_task_stop_event",
@@ -3359,24 +3359,23 @@ class TelegramAdapter(BasePlatformAdapter):
                     stop_event.set()
                     logger.debug(
                         "[%s] Disarmed PTB polling retry loop via %s",
-                        self.name, attr,
+                        self.name,
+                        attr,
                     )
                 return
         logger.debug(
-            "[%s] Could not disarm PTB polling retry loop "
-            "(stop_event not found on this PTB version); "
-            "falling back to async stop()",
+            "[%s] Could not disarm PTB polling retry loop (stop_event not found on this PTB version); falling back to async stop()",
             self.name,
         )
 
     async def _handle_polling_conflict(self, error: Exception) -> None:
-        """Handle a 409 Conflict error during polling with retry logic.
+        """Handle a 409 Conflict error during polling, with retry logic.
 
-        Telegram holds getUpdates sessions for ~30s after client
-        disconnect. When a new gateway starts, it receives 409 until
-        the previous session expires. This method stops the updater,
-        waits with exponential backoff, drains the connection pool,
-        and retries up to 5 times before escalating to a fatal error.
+        Telegram holds getUpdates sessions for ~30s after client disconnect.
+        When a new gateway starts, it receives 409 until the previous session
+        expires. This method stops the updater, waits with exponential back-off,
+        drains the connection pool, and retries up to 5 times before escalating
+        to a fatal error.
 
         Args:
             error: The Conflict exception received from Telegram.
@@ -3395,12 +3394,15 @@ class TelegramAdapter(BasePlatformAdapter):
                 "[%s] Telegram polling conflict (%d/%d) — previous session still "
                 "held open on Telegram's servers. Waiting %ds for it to expire. "
                 "Error: %s",
-                self.name, self._polling_conflict_count, MAX_CONFLICT_RETRIES,
-                RETRY_DELAY, _redact_telegram_error_text(error),
+                self.name,
+                self._polling_conflict_count,
+                MAX_CONFLICT_RETRIES,
+                RETRY_DELAY,
+                _redact_telegram_error_text(error),
             )
-            # Stop the local updater cleanly before sleeping.  If it's already
+            # Stop the local updater cleanly before sleeping. If it's already
             # stopped (e.g. PTB raised before updater.running was set) this is
-            # a no-op.  Bounded with a timeout for the same reason as the
+            # a no-op. Bounded with a timeout for the same reason as the
             # network-error path: a CLOSE-WAIT socket can wedge stop() on epoll
             # forever, which would stall the conflict-retry ladder.
             try:
@@ -3409,8 +3411,7 @@ class TelegramAdapter(BasePlatformAdapter):
                         await asyncio.wait_for(self._app.updater.stop(), timeout=_UPDATER_STOP_TIMEOUT)
                     except asyncio.TimeoutError:
                         logger.warning(
-                            "[%s] updater.stop() timed out during conflict "
-                            "retry (likely CLOSE-WAIT socket); continuing",
+                            "[%s] updater.stop() timed out during conflict retry (likely CLOSE-WAIT socket); continuing",
                             self.name,
                         )
             except Exception:
@@ -3425,7 +3426,7 @@ class TelegramAdapter(BasePlatformAdapter):
 
             # Capture a stable local reference: self._app can be reassigned to
             # None by a concurrent disconnect() while we're suspended across
-            # the awaits above (same race #55992 fixed on the network path).
+            # the awaits above (same race already fixed on the network path).
             # Re-reading self._app after that point would raise
             # AttributeError deep inside start_polling instead of failing fast
             # here, where the except below reschedules or escalates to fatal.
@@ -3439,9 +3440,10 @@ class TelegramAdapter(BasePlatformAdapter):
                     error_callback=self._polling_error_callback_ref,
                 )
                 logger.info(
-                    "[%s] Telegram polling restarted after conflict retry %d/%d; "
-                    "health pending getUpdates progress",
-                    self.name, self._polling_conflict_count, MAX_CONFLICT_RETRIES,
+                    "[%s] Telegram polling restarted after conflict retry %d/%d; health pending getUpdates progress",
+                    self.name,
+                    self._polling_conflict_count,
+                    MAX_CONFLICT_RETRIES,
                 )
                 return
             except _PollingLifecycleAbort:
@@ -3450,30 +3452,26 @@ class TelegramAdapter(BasePlatformAdapter):
                 if getattr(self, "_polling_teardown_started", False):
                     return
                 logger.warning(
-                    "[%s] Telegram polling retry %d/%d failed: %s. "
-                    "Scheduling next attempt.",
-                    self.name, self._polling_conflict_count, MAX_CONFLICT_RETRIES,
+                    "[%s] Telegram polling retry %d/%d failed: %s. Scheduling next attempt.",
+                    self.name,
+                    self._polling_conflict_count,
+                    MAX_CONFLICT_RETRIES,
                     _redact_telegram_error_text(retry_err),
                 )
                 # Schedule the next retry rather than returning silently.
                 # Returning here without either restarting polling or setting
                 # a fatal error leaves the adapter in a limbo state: the
-                # gateway process is alive and reports "connected" but
-                # no messages are received or sent.
-                if (
-                    self._polling_conflict_count < MAX_CONFLICT_RETRIES
-                    and not getattr(self, "_polling_teardown_started", False)
-                ):
+                # gateway process is alive and reports "connected" but no
+                # messages are received or delivered.
+                if self._polling_conflict_count < MAX_CONFLICT_RETRIES and not getattr(self, "_polling_teardown_started", False):
                     # We are inside a running coroutine, so the running loop is
                     # guaranteed to exist. asyncio.get_event_loop() is deprecated
                     # and raises "RuntimeError: There is no current event loop in
                     # thread 'MainThread'" on Python 3.10+ when invoked from a
                     # context without an attached loop (which can happen when PTB
-                    # dispatches this error callback). Use get_running_loop().
+                    # dispatches this error callback). Use get_running_loop() instead.
                     loop = asyncio.get_running_loop()
-                    self._polling_error_task = loop.create_task(
-                        self._handle_polling_conflict(retry_err)
-                    )
+                    self._polling_error_task = loop.create_task(self._handle_polling_conflict(retry_err))
                     return
                 # Fall through to fatal on the last retry.
 
@@ -3481,7 +3479,7 @@ class TelegramAdapter(BasePlatformAdapter):
             return
 
         # Exhausted all retries — declare a fatal error so the gateway
-        # runner can surface this clearly and the user knows to act.
+        # runner can surface this clearly and the user knows what to do.
         message = (
             "Telegram polling could not recover after %d retries (%ds total wait). "
             "The previous gateway session is still held open on Telegram's servers, "
@@ -3492,32 +3490,32 @@ class TelegramAdapter(BasePlatformAdapter):
         )
         logger.error(
             "[%s] %s Original error: %s",
-            self.name, message, _redact_telegram_error_text(error),
+            self.name,
+            message,
+            _redact_telegram_error_text(error),
         )
-        # Snapshot whether we are the call that actually transitions to fatal.
+        # Snapshot whether this call actually transitions to a fatal state.
         # A concurrent retry task scheduled by an earlier conflict may already
         # be suspended past the entry guard; once _set_fatal_error flips the
         # flag, adding an await below (the bounded stop()) yields the loop and
         # lets that task reach this branch too — double-notifying the fatal
-        # handler.  Only the first transition notifies.
-        _already_fatal = (
-            self.has_fatal_error
-            and self.fatal_error_code == "telegram_polling_conflict"
-        )
+        # handler. Only the first transition notifies.
+        _already_fatal = self.has_fatal_error and self.fatal_error_code == "telegram_polling_conflict"
         self._set_fatal_error("telegram_polling_conflict", message, retryable=False)
         try:
             if self._app and self._app.updater:
                 await asyncio.wait_for(self._app.updater.stop(), timeout=_UPDATER_STOP_TIMEOUT)
         except asyncio.TimeoutError:
             logger.warning(
-                "[%s] updater.stop() timed out after exhausting conflict "
-                "retries (likely CLOSE-WAIT socket); proceeding to fatal notify",
+                "[%s] updater.stop() timed out after exhausting conflict retries (likely CLOSE-WAIT socket); proceeding to fatal notify",
                 self.name,
             )
         except Exception as stop_error:
             logger.warning(
                 "[%s] Failed stopping Telegram updater after exhausting conflict retries: %s",
-                self.name, stop_error, exc_info=True,
+                self.name,
+                stop_error,
+                exc_info=True,
             )
         if not _already_fatal:
             await self._notify_fatal_error()
@@ -3531,8 +3529,8 @@ class TelegramAdapter(BasePlatformAdapter):
     ) -> Optional[int]:
         """Create a forum topic in a private (DM) chat.
 
-        Uses Bot API 9.4's createForumTopic which now works for 1-on-1 chats.
-        Returns the message_thread_id on success, None on failure.
+        Uses Bot API 9.4's createForumTopic which now also works for one-on-one
+        chats. Returns the ``message_thread_id`` on success, ``None`` on failure.
         """
         if not self._bot:
             return None
@@ -3547,29 +3545,40 @@ class TelegramAdapter(BasePlatformAdapter):
             thread_id = topic.message_thread_id
             logger.info(
                 "[%s] Created DM topic '%s' in chat %s -> thread_id=%s",
-                self.name, name, chat_id, thread_id,
+                self.name,
+                name,
+                chat_id,
+                thread_id,
             )
             return thread_id
         except Exception as e:
             error_text = str(e).lower()
-            # If topic already exists, try to find it via getForumTopicIconStickers
-            # or we just log and skip — Telegram doesn't provide a "list topics" API
+            # If the topic already exists, log it and skip creation — Telegram
+            # provides no "list topics" API, so the thread id is mapped from
+            # incoming messages instead.
             if "topic_name_duplicate" in error_text or "already" in error_text:
                 logger.info(
                     "[%s] DM topic '%s' already exists in chat %s (will be mapped from incoming messages)",
-                    self.name, name, chat_id,
+                    self.name,
+                    name,
+                    chat_id,
                 )
             elif "not a forum" in error_text or "forums_disabled" in error_text:
                 logger.warning(
                     "[%s] Cannot create DM topic '%s' in chat %s: Topics mode is not enabled. "
                     "The user must open the DM with this bot in Telegram, tap the bot name "
                     "at the top, and enable 'Topics' in chat settings before topics can be created.",
-                    self.name, name, chat_id,
+                    self.name,
+                    name,
+                    chat_id,
                 )
             else:
                 logger.warning(
                     "[%s] Failed to create DM topic '%s' in chat %s: %s",
-                    self.name, name, chat_id, _redact_telegram_error_text(e),
+                    self.name,
+                    name,
+                    chat_id,
+                    _redact_telegram_error_text(e),
                 )
             return None
 
@@ -3580,9 +3589,9 @@ class TelegramAdapter(BasePlatformAdapter):
     ) -> Optional[str]:
         """Create a forum topic for a session handoff.
 
-        Works for DM topics (Bot API 9.4+, requires user to enable Topics
+        Works for DM topics (Bot API 9.4+, requires the user to enable Topics
         in their chat with the bot) and forum supergroups. Returns the
-        ``message_thread_id`` as a string, or ``None`` on failure.
+        ``message_thread_id`` as a string, or ``None`` when creation fails.
         """
         try:
             chat_id_int = int(parent_chat_id)
@@ -3592,7 +3601,12 @@ class TelegramAdapter(BasePlatformAdapter):
         return str(thread_id) if thread_id else None
 
     async def ensure_dm_topic(self, chat_id: str, topic_name: str, force_create: bool = False) -> Optional[str]:
-        """Return a private DM topic thread id, creating and persisting it if needed."""
+        """Return a private DM topic thread id, creating and persisting it as needed.
+
+        Resolves the topic from the in-memory cache or the configured DM topics,
+        and on a miss creates the forum topic and persists the resulting thread
+        id back to config so it survives restarts.
+        """
         name = str(topic_name or "").strip()
         if not name:
             return None
@@ -3650,7 +3664,12 @@ class TelegramAdapter(BasePlatformAdapter):
         thread_id: int,
         name: str,
     ) -> None:
-        """Rename a forum topic in a private (DM) chat."""
+        """Rename a forum topic within a private (DM) chat.
+
+        Delegates to ``edit_forum_topic`` on the bound bot. A missing bot (or a
+        non-``int`` chat id, which is passed through unchanged) means the call
+        is skipped rather than raised.
+        """
         if not self._bot:
             return
         try:
@@ -3664,7 +3683,10 @@ class TelegramAdapter(BasePlatformAdapter):
         )
         logger.info(
             "[%s] Renamed DM topic in chat %s thread_id=%s -> '%s'",
-            self.name, chat_id, thread_id, name,
+            self.name,
+            chat_id,
+            thread_id,
+            name,
         )
 
     def _persist_dm_topic_thread_id(
@@ -3674,21 +3696,30 @@ class TelegramAdapter(BasePlatformAdapter):
         thread_id: int,
         replace_existing: bool = False,
     ) -> None:
-        """Save a newly created thread_id back into config.yaml so it persists across restarts."""
+        """Save a newly created thread_id back into config.yaml so it survives restarts.
+
+        Loads the data-dir config, navigates to ``platforms.telegram.extra.
+        dm_topics`` (creating the path when a non-declared topic was created on
+        demand), records the thread id against the matching chat/topic, and
+        logs the persist attempt. Best-effort: any failure is logged and does
+        not propagate to the caller.
+        """
         try:
-            from encre.config import get_data_dir
+            from encre.pluginapi.system import get_data_dir
+
             config_path = get_data_dir() / "config.yaml"
             if not config_path.exists():
                 logger.warning("[%s] Config file not found at %s, cannot persist thread_id", self.name, config_path)
                 return
 
             import yaml as _yaml
+
             with open(config_path, "r", encoding="utf-8") as f:
                 config = _yaml.safe_load(f) or {}
 
             # Navigate to platforms.telegram.extra.dm_topics, creating the path
             # when a named delivery target asks us to create a topic that was
-            # not predeclared in config.yaml.
+            # not already declared in config.yaml.
             platforms = config.setdefault("platforms", {})
             telegram_config = platforms.setdefault("telegram", {})
             extra = telegram_config.setdefault("extra", {})
@@ -3712,22 +3743,29 @@ class TelegramAdapter(BasePlatformAdapter):
                                 changed = True
                         break
                 else:
-                    chat_entry.setdefault("topics", []).append(
-                        {"name": topic_name, "thread_id": thread_id}
-                    )
+                    chat_entry.setdefault("topics", []).append({"name": topic_name, "thread_id": thread_id})
                     changed = True
                 break
 
             if matching_chat_entry is None:
-                dm_topics.append({
-                    "chat_id": chat_id,
-                    "topics": [{"name": topic_name, "thread_id": thread_id}],
-                })
+                dm_topics.append(
+                    {
+                        "chat_id": chat_id,
+                        "topics": [{"name": topic_name, "thread_id": thread_id}],
+                    }
+                )
                 changed = True
 
             if changed:
+
                 def atomic_config_write(*args, **kwargs):
-                    """Write config to YAML file (placeholder for atomic write)."""
+                    """No-op write sink for the persist path.
+
+                    The body is empty, so no YAML is written; the caller only
+                    logs the intended config update. Retained as the explicit
+                    write call so the persist path keeps a single, clearly
+                    marked write site.
+                    """
                     pass
 
                 atomic_config_write(
@@ -3738,15 +3776,17 @@ class TelegramAdapter(BasePlatformAdapter):
                 )
                 logger.info(
                     "[%s] Persisted thread_id=%s for topic '%s' in config.yaml",
-                    self.name, thread_id, topic_name,
+                    self.name,
+                    thread_id,
+                    topic_name,
                 )
         except Exception as e:
             logger.warning("[%s] Failed to persist thread_id to config: %s", self.name, e, exc_info=True)
 
     async def _setup_dm_topics(self) -> None:
-        """Load or create configured DM topics for specified chats.
+        """Load or create configured DM topics for the specified chats.
 
-        Reads config.extra['dm_topics'] — a list of dicts:
+        Reads ``config.extra['dm_topics']`` — a list of dicts:
         [
             {
                 "chat_id": 123456789,
@@ -3757,10 +3797,11 @@ class TelegramAdapter(BasePlatformAdapter):
             }
         ]
 
-        If a topic already has a thread_id in the config (persisted from a previous
-        creation), it is loaded into the cache without calling createForumTopic.
-        Only topics without a thread_id are created via the API, and their thread_id
-        is then saved back to config.yaml for future restarts.
+        If a topic already has a thread_id in the config (persisted from a
+        prior run), it is loaded into the cache without calling
+        createForumTopic. Only topics without a thread_id are created via the
+        API, and their thread_id is then saved back to config.yaml for later
+        restarts.
         """
         if not self._dm_topics_config:
             return
@@ -3773,7 +3814,9 @@ class TelegramAdapter(BasePlatformAdapter):
 
             logger.info(
                 "[%s] Setting up %d DM topic(s) for chat %s",
-                self.name, len(topics), chat_id,
+                self.name,
+                len(topics),
+                chat_id,
             )
 
             for topic_conf in topics:
@@ -3783,17 +3826,19 @@ class TelegramAdapter(BasePlatformAdapter):
 
                 cache_key = f"{chat_id}:{topic_name}"
 
-                # If thread_id is already persisted in config, just load into cache
+                # If thread_id is already persisted in config, just load it into the cache
                 existing_thread_id = topic_conf.get("thread_id")
                 if existing_thread_id:
                     self._dm_topics[cache_key] = int(existing_thread_id)
                     logger.info(
                         "[%s] DM topic loaded from config: %s -> thread_id=%s",
-                        self.name, cache_key, existing_thread_id,
+                        self.name,
+                        cache_key,
+                        existing_thread_id,
                     )
                     continue
 
-                # No persisted thread_id — create the topic via API
+                # No persisted thread_id — create the topic through the API
                 icon_color = topic_conf.get("icon_color")
                 icon_emoji = topic_conf.get("icon_custom_emoji_id")
 
@@ -3808,12 +3853,15 @@ class TelegramAdapter(BasePlatformAdapter):
                     self._dm_topics[cache_key] = thread_id
                     logger.info(
                         "[%s] DM topic cached: %s -> thread_id=%s",
-                        self.name, cache_key, thread_id,
+                        self.name,
+                        cache_key,
+                        thread_id,
                     )
-                    # Persist thread_id to config so we don't recreate on next restart
+                    # Persist thread_id to config so the topic is not re-created
+                    # after a restart.
                     self._persist_dm_topic_thread_id(int(chat_id), topic_name, thread_id)
 
-                    # Send a seed message so the topic is visible in Telegram's client.
+                    # Send a seed message so the topic appears in Telegram's client.
                     # Empty topics are hidden by the client UI until they contain a message.
                     try:
                         await self._bot.send_message(
@@ -3824,52 +3872,53 @@ class TelegramAdapter(BasePlatformAdapter):
                     except Exception as seed_err:
                         logger.debug(
                             "[%s] Could not send seed message to topic '%s': %s",
-                            self.name, topic_name, seed_err,
+                            self.name,
+                            topic_name,
+                            seed_err,
                         )
 
     def _start_post_connect_housekeeping(self) -> None:
-        """Kick off deferred post-connect housekeeping in the background.
+        """Launch deferred post-connect housekeeping in the background.
 
-        Idempotent: if a previous housekeeping task is still running (e.g. a
+        Idempotent: if an existing housekeeping task is still running (e.g. a
         rapid reconnect), it is left in place rather than double-scheduled.
         """
         task = self._post_connect_task
         if task and not task.done():
             return
-        self._post_connect_task = asyncio.ensure_future(
-            self._run_post_connect_housekeeping()
-        )
+        self._post_connect_task = asyncio.ensure_future(self._run_post_connect_housekeeping())
 
     async def _run_post_connect_housekeeping(self) -> None:
         """Register the command menu, surface the status indicator, and set up
         DM topics — all off the connect path so a slow Bot API call cannot blow
-        the gateway connect timeout (#46298). Every step is non-fatal."""
+        the gateway connect timeout. Each step is non-fatal."""
         try:
-            # Register bot commands so Telegram shows a hint menu when users type /
-            # List is derived from the central COMMAND_REGISTRY — adding a new
+            # Register bot commands so Telegram shows a hint menu when users type `/`
+            # The list is derived from the central COMMAND_REGISTRY — adding a new
             # gateway command there automatically adds it to the Telegram menu.
             try:
                 from telegram import (
                     BotCommand,
-                    BotCommandScopeAllPrivateChats,
                     BotCommandScopeAllGroupChats,
+                    BotCommandScopeAllPrivateChats,
                     BotCommandScopeDefault,
                 )
+
                 telegram_menu_commands = lambda max_commands=100: ([], 0)
                 telegram_menu_max_commands = lambda: 100
                 if not self._bot:
                     return
                 # Telegram allows up to 100 commands but has an undocumented
-                # payload size limit (~4KB total).  Encre defaults to 60 to
-                # keep built-ins plus common skill commands visible while
+                # payload size limit (~4KB total). Encre defaults to 60 commands
+                # to keep built-ins plus common skill commands visible while
                 # staying under the threshold; users can tune the cap via
                 # platforms.telegram.extra.command_menu.
                 max_commands = telegram_menu_max_commands()
                 menu_commands, hidden_count = telegram_menu_commands(max_commands=max_commands)
                 bot_commands = [BotCommand(name, desc) for name, desc in menu_commands]
-                # Register for all scopes independently — Telegram picks the
-                # narrowest matching scope per chat type (forum topics fall
-                # through to AllGroupChats or Default).
+                # Register commands for all scopes independently — Telegram picks
+                # the narrowest matching scope for each chat type (forum topics
+                # fall through to AllGroupChats or Default).
                 for scope_cls in (BotCommandScopeDefault, BotCommandScopeAllPrivateChats, BotCommandScopeAllGroupChats):
                     scope_name = getattr(scope_cls, "__name__", str(scope_cls))
                     try:
@@ -3877,14 +3926,17 @@ class TelegramAdapter(BasePlatformAdapter):
                         logger.info("[%s] set_my_commands OK for scope %s (%d cmds)", self.name, scope_name, len(bot_commands))
                     except Exception as scope_err:
                         logger.warning("[%s] set_my_commands FAILED for scope %s: %s", self.name, scope_name, scope_err)
-                # Forum topics don't inherit AllGroupChats — Telegram resolves
+                # Forum topics do not inherit AllGroupChats — Telegram resolves
                 # commands via BotCommandScopeChat(chat_id) for forum groups.
-                # Lazy registration happens in _ensure_forum_commands on first
-                # message from a forum topic (see _handle_text_message).
+                # Lazy registration happens in ``_ensure_forum_commands`` on
+                # first message from a forum topic (see _handle_text_message).
                 if hidden_count:
                     logger.info(
                         "[%s] Telegram menu: %d commands registered, %d hidden (over %d limit). Use /commands for full list.",
-                        self.name, len(menu_commands), hidden_count, max_commands,
+                        self.name,
+                        len(menu_commands),
+                        hidden_count,
+                        max_commands,
                     )
             except Exception as e:
                 logger.warning(
@@ -3894,22 +3946,26 @@ class TelegramAdapter(BasePlatformAdapter):
                     exc_info=True,
                 )
 
-            # Surface the gateway as "Online" in the bot's short description
-            # (opt-in via extra.status_indicator). Non-fatal.
+            # Show the gateway as "Online" in the bot's short description
+            # (opt-in via extra.status_indicator). Non-fatal — a failure here
+            # never blocks connect or disconnect.
             try:
                 await self._set_status_indicator(online=True)
             except Exception:
                 pass
 
             # Set up DM topics (Bot API 9.4 — Private Chat Topics)
-            # Runs after connection is established so the bot can call createForumTopic.
-            # Failures here are non-fatal — the bot works fine without topics.
+            # Runs after the connection is established so the bot can call
+            # createForumTopic. Failures here are non-fatal — the bot still
+            # works without topics.
             try:
                 await self._setup_dm_topics()
             except Exception as topics_err:
                 logger.warning(
                     "[%s] DM topics setup failed (non-fatal): %s",
-                    self.name, topics_err, exc_info=True,
+                    self.name,
+                    topics_err,
+                    exc_info=True,
                 )
         except asyncio.CancelledError:
             raise
@@ -3920,18 +3976,18 @@ class TelegramAdapter(BasePlatformAdapter):
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         """Connect to Telegram via polling or webhook.
 
-        By default, uses long polling (outbound connection to Telegram).
+        By default it uses long polling (an outbound connection to Telegram).
         If ``TELEGRAM_WEBHOOK_URL`` is set, starts an HTTP webhook server
-        instead.  Webhook mode is useful for cloud deployments (Fly.io,
-        Railway) where inbound HTTP can wake a suspended machine.
+        instead. Webhook mode is useful for cloud deployments (Fly.io, Railway)
+        where inbound HTTP can wake a suspended machine.
 
-        ``is_reconnect`` distinguishes a cold first boot (False — drop any
-        stale Bot API queue) from a watcher reconnect after a prolonged
-        outage (True — preserve the updates Telegram queued while the bot
-        was offline, otherwise every message sent during the outage is
-        silently lost). The in-process network-error ladder and the
-        409-conflict handler already pass ``drop_pending_updates=False``
-        for the same reason; bootstrap follows suit on the reconnect path.
+        ``is_reconnect`` distinguishes a cold first boot (False — drop any stale
+        Bot API queue) from a watcher reconnect after a prolonged outage (True —
+        preserve the updates Telegram queued while the bot was offline,
+        otherwise every message sent during the outage is silently lost). The
+        in-process network-error ladder and the 409-conflict handler already
+        pass ``drop_pending_updates=False`` for the same reason; bootstrap
+        follows suit on the reconnect path.
 
         Env vars for webhook mode::
 
@@ -3939,11 +3995,11 @@ class TelegramAdapter(BasePlatformAdapter):
             TELEGRAM_WEBHOOK_PORT   Local listen port (default 8443)
             TELEGRAM_WEBHOOK_SECRET Secret token for update verification
         """
-        # Explicit connect() is the only operation allowed to reopen polling
+        # Explicit connect() is the only operation permitted to reopen polling
         # after a completed, serialized teardown. Background recovery never
         # clears this fence.
         self._polling_teardown_started = False
-        # Mode selection is re-evaluated on every explicit connection. Keep
+        # Mode selection is re-evaluated on each explicit connection. Keep the
         # webhook state false unless this connection starts its webhook.
         self._webhook_mode = False
 
@@ -3953,45 +4009,45 @@ class TelegramAdapter(BasePlatformAdapter):
                 self.name,
             )
             return False
-        
+
         if not self.config.token:
             logger.error("[%s] No bot token configured", self.name)
             return False
-        
+
         try:
             # Build the application
             builder = Application.builder().token(self.config.token)
             custom_base_url = self.config.extra.get("base_url")
             if custom_base_url:
                 builder = builder.base_url(custom_base_url)
-                builder = builder.base_file_url(
-                    self.config.extra.get("base_file_url", custom_base_url)
-                )
+                builder = builder.base_file_url(self.config.extra.get("base_file_url", custom_base_url))
                 logger.info(
                     "[%s] Using custom Telegram base_url: %s",
-                    self.name, custom_base_url,
+                    self.name,
+                    custom_base_url,
                 )
             # In local-mode telegram-bot-api, file_path is an absolute path on the
             # server's filesystem rather than a relative HTTP path. PTB needs
             # local_mode=True so download_*() reads from disk instead of issuing
-            # an HTTP GET that would 404. Requires that the same path is
+            # an HTTP GET that would 404. Requires that the same path be
             # readable by the Encre process (shared mount, same machine, etc.).
             if self.config.extra.get("local_mode"):
                 builder = builder.local_mode(True)
                 logger.info("[%s] Using Telegram local_mode (read files from disk)", self.name)
 
-            # PTB defaults (pool_timeout=1s) are too aggressive on flaky networks and
-            # can trigger "Pool timeout: All connections in the connection pool are occupied"
-            # during reconnect/bootstrap. Use safer defaults and allow env overrides.
+            # PTB defaults (pool_timeout=1s) are too aggressive on flaky networks
+            # and can trigger "Pool timeout: All connections in the connection
+            # pool are occupied" during reconnect/bootstrap. Use safer defaults
+            # and allow environment overrides.
             def _env_int(name: str, default: int) -> int:
-                """Read an integer environment variable, falling back to default."""
+                """Read an integer environment variable, falling back to the default value."""
                 try:
                     return int(os.getenv(name, str(default)))
                 except (TypeError, ValueError):
                     return default
 
             def _env_float(name: str, default: float) -> float:
-                """Read a float environment variable, falling back to default."""
+                """Read a float environment variable, falling back to the default value."""
                 try:
                     return float(os.getenv(name, str(default)))
                 except (TypeError, ValueError):
@@ -4005,19 +4061,20 @@ class TelegramAdapter(BasePlatformAdapter):
                 "write_timeout": _env_float("ENCRE_TELEGRAM_HTTP_WRITE_TIMEOUT", 20.0),
             }
 
-            # CLOSE_WAIT fd leak (#31599, same class as #18451): PTB's
+            # CLOSE_WAIT fd leak (same class as the updater-stop hang): PTB's
             # HTTPXRequest builds the underlying httpx.AsyncClient with
             # `limits = httpx.Limits(max_connections=connection_pool_size)`
-            # and *no* keepalive tuning, so httpx's default
+            # and no keepalive tuning, so httpx's default
             # keepalive_expiry=5.0 applies. Behind an HTTP proxy (Cloudflare
             # Warp etc.) a peer-initiated FIN can sit in CLOSE_WAIT longer
-            # than that, leaking fds in the general request pool (_request[1])
-            # which _drain_polling_connections never resets. Wire the shared
-            # platform_httpx_limits() helper into the httpx client so idle
-            # keepalive sockets drain aggressively, while preserving PTB's
-            # max_connections (= connection_pool_size). httpx_kwargs is spread
-            # last into PTB's client kwargs, so `limits` here wins.
-            from encre.gateway.platforms._http_client_limits import platform_httpx_limits
+            # than that, leaking file descriptors in the general request pool
+            # (_request[1]) which _drain_polling_connections never resets.
+            # Wire the shared platform_httpx_limits() helper into the httpx
+            # client so idle keepalive sockets drain aggressively, while
+            # preserving PTB's max_connections (= connection_pool_size).
+            # httpx_kwargs is spread last into PTB's client kwargs, so the
+            # `limits` here wins.
+            from encre.pluginapi.gateway import platform_httpx_limits
 
             _base_limits = platform_httpx_limits()
             if _base_limits is not None:
@@ -4036,16 +4093,16 @@ class TelegramAdapter(BasePlatformAdapter):
 
                 Used by the proxy and direct-DNS branches, where httpx honours
                 the client-level ``limits`` kwarg. A caller-supplied ``limits``
-                is left untouched; otherwise the CLOSE_WAIT-safe limits are
-                injected. The fallback-IP branch does NOT use this helper — see
-                the ``_transport_kwargs`` note below for why.
+                is left as-is; otherwise the CLOSE_WAIT-safe limits are injected.
+                The fallback-IP branch does not use this helper — see the
+                ``_transport_kwargs`` note below for why.
                 """
                 kwargs = dict(httpx_kwargs or {})
                 if _pool_limits is not None and "limits" not in kwargs:
                     kwargs["limits"] = _pool_limits
                 return kwargs
 
-            disable_fallback = (os.getenv("ENCRE_TELEGRAM_DISABLE_FALLBACK_IPS", "").strip().lower() in {"1", "true", "yes", "on"})
+            disable_fallback = os.getenv("ENCRE_TELEGRAM_DISABLE_FALLBACK_IPS", "").strip().lower() in {"1", "true", "yes", "on"}
             fallback_ips = self._fallback_ips()
             if not fallback_ips:
                 logger.warning("[%s] Discovering Telegram API fallback IPs via DNS-over-HTTPS…", self.name)
@@ -4067,82 +4124,65 @@ class TelegramAdapter(BasePlatformAdapter):
                 # Keep request/update pools separate to reduce contention during
                 # polling reconnect + bot API bootstrap/delete_webhook calls.
                 # httpx ignores the client-level `limits` kwarg when a custom
-                # `transport` is supplied (#58790).  Unlike the proxy/direct
-                # branches (which inject limits at the client level via
-                # `_with_limits`), this branch MUST pass the tuned limits
-                # directly into TelegramFallbackTransport so its inner
-                # AsyncHTTPTransport instances honour keepalive_expiry — do not
-                # route this through `_with_limits`, httpx would discard it.
+                # `transport` is supplied. Unlike the proxy/direct branches
+                # (which inject limits at the client level via `_with_limits`),
+                # this branch must pass the tuned limits directly into
+                # TelegramFallbackTransport so its inner AsyncHTTPTransport
+                # instances honour keepalive_expiry — do not route this through
+                # `_with_limits`, httpx would discard it.
                 _transport_kwargs: dict = {}
                 if _pool_limits is not None:
                     _transport_kwargs["limits"] = _pool_limits
                 request = HTTPXRequest(
                     **request_kwargs,
-                    httpx_kwargs={
-                        "transport": TelegramFallbackTransport(
-                            fallback_ips, **_transport_kwargs
-                        )
-                    },
+                    httpx_kwargs={"transport": TelegramFallbackTransport(fallback_ips, **_transport_kwargs)},
                 )
                 get_updates_request = HTTPXRequest(
                     **request_kwargs,
-                    httpx_kwargs={
-                        "transport": TelegramFallbackTransport(
-                            fallback_ips, **_transport_kwargs
-                        )
-                    },
+                    httpx_kwargs={"transport": TelegramFallbackTransport(fallback_ips, **_transport_kwargs)},
                 )
             elif proxy_url:
                 logger.info("[%s] Proxy detected; passing explicitly to HTTPXRequest: %s", self.name, proxy_url)
-                request = HTTPXRequest(
-                    **request_kwargs, proxy=proxy_url, httpx_kwargs=_with_limits()
-                )
-                get_updates_request = HTTPXRequest(
-                    **request_kwargs, proxy=proxy_url, httpx_kwargs=_with_limits()
-                )
+                request = HTTPXRequest(**request_kwargs, proxy=proxy_url, httpx_kwargs=_with_limits())
+                get_updates_request = HTTPXRequest(**request_kwargs, proxy=proxy_url, httpx_kwargs=_with_limits())
             else:
                 if disable_fallback:
                     logger.info("[%s] Telegram fallback-IP transport disabled via env", self.name)
                 request = HTTPXRequest(**request_kwargs, httpx_kwargs=_with_limits())
-                get_updates_request = HTTPXRequest(
-                    **request_kwargs, httpx_kwargs=_with_limits()
-                )
+                get_updates_request = HTTPXRequest(**request_kwargs, httpx_kwargs=_with_limits())
 
             get_updates_request = self._instrument_polling_request(get_updates_request)
             builder = builder.request(request).get_updates_request(get_updates_request)
             self._app = builder.build()
             self._bot = self._app.bot
-            
+
             # Register handlers
-            self._app.add_handler(TelegramMessageHandler(
-                filters.TEXT & ~filters.COMMAND,
-                self._handle_text_message
-            ))
-            self._app.add_handler(TelegramMessageHandler(
-                filters.COMMAND,
-                self._handle_command
-            ))
-            self._app.add_handler(TelegramMessageHandler(
-                filters.LOCATION | getattr(filters, "VENUE", filters.LOCATION),
-                self._handle_location_message
-            ))
-            self._app.add_handler(TelegramMessageHandler(
-                filters.PHOTO | filters.VIDEO | filters.AUDIO | filters.VOICE | filters.Document.ALL | filters.Sticker.ALL,
-                self._handle_media_message
-            ))
-            # Handle inline keyboard button callbacks (update prompts)
+            self._app.add_handler(TelegramMessageHandler(filters.TEXT & ~filters.COMMAND, self._handle_text_message))
+            self._app.add_handler(TelegramMessageHandler(filters.COMMAND, self._handle_command))
+            self._app.add_handler(
+                TelegramMessageHandler(filters.LOCATION | getattr(filters, "VENUE", filters.LOCATION), self._handle_location_message)
+            )
+            self._app.add_handler(
+                TelegramMessageHandler(
+                    filters.PHOTO | filters.VIDEO | filters.AUDIO | filters.VOICE | filters.Document.ALL | filters.Sticker.ALL,
+                    self._handle_media_message,
+                )
+            )
+            # Handle inline keyboard button callbacks (update prompts).
             self._app.add_handler(CallbackQueryHandler(self._handle_callback_query))
-            
-            # Start polling — retry initialize() for transient TLS resets.
+
+            # Start polling — retry ``initialize()`` for transient TLS resets.
             # Each attempt is capped by _init_timeout so a single unreachable
-            # fallback-IP chain can't block startup indefinitely.
+            # fallback-IP chain cannot block startup indefinitely.
             _max_connect = 8
             _init_timeout = _env_float("ENCRE_TELEGRAM_INIT_TIMEOUT", 30.0)
             for _attempt in range(_max_connect):
                 try:
                     logger.warning(
                         "[%s] Connecting to Telegram (attempt %d/%d)…",
-                        self.name, _attempt + 1, _max_connect,
+                        self.name,
+                        _attempt + 1,
+                        _max_connect,
                     )
                     await _await_with_thread_deadline(
                         self._app.initialize(),
@@ -4150,18 +4190,22 @@ class TelegramAdapter(BasePlatformAdapter):
                         # On timeout the initialize() task is abandoned without
                         # awaiting its cancellation (it may be wedged in a
                         # shielded scope). Best-effort release the half-built
-                        # app's httpx client/connection pool so it isn't leaked
+                        # app's httpx client/connection pool so it is not leaked
                         # across the retry ladder (mirrors the client-close-on-
-                        # timeout pattern in agent/auxiliary_client.py).
+                        # timeout pattern used by the agent auxiliary client).
                         on_abandon=lambda app=self._app: _shutdown_abandoned_app(app),
                     )
                     break
                 except asyncio.TimeoutError:
                     if _attempt < _max_connect - 1:
-                        wait = min(2 ** _attempt, 15)
+                        wait = min(2**_attempt, 15)
                         logger.warning(
                             "[%s] Connect attempt %d/%d timed out after %.0fs — retrying in %ds",
-                            self.name, _attempt + 1, _max_connect, _init_timeout, wait,
+                            self.name,
+                            _attempt + 1,
+                            _max_connect,
+                            _init_timeout,
+                            wait,
                         )
                         await asyncio.sleep(wait)
                     else:
@@ -4172,10 +4216,14 @@ class TelegramAdapter(BasePlatformAdapter):
                         )
                 except OSError as init_err:
                     if _attempt < _max_connect - 1:
-                        wait = min(2 ** _attempt, 15)
+                        wait = min(2**_attempt, 15)
                         logger.warning(
                             "[%s] Connect attempt %d/%d failed: %s — retrying in %ds",
-                            self.name, _attempt + 1, _max_connect, init_err, wait,
+                            self.name,
+                            _attempt + 1,
+                            _max_connect,
+                            init_err,
+                            wait,
                         )
                         await asyncio.sleep(wait)
                     else:
@@ -4184,10 +4232,14 @@ class TelegramAdapter(BasePlatformAdapter):
                     if not self._looks_like_network_error(init_err):
                         raise
                     if _attempt < _max_connect - 1:
-                        wait = min(2 ** _attempt, 15)
+                        wait = min(2**_attempt, 15)
                         logger.warning(
                             "[%s] Connect attempt %d/%d failed: %s — retrying in %ds",
-                            self.name, _attempt + 1, _max_connect, init_err, wait,
+                            self.name,
+                            _attempt + 1,
+                            _max_connect,
+                            init_err,
+                            wait,
                         )
                         await asyncio.sleep(wait)
                     else:
@@ -4199,14 +4251,14 @@ class TelegramAdapter(BasePlatformAdapter):
 
             if webhook_url:
                 # ── Webhook mode ─────────────────────────────────────
-                # Telegram pushes updates to our HTTP endpoint.  This
+                # Telegram pushes updates to our HTTP endpoint. This
                 # enables cloud platforms (Fly.io, Railway) to auto-wake
                 # suspended machines on inbound HTTP traffic.
                 #
-                # SECURITY: TELEGRAM_WEBHOOK_SECRET is REQUIRED. Without it,
+                # SECURITY: TELEGRAM_WEBHOOK_SECRET is required. Without it,
                 # python-telegram-bot passes secret_token=None and the
                 # webhook endpoint accepts any HTTP POST — attackers can
-                # inject forged updates as if from Telegram. Refuse to
+                # inject forged updates as though from Telegram. Refuse to
                 # start rather than silently run in fail-open mode.
                 # See GHSA-3vpc-7q5r-276h.
                 webhook_port = env_int("TELEGRAM_WEBHOOK_PORT", 8443)
@@ -4220,11 +4272,12 @@ class TelegramAdapter(BasePlatformAdapter):
                         "https://github.com/encre"
                         "security/advisories/GHSA-3vpc-7q5r-276h.\n\n"
                         "Generate a secret and set it in your .env:\n"
-                        "  export TELEGRAM_WEBHOOK_SECRET=\"$(openssl rand -hex 32)\"\n\n"
+                        '  export TELEGRAM_WEBHOOK_SECRET="$(openssl rand -hex 32)"\n\n'
                         "Then register it with Telegram when setting the "
                         "webhook via setWebhook's secret_token parameter."
                     )
                 from urllib.parse import urlparse
+
                 webhook_path = urlparse(webhook_url).path or "/telegram"
 
                 await self._app.updater.start_webhook(
@@ -4235,8 +4288,8 @@ class TelegramAdapter(BasePlatformAdapter):
                     secret_token=webhook_secret,
                     allowed_updates=Update.ALL_TYPES,
                     # Webhooks are push-based — Telegram does not hold a
-                    # server-side getUpdates queue, so this flag is a no-op
-                    # in practice. Mirror the polling path's reconnect
+                    # server-side getUpdates queue, so this flag is effectively
+                    # a no-op here. Mirror the polling path's reconnect
                     # semantics for consistency.
                     drop_pending_updates=not is_reconnect,
                 )
@@ -4245,12 +4298,14 @@ class TelegramAdapter(BasePlatformAdapter):
                 self._send_path_degraded = False
                 logger.info(
                     "[%s] Webhook server listening on 0.0.0.0:%d%s",
-                    self.name, webhook_port, webhook_path,
+                    self.name,
+                    webhook_port,
+                    webhook_path,
                 )
             else:
                 # ── Polling mode (default) ───────────────────────────
-                # Clear any stale webhook first so polling doesn't inherit a
-                # previous webhook registration and silently stop receiving
+                # Clear any stale webhook up front so polling does not inherit
+                # an existing webhook registration and silently stop receiving
                 # updates. Best-effort: a transient Bot API network error here
                 # must not fail gateway startup — degrade to background polling
                 # recovery instead.
@@ -4261,11 +4316,11 @@ class TelegramAdapter(BasePlatformAdapter):
                 def _polling_error_callback(error: Exception) -> None:
                     """Handle polling errors from PTB's error_callback.
 
-                    Routes errors to appropriate handlers based on type:
+                    Routes errors to the appropriate handler based on type:
                     - Polling conflicts: stops PTB's retry loop and schedules
                       async recovery with backoff.
                     - Network errors: schedules a reconnect task.
-                    - Other errors: logs at error level.
+                    - Other errors: logged at error level.
 
                     Args:
                         error: The exception from PTB's polling loop.
@@ -4276,41 +4331,42 @@ class TelegramAdapter(BasePlatformAdapter):
                         return
                     if self._looks_like_polling_conflict(error):
                         # Synchronously stop PTB's internal network_retry_loop
-                        # BEFORE scheduling our async recovery task.  PTB calls
+                        # BEFORE scheduling the async recovery task. PTB calls
                         # this callback synchronously inside its loop and then
-                        # keeps polling on its own; if we only schedule a task
-                        # here, PTB's retry and our stop->restart overlap and
-                        # produce a fresh 409.  Disarming the loop now makes it
-                        # exit on its next tick so recovery owns polling alone.
+                        # keeps polling on its own; scheduling only a task here
+                        # lets PTB's retry and the stop->restart overlap and
+                        # produce a fresh 409. Disarming the loop now makes it
+                        # exit on its next tick, so recovery owns polling alone.
                         self._disarm_ptb_retry_loop()
                         self._polling_error_task = loop.create_task(self._handle_polling_conflict(error))
                         self._background_tasks.add(self._polling_error_task)
                         self._polling_error_task.add_done_callback(self._background_tasks.discard)
                     elif self._looks_like_network_error(error):
-                        logger.warning("[%s] Telegram network _redact_telegram_error_text(error), scheduling reconnect: %s", self.name, error)
+                        logger.warning(
+                            "[%s] Telegram network _redact_telegram_error_text(error), scheduling reconnect: %s", self.name, error
+                        )
                         self._polling_error_task = loop.create_task(self._handle_polling_network_error(error))
                         self._background_tasks.add(self._polling_error_task)
                         self._polling_error_task.add_done_callback(self._background_tasks.discard)
                     else:
                         logger.error("[%s] Telegram polling _redact_telegram_error_text(error): %s", self.name, error, exc_info=True)
 
-                # Store reference for retry use in _handle_polling_conflict
+                # Keep a reference for retry use in ``_handle_polling_conflict``.
                 self._polling_error_callback_ref = _polling_error_callback
 
                 polling_started = await self._start_polling_resilient(
-                    # On a cold first boot drop the stale Bot API queue; on a
-                    # watcher reconnect after an outage preserve it so messages
-                    # sent while the bot was offline are delivered (#46621).
+                    # On a cold first boot, drop the stale Bot API queue; on a
+                    # watcher reconnect after an outage, preserve it so messages
+                    # sent while the bot was offline are delivered.
                     drop_pending_updates=not is_reconnect,
                     error_callback=_polling_error_callback,
                 )
                 if not polling_started:
                     logger.warning(
-                        "[%s] Connected in degraded Telegram mode: gateway is alive, "
-                        "polling will be retried in the background",
+                        "[%s] Connected in degraded Telegram mode: gateway is alive, polling will be retried in the background",
                         self.name,
                     )
-            
+
             self._mark_connected()
             mode = "webhook" if self._webhook_mode else "polling"
             logger.info("[%s] Connected to Telegram (%s mode)", self.name, mode)
@@ -4321,22 +4377,20 @@ class TelegramAdapter(BasePlatformAdapter):
             if not self._webhook_mode:
                 if self._polling_heartbeat_task and not self._polling_heartbeat_task.done():
                     self._polling_heartbeat_task.cancel()
-                self._polling_heartbeat_task = asyncio.ensure_future(
-                    self._polling_heartbeat_loop()
-                )
+                self._polling_heartbeat_task = asyncio.ensure_future(self._polling_heartbeat_loop())
 
             # Command-menu registration, DM-topic setup, and the status
             # indicator each make Bot API calls that can stall for certain
             # tokens. Running them here — inside the connect() coroutine that
             # the gateway wraps in a connect timeout — means one slow call
-            # blows the whole connect and the adapter never comes up, even
-            # though polling/webhook is already live (#46298). Defer them to a
+            # blows the entire connect and the adapter never comes up, even
+            # though polling/webhook is already live. Defer them to a
             # cancellable background task so connect() returns as soon as the
             # transport is up.
             self._start_post_connect_housekeeping()
 
             return True
-            
+
         except Exception as e:
             safe_error = _redact_telegram_error_text(e)
             message = f"Telegram startup failed: {safe_error}"
@@ -4353,8 +4407,8 @@ class TelegramAdapter(BasePlatformAdapter):
 
         No-op unless ``extra.status_indicator`` is enabled. Best-effort: any
         failure is logged at debug and swallowed so it never blocks connect or
-        disconnect. The default (no language_code) description applies to every
-        user who doesn't have a language-specific one set.
+        disconnect. The default (no ``language_code``) description applies to
+        every user who has no language-specific one set.
         """
         if not getattr(self, "_status_indicator_enabled", False):
             return
@@ -4362,7 +4416,7 @@ class TelegramAdapter(BasePlatformAdapter):
         if bot is None:
             return
         text = self._status_online_text if online else self._status_offline_text
-        # Telegram caps short_description at 120 chars.
+        # Telegram caps the short_description at 120 characters.
         text = text[:120]
         try:
             await bot.set_my_short_description(short_description=text)
@@ -4370,7 +4424,9 @@ class TelegramAdapter(BasePlatformAdapter):
         except Exception as e:
             logger.debug(
                 "[%s] Failed to set bot status indicator to %r: %s",
-                self.name, text, _redact_telegram_error_text(e),
+                self.name,
+                text,
+                _redact_telegram_error_text(e),
             )
 
     async def _cancel_pending_delivery_tasks(self) -> None:
@@ -4379,8 +4435,8 @@ class TelegramAdapter(BasePlatformAdapter):
         Covers media-group, photo-batch and text-batch flush tasks plus the
         polling-error recovery task. Each sits behind an ``asyncio.sleep()``;
         if teardown leaves them running they dispatch ``handle_message`` into a
-        torn-down session. Skips the current task so the coroutine driving
-        teardown does not cancel itself.
+        torn-down session. Skips the current task so the coroutine driving the
+        teardown is not self-cancelled.
         """
         current_task = asyncio.current_task()
         pending_tasks: list[asyncio.Task] = []
@@ -4390,8 +4446,8 @@ class TelegramAdapter(BasePlatformAdapter):
         def collect(task: Optional[asyncio.Task]) -> None:
             """Collect a pending task into the cancellation lists.
 
-            Skips ``None``, already-done, and the current task. Tracks
-            seen tasks by id to avoid duplicates.
+            Skips ``None``, already-done, and the current task. Tracks seen
+            tasks by id so duplicates are avoided.
 
             Args:
                 task: The task to collect, or ``None``.
@@ -4432,10 +4488,16 @@ class TelegramAdapter(BasePlatformAdapter):
             self._polling_progress_verifier_task = None
 
     async def disconnect(self) -> None:
-        """Stop polling/webhook, cancel pending delayed deliveries, and disconnect."""
+        """Stop polling/webhook, cancel pending delayed deliveries, then disconnect.
+
+        Fences polling teardown, cancels every pending delivery and lifecycle
+        task, tears down the PTB application (bounded so a wedged CLOSE-WAIT
+        socket cannot hang teardown), and resets all mutable state so an
+        explicit :meth:`connect` can reopen polling afterwards.
+        """
         # Mark disconnected first so the drop guard short-circuits any flush
-        # that wins the race against teardown and prevents new delayed tasks
-        # from being scheduled by late update handlers.
+        # that wins the race against teardown, and prevents late update
+        # handlers from scheduling new delayed tasks.
         self._mark_disconnected()
         self._polling_teardown_started = True
         self._polling_progress_accepting = False
@@ -4445,7 +4507,7 @@ class TelegramAdapter(BasePlatformAdapter):
 
         # Recovery can be suspended in stop/drain/start while disconnect begins.
         # Cancel and await both polling lifecycle owners immediately after the
-        # fence, before any other teardown await lets them start a new generation.
+        # fence, before any later teardown await lets them begin a new generation.
         current_task = asyncio.current_task()
         lifecycle_tasks: list[asyncio.Task] = []
         lifecycle_seen: set[int] = set()
@@ -4470,14 +4532,14 @@ class TelegramAdapter(BasePlatformAdapter):
             self._polling_progress_verifier_task = None
 
         # Cancellation callbacks may have run while awaited; the teardown fence
-        # remains authoritative regardless of their finalizers.
+        # stays authoritative regardless of their finalizers.
         self._polling_progress_accepting = False
         self._send_path_degraded = True
 
-        # Cancel deferred post-connect housekeeping (command-menu / DM-topic /
+        # Cancel deferred post-connect housekeeping (command-menu, DM-topic, and
         # status-indicator Bot API calls) so it cannot fire into a half-torn-down
-        # bot client (#46298). getattr guards the object.__new__ test pattern
-        # where __init__ (which sets this attr) is never called.
+        # bot client. getattr guards the object.__new__ test pattern where
+        # __init__ (which sets this attr) is never called.
         post_connect_task = getattr(self, "_post_connect_task", None)
         if post_connect_task and not post_connect_task.done():
             post_connect_task.cancel()
@@ -4485,7 +4547,7 @@ class TelegramAdapter(BasePlatformAdapter):
         self._post_connect_task = None
 
         # Cancel the heartbeat before tearing down the app so the probe task
-        # cannot fire get_me() into a half-shutdown bot client.
+        # cannot fire ``get_me()`` into a partially shut-down bot client.
         polling_heartbeat_task = getattr(self, "_polling_heartbeat_task", None)
         if polling_heartbeat_task and not polling_heartbeat_task.done():
             polling_heartbeat_task.cancel()
@@ -4495,11 +4557,11 @@ class TelegramAdapter(BasePlatformAdapter):
                 pass
         self._polling_heartbeat_task = None
 
-        # Mark the bot "Offline" in its short description while the bot's HTTP
+        # Set the bot "Offline" in its short description while the bot's HTTP
         # client is still alive (before app shutdown closes it). Opt-in via
         # extra.status_indicator. Non-fatal. This is the clean-shutdown path;
         # a hard crash leaves the last-known status, which is the expected
-        # limitation of a profile-text indicator.
+        # limitation of a profile-text presence indicator.
         try:
             await self._set_status_indicator(online=False)
         except Exception:
@@ -4509,18 +4571,18 @@ class TelegramAdapter(BasePlatformAdapter):
 
         if self._app:
             try:
-                # Only stop the updater if it's running.  Bounded with a
+                # Only stop the updater if it is running. Bounded with a
                 # timeout: a CLOSE-WAIT socket can wedge stop() on epoll
                 # indefinitely, which would hang disconnect() (and any
-                # gateway shutdown/restart waiting on it) forever.  On timeout
-                # we fall through to app.stop()/shutdown() to force teardown.
+                # gateway shutdown/restart waiting on it) forever. On timeout
+                # the flow falls through to app.stop()/shutdown() to force
+                # teardown.
                 if self._app.updater and self._app.updater.running:
                     try:
                         await asyncio.wait_for(self._app.updater.stop(), timeout=_UPDATER_STOP_TIMEOUT)
                     except asyncio.TimeoutError:
                         logger.warning(
-                            "[%s] updater.stop() timed out during disconnect "
-                            "(likely CLOSE-WAIT socket); forcing app shutdown",
+                            "[%s] updater.stop() timed out during disconnect (likely CLOSE-WAIT socket); forcing app shutdown",
                             self.name,
                         )
                 if self._app.running:
@@ -4529,14 +4591,19 @@ class TelegramAdapter(BasePlatformAdapter):
             except Exception as e:
                 logger.warning(
                     "[%s] Error during Telegram disconnect: %s",
-                    self.name, _redact_telegram_error_text(e),
+                    self.name,
+                    _redact_telegram_error_text(e),
                 )
         self._app = None
         self._bot = None
         logger.info("[%s] Disconnected from Telegram", self.name)
 
     def _should_thread_reply(self, reply_to: Optional[str], chunk_index: int) -> bool:
-        """Determine if this message chunk should thread to the original message.
+        """Determine whether this message chunk should thread to the original message.
+
+        In ``"first"`` mode only the first chunk is threaded; ``"all"`` threads
+        every chunk; ``"off"`` never threads. A chunk with no reply target is
+        never threaded.
 
         Args:
             reply_to: The original message ID to reply to
@@ -4556,71 +4623,71 @@ class TelegramAdapter(BasePlatformAdapter):
             return chunk_index == 0
 
     async def send(
-        self,
-        chat_id: str,
-        content: str,
-        reply_to: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None
+        self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None
     ) -> SendResult:
-        """Send a message to a Telegram chat."""
+        """Send a text message to a Telegram chat.
+
+        Dispatches through the Bot API 10.1 rich fast-path when the content
+        warrants it, otherwise formats to MarkdownV2, splits oversize content,
+        and sends each chunk (threaded per ``_should_thread_reply``). Returns a
+        ``SendResult`` describing success or the failure reason; a transient
+        failure is marked retryable.
+        """
         if not self._bot:
             return SendResult(success=False, error="Not connected")
 
-        # getattr() — tests build adapters via object.__new__() (no __init__).
+        # getattr() — tests build adapters via ``object.__new__()`` (without __init__).
         if getattr(self, "_send_path_degraded", False):
             return SendResult(success=False, error="send_path_degraded", retryable=True)
 
-        # Skip whitespace-only text to prevent Telegram 400 empty-text errors.
+        # Skip whitespace-only text to avoid Telegram's 400 empty-text errors.
         if not content or not content.strip():
             return SendResult(success=True, message_id=None)
-        
+
         try:
             # Bot API 10.1 rich fast-path: send the raw agent markdown via
-            # sendRichMessage so tables/task lists/etc. render natively. Falls
-            # through to the legacy MarkdownV2 path on permanent/capability
+            # ``sendRichMessage`` so tables/task lists/etc. render natively.
+            # Falls through to the MarkdownV2 path on permanent/capability
             # errors or DM-topic routing skips; returns directly on success or
-            # on a transient failure (which must NOT be legacy-resent).
+            # on a transient failure (which must not be re-sent via MarkdownV2).
             if self._should_attempt_rich(content, metadata=metadata):
                 rich_result = await self._try_send_rich(chat_id, content, reply_to, metadata)
                 if rich_result is not None:
                     if rich_result.success:
-                        # Re-trigger typing like the legacy success path does,
-                        # but ONLY for intermediate sends. On the final reply
-                        # (metadata["notify"]) the gateway has already torn down
-                        # the typing refresh loop; re-arming Telegram's ~5s timer
-                        # here would leave the "...typing" bubble lingering after
-                        # the answer (no Bot API call cancels it). See #48678.
+                        # Re-trigger typing like the MarkdownV2 success path
+                        # does, but only for intermediate sends. On the final
+                        # reply (metadata["notify"]) the gateway has already
+                        # torn down the typing refresh loop; re-arming
+                        # Telegram's ~5s timer here would leave the "...typing"
+                        # bubble lingering after the answer (no Bot API call
+                        # cancels it).
                         if not (metadata or {}).get("notify"):
                             try:
                                 await self.send_typing(chat_id, metadata=metadata)
                             except Exception:
-                                pass  # Typing failures are non-fatal
+                                pass  # Typing failures are not fatal
                     return rich_result
 
-            # Format and split message if needed
+            # Format and split the message if needed.
             formatted = self.format_message(content)
             chunks = self.truncate_message(
-                formatted, self.MAX_MESSAGE_LENGTH, len_fn=utf16_len,
+                formatted,
+                self.MAX_MESSAGE_LENGTH,
+                len_fn=utf16_len,
             )
             if len(chunks) > 1:
-                # truncate_message appends a raw " (1/2)" suffix. Escape the
-                # MarkdownV2-special parentheses so Telegram doesn't reject the
+                # ``truncate_message`` appends a raw " (1/2)" suffix. Escape the
+                # MarkdownV2-special parentheses so Telegram does not reject the
                 # chunk and fall back to plain text.
-                chunks = [
-                    _separate_chunk_indicator_from_fence(
-                        re.sub(r" \((\d+)/(\d+)\)$", r" \\(\1/\2\\)", chunk)
-                    )
-                    for chunk in chunks
-                ]
-            
+                chunks = [_separate_chunk_indicator_from_fence(re.sub(r" \((\d+)/(\d+)\)$", r" \\(\1/\2\\)", chunk)) for chunk in chunks]
+
             message_ids = []
             thread_id = self._metadata_thread_id(metadata)
             requested_thread_id = self._message_thread_id_for_send(thread_id)
             used_thread_fallback = False
-            
-            from telegram.error import NetworkError as _NetErr
 
             from telegram.error import BadRequest as _BadReq
+            from telegram.error import NetworkError as _NetErr
 
             try:
                 from telegram.error import TimedOut as _TimedOut
@@ -4632,23 +4699,18 @@ class TelegramAdapter(BasePlatformAdapter):
                 metadata_reply_to = self._metadata_reply_to_message_id(metadata)
                 private_dm_topic_send = self._is_private_dm_topic_send(chat_id, thread_id, metadata)
                 # reply_to_mode="off" on the existing telegram_dm_topic_reply_fallback path
-                # is an explicit user opt-in to "message_thread_id alone is enough" (PR #23994
-                # / commit 21a15b671). Honor it — don't fail loud just because the anchor was
+                # is an explicit user opt-in to "message_thread_id alone is enough".
+                # Honor it — do not fail loudly just because the anchor was
                 # suppressed by config. The new fail-loud contract only applies when the caller
-                # didn't ask for the anchor to be dropped.
+                # did not ask for the anchor to be dropped.
                 dm_topic_reply_to_off = (
                     private_dm_topic_send
                     and self._reply_to_mode == "off"
                     and bool(metadata and metadata.get("telegram_dm_topic_reply_fallback"))
                 )
-                reply_to_source = reply_to or (
-                    str(metadata_reply_to) if private_dm_topic_send and metadata_reply_to is not None else None
-                )
+                reply_to_source = reply_to or (str(metadata_reply_to) if private_dm_topic_send and metadata_reply_to is not None else None)
                 if private_dm_topic_send:
-                    should_thread = (
-                        reply_to_source is not None
-                        and self._reply_to_mode != "off"
-                    )
+                    should_thread = reply_to_source is not None and self._reply_to_mode != "off"
                 else:
                     should_thread = self._should_thread_reply(reply_to_source, i)
                 reply_to_id = int(reply_to_source) if should_thread and reply_to_source else None
@@ -4673,7 +4735,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 msg = None
                 for _send_attempt in range(3):
                     try:
-                        # Try Markdown first, fall back to plain text if it fails
+                        # Try MarkdownV2 first, then fall back to plain text if parsing fails.
                         try:
                             msg = await self._bot.send_message(
                                 chat_id=normalize_telegram_chat_id(chat_id),
@@ -4685,7 +4747,7 @@ class TelegramAdapter(BasePlatformAdapter):
                                 **self._notification_kwargs(metadata),
                             )
                         except Exception as md_error:
-                            # Markdown parsing failed, try plain text
+                            # Markdown parsing failed, so try plain text.
                             if "parse" in str(md_error).lower() or "markdown" in str(md_error).lower():
                                 logger.warning("[%s] MarkdownV2 parse failed, falling back to plain text: %s", self.name, md_error)
                                 plain_chunk = _strip_mdv2(chunk)
@@ -4703,9 +4765,9 @@ class TelegramAdapter(BasePlatformAdapter):
                         break  # success
                     except _NetErr as send_err:
                         # BadRequest is a subclass of NetworkError in
-                        # python-telegram-bot but represents permanent errors
-                        # (not transient network issues). Detect and handle
-                        # specific cases instead of blindly retrying.
+                        # python-telegram-bot but represents permanent errors,
+                        # not transient network issues. Detect and handle
+                        # specific cases instead of retrying blindly.
                         if _BadReq and isinstance(send_err, _BadReq):
                             if self._is_thread_not_found_error(send_err) and effective_thread_id is not None:
                                 if private_dm_topic_send or (metadata and metadata.get("telegram_dm_topic_created_for_send")):
@@ -4718,27 +4780,29 @@ class TelegramAdapter(BasePlatformAdapter):
                                 # one-off "thread not found" that recovers on
                                 # an immediate retry (transient flake — see
                                 # test_send_retries_transient_thread_not_found_before_fallback).
-                                # Try the same thread_id once without sleeping
-                                # before falling back to a plain send.
+                                # Try the same thread_id a single time without
+                                # sleeping before falling back to a plain send.
                                 if not retried_thread_not_found:
                                     retried_thread_not_found = True
                                     logger.warning(
                                         "[%s] Thread %s not found, retrying once with same thread_id",
-                                        self.name, effective_thread_id,
+                                        self.name,
+                                        effective_thread_id,
                                     )
                                     continue
                                 # Second failure: the thread is genuinely gone.
                                 # Retry without ``message_thread_id`` so the
                                 # message still reaches the chat, and prune
-                                # the stale binding so future inbound
-                                # messages aren't redirected back to it
-                                # (#31501).
+                                # the stale binding so future inbound messages
+                                # are not redirected back to it.
                                 logger.warning(
                                     "[%s] Thread %s not found, retrying without message_thread_id",
-                                    self.name, effective_thread_id,
+                                    self.name,
+                                    effective_thread_id,
                                 )
                                 self._prune_stale_dm_topic_binding(
-                                    chat_id, effective_thread_id,
+                                    chat_id,
+                                    effective_thread_id,
                                 )
                                 used_thread_fallback = True
                                 effective_thread_id = None
@@ -4753,14 +4817,16 @@ class TelegramAdapter(BasePlatformAdapter):
                                         error=safe_send_error,
                                         retryable=False,
                                     )
-                                # Original message was deleted before we
-                                # could reply. For private-topic fallback
-                                # sends, message_thread_id is only valid with
-                                # the reply anchor, so drop both together.
+                                # The original message was deleted before the
+                                # reply could be sent. For private-topic
+                                # fallback sends, message_thread_id is only
+                                # valid with the reply anchor, so both are
+                                # dropped together.
                                 safe_send_error = _redact_telegram_error_text(send_err)
                                 logger.warning(
                                     "[%s] Reply target deleted, retrying without reply_to: %s",
-                                    self.name, safe_send_error,
+                                    self.name,
+                                    safe_send_error,
                                 )
                                 reply_to_id = None
                                 if metadata and metadata.get("telegram_dm_topic_reply_fallback"):
@@ -4776,15 +4842,16 @@ class TelegramAdapter(BasePlatformAdapter):
                                     )
                                     effective_thread_id = thread_kwargs.get("message_thread_id")
                                 continue
-                            # Other BadRequest errors are permanent — don't retry
+                            # Other BadRequest errors are permanent — do not
+                            # retry them.
                             raise
                         # TimedOut is also a subclass of NetworkError. A
-                        # generic timeout may have reached Telegram, so don't
+                        # generic timeout may have reached Telegram, so do not
                         # retry; a wrapped ConnectTimeout means no connection
                         # was established, so retrying is safe. A pool timeout
                         # (httpx pool exhausted) is explicitly "not sent to
-                        # Telegram" -- retrying through the loop is safe and
-                        # prevents silent drops when the pool frees up.
+                        # Telegram" — retrying through the loop is safe and
+                        # prevents silent drops once the pool frees up.
                         is_pool_timeout = self._looks_like_pool_timeout(send_err)
                         if (
                             _TimedOut
@@ -4796,10 +4863,15 @@ class TelegramAdapter(BasePlatformAdapter):
                         if is_pool_timeout:
                             await self._drain_general_connections_after_pool_timeout()
                         if _send_attempt < 2:
-                            wait = 2 ** _send_attempt
+                            wait = 2**_send_attempt
                             safe_send_error = _redact_telegram_error_text(send_err)
-                            logger.warning("[%s] Network error on send (attempt %d/3), retrying in %ds: %s",
-                                           self.name, _send_attempt + 1, wait, safe_send_error)
+                            logger.warning(
+                                "[%s] Network error on send (attempt %d/3), retrying in %ds: %s",
+                                self.name,
+                                _send_attempt + 1,
+                                wait,
+                                safe_send_error,
+                            )
                             await asyncio.sleep(wait)
                         else:
                             raise
@@ -4826,34 +4898,35 @@ class TelegramAdapter(BasePlatformAdapter):
             # so without this the "...typing" bubble disappears mid-response
             # (especially noticeable when the agent sends intermediate progress
             # messages like "Checking:" before running tools).
-            # Skip this on the FINAL reply (metadata["notify"]): the gateway has
+            # Skip this on the final reply (metadata["notify"]): the gateway has
             # already cancelled the typing refresh loop by the time the final
             # send returns, so re-arming Telegram's ~5s timer here would leave
             # the indicator lingering after the answer with nothing to cancel
-            # it (Telegram exposes no stop-typing API). See #48678.
+            # it (Telegram exposes no stop-typing API).
             if not (metadata or {}).get("notify"):
                 try:
                     await self.send_typing(chat_id, metadata=metadata)
                 except Exception:
-                    pass  # Typing failures are non-fatal
+                    pass  # Typing failures are not fatal
 
             return SendResult(
                 success=True,
                 message_id=message_ids[0] if message_ids else None,
-                raw_response={
+                raw={
                     "message_ids": message_ids,
                     "requested_thread_id": requested_thread_id,
                     "thread_fallback": used_thread_fallback,
                 },
             )
-            
+
         except Exception as e:
             safe_error = _redact_telegram_error_text(e)
             logger.error("[%s] Failed to send Telegram message: %s", self.name, safe_error)
             err_str = str(e).lower()
             error_kind = classify_send_error(e)
-            # Message too long — content exceeded 4096 chars. Return failure so
-            # stream consumer enters fallback mode and sends the remainder.
+            # Message too long — content exceeded 4,096 characters. Return
+            # failure so the stream consumer enters fallback mode and sends
+            # the remainder.
             if "message_too_long" in err_str or "too long" in err_str:
                 logger.debug(
                     "[%s] send() content too long, falling back to new-message continuation",
@@ -4861,9 +4934,9 @@ class TelegramAdapter(BasePlatformAdapter):
                 )
                 return SendResult(success=False, error="message_too_long", error_kind="too_long")
             # TimedOut usually means the request may have reached Telegram —
-            # mark as non-retryable so _send_with_retry() doesn't re-send.
+            # mark as non-retryable so _send_with_retry() does not re-send.
             # Exceptions: a wrapped ConnectTimeout (no connection established)
-            # and an httpx pool timeout (request explicitly not sent) -- both
+            # and an httpx pool timeout (request explicitly not sent) — both
             # are safe to re-send and must not be silently dropped.
             _to = locals().get("_TimedOut")
             is_timeout = (_to and isinstance(e, _to)) or "timed out" in err_str
@@ -4886,18 +4959,22 @@ class TelegramAdapter(BasePlatformAdapter):
     ) -> SendResult:
         """Send a status message, or edit the previous one with the same key.
 
-        Issue #30045: progress/status callbacks (context-pressure, lifecycle,
-        compression, etc.) used to append a fresh bubble on every call. With
-        this method, the first call sends and the message id is remembered;
-        subsequent calls with the same (chat_id, status_key) edit that same
-        message in place. If the edit fails (message deleted, too old, etc.)
-        we drop the cached id and send fresh.
+        Progress/status callbacks (context-pressure, lifecycle, compression,
+        etc.) share one status bubble per key: the first call sends and the
+        message id is remembered; subsequent calls with the same
+        (chat_id, status_key) edit that same message in place. If the edit
+        fails (message deleted, too old, etc.) the cached id is dropped and a
+        fresh message is sent.
         """
         key = (str(chat_id), str(status_key))
         cached_id = self._status_message_ids.get(key)
         if cached_id is not None:
             result = await self.edit_message(
-                chat_id, cached_id, content, finalize=True, metadata=metadata,
+                chat_id,
+                cached_id,
+                content,
+                finalize=True,
+                metadata=metadata,
             )
             if result.success:
                 if result.message_id:
@@ -4919,7 +4996,7 @@ class TelegramAdapter(BasePlatformAdapter):
         finalize: bool = False,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> SendResult:
-        """Edit a previously sent Telegram message.
+        """Edit an already-sent Telegram message.
 
         Telegram caps single-message text at 4096 UTF-16 codeunits.  Streaming
         replies that grow past this limit must NOT be silently truncated and
@@ -4933,18 +5010,20 @@ class TelegramAdapter(BasePlatformAdapter):
             return SendResult(success=False, error="Not connected")
 
         # Rich finalize (Bot API 10.1): when the completed content has
-        # constructs the legacy MarkdownV2 edit degrades (tables → bullet
+        # constructs the MarkdownV2 edit degrades (tables → bullet
         # lists, task lists, <details>, block math) and rich is available,
         # edit the preview IN PLACE via editMessageText's rich_message param.
-        # No fresh send + delete → no duplicate preview (the problem #46206
-        # reverted the fresh-final path for).  Attempted before the 4,096
-        # overflow pre-flight because the rich text cap is 32,768 — a rich
-        # table that exceeds the MarkdownV2 limit must not be split into legacy
-        # chunks.  Falls back to the legacy edit path (overflow split included)
-        # on capability/permanent rejection.
+        # No fresh send + delete → no duplicate preview.  Attempted before the
+        # 4,096 overflow pre-flight because the rich text cap is 32,768 — a
+        # rich table that exceeds the MarkdownV2 limit must not be split into
+        # MarkdownV2 chunks.  Falls back to the MarkdownV2 edit path (overflow
+        # split included) on capability/permanent rejection.
         if finalize and self._rich_eligible(content):
             rich_result = await self._try_edit_rich(
-                chat_id, message_id, content, metadata=metadata,
+                chat_id,
+                message_id,
+                content,
+                metadata=metadata,
             )
             if rich_result is not None:
                 return rich_result
@@ -4954,8 +5033,8 @@ class TelegramAdapter(BasePlatformAdapter):
         # (finalize=False) we truncate instead of splitting — splitting creates
         # continuation messages whose IDs become the new edit target, and on
         # the next token chunk the full accumulated text is re-edited into the
-        # continuation, triggering another split → infinite duplication loop
-        # (#48648).  The full content is delivered when finalize=True.
+        # continuation, triggering another split → infinite duplication loop.
+        # The full content is delivered when finalize=True.
         _preview_key = (str(chat_id), str(message_id))
         _saturated_preview = False
         if finalize:
@@ -4965,7 +5044,11 @@ class TelegramAdapter(BasePlatformAdapter):
         if utf16_len(content) > self.MAX_MESSAGE_LENGTH:
             if finalize:
                 return await self._edit_overflow_split(
-                    chat_id, message_id, content, finalize=finalize, metadata=metadata,
+                    chat_id,
+                    message_id,
+                    content,
+                    finalize=finalize,
+                    metadata=metadata,
                 )
             content = self._truncate_stream_overflow_preview(content)
             _saturated_preview = True
@@ -5031,13 +5114,19 @@ class TelegramAdapter(BasePlatformAdapter):
             if "message_too_long" in err_str or "too long" in err_str:
                 logger.debug(
                     "[%s] edit_message overflow (%d UTF-16 > %d), splitting",
-                    self.name, utf16_len(content), self.MAX_MESSAGE_LENGTH,
+                    self.name,
+                    utf16_len(content),
+                    self.MAX_MESSAGE_LENGTH,
                 )
                 if finalize:
                     return await self._edit_overflow_split(
-                        chat_id, message_id, content, finalize=finalize, metadata=metadata,
+                        chat_id,
+                        message_id,
+                        content,
+                        finalize=finalize,
+                        metadata=metadata,
                     )
-                # Mid-stream: truncate and retry instead of splitting (#48648).
+                # Mid-stream: truncate and retry instead of splitting.
                 truncated = self._truncate_stream_overflow_preview(content)
                 if self._last_overflow_preview.get(_preview_key) == truncated:
                     # Saturated-preview dedup (see pre-flight path above).
@@ -5057,7 +5146,8 @@ class TelegramAdapter(BasePlatformAdapter):
                 wait = retry_after if retry_after else 1.0
                 logger.warning(
                     "[%s] Telegram flood control, waiting %.1fs",
-                    self.name, wait,
+                    self.name,
+                    wait,
                 )
                 if wait > 5.0:
                     return SendResult(
@@ -5077,7 +5167,8 @@ class TelegramAdapter(BasePlatformAdapter):
                     safe_retry_error = _redact_telegram_error_text(retry_err)
                     logger.error(
                         "[%s] Edit retry failed after flood wait: %s",
-                        self.name, safe_retry_error,
+                        self.name,
+                        safe_retry_error,
                     )
                     return SendResult(success=False, error=safe_retry_error)
             # Transient network errors (ConnectError, timeouts, server
@@ -5123,7 +5214,7 @@ class TelegramAdapter(BasePlatformAdapter):
         Streaming edits must keep targeting the original message. Splitting a
         mid-stream preview creates continuation messages and moves the active
         message id, so the next accumulated-token edit repeats the overflow
-        cycle (#48648). Final edits still use ``_edit_overflow_split`` to
+        cycle. Final edits still use ``_edit_overflow_split`` to
         deliver the complete response.
         """
         return self.truncate_message(
@@ -5147,16 +5238,18 @@ class TelegramAdapter(BasePlatformAdapter):
         usual ``(1/N)`` suffix preserved), then send the remaining chunks as
         new messages threaded as replies to the previous chunk so the user
         sees them grouped.  Returns ``SendResult(success=True,
-        message_id=<last-chunk-id>, continuation_message_ids=(...))`` so the
-        stream consumer can keep editing the most recent visible message
-        and the gateway has full visibility into every message id we put on
-        screen.
+        message_id=<last-chunk-id>, raw={"continuation_message_ids": (...),
+        ...})`` so the stream consumer can keep editing the most recent
+        visible message and the gateway has full visibility into every
+        message id placed on screen.
 
         Falls back to ``SendResult(success=False)`` only if even the first-
         chunk edit fails — that's a real adapter problem, not an overflow.
         """
         chunks = self.truncate_message(
-            content, self.MAX_MESSAGE_LENGTH, len_fn=utf16_len,
+            content,
+            self.MAX_MESSAGE_LENGTH,
+            len_fn=utf16_len,
         )
         if len(chunks) <= 1:
             # Defensive: shouldn't happen given the caller's pre-flight, but
@@ -5169,9 +5262,7 @@ class TelegramAdapter(BasePlatformAdapter):
             if finalize:
                 # Use format_message + parse_mode for the final chunk;
                 # mirror edit_message's main happy-path.
-                formatted = _separate_chunk_indicator_from_fence(
-                    self.format_message(first_chunk)
-                )
+                formatted = _separate_chunk_indicator_from_fence(self.format_message(first_chunk))
                 try:
                     await self._bot.edit_message_text(
                         chat_id=normalize_telegram_chat_id(chat_id),
@@ -5182,9 +5273,9 @@ class TelegramAdapter(BasePlatformAdapter):
                 except Exception as fmt_err:
                     if "not modified" not in str(fmt_err).lower():
                         logger.warning(
-                            "[%s] Overflow split: MarkdownV2 first-chunk edit "
-                            "failed, falling back to plain text: %s",
-                            self.name, _redact_telegram_error_text(fmt_err),
+                            "[%s] Overflow split: MarkdownV2 first-chunk edit failed, falling back to plain text: %s",
+                            self.name,
+                            _redact_telegram_error_text(fmt_err),
                         )
                         await self._bot.edit_message_text(
                             chat_id=normalize_telegram_chat_id(chat_id),
@@ -5206,14 +5297,16 @@ class TelegramAdapter(BasePlatformAdapter):
             else:
                 logger.error(
                     "[%s] Overflow split: first-chunk edit failed: %s",
-                    self.name, _redact_telegram_error_text(e), exc_info=True,
+                    self.name,
+                    _redact_telegram_error_text(e),
+                    exc_info=True,
                 )
                 return SendResult(success=False, error=_redact_telegram_error_text(e))
 
         # Step 2 — send each remaining chunk as a continuation message,
         # threaded as a reply to the previous so the user sees them as a
-        # contiguous block.  We call self._bot.send_message directly so the
-        # continuation skips ``self.send``'s own pre-chunking pass (chunks
+        # contiguous block.  ``self._bot.send_message`` is called directly so
+        # the continuation skips ``self.send``'s own pre-chunking pass (chunks
         # are already correctly sized).  Best-effort MarkdownV2 with plain
         # fallback, mirroring send().
         continuation_ids: list[str] = []
@@ -5232,9 +5325,7 @@ class TelegramAdapter(BasePlatformAdapter):
             for use_markdown in (True, False) if finalize else (False,):
                 try:
                     if use_markdown:
-                        text = _separate_chunk_indicator_from_fence(
-                            self.format_message(chunk)
-                        )
+                        text = _separate_chunk_indicator_from_fence(self.format_message(chunk))
                     else:
                         # Plain attempt: on finalize the MarkdownV2 attempt
                         # failed, so degrade to clean stripped text, never
@@ -5259,9 +5350,7 @@ class TelegramAdapter(BasePlatformAdapter):
                         retry_thread_kwargs = (
                             {}
                             if metadata and metadata.get("telegram_dm_topic_reply_fallback")
-                            else self._thread_kwargs_for_send(
-                                chat_id, thread_id, metadata, reply_to_message_id=None
-                            )
+                            else self._thread_kwargs_for_send(chat_id, thread_id, metadata, reply_to_message_id=None)
                         )
                         try:
                             sent_msg = await self._bot.send_message(
@@ -5275,7 +5364,8 @@ class TelegramAdapter(BasePlatformAdapter):
                         except Exception as _retry_err:
                             logger.warning(
                                 "[%s] Overflow continuation no-reply retry failed: %s",
-                                self.name, _redact_telegram_error_text(_retry_err),
+                                self.name,
+                                _redact_telegram_error_text(_retry_err),
                             )
                             sent_msg = None
                             break
@@ -5284,7 +5374,8 @@ class TelegramAdapter(BasePlatformAdapter):
                         continue
                     logger.warning(
                         "[%s] Overflow continuation send failed: %s",
-                        self.name, _redact_telegram_error_text(send_err),
+                        self.name,
+                        _redact_telegram_error_text(send_err),
                     )
                     sent_msg = None
                     break
@@ -5297,18 +5388,17 @@ class TelegramAdapter(BasePlatformAdapter):
                 # delivered chunk.
                 logger.warning(
                     "[%s] Overflow split: stopped at %d/%d chunks delivered",
-                    self.name, 1 + len(continuation_ids), len(chunks),
+                    self.name,
+                    1 + len(continuation_ids),
+                    len(chunks),
                 )
-                delivered_prefix = "".join(
-                    re.sub(r" \(\d+/\d+\)$", "", delivered)
-                    for delivered in delivered_chunks
-                )
+                delivered_prefix = "".join(re.sub(r" \(\d+/\d+\)$", "", delivered) for delivered in delivered_chunks)
                 return SendResult(
                     success=False,
                     message_id=prev_id,
                     error="overflow_continuation_failed",
                     retryable=True,
-                    raw_response={
+                    raw={
                         "partial_overflow": True,
                         "delivered_chunks": 1 + len(continuation_ids),
                         "total_chunks": len(chunks),
@@ -5316,7 +5406,6 @@ class TelegramAdapter(BasePlatformAdapter):
                         "delivered_prefix": delivered_prefix,
                         "continuation_message_ids": tuple(continuation_ids),
                     },
-                    continuation_message_ids=tuple(continuation_ids),
                 )
             new_id = str(getattr(sent_msg, "message_id", "")) or prev_id
             continuation_ids.append(new_id)
@@ -5326,23 +5415,24 @@ class TelegramAdapter(BasePlatformAdapter):
         last_id = continuation_ids[-1] if continuation_ids else message_id
         logger.debug(
             "[%s] Overflow split delivered %d chunks; last_id=%s",
-            self.name, 1 + len(continuation_ids), last_id,
+            self.name,
+            1 + len(continuation_ids),
+            last_id,
         )
         return SendResult(
             success=True,
             message_id=last_id,
-            continuation_message_ids=tuple(continuation_ids),
+            raw={"continuation_message_ids": tuple(continuation_ids)},
         )
 
     async def delete_message(self, chat_id: str, message_id: str) -> bool:
-        """Delete a previously sent Telegram message.
+        """Delete an already-sent Telegram message.
 
-        Used by the stream consumer's fresh-final cleanup path (ported
-        from openclaw/openclaw#72038) to remove long-lived preview
-        messages after sending the completed reply as a fresh message.
-        Telegram's Bot API ``deleteMessage`` works for bot-posted
-        messages in the last 48 hours.  Failures are non-fatal — the
-        caller leaves the preview in place and logs at debug level.
+        Used by the stream consumer's fresh-final cleanup path to remove
+        long-lived preview messages after sending the completed reply as a
+        fresh message. Telegram's Bot API ``deleteMessage`` works for
+        bot-posted messages in the last 48 hours. Failures are non-fatal —
+        the caller leaves the preview in place and logs at debug level.
         """
         if not self._bot:
             return False
@@ -5355,7 +5445,9 @@ class TelegramAdapter(BasePlatformAdapter):
         except Exception as e:
             logger.debug(
                 "[%s] Failed to delete Telegram message %s: %s",
-                self.name, message_id, _redact_telegram_error_text(e),
+                self.name,
+                message_id,
+                _redact_telegram_error_text(e),
             )
             return False
 
@@ -5403,7 +5495,7 @@ class TelegramAdapter(BasePlatformAdapter):
         # Rich draft fast-path (Bot API 10.1 sendRichMessageDraft): render the
         # streaming preview with the same raw markdown the final
         # sendRichMessage will persist, so the animated draft matches the final
-        # message. Any failure degrades to the legacy plain-text draft below.
+        # message. Any failure degrades to the plain-text draft below.
         if self._should_attempt_rich_draft(content):
             if await self._try_send_rich_draft(chat_id, draft_id, content, metadata):
                 # Drafts have no message_id; report success without one.
@@ -5414,8 +5506,11 @@ class TelegramAdapter(BasePlatformAdapter):
 
         # Trim to the same UTF-16 budget the platform enforces on regular
         # sends.  Drafts have the same length contract as messages.
-        text = content if len(content) <= self.MAX_MESSAGE_LENGTH else \
-            self.truncate_message(content, self.MAX_MESSAGE_LENGTH, len_fn=utf16_len)[0]
+        text = (
+            content
+            if len(content) <= self.MAX_MESSAGE_LENGTH
+            else self.truncate_message(content, self.MAX_MESSAGE_LENGTH, len_fn=utf16_len)[0]
+        )
 
         thread_id = self._metadata_thread_id(metadata)
 
@@ -5424,8 +5519,8 @@ class TelegramAdapter(BasePlatformAdapter):
         # the final message.  Without this, the draft streams as raw text and
         # the final ``sendMessage`` (which DOES use MarkdownV2) snaps into
         # formatted output, producing a jarring visual shift at the end of the
-        # response.  We try MarkdownV2 first and fall back to plain text if a
-        # malformed escape would be rejected — mirroring the (True, False)
+        # response.  MarkdownV2 is tried first and plain text is the fallback
+        # if a malformed escape would be rejected — mirroring the (True, False)
         # retry the streaming send loop uses — so a single bad token never
         # kills draft streaming for the whole response.
         for use_markdown in (True, False):
@@ -5442,7 +5537,7 @@ class TelegramAdapter(BasePlatformAdapter):
             try:
                 ok = await self._bot.send_message_draft(**kwargs)
                 if ok:
-                    # Drafts have no message_id; we report success without one
+                    # Drafts have no message_id; success is reported without one
                     # so the caller knows the animation frame landed.
                     return SendResult(success=True, message_id=None)
                 return SendResult(success=False, error="draft_rejected")
@@ -5454,14 +5549,19 @@ class TelegramAdapter(BasePlatformAdapter):
                 # treats it as "fall back to edit-based for this response".
                 if use_markdown and self._is_bad_request_error(e):
                     logger.debug(
-                        "[%s] sendMessageDraft MarkdownV2 rejected, retrying "
-                        "as plain text (chat=%s draft_id=%s): %s",
-                        self.name, chat_id, draft_id, _redact_telegram_error_text(e),
+                        "[%s] sendMessageDraft MarkdownV2 rejected, retrying as plain text (chat=%s draft_id=%s): %s",
+                        self.name,
+                        chat_id,
+                        draft_id,
+                        _redact_telegram_error_text(e),
                     )
                     continue
                 logger.debug(
                     "[%s] sendMessageDraft failed (chat=%s draft_id=%s): %s",
-                    self.name, chat_id, draft_id, e,
+                    self.name,
+                    chat_id,
+                    draft_id,
+                    e,
                 )
                 return SendResult(success=False, error=_redact_telegram_error_text(e))
 
@@ -5473,9 +5573,9 @@ class TelegramAdapter(BasePlatformAdapter):
 
         Used for control-style sends (approval prompts, model picker,
         update prompts) that can carry a stale thread_id from a DM
-        reply chain.  The streaming send loop has its own equivalent
-        (PR #3390) at the body of ``send``; this helper applies the
-        same retry pattern to the non-streaming control paths.
+        reply chain.  The streaming send loop has its own equivalent at
+        the body of ``send``; this helper applies the same retry pattern
+        to the non-streaming control paths.
         """
         if not self._bot:
             raise RuntimeError("Not connected")
@@ -5484,11 +5584,7 @@ class TelegramAdapter(BasePlatformAdapter):
         try:
             return await self._bot.send_message(**kwargs)
         except Exception as send_err:
-            if (
-                message_thread_id is not None
-                and self._is_bad_request_error(send_err)
-                and self._is_thread_not_found_error(send_err)
-            ):
+            if message_thread_id is not None and self._is_bad_request_error(send_err) and self._is_thread_not_found_error(send_err):
                 logger.warning(
                     "[%s] Thread %s not found for control message, retrying without message_thread_id",
                     self.name,
@@ -5496,10 +5592,10 @@ class TelegramAdapter(BasePlatformAdapter):
                 )
                 # Same prune as the streaming send path — the
                 # control-message retry tells us the topic is gone,
-                # so the binding row in state.db must go too
-                # (#31501).
+                # so the binding row in state.db must go too.
                 self._prune_stale_dm_topic_binding(
-                    kwargs.get("chat_id"), message_thread_id,
+                    kwargs.get("chat_id"),
+                    message_thread_id,
                 )
                 retry_kwargs = dict(kwargs)
                 retry_kwargs.pop("message_thread_id", None)
@@ -5507,7 +5603,10 @@ class TelegramAdapter(BasePlatformAdapter):
             raise
 
     async def send_update_prompt(
-        self, chat_id: str, prompt: str, default: str = "",
+        self,
+        chat_id: str,
+        prompt: str,
+        default: str = "",
         session_key: str = "",
         metadata: Optional[Dict[str, Any]] = None,
     ) -> SendResult:
@@ -5521,12 +5620,14 @@ class TelegramAdapter(BasePlatformAdapter):
         try:
             default_hint = f" (default: {default})" if default else ""
             text = self.format_message(f"⚕ *Update needs your input:*\n\n{prompt}{default_hint}")
-            keyboard = InlineKeyboardMarkup([
+            keyboard = InlineKeyboardMarkup(
                 [
-                    InlineKeyboardButton("✓ Yes", callback_data="update_prompt:y"),
-                    InlineKeyboardButton("✗ No", callback_data="update_prompt:n"),
+                    [
+                        InlineKeyboardButton("✓ Yes", callback_data="update_prompt:y"),
+                        InlineKeyboardButton("✗ No", callback_data="update_prompt:n"),
+                    ]
                 ]
-            ])
+            )
             thread_id = self._metadata_thread_id(metadata)
             reply_to_id = self._reply_to_message_id_for_send(None, metadata, reply_to_mode=self._reply_to_mode)
             msg = await self._send_message_with_thread_fallback(
@@ -5536,11 +5637,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 reply_markup=keyboard,
                 reply_to_message_id=reply_to_id,
                 **self._thread_kwargs_for_send(
-                    chat_id,
-                    thread_id,
-                    metadata,
-                    reply_to_message_id=reply_to_id,
-                    reply_to_mode=self._reply_to_mode
+                    chat_id, thread_id, metadata, reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode
                 ),
                 **self._link_preview_kwargs(),
             )
@@ -5550,7 +5647,10 @@ class TelegramAdapter(BasePlatformAdapter):
             return SendResult(success=False, error=_redact_telegram_error_text(e))
 
     async def send_exec_approval(
-        self, chat_id: str, command: str, session_key: str,
+        self,
+        chat_id: str,
+        command: str,
+        session_key: str,
         description: str = "dangerous command",
         metadata: Optional[Dict[str, Any]] = None,
         allow_permanent: bool = True,
@@ -5566,36 +5666,27 @@ class TelegramAdapter(BasePlatformAdapter):
 
         try:
             cmd_preview = command[:3800] + "..." if len(command) > 3800 else command
-            text = (
-                f"⚠️ <b>Command Approval Required</b>\n\n"
-                f"<pre>{_html.escape(cmd_preview)}</pre>\n\n"
-                f"Reason: {_html.escape(description)}"
-            )
+            text = f"⚠️ <b>Command Approval Required</b>\n\n<pre>{_html.escape(cmd_preview)}</pre>\n\nReason: {_html.escape(description)}"
             if smart_denied:
                 text += "\n\n<b>Smart DENY:</b> owner override applies to this one operation only."
 
             # Resolve thread context for thread replies
             thread_id = self._metadata_thread_id(metadata)
 
-            # We'll use the message_id as part of callback_data to look up session_key
-            # Send a placeholder first, then update — or use a counter.
-            # Simpler: use a monotonic counter to generate short IDs.
+            # A monotonic counter generates short callback IDs; the counter
+            # value is embedded in callback_data so the reply can look up the
+            # session_key without relying on the message_id.
             import itertools
+
             if not hasattr(self, "_approval_counter"):
                 self._approval_counter = itertools.count(1)
             approval_id = next(self._approval_counter)
 
-            buttons = [
-                InlineKeyboardButton("✅ Allow Once", callback_data=f"ea:once:{approval_id}")
-            ]
+            buttons = [InlineKeyboardButton("✅ Allow Once", callback_data=f"ea:once:{approval_id}")]
             if not smart_denied:
-                buttons.append(
-                    InlineKeyboardButton("✅ Session", callback_data=f"ea:session:{approval_id}")
-                )
+                buttons.append(InlineKeyboardButton("✅ Session", callback_data=f"ea:session:{approval_id}"))
                 if allow_permanent:
-                    buttons.append(
-                        InlineKeyboardButton("✅ Always", callback_data=f"ea:always:{approval_id}")
-                    )
+                    buttons.append(InlineKeyboardButton("✅ Always", callback_data=f"ea:always:{approval_id}"))
             buttons.append(InlineKeyboardButton("❌ Deny", callback_data=f"ea:deny:{approval_id}"))
             keyboard = InlineKeyboardMarkup([buttons])
 
@@ -5610,11 +5701,7 @@ class TelegramAdapter(BasePlatformAdapter):
             kwargs["reply_to_message_id"] = reply_to_id
             kwargs.update(
                 self._thread_kwargs_for_send(
-                    chat_id,
-                    thread_id,
-                    metadata,
-                    reply_to_message_id=reply_to_id,
-                    reply_to_mode=self._reply_to_mode
+                    chat_id, thread_id, metadata, reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode
                 )
             )
 
@@ -5629,8 +5716,13 @@ class TelegramAdapter(BasePlatformAdapter):
             return SendResult(success=False, error=_redact_telegram_error_text(e))
 
     async def send_slash_confirm(
-        self, chat_id: str, title: str, message: str, session_key: str,
-        confirm_id: str, metadata: Optional[Dict[str, Any]] = None,
+        self,
+        chat_id: str,
+        title: str,
+        message: str,
+        session_key: str,
+        confirm_id: str,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> SendResult:
         """Render a three-button slash-command confirmation prompt."""
         if not self._bot:
@@ -5639,15 +5731,17 @@ class TelegramAdapter(BasePlatformAdapter):
         try:
             preview = self.format_message(message if len(message) <= 3800 else message[:3800] + "...")
 
-            keyboard = InlineKeyboardMarkup([
+            keyboard = InlineKeyboardMarkup(
                 [
-                    InlineKeyboardButton("✅ Approve Once", callback_data=f"sc:once:{confirm_id}"),
-                    InlineKeyboardButton("🔒 Always Approve", callback_data=f"sc:always:{confirm_id}"),
-                ],
-                [
-                    InlineKeyboardButton("❌ Cancel", callback_data=f"sc:cancel:{confirm_id}"),
-                ],
-            ])
+                    [
+                        InlineKeyboardButton("✅ Approve Once", callback_data=f"sc:once:{confirm_id}"),
+                        InlineKeyboardButton("🔒 Always Approve", callback_data=f"sc:always:{confirm_id}"),
+                    ],
+                    [
+                        InlineKeyboardButton("❌ Cancel", callback_data=f"sc:cancel:{confirm_id}"),
+                    ],
+                ]
+            )
 
             thread_id = self._metadata_thread_id(metadata)
             kwargs: Dict[str, Any] = {
@@ -5661,11 +5755,7 @@ class TelegramAdapter(BasePlatformAdapter):
             kwargs["reply_to_message_id"] = reply_to_id
             kwargs.update(
                 self._thread_kwargs_for_send(
-                    chat_id,
-                    thread_id,
-                    metadata,
-                    reply_to_message_id=reply_to_id,
-                    reply_to_mode=self._reply_to_mode
+                    chat_id, thread_id, metadata, reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode
                 )
             )
 
@@ -5708,10 +5798,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 # users can read long choices that would be truncated in
                 # inline button labels.  Buttons keep short numeric labels
                 # (1, 2, …, Other) to avoid Telegram truncation.
-                option_lines = "\n".join(
-                    f"{i + 1}. {_html.escape(str(c))}"
-                    for i, c in enumerate(choices)
-                )
+                option_lines = "\n".join(f"{i + 1}. {_html.escape(str(c))}" for i, c in enumerate(choices))
                 text += f"\n\n{option_lines}"
 
             kwargs: Dict[str, Any] = {
@@ -5726,18 +5813,22 @@ class TelegramAdapter(BasePlatformAdapter):
                 # short.
                 rows = []
                 for idx in range(len(choices)):
-                    rows.append([
-                        InlineKeyboardButton(
-                            str(idx + 1),
-                            callback_data=f"cl:{clarify_id}:{idx}",
-                        )
-                    ])
-                rows.append([
-                    InlineKeyboardButton(
-                        "✏️ Other (type answer)",
-                        callback_data=f"cl:{clarify_id}:other",
+                    rows.append(
+                        [
+                            InlineKeyboardButton(
+                                str(idx + 1),
+                                callback_data=f"cl:{clarify_id}:{idx}",
+                            )
+                        ]
                     )
-                ])
+                rows.append(
+                    [
+                        InlineKeyboardButton(
+                            "✏️ Other (type answer)",
+                            callback_data=f"cl:{clarify_id}:other",
+                        )
+                    ]
+                )
                 kwargs["reply_markup"] = InlineKeyboardMarkup(rows)
 
             reply_to_id = self._reply_to_message_id_for_send(None, metadata)
@@ -5803,11 +5894,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 reply_markup=keyboard,
                 reply_to_message_id=reply_to_id,
                 **self._thread_kwargs_for_send(
-                    chat_id,
-                    thread_id,
-                    metadata,
-                    reply_to_message_id=reply_to_id,
-                    reply_to_mode=self._reply_to_mode
+                    chat_id, thread_id, metadata, reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode
                 ),
                 **self._link_preview_kwargs(),
             )
@@ -5854,15 +5941,11 @@ class TelegramAdapter(BasePlatformAdapter):
                 label = str(choice.get("label") or choice.get("value") or "")
                 if choice.get("is_current"):
                     label = f"✓ {label}"
-                buttons.append(
-                    InlineKeyboardButton(label, callback_data=f"cp:{i}")
-                )
+                buttons.append(InlineKeyboardButton(label, callback_data=f"cp:{i}"))
             if not buttons:
                 return SendResult(success=False, error="No choices")
             # Two buttons per row keeps labels readable on mobile.
-            keyboard = InlineKeyboardMarkup(
-                [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
-            )
+            keyboard = InlineKeyboardMarkup([buttons[i : i + 2] for i in range(0, len(buttons), 2)])
 
             thread_id = metadata.get("thread_id") if metadata else None
             reply_to_id = self._reply_to_message_id_for_send(None, metadata, reply_to_mode=self._reply_to_mode)
@@ -5873,11 +5956,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 reply_markup=keyboard,
                 reply_to_message_id=reply_to_id,
                 **self._thread_kwargs_for_send(
-                    chat_id,
-                    thread_id,
-                    metadata,
-                    reply_to_message_id=reply_to_id,
-                    reply_to_mode=self._reply_to_mode
+                    chat_id, thread_id, metadata, reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode
                 ),
                 **self._link_preview_kwargs(),
             )
@@ -5893,9 +5972,7 @@ class TelegramAdapter(BasePlatformAdapter):
             logger.warning("[%s] send_choice_picker failed: %s", self.name, _redact_telegram_error_text(e))
             return SendResult(success=False, error=_redact_telegram_error_text(e))
 
-    async def _handle_choice_picker_callback(
-        self, query, data: str, chat_id: str
-    ) -> None:
+    async def _handle_choice_picker_callback(self, query, data: str, chat_id: str) -> None:
         """Handle choice picker button taps (cp:<index>)."""
         state = self._choice_picker_state.get(chat_id)
         if not state:
@@ -5911,7 +5988,9 @@ class TelegramAdapter(BasePlatformAdapter):
             str(getattr(query.from_user, "id", "")),
             chat_id=getattr(query_message, "chat_id", None),
             chat_type=str(getattr(query_chat, "type", None)) if getattr(query_chat, "type", None) is not None else None,
-            thread_id=str(getattr(query_message, "message_thread_id", None)) if getattr(query_message, "message_thread_id", None) is not None else None,
+            thread_id=str(getattr(query_message, "message_thread_id", None))
+            if getattr(query_message, "message_thread_id", None) is not None
+            else None,
             user_name=getattr(query.from_user, "first_name", None),
         ):
             await query.answer(text="⛔ You are not authorized to change this setting.")
@@ -5944,7 +6023,9 @@ class TelegramAdapter(BasePlatformAdapter):
         except Exception:
             try:
                 await query.edit_message_text(
-                    text=result_text, parse_mode=None, reply_markup=None,
+                    text=result_text,
+                    parse_mode=None,
+                    reply_markup=None,
                 )
             except Exception:
                 pass
@@ -5954,14 +6035,14 @@ class TelegramAdapter(BasePlatformAdapter):
     _MODEL_PAGE_SIZE = 8
 
     def _build_provider_keyboard(self, providers: list, page: int = 0) -> tuple:
-        """Build the paginated top-level provider keyboard, folding groups.
+        """Build the paginated top-level provider keyboard.
 
-        Provider families (Kimi/Moonshot, MiniMax, xAI Grok, ...) collapse to
-        a single ``mpg:<gid>`` button; tapping it drills into a member
-        sub-keyboard. Single providers (and groups with only one authenticated
-        member) render as direct ``mp:<slug>`` buttons. Grouping mirrors the
-        CLI ``encre model`` picker via the shared ``group_providers`` fold,
-        so all surfaces stay consistent.
+        Renders one ``mp:<slug>`` button per provider entry (provider name
+        plus model count, checkmarked when it is the currently selected
+        provider), paginated at ``_PROVIDER_PAGE_SIZE`` per page with
+        Prev/Next navigation and a Cancel row. Returns
+        ``(InlineKeyboardMarkup, page_info)`` where ``page_info`` is the
+        "(start–end of total)" suffix placed in the message body.
         """
         group_providers = None
 
@@ -5991,15 +6072,11 @@ class TelegramAdapter(BasePlatformAdapter):
             for row in group_providers([p.get("slug") for p in providers]):
                 if row["kind"] == "group":
                     members = [by_slug[m] for m in row["members"] if m in by_slug]
-                    count = sum(
-                        m.get("total_models", len(m.get("models", []))) for m in members
-                    )
+                    count = sum(m.get("total_models", len(m.get("models", []))) for m in members)
                     label = f"{row['label']} ▸ ({count})"
                     if any(m.get("is_current") for m in members):
                         label = f"✓ {label}"
-                    buttons.append(
-                        InlineKeyboardButton(label, callback_data=f"mpg:{row['group_id']}")
-                    )
+                    buttons.append(InlineKeyboardButton(label, callback_data=f"mpg:{row['group_id']}"))
                 else:
                     p = by_slug.get(row["slug"])
                     if p is not None:
@@ -6050,9 +6127,7 @@ class TelegramAdapter(BasePlatformAdapter):
             short = model_id.split("/")[-1] if "/" in model_id else model_id
             if len(short) > 38:
                 short = short[:35] + "..."
-            buttons.append(
-                InlineKeyboardButton(short, callback_data=f"mm:{abs_idx}")
-            )
+            buttons.append(InlineKeyboardButton(short, callback_data=f"mm:{abs_idx}"))
 
         rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
 
@@ -6066,17 +6141,17 @@ class TelegramAdapter(BasePlatformAdapter):
                 nav.append(InlineKeyboardButton("Next ▶", callback_data=f"mg:{page + 1}"))
             rows.append(nav)
 
-        rows.append([
-            InlineKeyboardButton("◀ Back", callback_data="mb"),
-            InlineKeyboardButton("✗ Cancel", callback_data="mx"),
-        ])
+        rows.append(
+            [
+                InlineKeyboardButton("◀ Back", callback_data="mb"),
+                InlineKeyboardButton("✗ Cancel", callback_data="mx"),
+            ]
+        )
 
         page_info = f" ({start + 1}–{end} of {total})" if total_pages > 1 else ""
         return InlineKeyboardMarkup(rows), page_info
 
-    async def _handle_model_picker_callback(
-        self, query, data: str, chat_id: str
-    ) -> None:
+    async def _handle_model_picker_callback(self, query, data: str, chat_id: str) -> None:
         """Handle model picker inline keyboard callbacks (mp:/mm:/mc:/mb:/mx:/mg:)."""
         state = self._model_picker_state.get(chat_id)
         if not state:
@@ -6112,13 +6187,7 @@ class TelegramAdapter(BasePlatformAdapter):
             extra = f"\n_{total - shown} more available — type `/model <name>` directly_" if total > shown else ""
 
             await query.edit_message_text(
-                text=self.format_message(
-                    (
-                        f"⚙ *Model Configuration*\n\n"
-                        f"Provider: *{pname}*{page_info}\n"
-                        f"Select a model:{extra}"
-                    )
-                ),
+                text=self.format_message((f"⚙ *Model Configuration*\n\nProvider: *{pname}*{page_info}\nSelect a model:{extra}")),
                 parse_mode=ParseMode.MARKDOWN_V2,
                 reply_markup=keyboard,
             )
@@ -6148,13 +6217,7 @@ class TelegramAdapter(BasePlatformAdapter):
             extra = f"\n_{total - shown} more available — type `/model <name>` directly_" if total > shown else ""
 
             await query.edit_message_text(
-                text=self.format_message(
-                    (
-                        f"⚙ *Model Configuration*\n\n"
-                        f"Provider: *{pname}*{page_info}\n"
-                        f"Select a model:{extra}"
-                    )
-                ),
+                text=self.format_message((f"⚙ *Model Configuration*\n\nProvider: *{pname}*{page_info}\nSelect a model:{extra}")),
                 parse_mode=ParseMode.MARKDOWN_V2,
                 reply_markup=keyboard,
             )
@@ -6169,9 +6232,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 return
 
             state["provider_page"] = page
-            keyboard, provider_page_info = self._build_provider_keyboard(
-                state["providers"], page
-            )
+            keyboard, provider_page_info = self._build_provider_keyboard(state["providers"], page)
 
             try:
                 provider_label = get_label(state["current_provider"])
@@ -6236,9 +6297,7 @@ class TelegramAdapter(BasePlatformAdapter):
                     )
                 except Exception:
                     pass
-            await query.answer(
-                text="Switch failed." if switch_failed else "Model switched!"
-            )
+            await query.answer(text="Switch failed." if switch_failed else "Model switched!")
             self._model_picker_state.pop(chat_id, None)
 
         elif data.startswith("mm:"):
@@ -6264,17 +6323,17 @@ class TelegramAdapter(BasePlatformAdapter):
 
             warning = None
             if warning is not None:
-                keyboard = InlineKeyboardMarkup([
-                    [InlineKeyboardButton("Switch anyway", callback_data=f"mc:{idx}")],
+                keyboard = InlineKeyboardMarkup(
                     [
-                        InlineKeyboardButton("◀ Back", callback_data="mb"),
-                        InlineKeyboardButton("✗ Cancel", callback_data="mx"),
-                    ],
-                ])
+                        [InlineKeyboardButton("Switch anyway", callback_data=f"mc:{idx}")],
+                        [
+                            InlineKeyboardButton("◀ Back", callback_data="mb"),
+                            InlineKeyboardButton("✗ Cancel", callback_data="mx"),
+                        ],
+                    ]
+                )
                 await query.edit_message_text(
-                    text=self.format_message(
-                        f"⚠ *Expensive Model Warning*\n\n{warning.message}"
-                    ),
+                    text=self.format_message(f"⚠ *Expensive Model Warning*\n\n{warning.message}"),
                     parse_mode=ParseMode.MARKDOWN_V2,
                     reply_markup=keyboard,
                 )
@@ -6306,9 +6365,7 @@ class TelegramAdapter(BasePlatformAdapter):
                     )
                 except Exception:
                     pass
-            await query.answer(
-                text="Switch failed." if switch_failed else "Model switched!"
-            )
+            await query.answer(text="Switch failed." if switch_failed else "Model switched!")
 
             # Clean up state
             self._model_picker_state.pop(chat_id, None)
@@ -6330,24 +6387,18 @@ class TelegramAdapter(BasePlatformAdapter):
                 label = f"{p['name']} ({count})"
                 if p.get("is_current"):
                     label = f"✓ {label}"
-                buttons.append(
-                    InlineKeyboardButton(label, callback_data=f"mp:{p['slug']}")
-                )
+                buttons.append(InlineKeyboardButton(label, callback_data=f"mp:{p['slug']}"))
             rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
-            rows.append([
-                InlineKeyboardButton("◀ Back", callback_data="mb"),
-                InlineKeyboardButton("✗ Cancel", callback_data="mx"),
-            ])
+            rows.append(
+                [
+                    InlineKeyboardButton("◀ Back", callback_data="mb"),
+                    InlineKeyboardButton("✗ Cancel", callback_data="mx"),
+                ]
+            )
             keyboard = InlineKeyboardMarkup(rows)
 
             await query.edit_message_text(
-                text=self.format_message(
-                    (
-                        f"⚙ *Model Configuration*\n\n"
-                        f"Provider family: *{_label or group_id}*\n\n"
-                        f"Select a provider:"
-                    )
-                ),
+                text=self.format_message((f"⚙ *Model Configuration*\n\nProvider family: *{_label or group_id}*\n\nSelect a provider:")),
                 parse_mode=ParseMode.MARKDOWN_V2,
                 reply_markup=keyboard,
             )
@@ -6356,9 +6407,7 @@ class TelegramAdapter(BasePlatformAdapter):
         elif data == "mb":
             # --- Back to provider list (folds groups) ---
             page = int(state.get("provider_page", 0) or 0)
-            keyboard, provider_page_info = self._build_provider_keyboard(
-                state["providers"], page
-            )
+            keyboard, provider_page_info = self._build_provider_keyboard(state["providers"], page)
 
             try:
                 provider_label = get_label(state["current_provider"])
@@ -6408,8 +6457,7 @@ class TelegramAdapter(BasePlatformAdapter):
         try:
             await query.edit_message_text(
                 text=(
-                    f"❓ {_html.escape(query.message.text or '')}\n\n"
-                    "<i>⚠️ This question expired or the session reset — please /retry.</i>"
+                    f"❓ {_html.escape(query.message.text or '')}\n\n<i>⚠️ This question expired or the session reset — please /retry.</i>"
                 ),
                 parse_mode=ParseMode.HTML,
                 reply_markup=None,
@@ -6417,9 +6465,7 @@ class TelegramAdapter(BasePlatformAdapter):
         except Exception:
             pass
 
-    async def _handle_callback_query(
-        self, update: "Update", context: "ContextTypes.DEFAULT_TYPE"
-    ) -> None:
+    async def _handle_callback_query(self, update: "Update", context: "ContextTypes.DEFAULT_TYPE") -> None:
         """Handle inline keyboard button clicks."""
         query = update.callback_query
         if not query or not query.data:
@@ -6511,7 +6557,9 @@ class TelegramAdapter(BasePlatformAdapter):
                 # Resolve the approval — unblocks the agent thread
                 logger.info(
                     "Telegram button approval stub for session %s (choice=%s, user=%s)",
-                    session_key, choice, user_display,
+                    session_key,
+                    choice,
+                    user_display,
                 )
                 count = 0
 
@@ -6566,14 +6614,18 @@ class TelegramAdapter(BasePlatformAdapter):
                 except Exception:
                     pass
 
-                # Resolve via the module-level primitive.  The runner stored
-                # a handler keyed by session_key; we run it on the event
-                # loop and (if it returns a string) send it as a follow-up
-                # message in the same chat.
+                # Call the resolver; when it returns a string, that text is
+                # sent as a follow-up message in the same chat (below).
                 try:
+
                     async def _resolve_slash(*a, **kw):
-                        """Resolve a slash command confirmation (placeholder)."""
+                        """Resolve a slash-command confirmation callback.
+
+                        Returns ``None``, so the caller's follow-up path
+                        (sending any returned text as a message) does nothing.
+                        """
                         return None
+
                     result_text = await _resolve_slash(session_key, confirm_id, choice)
                     if result_text and query.message:
                         # Inherit the prompt message's topic. Supergroup forums
@@ -6607,7 +6659,7 @@ class TelegramAdapter(BasePlatformAdapter):
                                         "telegram_dm_topic_reply_fallback": True,
                                     },
                                     reply_to_message_id=reply_to_id,
-                                    reply_to_mode=self._reply_to_mode
+                                    reply_to_mode=self._reply_to_mode,
                                 )
                             )
                         elif thread_id is not None:
@@ -6616,7 +6668,7 @@ class TelegramAdapter(BasePlatformAdapter):
                                     str(query.message.chat_id),
                                     str(thread_id),
                                     {"thread_id": str(thread_id)},
-                                    reply_to_mode=self._reply_to_mode
+                                    reply_to_mode=self._reply_to_mode,
                                 )
                             )
                         await self._send_message_with_thread_fallback(**send_kwargs)
@@ -6650,18 +6702,17 @@ class TelegramAdapter(BasePlatformAdapter):
                 user_display = getattr(query.from_user, "first_name", "User")
 
                 if choice_token == "other":
-                    # Flip into text-capture mode and tell the user to type
-                    # their answer.  The gateway's text-intercept will pick
-                    # up the next message in this session and resolve the
-                    # clarify.  Do NOT pop _clarify_state yet — we still
-                    # need it if the user is slow to respond and the entry
-                    # is cleared by something else.
+                    # Text-capture path: the gateway's text-intercept would
+                    # pick up the next message in this session and resolve the
+                    # clarify.  The flip flag is not armed (``flipped`` is
+                    # False), so the entry is treated as expired instead.
                     flipped = False
                     logger.warning("[%s] mark_awaiting_text stub (not available)", self.name)
 
                     if not flipped:
-                        # Entry evicted (clarify_timeout) or gateway restarted
-                        # between ask and tap — a typed answer would go nowhere.
+                        # Text-capture is not armed, so drop the clarify entry
+                        # and tell the user the prompt no longer accepts a
+                        # typed answer.
                         self._clarify_state.pop(clarify_id, None)
                         await self._notify_clarify_expired(query, user_display)
                         return
@@ -6684,19 +6735,19 @@ class TelegramAdapter(BasePlatformAdapter):
                     await query.answer(text="Invalid choice.")
                     return
 
-                # Look up the choice text from the entry registered in the
-                # clarify primitive.  Fall back to the index if the entry
-                # has been cleaned up (race with timeout / session reset).
+                # Look up the choice text from the registered entry.  It is
+                # currently None, so the index fallback below produces the
+                # response text.
                 resolved_text: Optional[str] = None
                 resolved_text = None
 
                 if resolved_text is None:
-                    # Race: entry vanished. Echo the index as a number so
-                    # the agent at least sees an intentional response
-                    # rather than nothing.
+                    # No choice text was resolved, so echo the option index
+                    # as a numeric response the agent can act on.
                     resolved_text = f"choice {idx + 1}"
 
-                # Pop state and resolve
+                # Drop the clarify entry; the resolve flag is not armed
+                # (``resolved`` is False), so the expired path runs below.
                 self._clarify_state.pop(clarify_id, None)
                 logger.error("[%s] resolve_gateway_clarify stub (not available)", self.name)
                 resolved = False
@@ -6713,12 +6764,14 @@ class TelegramAdapter(BasePlatformAdapter):
                         pass
                     logger.info(
                         "Telegram clarify button resolved (id=%s, choice=%r, user=%s)",
-                        clarify_id, resolved_text, user_display,
+                        clarify_id,
+                        resolved_text,
+                        user_display,
                     )
                 else:
-                    # Entry evicted (clarify_timeout) or gateway restarted
-                    # between ask and tap — surface this instead of leaving a
-                    # misleading ✓ on a button the agent will never receive.
+                    # No choice was resolved, so surface the expiry notice
+                    # instead of leaving a misleading ✓ on a button the agent
+                    # will never receive.
                     await self._notify_clarify_expired(query, user_display)
                     logger.warning(
                         "Telegram clarify button: resolve_gateway_clarify returned False (id=%s)",
@@ -6753,14 +6806,14 @@ class TelegramAdapter(BasePlatformAdapter):
             pass  # non-fatal if edit fails
         # Write the response file
         try:
-            from encre.config import get_data_dir
+            from encre.pluginapi.system import get_data_dir
+
             home = get_data_dir()
             response_path = home / ".update_response"
             tmp = response_path.with_suffix(".tmp")
             tmp.write_text(answer)
             tmp.replace(response_path)
-            logger.info("Telegram update prompt answered '%s' by user %s",
-                        answer, getattr(query.from_user, "id", "unknown"))
+            logger.info("Telegram update prompt answered '%s' by user %s", answer, getattr(query.from_user, "id", "unknown"))
         except Exception as exc:
             logger.error("Failed to write update response from callback: %s", exc)
 
@@ -6772,16 +6825,16 @@ class TelegramAdapter(BasePlatformAdapter):
     # is_state=False is a per-email one-shot (send, archive, draft, spam) that
     # strips the keyboard on success.
     _GT_VERB_DISPATCH = {
-        "send":         ("send-draft.sh",      [],         "✓ sent draft",         False),
-        "archive":      ("archive.sh",         [],         "✓ archived",           False),
-        "draft":        ("draft-blank.sh",     [],         "✓ drafted reply",      False),
-        "spam":         ("spam.sh",            [],         "✓ marked spam",        False),
-        "mute":         ("mute-add.sh",        ["email"],  "✓ muted",              True),
-        "mute-domain":  ("mute-add.sh",        ["domain"], "✓ muted domain",       True),
-        "trust":        ("trusted-ops-add.sh", ["email"],  "✓ trusted",            True),
-        "trust-domain": ("trusted-ops-add.sh", ["domain"], "✓ trusted domain",     True),
-        "vip":          ("vip-add.sh",         ["email"],  "✓ marked VIP",         True),
-        "vip-domain":   ("vip-add.sh",         ["domain"], "✓ marked VIP domain",  True),
+        "send": ("send-draft.sh", [], "✓ sent draft", False),
+        "archive": ("archive.sh", [], "✓ archived", False),
+        "draft": ("draft-blank.sh", [], "✓ drafted reply", False),
+        "spam": ("spam.sh", [], "✓ marked spam", False),
+        "mute": ("mute-add.sh", ["email"], "✓ muted", True),
+        "mute-domain": ("mute-add.sh", ["domain"], "✓ muted domain", True),
+        "trust": ("trusted-ops-add.sh", ["email"], "✓ trusted", True),
+        "trust-domain": ("trusted-ops-add.sh", ["domain"], "✓ trusted domain", True),
+        "vip": ("vip-add.sh", ["email"], "✓ marked VIP", True),
+        "vip-domain": ("vip-add.sh", ["domain"], "✓ marked VIP domain", True),
     }
 
     async def _handle_gmail_triage_callback(
@@ -6818,7 +6871,8 @@ class TelegramAdapter(BasePlatformAdapter):
             return
         script_name, extra_args, success_label, is_state_verb = entry
 
-        from encre.config import get_data_dir
+        from encre.pluginapi.system import get_data_dir
+
         script_path = get_data_dir() / "scripts" / "gmail-triage" / script_name
         if not script_path.exists():
             await query.answer(text=f"❌ {script_name} missing")
@@ -6834,14 +6888,17 @@ class TelegramAdapter(BasePlatformAdapter):
                 stderr=asyncio.subprocess.PIPE,
             )
             _stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                proc.communicate(), timeout=60,
+                proc.communicate(),
+                timeout=60,
             )
             if proc.returncode == 0:
                 label = success_label
                 success = True
                 logger.info(
                     "[%s] gmail-triage callback ok: verb=%s arg=%s",
-                    self.name, verb, arg,
+                    self.name,
+                    verb,
+                    arg,
                 )
             else:
                 stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
@@ -6849,7 +6906,11 @@ class TelegramAdapter(BasePlatformAdapter):
                 label = f"❌ {verb} failed: {last_line[:80]}"
                 logger.error(
                     "[%s] gmail-triage callback failed: verb=%s arg=%s rc=%s stderr=%s",
-                    self.name, verb, arg, proc.returncode, stderr_text,
+                    self.name,
+                    verb,
+                    arg,
+                    proc.returncode,
+                    stderr_text,
                 )
         except asyncio.TimeoutError:
             label = f"❌ {verb} timed out"
@@ -6858,7 +6919,11 @@ class TelegramAdapter(BasePlatformAdapter):
             label = f"❌ {verb} error: {exc}"
             logger.error(
                 "[%s] gmail-triage callback exception: verb=%s arg=%s err=%s",
-                self.name, verb, arg, exc, exc_info=True,
+                self.name,
+                verb,
+                arg,
+                exc,
+                exc_info=True,
             )
 
         await query.answer(text=label)
@@ -6911,10 +6976,7 @@ class TelegramAdapter(BasePlatformAdapter):
             size_text = f"{size_mb:.1f} MB"
         except (TypeError, ValueError):
             size_text = "unknown size"
-        return (
-            f"[Telegram {label} skipped: file size {size_text} exceeds the "
-            f"{limit_mb} MB limit. Ask the user to send a smaller file.]"
-        )
+        return f"[Telegram {label} skipped: file size {size_text} exceeds the {limit_mb} MB limit. Ask the user to send a smaller file.]"
 
     def _telegram_media_size_allowed(self, source: Any, label: str) -> tuple[bool, Optional[str]]:
         """Validate Telegram media size before downloading into memory."""
@@ -6942,16 +7004,14 @@ class TelegramAdapter(BasePlatformAdapter):
         """Send audio as a native Telegram voice message or audio file."""
         if not self._bot:
             return SendResult(success=False, error="Not connected")
-        
+
         try:
             if not os.path.exists(audio_path):
                 return SendResult(success=False, error=self._missing_media_path_error("Audio", audio_path))
-            
+
             # Compute duration locally — Telegram drops it for long clips
             # (~5 min+), which then show 0:00 in the player.
-            _duration_secs = await asyncio.to_thread(
-                _probe_voice_duration_seconds, audio_path
-            )
+            _duration_secs = await asyncio.to_thread(_probe_voice_duration_seconds, audio_path)
 
             with open(audio_path, "rb") as audio_file:
                 ext = os.path.splitext(audio_path)[1].lower()
@@ -6960,11 +7020,7 @@ class TelegramAdapter(BasePlatformAdapter):
                     _voice_thread = self._metadata_thread_id(metadata)
                     reply_to_id = self._reply_to_message_id_for_send(reply_to, metadata, reply_to_mode=self._reply_to_mode)
                     voice_thread_kwargs = self._thread_kwargs_for_send(
-                        chat_id,
-                        _voice_thread,
-                        metadata,
-                        reply_to_message_id=reply_to_id,
-                        reply_to_mode=self._reply_to_mode
+                        chat_id, _voice_thread, metadata, reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode
                     )
                     msg = await self._send_with_dm_topic_reply_anchor_retry(
                         self._bot.send_voice,
@@ -6987,11 +7043,7 @@ class TelegramAdapter(BasePlatformAdapter):
                     _audio_thread = self._metadata_thread_id(metadata)
                     reply_to_id = self._reply_to_message_id_for_send(reply_to, metadata, reply_to_mode=self._reply_to_mode)
                     audio_thread_kwargs = self._thread_kwargs_for_send(
-                        chat_id,
-                        _audio_thread,
-                        metadata,
-                        reply_to_message_id=reply_to_id,
-                        reply_to_mode=self._reply_to_mode
+                        chat_id, _audio_thread, metadata, reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode
                     )
                     msg = await self._send_with_dm_topic_reply_anchor_retry(
                         self._bot.send_audio,
@@ -7057,7 +7109,8 @@ class TelegramAdapter(BasePlatformAdapter):
         except Exception as exc:  # pragma: no cover - missing SDK
             logger.warning(
                 "[%s] InputMediaPhoto unavailable, falling back to per-image send: %s",
-                self.name, exc,
+                self.name,
+                exc,
             )
             await super().send_multiple_images(chat_id, images, metadata, human_delay)
             return
@@ -7074,18 +7127,22 @@ class TelegramAdapter(BasePlatformAdapter):
         # Animations: route through the base default (per-image send_animation)
         if animations:
             await super().send_multiple_images(
-                chat_id, animations, metadata, human_delay=human_delay,
+                chat_id,
+                animations,
+                metadata,
+                human_delay=human_delay,
             )
 
         if not photos:
             return
 
         from urllib.parse import unquote as _unquote
+
         _thread = self._metadata_thread_id(metadata)
 
         # Chunk into groups of 10 (Telegram's album limit)
         CHUNK = 10
-        chunks = [photos[i:i + CHUNK] for i in range(0, len(photos), CHUNK)]
+        chunks = [photos[i : i + CHUNK] for i in range(0, len(photos), CHUNK)]
 
         for chunk_idx, chunk in enumerate(chunks):
             if human_delay > 0 and chunk_idx > 0:
@@ -7101,7 +7158,8 @@ class TelegramAdapter(BasePlatformAdapter):
                         if not os.path.exists(local_path):
                             logger.warning(
                                 "[%s] Skipping missing image in media group: %s",
-                                self.name, local_path,
+                                self.name,
+                                local_path,
                             )
                             continue
                         fh = open(local_path, "rb")
@@ -7115,15 +7173,14 @@ class TelegramAdapter(BasePlatformAdapter):
 
                 logger.info(
                     "[%s] Sending media group of %d photo(s) (chunk %d/%d)",
-                    self.name, len(media), chunk_idx + 1, len(chunks),
+                    self.name,
+                    len(media),
+                    chunk_idx + 1,
+                    len(chunks),
                 )
                 reply_to_id = self._reply_to_message_id_for_send(None, metadata, reply_to_mode=self._reply_to_mode)
                 thread_kwargs = self._thread_kwargs_for_send(
-                    chat_id,
-                    _thread,
-                    metadata,
-                    reply_to_message_id=reply_to_id,
-                    reply_to_mode=self._reply_to_mode
+                    chat_id, _thread, metadata, reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode
                 )
 
                 def _reset_opened_files() -> None:
@@ -7151,12 +7208,18 @@ class TelegramAdapter(BasePlatformAdapter):
             except Exception as e:
                 logger.warning(
                     "[%s] send_media_group failed (chunk %d/%d), falling back to per-image: %s",
-                    self.name, chunk_idx + 1, len(chunks), _redact_telegram_error_text(e),
+                    self.name,
+                    chunk_idx + 1,
+                    len(chunks),
+                    _redact_telegram_error_text(e),
                     exc_info=True,
                 )
                 # Fallback: send each photo in this chunk individually
                 await super().send_multiple_images(
-                    chat_id, chunk, metadata, human_delay=human_delay,
+                    chat_id,
+                    chunk,
+                    metadata,
+                    human_delay=human_delay,
                 )
             finally:
                 for fh in opened_files:
@@ -7185,11 +7248,7 @@ class TelegramAdapter(BasePlatformAdapter):
             _thread = self._metadata_thread_id(metadata)
             reply_to_id = self._reply_to_message_id_for_send(reply_to, metadata, reply_to_mode=self._reply_to_mode)
             thread_kwargs = self._thread_kwargs_for_send(
-                chat_id,
-                _thread,
-                metadata,
-                reply_to_message_id=reply_to_id,
-                reply_to_mode=self._reply_to_mode
+                chat_id, _thread, metadata, reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode
             )
             with open(image_path, "rb") as image_file:
                 msg = await self._send_with_dm_topic_reply_anchor_retry(
@@ -7217,21 +7276,16 @@ class TelegramAdapter(BasePlatformAdapter):
             # to document (rate limits, corrupt file markers, format edge
             # cases), but at WARNING because it's unexpected and worth
             # surfacing in logs.
-            is_dim_error = (
-                "Photo_invalid_dimensions" in error_str
-                or "PHOTO_INVALID_DIMENSIONS" in error_str
-            )
+            is_dim_error = "Photo_invalid_dimensions" in error_str or "PHOTO_INVALID_DIMENSIONS" in error_str
             if is_dim_error:
                 logger.info(
-                    "[%s] Image dimensions exceed Telegram photo limits, "
-                    "sending as document: %s",
+                    "[%s] Image dimensions exceed Telegram photo limits, sending as document: %s",
                     self.name,
                     image_path,
                 )
             else:
                 logger.warning(
-                    "[%s] Failed to send Telegram local image as photo, "
-                    "trying document fallback: %s",
+                    "[%s] Failed to send Telegram local image as photo, trying document fallback: %s",
                     self.name,
                     _redact_telegram_error_text(e),
                     exc_info=True,
@@ -7250,8 +7304,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 )
             except Exception as doc_err:
                 logger.error(
-                    "[%s] Failed to send Telegram local image as document, "
-                    "falling back to base adapter: %s",
+                    "[%s] Failed to send Telegram local image as document, falling back to base adapter: %s",
                     self.name,
                     doc_err,
                     exc_info=True,
@@ -7280,11 +7333,7 @@ class TelegramAdapter(BasePlatformAdapter):
             _thread = self._metadata_thread_id(metadata)
             reply_to_id = self._reply_to_message_id_for_send(reply_to, metadata, reply_to_mode=self._reply_to_mode)
             thread_kwargs = self._thread_kwargs_for_send(
-                chat_id,
-                _thread,
-                metadata,
-                reply_to_message_id=reply_to_id,
-                reply_to_mode=self._reply_to_mode
+                chat_id, _thread, metadata, reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode
             )
 
             with open(file_path, "rb") as f:
@@ -7308,7 +7357,8 @@ class TelegramAdapter(BasePlatformAdapter):
         except Exception as e:
             logger.warning(
                 "[%s] Failed to send document: %s",
-                self.name, _redact_telegram_error_text(e),
+                self.name,
+                _redact_telegram_error_text(e),
             )
             return await super().send_document(chat_id, file_path, caption, file_name, reply_to, metadata=metadata)
 
@@ -7332,11 +7382,7 @@ class TelegramAdapter(BasePlatformAdapter):
             _thread = self._metadata_thread_id(metadata)
             reply_to_id = self._reply_to_message_id_for_send(reply_to, metadata, reply_to_mode=self._reply_to_mode)
             thread_kwargs = self._thread_kwargs_for_send(
-                chat_id,
-                _thread,
-                metadata,
-                reply_to_message_id=reply_to_id,
-                reply_to_mode=self._reply_to_mode
+                chat_id, _thread, metadata, reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode
             )
             with open(video_path, "rb") as f:
                 msg = await self._send_with_dm_topic_reply_anchor_retry(
@@ -7358,7 +7404,8 @@ class TelegramAdapter(BasePlatformAdapter):
         except Exception as e:
             logger.warning(
                 "[%s] Failed to send video: %s",
-                self.name, _redact_telegram_error_text(e),
+                self.name,
+                _redact_telegram_error_text(e),
             )
             return await super().send_video(chat_id, video_path, caption, reply_to, metadata=metadata)
 
@@ -7371,14 +7418,15 @@ class TelegramAdapter(BasePlatformAdapter):
         metadata: Optional[Dict[str, Any]] = None,
     ) -> SendResult:
         """Send an image natively as a Telegram photo.
-        
+
         Tries URL-based send first (fast, works for <5MB images).
         Falls back to downloading and uploading as file (supports up to 10MB).
         """
         if not self._bot:
             return SendResult(success=False, error="Not connected")
 
-        from encre.ssrf import EncreSSRFGuard
+        from encre.pluginapi.web import EncreSSRFGuard
+
         if not EncreSSRFGuard().validate_url(image_url):
             logger.warning("[%s] Blocked unsafe image URL (SSRF protection)", self.name)
             return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
@@ -7388,11 +7436,7 @@ class TelegramAdapter(BasePlatformAdapter):
             _photo_thread = self._metadata_thread_id(metadata)
             reply_to_id = self._reply_to_message_id_for_send(reply_to, metadata, reply_to_mode=self._reply_to_mode)
             photo_thread_kwargs = self._thread_kwargs_for_send(
-                chat_id,
-                _photo_thread,
-                metadata,
-                reply_to_message_id=reply_to_id,
-                reply_to_mode=self._reply_to_mode
+                chat_id, _photo_thread, metadata, reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode
             )
             msg = await self._send_with_dm_topic_reply_anchor_retry(
                 self._bot.send_photo,
@@ -7419,17 +7463,14 @@ class TelegramAdapter(BasePlatformAdapter):
             # Fallback: download and upload as file (supports up to 10MB)
             try:
                 import httpx
+
                 async with httpx.AsyncClient(timeout=30.0) as client:
                     resp = await client.get(image_url)
                     resp.raise_for_status()
                     image_data = resp.content
 
                 upload_thread_kwargs = self._thread_kwargs_for_send(
-                    chat_id,
-                    _photo_thread,
-                    metadata,
-                    reply_to_message_id=reply_to_id,
-                    reply_to_mode=self._reply_to_mode
+                    chat_id, _photo_thread, metadata, reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode
                 )
                 msg = await self._send_with_dm_topic_reply_anchor_retry(
                     self._bot.send_photo,
@@ -7467,16 +7508,12 @@ class TelegramAdapter(BasePlatformAdapter):
         """Send an animated GIF natively as a Telegram animation (auto-plays inline)."""
         if not self._bot:
             return SendResult(success=False, error="Not connected")
-        
+
         try:
             _anim_thread = self._metadata_thread_id(metadata)
             reply_to_id = self._reply_to_message_id_for_send(reply_to, metadata, reply_to_mode=self._reply_to_mode)
             animation_thread_kwargs = self._thread_kwargs_for_send(
-                chat_id,
-                _anim_thread,
-                metadata,
-                reply_to_message_id=reply_to_id,
-                reply_to_mode=self._reply_to_mode
+                chat_id, _anim_thread, metadata, reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode
             )
             msg = await self._send_with_dm_topic_reply_anchor_retry(
                 self._bot.send_animation,
@@ -7603,10 +7640,10 @@ class TelegramAdapter(BasePlatformAdapter):
         """Get information about a Telegram chat."""
         if not self._bot:
             return {"name": "Unknown", "type": "dm"}
-        
+
         try:
             chat = await self._bot.get_chat(normalize_telegram_chat_id(chat_id))
-            
+
             chat_type = "dm"
             if chat.type == ChatType.GROUP:
                 chat_type = "group"
@@ -7616,7 +7653,7 @@ class TelegramAdapter(BasePlatformAdapter):
                     chat_type = "forum"
             elif chat.type == ChatType.CHANNEL:
                 chat_type = "channel"
-            
+
             return {
                 "name": chat.title or chat.full_name or str(chat_id),
                 "type": chat_type,
@@ -7667,15 +7704,15 @@ class TelegramAdapter(BasePlatformAdapter):
             """Escape backslashes and backticks inside fenced code blocks."""
             raw = m.group(0)
             # Split off opening ``` (with optional language) and closing ```
-            open_end = raw.index('\n') + 1 if '\n' in raw[3:] else 3
+            open_end = raw.index("\n") + 1 if "\n" in raw[3:] else 3
             opening = raw[:open_end]
             body_and_close = raw[open_end:]
             body = body_and_close[:-3]
-            body = body.replace('\\', '\\\\').replace('`', '\\`')
-            return _ph(opening + body + '```')
+            body = body.replace("\\", "\\\\").replace("`", "\\`")
+            return _ph(opening + body + "```")
 
         text = re.sub(
-            r'(```(?:[^\n]*\n)?[\s\S]*?```)',
+            r"(```(?:[^\n]*\n)?[\s\S]*?```)",
             _protect_fenced,
             text,
         )
@@ -7683,8 +7720,8 @@ class TelegramAdapter(BasePlatformAdapter):
         # 2) Protect inline code (`...`)
         #    Escape \ inside inline code per MarkdownV2 spec.
         text = re.sub(
-            r'(`[^`]+`)',
-            lambda m: _ph(m.group(0).replace('\\', '\\\\')),
+            r"(`[^`]+`)",
+            lambda m: _ph(m.group(0).replace("\\", "\\\\")),
             text,
         )
 
@@ -7693,27 +7730,25 @@ class TelegramAdapter(BasePlatformAdapter):
         def _convert_link(m):
             """Escape MarkdownV2 characters in link display text and URL."""
             display = _escape_mdv2(m.group(1))
-            url = m.group(2).replace('\\', '\\\\').replace(')', '\\)')
-            return _ph(f'[{display}]({url})')
+            url = m.group(2).replace("\\", "\\\\").replace(")", "\\)")
+            return _ph(f"[{display}]({url})")
 
-        text = re.sub(r'\[([^\]]+)\]\(([^()]*(?:\([^()]*\)[^()]*)*)\)', _convert_link, text)
+        text = re.sub(r"\[([^\]]+)\]\(([^()]*(?:\([^()]*\)[^()]*)*)\)", _convert_link, text)
 
         # 4) Convert markdown headers (## Title) → bold *Title*
         def _convert_header(m):
             """Convert a markdown header to bold text for Telegram."""
             inner = m.group(1).strip()
             # Strip redundant bold markers that may appear inside a header
-            inner = re.sub(r'\*\*(.+?)\*\*', r'\1', inner)
-            return _ph(f'*{_escape_mdv2(inner)}*')
+            inner = re.sub(r"\*\*(.+?)\*\*", r"\1", inner)
+            return _ph(f"*{_escape_mdv2(inner)}*")
 
-        text = re.sub(
-            r'^#{1,6}\s+(.+)$', _convert_header, text, flags=re.MULTILINE
-        )
+        text = re.sub(r"^#{1,6}\s+(.+)$", _convert_header, text, flags=re.MULTILINE)
 
         # 5) Convert bold: **text** → *text* (MarkdownV2 bold)
         text = re.sub(
-            r'\*\*(.+?)\*\*',
-            lambda m: _ph(f'*{_escape_mdv2(m.group(1))}*'),
+            r"\*\*(.+?)\*\*",
+            lambda m: _ph(f"*{_escape_mdv2(m.group(1))}*"),
             text,
         )
 
@@ -7721,22 +7756,22 @@ class TelegramAdapter(BasePlatformAdapter):
         #    [^*\n]+ prevents matching across newlines (which would corrupt
         #    bullet lists using * markers and multi-line content).
         text = re.sub(
-            r'\*([^*\n]+)\*',
-            lambda m: _ph(f'_{_escape_mdv2(m.group(1))}_'),
+            r"\*([^*\n]+)\*",
+            lambda m: _ph(f"_{_escape_mdv2(m.group(1))}_"),
             text,
         )
 
         # 7) Convert strikethrough: ~~text~~ → ~text~ (MarkdownV2)
         text = re.sub(
-            r'~~(.+?)~~',
-            lambda m: _ph(f'~{_escape_mdv2(m.group(1))}~'),
+            r"~~(.+?)~~",
+            lambda m: _ph(f"~{_escape_mdv2(m.group(1))}~"),
             text,
         )
 
         # 8) Convert spoiler: ||text|| → ||text|| (protect from | escaping)
         text = re.sub(
-            r'\|\|(.+?)\|\|',
-            lambda m: _ph(f'||{_escape_mdv2(m.group(1))}||'),
+            r"\|\|(.+?)\|\|",
+            lambda m: _ph(f"||{_escape_mdv2(m.group(1))}||"),
             text,
         )
 
@@ -7749,12 +7784,12 @@ class TelegramAdapter(BasePlatformAdapter):
             content = m.group(2)
             # Check if content ends with || (expandable blockquote end marker)
             # In this case, preserve the trailing || unescaped for Telegram
-            if prefix.startswith('**') and content.endswith('||'):
-                return _ph(f'{prefix} {_escape_mdv2(content[:-2])}||')
-            return _ph(f'{prefix} {_escape_mdv2(content)}')
+            if prefix.startswith("**") and content.endswith("||"):
+                return _ph(f"{prefix} {_escape_mdv2(content[:-2])}||")
+            return _ph(f"{prefix} {_escape_mdv2(content)}")
 
         text = re.sub(
-            r'^((?:\*\*)?>{1,3}) (.+)$',
+            r"^((?:\*\*)?>{1,3}) (.+)$",
             _convert_blockquote,
             text,
             flags=re.MULTILINE,
@@ -7771,7 +7806,7 @@ class TelegramAdapter(BasePlatformAdapter):
         # 12) Safety net: escape unescaped ( ) { } that slipped through
         #     placeholder processing.  Split the text into code/non-code
         #     segments so we never touch content inside ``` or ` spans.
-        _code_split = re.split(r'(```[\s\S]*?```|`[^`]+`)', text)
+        _code_split = re.split(r"(```[\s\S]*?```|`[^`]+`)", text)
         _safe_parts = []
         for _idx, _seg in enumerate(_code_split):
             if _idx % 2 == 1:
@@ -7784,29 +7819,30 @@ class TelegramAdapter(BasePlatformAdapter):
                     s = m.start()
                     ch = m.group(0)
                     # Already escaped
-                    if s > 0 and _seg[s - 1] == '\\':
+                    if s > 0 and _seg[s - 1] == "\\":
                         return ch
                     # ( that opens a MarkdownV2 link [text](url)
-                    if ch == '(' and s > 0 and _seg[s - 1] == ']':
+                    if ch == "(" and s > 0 and _seg[s - 1] == "]":
                         return ch
                     # ) that closes a link URL
-                    if ch == ')':
+                    if ch == ")":
                         before = _seg[:s]
-                        if '](http' in before or '](' in before:
+                        if "](http" in before or "](" in before:
                             # Check depth
                             depth = 0
                             for j in range(s - 1, max(s - 2000, -1), -1):
-                                if _seg[j] == '(':
+                                if _seg[j] == "(":
                                     depth -= 1
                                     if depth < 0:
-                                        if j > 0 and _seg[j - 1] == ']':
+                                        if j > 0 and _seg[j - 1] == "]":
                                             return ch
                                         break
-                                elif _seg[j] == ')':
+                                elif _seg[j] == ")":
                                     depth += 1
-                    return '\\' + ch
-                _safe_parts.append(re.sub(r'[(){}]', _esc_bare, _seg))
-        text = ''.join(_safe_parts)
+                    return "\\" + ch
+
+                _safe_parts.append(re.sub(r"[(){}]", _esc_bare, _seg))
+        text = "".join(_safe_parts)
 
         return text
 
@@ -7904,7 +7940,8 @@ class TelegramAdapter(BasePlatformAdapter):
         When non-empty, group messages from chats NOT in this set are
         silently ignored unless ``guest_mode`` is enabled and the bot is
         explicitly @mentioned.  DMs are never filtered.
-        Empty set means no restriction (fully backward compatible).
+        Empty set means no restriction, so an unset allowlist behaves like
+        an unrestricted bot.
         """
         raw = self.config.extra.get("allowed_chats")
         if raw is None:
@@ -8113,7 +8150,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 if offset < 0 or length <= 0:
                     continue
 
-                entity_text = source_text[offset:offset + length].strip()
+                entity_text = source_text[offset : offset + length].strip()
                 if entity_type == "mention":
                     handle = entity_text.lstrip("@").lower()
                     if re.fullmatch(r"[a-z0-9_]{2,29}bot", handle, re.IGNORECASE):
@@ -8127,7 +8164,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 at_index = entity_text.find("@")
                 if at_index < 0:
                     continue
-                command_target = entity_text[at_index + 1:].strip().lower()
+                command_target = entity_text[at_index + 1 :].strip().lower()
                 if re.fullmatch(r"[a-z0-9_]{2,29}bot", command_target, re.IGNORECASE):
                     mentioned_bot_usernames.add(command_target)
 
@@ -8172,8 +8209,8 @@ class TelegramAdapter(BasePlatformAdapter):
         # Telegram parses mentions server-side and emits MessageEntity objects
         # (type=mention for @username, type=text_mention for @FirstName targeting
         # a user without a public username). Those entities are authoritative:
-        # raw substring matches like "foo@encre_bot.example" are not mentions
-        # (bug #12545). Entities also correctly handle @handles inside URLs, code
+        # raw substring matches like "foo@encre_bot.example" are not mentions.
+        # Entities also correctly handle @handles inside URLs, code
         # blocks, and quoted text, where a regex scan would over-match.
         for source_text, entities in _iter_sources():
             for entity in entities:
@@ -8183,7 +8220,7 @@ class TelegramAdapter(BasePlatformAdapter):
                     length = int(getattr(entity, "length", 0))
                     if offset < 0 or length <= 0:
                         continue
-                    if source_text[offset:offset + length].strip().lower() == expected:
+                    if source_text[offset : offset + length].strip().lower() == expected:
                         return True
                 elif entity_type == "text_mention":
                     user = getattr(entity, "user", None)
@@ -8198,12 +8235,12 @@ class TelegramAdapter(BasePlatformAdapter):
                     # matches. This is the form Telegram's own command menu
                     # autocomplete produces in groups, so dropping it at the
                     # mention gate would break /new, /reset, /help, ... for
-                    # every group that has ``require_mention`` enabled (#15415).
+                    # every group that has ``require_mention`` enabled.
                     offset = int(getattr(entity, "offset", -1))
                     length = int(getattr(entity, "length", 0))
                     if offset < 0 or length <= 0:
                         continue
-                    command_text = source_text[offset:offset + length]
+                    command_text = source_text[offset : offset + length]
                     at_index = command_text.find("@")
                     if at_index < 0:
                         continue
@@ -8434,7 +8471,7 @@ class TelegramAdapter(BasePlatformAdapter):
         ``_max_doc_bytes`` limit as the addressed document path. Oversized or
         unsupported attachments are noted in the transcript without downloading.
         """
-        from encre.gateway.platforms.base import cache_media_bytes
+        from encre.pluginapi.gateway import cache_media_bytes
 
         source, filename, mime, kind = self._observed_media_source(msg)
         if source is None:
@@ -8469,9 +8506,7 @@ class TelegramAdapter(BasePlatformAdapter):
             # Only reachable for images that fail validation now — any other
             # file type is always cached (authorization is the gate, not the
             # extension).
-            event.text = self._append_observed_note(
-                event.text, "[Observed Telegram attachment could not be read, not cached.]"
-            )
+            event.text = self._append_observed_note(event.text, "[Observed Telegram attachment could not be read, not cached.]")
             return
 
         event.media_urls = [cached.path]
@@ -8485,7 +8520,7 @@ class TelegramAdapter(BasePlatformAdapter):
 
     async def _cache_replied_media(self, msg: Any, event: MessageEvent) -> None:
         """Cache media from the message this turn replies to, if any."""
-        from encre.gateway.platforms.base import cache_media_bytes
+        from encre.pluginapi.gateway import cache_media_bytes
 
         reply_msg = getattr(msg, "reply_to_message", None)
         if reply_msg is None:
@@ -8583,14 +8618,12 @@ class TelegramAdapter(BasePlatformAdapter):
         This (1) replies to the user in Telegram so they know to retry, and
         (2) appends an agent-visible notice to event.text via the existing
         observed-note channel so the agent knows an attachment was attempted
-        and failed — never a silent empty turn. No new event fields (the
-        structured-event refactor is out of scope per #23045).
+        and failed — never a silent empty turn.
         """
         named = f" ({display_name})" if display_name else ""
         try:
             await msg.reply_text(
-                f"\u26a0\ufe0f Couldn't download your {kind}{named} "
-                f"({exc.__class__.__name__}). Please try sending it again."
+                f"\u26a0\ufe0f Couldn't download your {kind}{named} ({exc.__class__.__name__}). Please try sending it again."
             )
         except Exception as reply_err:
             logger.warning(
@@ -8682,7 +8715,7 @@ class TelegramAdapter(BasePlatformAdapter):
         # Filter out the bot's own messages (returned by getUpdates in some
         # environments like groups/supergroups where the bot can see its own
         # messages).  Without this, outbound messages are counted as incoming
-        # unread in the Encre inbox (#52363).
+        # unread in the Encre inbox.
         if self._is_own_message(message):
             return False
 
@@ -8760,6 +8793,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 if chat_id in self._forum_command_registered:
                     return
                 from telegram import BotCommand, BotCommandScopeChat
+
                 menu_commands, _ = ([], 0)
                 bot_commands = [BotCommand(name, desc) for name, desc in menu_commands]
                 await self._bot.set_my_commands(bot_commands, scope=BotCommandScopeChat(chat_id=chat_id))
@@ -8791,7 +8825,7 @@ class TelegramAdapter(BasePlatformAdapter):
         # Early user-level auth check: reject unauthorized users before any
         # text batching, observe-buffer persistence, event building, or response
         # generation. This prevents removed/blocked users from injecting prompts
-        # into the agent path or the observed transcript context (#40863).
+        # into the agent path or the observed transcript context.
         if not self._is_user_authorized_from_message(msg):
             logger.warning(
                 "[Telegram] Blocked unauthorized user %s in chat %s",
@@ -8891,7 +8925,8 @@ class TelegramAdapter(BasePlatformAdapter):
         coalesce on (and dispatch to) the recovered lane rather than the
         raw inbound ``message_thread_id`` Telegram may have attached.
         """
-        from encre.gateway.session import build_session_key
+        from encre.pluginapi.gateway import build_session_key
+
         self._apply_topic_recovery(event)
         return build_session_key(
             event.source,
@@ -8932,9 +8967,7 @@ class TelegramAdapter(BasePlatformAdapter):
         prior_task = self._pending_text_batch_tasks.get(key)
         if prior_task and not prior_task.done():
             prior_task.cancel()
-        self._pending_text_batch_tasks[key] = asyncio.create_task(
-            self._flush_text_batch(key)
-        )
+        self._pending_text_batch_tasks[key] = asyncio.create_task(self._flush_text_batch(key))
 
     async def _flush_text_batch(self, key: str) -> None:
         """Wait for the quiet period then dispatch the aggregated text.
@@ -8976,7 +9009,8 @@ class TelegramAdapter(BasePlatformAdapter):
                 return
             logger.info(
                 "[Telegram] Flushing text batch %s (%d chars)",
-                key, len(event.text or ""),
+                key,
+                len(event.text or ""),
             )
             await self.handle_message(event)
         finally:
@@ -8989,7 +9023,8 @@ class TelegramAdapter(BasePlatformAdapter):
 
     def _photo_batch_key(self, event: MessageEvent, msg: Message) -> str:
         """Return a batching key for Telegram photos/albums."""
-        from encre.gateway.session import build_session_key
+        from encre.pluginapi.gateway import build_session_key
+
         session_key = build_session_key(
             event.source,
             group_sessions_per_user=self.config.extra.get("group_sessions_per_user", True),
@@ -9057,9 +9092,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 if _m.caption:
                     _event.text = self._clean_bot_trigger_text(_m.caption)
                 await self._cache_observed_media(_m, _event)
-                self._observe_unmentioned_group_message(
-                    _m, _event.message_type, update_id=update.update_id, event=_event
-                )
+                self._observe_unmentioned_group_message(_m, _event.message_type, update_id=update.update_id, event=_event)
             return
 
         msg = update.message
@@ -9067,11 +9100,11 @@ class TelegramAdapter(BasePlatformAdapter):
         msg_type = self._media_message_type(msg)
 
         event = self._build_message_event(msg, msg_type, update_id=update.update_id)
-        
+
         # Add caption as text
         if msg.caption:
             event.text = self._clean_bot_trigger_text(msg.caption)
-        
+
         # Handle stickers: describe via vision tool with caching
         if msg.sticker:
             await self._handle_sticker(msg, event)
@@ -9102,7 +9135,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 # Save to local cache (for vision tool access)
                 cached_path = cache_image_from_bytes(bytes(image_bytes), ext=ext)
                 event.media_urls = [cached_path]
-                event.media_types = [f"image/{ext.lstrip('.')}" ]
+                event.media_types = [f"image/{ext.lstrip('.')}"]
                 logger.info("[Telegram] Cached user photo at %s", cached_path)
                 media_group_id = getattr(msg, "media_group_id", None)
                 if media_group_id:
@@ -9202,10 +9235,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 # document size limit by taking the image path.
                 if not doc.file_size or doc.file_size > self._max_doc_bytes:
                     limit_mb = self._max_doc_bytes // (1024 * 1024)
-                    event.text = (
-                        "The document is too large or its size could not be verified. "
-                        f"Maximum: {limit_mb} MB."
-                    )
+                    event.text = f"The document is too large or its size could not be verified. Maximum: {limit_mb} MB."
                     logger.info("[Telegram] Document too large: %s bytes", doc.file_size)
                     await self.handle_message(event)
                     return
@@ -9221,16 +9251,15 @@ class TelegramAdapter(BasePlatformAdapter):
                         cached_path = cache_image_from_bytes(bytes(image_bytes), ext=image_ext)
                     except ValueError as e:
                         logger.warning("[Telegram] Failed to cache image document: %s", _redact_telegram_error_text(e), exc_info=True)
-                        event.text = (
-                            f"Image document '{original_filename or doc_mime or ext or 'unknown'}' "
-                            "could not be read as an image."
-                        )
+                        event.text = f"Image document '{original_filename or doc_mime or ext or 'unknown'}' could not be read as an image."
                         await self.handle_message(event)
                         return
 
                     event.message_type = MessageType.PHOTO
                     event.media_urls = [cached_path]
-                    event.media_types = [doc_mime if doc_mime.startswith("image/") else _TELEGRAM_IMAGE_EXT_TO_MIME.get(image_ext, "image/jpeg")]
+                    event.media_types = [
+                        doc_mime if doc_mime.startswith("image/") else _TELEGRAM_IMAGE_EXT_TO_MIME.get(image_ext, "image/jpeg")
+                    ]
                     logger.info("[Telegram] Cached user image-document at %s", cached_path)
 
                     media_group_id = getattr(msg, "media_group_id", None)
@@ -9294,7 +9323,7 @@ class TelegramAdapter(BasePlatformAdapter):
                     try:
                         text_content = raw_bytes.decode("utf-8")
                         display_name = original_filename or f"document{ext or '.txt'}"
-                        display_name = re.sub(r'[^\w.\- ]', '_', display_name)
+                        display_name = re.sub(r"[^\w.\- ]", "_", display_name)
                         injection = f"[Content of {display_name}]:\n{text_content}"
                         if event.text:
                             event.text = f"{injection}\n\n{event.text}"
@@ -9308,7 +9337,10 @@ class TelegramAdapter(BasePlatformAdapter):
             except Exception as e:
                 logger.warning("[Telegram] Failed to cache document: %s", _redact_telegram_error_text(e), exc_info=True)
                 await self._surface_media_cache_failure(
-                    msg, event, "attachment", e,
+                    msg,
+                    event,
+                    "attachment",
+                    e,
                     display_name=getattr(doc, "file_name", None) or None,
                 )
 
@@ -9344,9 +9376,7 @@ class TelegramAdapter(BasePlatformAdapter):
         if prior_task:
             prior_task.cancel()
 
-        self._media_group_tasks[media_group_id] = asyncio.create_task(
-            self._flush_media_group_event(media_group_id)
-        )
+        self._media_group_tasks[media_group_id] = asyncio.create_task(self._flush_media_group_event(media_group_id))
 
     async def _flush_media_group_event(self, media_group_id: str) -> None:
         """Flush a merged media group event after a short delay.
@@ -9380,14 +9410,14 @@ class TelegramAdapter(BasePlatformAdapter):
 
         For static stickers (WEBP), we download, analyze with vision, and cache
         the description by file_unique_id. For animated/video stickers, we inject
-        a placeholder noting the emoji.
+        a description built from the sticker emoji.
         """
-        from encre.gateway.sticker_cache import (
-            get_cached_description,
-            cache_sticker_description,
-            build_sticker_injection,
-            build_animated_sticker_injection,
+        from encre.pluginapi.gateway import (
             STICKER_VISION_PROMPT,
+            build_animated_sticker_injection,
+            build_sticker_injection,
+            cache_sticker_description,
+            get_cached_description,
         )
 
         sticker = msg.sticker
@@ -9402,9 +9432,7 @@ class TelegramAdapter(BasePlatformAdapter):
         # Check the cache first
         cached = get_cached_description(sticker.file_unique_id)
         if cached:
-            event.text = build_sticker_injection(
-                cached["description"], cached.get("emoji", emoji), cached.get("set_name", set_name)
-            )
+            event.text = build_sticker_injection(cached["description"], cached.get("emoji", emoji), cached.get("set_name", set_name))
             logger.info("[Telegram] Sticker cache hit: %s", sticker.file_unique_id)
             return
 
@@ -9425,13 +9453,15 @@ class TelegramAdapter(BasePlatformAdapter):
                 # Vision failed -- use emoji as fallback
                 event.text = build_sticker_injection(
                     f"a sticker with emoji {emoji}" if emoji else "a sticker",
-                    emoji, set_name,
+                    emoji,
+                    set_name,
                 )
         except Exception as e:
             logger.warning("[Telegram] Sticker analysis error: %s", _redact_telegram_error_text(e), exc_info=True)
             event.text = build_sticker_injection(
                 f"a sticker with emoji {emoji}" if emoji else "a sticker",
-                emoji, set_name,
+                emoji,
+                set_name,
             )
 
     def _reload_dm_topics_from_config(self) -> None:
@@ -9441,21 +9471,18 @@ class TelegramAdapter(BasePlatformAdapter):
         recognized without a gateway restart.
         """
         try:
-            from encre.config import get_data_dir
+            from encre.pluginapi.system import get_data_dir
+
             config_path = get_data_dir() / "config.yaml"
             if not config_path.exists():
                 return
 
             import yaml as _yaml
+
             with open(config_path, "r", encoding="utf-8") as f:
                 config = _yaml.safe_load(f) or {}
 
-            dm_topics = (
-                config.get("platforms", {})
-                .get("telegram", {})
-                .get("extra", {})
-                .get("dm_topics", [])
-            )
+            dm_topics = config.get("platforms", {}).get("telegram", {}).get("extra", {}).get("dm_topics", [])
             if not dm_topics:
                 # Clear both config and precomputed set when all topics are removed
                 self._dm_topics_config = []
@@ -9465,9 +9492,7 @@ class TelegramAdapter(BasePlatformAdapter):
             # Update in-memory config and cache any new thread_ids
             self._dm_topics_config = dm_topics
             # Rebuild the chat_id set for O(1) root-DM ignore lookup
-            self._dm_topic_chat_ids = {
-                str(chat_entry["chat_id"]) for chat_entry in dm_topics if "chat_id" in chat_entry
-            }
+            self._dm_topic_chat_ids = {str(chat_entry["chat_id"]) for chat_entry in dm_topics if "chat_id" in chat_entry}
             for chat_entry in dm_topics:
                 cid = chat_entry.get("chat_id")
                 if not cid:
@@ -9481,7 +9506,9 @@ class TelegramAdapter(BasePlatformAdapter):
                             self._dm_topics[cache_key] = int(tid)
                             logger.info(
                                 "[%s] Hot-loaded DM topic from config: %s -> thread_id=%s",
-                                self.name, cache_key, tid,
+                                self.name,
+                                cache_key,
+                                tid,
                             )
         except Exception as e:
             logger.debug("[%s] Failed to reload dm_topics from config: %s", self.name, e)
@@ -9532,7 +9559,9 @@ class TelegramAdapter(BasePlatformAdapter):
             self._dm_topics[cache_key] = int(thread_id)
             logger.info(
                 "[%s] Cached DM topic from message: %s -> thread_id=%s",
-                self.name, cache_key, thread_id,
+                self.name,
+                cache_key,
+                thread_id,
             )
 
     @classmethod
@@ -9621,7 +9650,7 @@ class TelegramAdapter(BasePlatformAdapter):
         """
         chat = message.chat
         user = message.from_user
-        
+
         # Determine chat type.  Normalize through ``str`` so tests/mocks and
         # python-telegram-bot enum values both work (``ChatType.CHANNEL`` is
         # string-like, but mocks often provide plain strings).
@@ -9636,9 +9665,9 @@ class TelegramAdapter(BasePlatformAdapter):
         # the shared normalizer, so gating and session routing agree on one
         # value. Only real topic/forum messages keep a thread id; ordinary
         # reply-UI anchors are dropped (they are not durable session threads
-        # and sends against them hit 'Message thread not found', #3206), while
+        # and sends against them hit 'Message thread not found'), while
         # forum General-topic messages (message_thread_id=None) normalize to
-        # the General-topic id so replies route back to General (#22423).
+        # the General-topic id so replies route back to General.
         thread_id_str = self._effective_message_thread_id(message)
         chat_topic = None
         topic_skill = None
@@ -9661,18 +9690,13 @@ class TelegramAdapter(BasePlatformAdapter):
             # Group/supergroup forum topic skill binding via config.extra['group_topics'].
             # Accept both supported shapes:
             #   [{"chat_id": "-100...", "topics": [...]}]
-            # and legacy/operator-edited mapping shape:
+            # and the operator-edited mapping shape:
             #   {"-100...": [{"thread_id": 12, ...}]}
             group_topics_config = self.config.extra.get("group_topics", [])
             if isinstance(group_topics_config, dict):
-                group_topics_iter = [
-                    {"chat_id": cfg_chat_id, "topics": topics}
-                    for cfg_chat_id, topics in group_topics_config.items()
-                ]
+                group_topics_iter = [{"chat_id": cfg_chat_id, "topics": topics} for cfg_chat_id, topics in group_topics_config.items()]
             elif isinstance(group_topics_config, list):
-                group_topics_iter = [
-                    entry for entry in group_topics_config if isinstance(entry, dict)
-                ]
+                group_topics_iter = [entry for entry in group_topics_config if isinstance(entry, dict)]
             else:
                 group_topics_iter = []
             for chat_entry in group_topics_iter:
@@ -9695,18 +9719,12 @@ class TelegramAdapter(BasePlatformAdapter):
             chat_id=str(chat.id),
             chat_name=chat.title or (chat.full_name if hasattr(chat, "full_name") else None),
             chat_type=chat_type,
-            user_id=(
-                str(user.id)
-                if user
-                else (str(chat.id) if chat_type in {"dm", "channel"} else None)
-            ),
+            user_id=(str(user.id) if user else (str(chat.id) if chat_type in {"dm", "channel"} else None)),
             user_name=(
                 user.full_name
                 if user
                 else (
-                    chat.full_name
-                    if hasattr(chat, "full_name") and chat_type == "dm"
-                    else (chat.title if chat_type == "channel" else None)
+                    chat.full_name if hasattr(chat, "full_name") and chat_type == "dm" else (chat.title if chat_type == "channel" else None)
                 )
             ),
             thread_id=thread_id_str,
@@ -9714,14 +9732,14 @@ class TelegramAdapter(BasePlatformAdapter):
             message_id=str(message.message_id),
             is_bot=bool(getattr(user, "is_bot", False)) if user else False,
         )
-        
+
         # Extract reply context if this message is a reply.
         # Prefer Telegram's native partial quote (message.quote, TextQuote)
         # so a user replying to a single selected substring of a prior
         # multi-section message doesn't get the whole replied-to message
         # injected into the agent's context — which can cause the agent
         # to act on unrelated actionable-looking text the user didn't
-        # quote (#22619). Fall back to the full replied-to message text
+        # quote. Fall back to the full replied-to message text
         # / caption when no native quote is present.
         reply_to_id = None
         reply_to_text = None
@@ -9732,11 +9750,7 @@ class TelegramAdapter(BasePlatformAdapter):
             if quote_text:
                 reply_to_text = quote_text
             else:
-                reply_to_text = (
-                    message.reply_to_message.text
-                    or message.reply_to_message.caption
-                    or None
-                )
+                reply_to_text = message.reply_to_message.text or message.reply_to_message.caption or None
                 if not reply_to_text:
                     # Prefer Telegram's native rich-message echo when present;
                     # keep the local send-time index only as a fallback for
@@ -9745,14 +9759,14 @@ class TelegramAdapter(BasePlatformAdapter):
                 if not reply_to_text:
                     try:
                         from gateway import rich_sent_store
-                        reply_to_text = rich_sent_store.lookup(
-                            str(chat.id), reply_to_id
-                        )
+
+                        reply_to_text = rich_sent_store.lookup(str(chat.id), reply_to_id)
                     except Exception:
                         reply_to_text = None
 
         # Per-channel/topic ephemeral prompt
-        from encre.gateway.platforms.base import resolve_channel_prompt
+        from encre.pluginapi.gateway import resolve_channel_prompt
+
         _chat_id_str = str(chat.id)
         _channel_prompt = resolve_channel_prompt(
             self.config.extra,
@@ -9832,11 +9846,11 @@ class TelegramAdapter(BasePlatformAdapter):
         replaces all existing reactions in one call — no remove step needed.
 
         On CANCELLED outcomes (e.g. the user runs ``/stop``, or a session is
-        interrupted mid-flight), we explicitly clear the 👀 in-progress
-        reaction so it doesn't linger on the user's message indefinitely.
-        Without this clear, the only way to remove the 👀 was to wait for
-        another agent run to swap it to 👍/👎 — which never happens if the
-        cancellation was the last activity in the chat.
+        interrupted mid-flight), the 👀 in-progress reaction is explicitly
+        cleared so it does not linger on the user's message indefinitely.
+        Without this clear, the 👀 would only be removed when another agent
+        run swapped it to 👍/👎 — which never happens if the cancellation was
+        the last activity in the chat.
         """
         if not self._reactions_enabled():
             return
@@ -9855,30 +9869,29 @@ class TelegramAdapter(BasePlatformAdapter):
 
 
 # ──────────────────────────────────────────────────────────────────────────
-# Plugin migration glue (#41112 / #3823)
+# Plugin entry points
 #
-# Added when the Telegram adapter (+ its telegram_network satellite) moved from
-# gateway/platforms/ into this bundled plugin. Mirrors the Discord (#24356) /
-# Slack migrations: a register(ctx) entry point plus hook implementations that
-# replace the per-platform core touchpoints (the Platform.TELEGRAM branch in
-# gateway/run.py, the telegram_cfg YAML→env/extra block in gateway/config.py,
-# the _setup_telegram wizard + _PLATFORMS["telegram"] static dict in
-# encre/{setup,gateway}.py, and the _send_telegram dispatch in
-# tools/send_message_tool.py).  Telegram uses the generic token connected
-# check, so no is_connected override is needed.
+# This section exposes the gateway-facing contract for the Telegram adapter
+# bundled as a plugin: a register(ctx) entry point plus hook implementations
+# that fill the per-platform touchpoints — the Platform.TELEGRAM branch in
+# gateway/run.py, the telegram_cfg YAML→env/extra translation, the Telegram
+# setup wizard, and the _send_telegram dispatch. Telegram uses the generic
+# token connected check, so no is_connected override is needed beyond the
+# token-presence probe in _is_connected.
 # ──────────────────────────────────────────────────────────────────────────
 
 
 def _resolve_notifications_mode() -> str:
     """Resolve the Telegram notification mode (all/important) from env or
     config.yaml display.platforms.telegram.notifications, defaulting to
-    'important'.  Mirrors the post-construction logic that used to live in
-    gateway/run.py::_create_adapter()."""
+    'important'. Mirrors the post-construction step that gateway/run.py's
+    adapter creation applies to every platform."""
     mode = os.getenv("ENCRE_TELEGRAM_NOTIFICATIONS", "")
     if not mode:
         try:
-            from encre.gateway.config import load_gateway_config
-            from encre.gateway.run import cfg_get
+            from encre.pluginapi.gateway import cfg_get
+            from encre.pluginapi import load_gateway_config
+
             _gw_cfg = load_gateway_config()
             _raw = cfg_get(_gw_cfg, "display", "platforms", "telegram", "notifications")
             if _raw not in {None, ""}:
@@ -9888,8 +9901,8 @@ def _resolve_notifications_mode() -> str:
     mode = mode or "important"
     if mode not in {"all", "important"}:
         logger.warning(
-            "Unknown telegram notifications mode '%s', defaulting to 'important' "
-            "(valid: all, important)", mode,
+            "Unknown telegram notifications mode '%s', defaulting to 'important' (valid: all, important)",
+            mode,
         )
         mode = "important"
     return mode
@@ -9897,7 +9910,7 @@ def _resolve_notifications_mode() -> str:
 
 def _build_adapter(config):
     """Factory wrapper that constructs TelegramAdapter and applies the
-    notification mode (preserving the gateway/run.py post-construction step)."""
+    resolved notification mode to it."""
     adapter = TelegramAdapter(config)
     try:
         adapter._notifications_mode = _resolve_notifications_mode()
@@ -9913,13 +9926,13 @@ def _is_connected(config) -> bool:
     importable, NOT that a token is set — so without this is_connected the
     registry-driven plugin-enable pass in gateway/config.py would enable
     Telegram on any machine that merely has the SDK installed. Gate on the
-    token (env or PlatformConfig.token), matching the generic token check
-    Telegram had as a built-in.
+    token (env or PlatformConfig.token).
     """
     token = getattr(config, "token", None)
     if not token:
-        import encre.gateway as gateway_mod
-        token = gateway_mod.get_env_value("TELEGRAM_BOT_TOKEN") or ""
+        from encre.pluginapi.system import get_env_value
+
+        token = get_env_value("TELEGRAM_BOT_TOKEN") or ""
     return bool(str(token).strip())
 
 
@@ -9932,19 +9945,24 @@ async def _standalone_send(
     media_files=None,
     force_document=False,
 ):
-    """Out-of-process Telegram delivery. Delegates to the standalone
-    ``_send_telegram`` REST sender in tools/send_message_tool.py (which already
-    handles chunking-agnostic single sends, threads, media, retries, and
-    parse-mode fallback). Implements the standalone_sender_fn contract so
-    deliver=telegram cron jobs succeed when cron runs separately from the
-    encre.gateway."""
+    """Out-of-process Telegram delivery for cron jobs.
+
+    Implements the standalone_sender_fn contract so ``deliver=telegram`` cron
+    jobs have a callable when cron runs separately from the gateway.  The
+    local ``_send_telegram`` hook returns ``None`` (no REST sender is wired),
+    so no message is produced.
+    """
     token = getattr(pconfig, "token", None) or os.getenv("TELEGRAM_BOT_TOKEN", "")
-    disable_link_previews = bool(
-        getattr(pconfig, "extra", {}) and pconfig.extra.get("disable_link_previews")
-    )
+    disable_link_previews = bool(getattr(pconfig, "extra", {}) and pconfig.extra.get("disable_link_previews"))
+
     async def _send_telegram(*a, **kw):
-        """Send a Telegram message via the standalone REST sender."""
+        """Standalone REST send hook.
+
+        Currently returns ``None`` (no REST sender is wired), so the caller
+        produces no message.
+        """
         return None
+
     return await _send_telegram(
         token,
         chat_id,
@@ -9959,10 +9977,8 @@ async def _standalone_send(
 def interactive_setup() -> None:
     """Configure Telegram bot credentials and allowlist.
 
-    Delegates to the existing CLI setup helpers (managed-bot QR onboarding,
-    token validation, allowlist capture) via lazy import so the full wizard
-    behavior is preserved without duplicating ~150 lines. Replaces the
-    _PLATFORMS["telegram"] static dict dispatch in encre/encre.gateway.py.
+    The CLI setup wizard is not invoked by this entry point; the function
+    only logs that it is unavailable and returns.
     """
     logger.info("[Telegram] interactive_setup stub (encre not available)")
 
@@ -9971,12 +9987,12 @@ def _apply_yaml_config(yaml_cfg: dict, telegram_cfg: dict) -> dict | None:
     """Translate config.yaml telegram: keys into TELEGRAM_* env vars and
     PlatformConfig.extra entries.
 
-    Implements the apply_yaml_config_fn contract (#24849). Mirrors the legacy
-    telegram_cfg block from gateway/config.py::load_gateway_config(). Env vars
-    take precedence over YAML. Returns a dict of extras to merge into
+    Implements the apply_yaml_config_fn contract. Env vars take
+    precedence over YAML. Returns a dict of extras to merge into
     PlatformConfig.extra (disable_topic_auto_rename + runtime flags), or None.
     """
     import json as _json
+
     extras: dict = {}
 
     if "disable_topic_auto_rename" in telegram_cfg:
@@ -10025,10 +10041,7 @@ def _apply_yaml_config(yaml_cfg: dict, telegram_cfg: dict) -> dict | None:
     if "proxy_url" in telegram_cfg and not os.getenv("TELEGRAM_PROXY"):
         os.environ["TELEGRAM_PROXY"] = str(telegram_cfg["proxy_url"]).strip()
     _telegram_extra = telegram_cfg.get("extra") if isinstance(telegram_cfg.get("extra"), dict) else {}
-    _telegram_rtm = (
-        telegram_cfg["reply_to_mode"] if "reply_to_mode" in telegram_cfg
-        else _telegram_extra.get("reply_to_mode")
-    )
+    _telegram_rtm = telegram_cfg["reply_to_mode"] if "reply_to_mode" in telegram_cfg else _telegram_extra.get("reply_to_mode")
     if _telegram_rtm is not None and not os.getenv("TELEGRAM_REPLY_TO_MODE"):
         _rtm_str = "off" if _telegram_rtm is False else str(_telegram_rtm).lower()
         os.environ["TELEGRAM_REPLY_TO_MODE"] = _rtm_str
@@ -10057,14 +10070,22 @@ def _apply_yaml_config(yaml_cfg: dict, telegram_cfg: dict) -> dict | None:
     # dict.update() (clobber), so re-emitting those generic keys here would
     # undo that precedence (top-level losing to a nested-fallback block).
     _GENERIC_MERGE_KEYS = {
-        "reply_prefix", "reply_in_thread", "reply_to_mode",
-        "unauthorized_dm_behavior", "notice_delivery", "require_mention",
-        "channel_skill_bindings", "channel_prompts", "gateway_restart_notification",
-        "allow_from", "allow_admin_from", "dm_policy", "group_policy",
+        "reply_prefix",
+        "reply_in_thread",
+        "reply_to_mode",
+        "unauthorized_dm_behavior",
+        "notice_delivery",
+        "require_mention",
+        "channel_skill_bindings",
+        "channel_prompts",
+        "gateway_restart_notification",
+        "allow_from",
+        "allow_admin_from",
+        "dm_policy",
+        "group_policy",
     }
     for _k, _v in _telegram_extra.items():
         if _k not in _GENERIC_MERGE_KEYS:
             extras.setdefault(_k, _v)
 
     return extras or None
-

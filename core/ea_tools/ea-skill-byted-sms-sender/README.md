@@ -1,25 +1,28 @@
-# ea-skill-byted-sms-sender
+# Byted SMS Sender
 
-EA (Encre Agent) system-default skill package.
+Volcengine SMS service management tool (API version 2026-01-01) — sending SMS and querying message groups, templates, send details, status, and statistics.
 
-| Field | Value |
-| --- | --- |
-| Skill | `byted-sms-sender` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Six API operations over the Volcengine SMS service:
 
-```
-ea-skill-byted-sms-sender/
-  pyproject.toml
-  ea_skill_byted_sms_sender/
-    __init__.py
-    plugin.py
-    skills/
-      byted-sms-sender/   # SKILL.md + references/assets
-```
+- **send\sms** — send an SMS.
+- **list\sub\account** — query message groups.
+- **list\signature** — query signatures.
+- **list\sms\template** — query templates.
+- **list\sms\send\log** — query send logs.
+- **list\total\send\count\stat** — query overall send statistics.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Before use, the skill checks that the required credentials are configured.
+
+## How to use
+
+Trigger it when the user needs cloud communication features — sending SMS, or querying message groups, template information, sending details, status, or overall sending statistics. Call the matching operation from the six above.
+
+## Configuration
+
+Requires the Volcengine SMS credentials (access key / secret) documented in the skill; verified by the pre-use check.
+
+## Requirements
+
+Bundled with Encre Agent; requires Volcengine SMS credentials.

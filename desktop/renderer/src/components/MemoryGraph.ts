@@ -1,13 +1,11 @@
-#!/usr/bin/env node
-
-/*
+/**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
+ * You may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -17,6 +15,9 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ * 
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
  */
 
 /**
@@ -39,6 +40,10 @@
  * passes plain `{nodes, edges}` and callbacks, so it is reusable for any
  * typed-graph surface.
  */
+
+import { parseJson } from "../core/json.js";
+import { t } from "../features/i18n.js";
+import { lucideIcon } from "../ui/primitives.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -72,8 +77,6 @@ export interface MemoryGraphOptions {
   onSelect?: (node: MemoryGraphNode) => void;
   /** Node types treated as hubs (bigger, haloed). Default: entity. */
   hubTypes?: string[];
-  /** Colour palette override, keyed by node type. */
-  typeColors?: Record<string, string>;
   /** When set, user-dragged node positions persist in localStorage under
    *  this key and are re-applied on every new control instance — the layout
    *  a user arranged survives card close/reopen. */
@@ -82,24 +85,54 @@ export interface MemoryGraphOptions {
 
 interface Pos { x: number; y: number }
 
-const DEFAULT_COLORS: Record<string, string> = {
-  fact: "#6c8cff",
-  preference: "#c084fc",
-  lesson: "#f59e0b",
-  decision: "#10b981",
-  episode: "#64748b",
-  entity: "#ec4899",
+/** Node/edge colours live in CSS (see ensureStyles) as classes reading the
+ *  theme's semantic tokens, so this file carries no hard-coded hex. Node TYPE
+ *  is categorical (distinguished by the graph's own palette classes); edge
+ *  RELATION is genuinely semantic and maps onto the app's status vocabulary:
+ *  conflict relations -> --error, supportive -> --success, mention -> --info,
+ *  statistical co-occurrence -> --text-muted. */
+const NODE_TYPE_CLASS: Record<string, string> = {
+  fact: "fact",
+  preference: "pref",
+  lesson: "lesson",
+  decision: "decision",
+  episode: "episode",
+  entity: "entity",
 };
 
-const EDGE_STYLE: Record<string, { color: string; width: number; dash: string }> = {
-  mentions: { color: "#ec4899", width: 1.6, dash: "" },
-  co_occurs: { color: "#94a3b8", width: 1.2, dash: "" },
-  contradicts: { color: "#ef4444", width: 1.9, dash: "5 4" },
-  causes: { color: "#ef4444", width: 1.4, dash: "2 3" },
-  supersedes: { color: "#ef4444", width: 1.4, dash: "2 3" },
-  supports: { color: "#22c55e", width: 1.5, dash: "" },
-  refines: { color: "#22c55e", width: 1.2, dash: "2 3" },
+const EDGE_CLASS: Record<string, string> = {
+  mentions: "mentions",
+  co_occurs: "cooccur",
+  contradicts: "conflict",
+  causes: "conflict",
+  supersedes: "conflict",
+  supports: "support",
+  refines: "support",
 };
+
+function typeClass(type: string): string {
+  return NODE_TYPE_CLASS[type] || "other";
+}
+
+function edgeClass(relation: string): string {
+  return EDGE_CLASS[relation] || "cooccur";
+}
+
+/** Edge stroke WIDTH + dash pattern are structural (not theme colours), so
+ *  they stay here; the colour itself lives in CSS per relation class. */
+const EDGE_SHAPE: Record<string, { width: number; dash: string }> = {
+  mentions: { width: 1.6, dash: "" },
+  co_occurs: { width: 1.2, dash: "" },
+  contradicts: { width: 1.9, dash: "5 4" },
+  causes: { width: 1.4, dash: "2 3" },
+  supersedes: { width: 1.4, dash: "2 3" },
+  supports: { width: 1.5, dash: "" },
+  refines: { width: 1.2, dash: "2 3" },
+};
+
+function edgeShape(relation: string): { width: number; dash: string } {
+  return EDGE_SHAPE[relation] || { width: 1.2, dash: "" };
+}
 
 const LABEL_MAX_CHARS = 16;
 const MIN_ZOOM = 0.4;
@@ -124,54 +157,91 @@ function ensureStyles(): void {
 .mem-graph-stage { position: relative; width: 100%; height: 100%; overflow: hidden; }
 .mem-graph-empty {
   position: absolute; inset: 0; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; gap: 8px;
-  color: var(--text-tertiary, #71717a); font-size: 13px; pointer-events: none;
+  align-items: center; justify-content: center; gap: var(--space-2);
+  color: var(--text-tertiary); font-size: 13px; pointer-events: none;
 }
-.mem-graph-empty .mem-graph-empty-icon { font-size: 30px; opacity: 0.55; }
+.mem-graph-empty .mem-graph-empty-icon { font-size: var(--icon-xl); opacity: 0.55; }
 .mem-graph-stage > svg { width: 100%; height: 100%; display: block; cursor: grab; }
 .mem-graph-stage.mg-panning > svg { cursor: grabbing; }
 .mem-graph-stage.mg-dragging > svg { cursor: grabbing; }
+/* Nodes are keyboard-reachable: each node group is a focusable button. */
 .mem-graph-node { cursor: pointer; }
+.mem-graph-node:focus { outline: none; }
+.mem-graph-node:focus-visible > circle.node-body { stroke-width: 2.6; }
 .mem-graph-node text {
-  fill: var(--text-primary, #f5f5f7);
+  fill: var(--text-primary);
   paint-order: stroke;
-  stroke: var(--bg-secondary, #111111);
+  stroke: var(--bg-secondary);
   stroke-width: 3px;
   stroke-linejoin: round;
   font-weight: 500;
   pointer-events: none;
   user-select: none;
 }
+/* ── Node categorical palette ──────────────────────────────────────
+   Each node type gets a --node-color from the theme's tokens. Relation
+   semantics (see edges below) reuse the app's STATUS vocabulary; node type
+   is categorical, so it draws on the informational/accent/warning/success
+   hues plus the neutral step, all via tokens — no literal hex here. */
+.mem-graph-node { --node-color: var(--text-muted); }
+.mem-graph-node--fact { --node-color: var(--info); }
+.mem-graph-node--pref { --node-color: var(--accent); }
+.mem-graph-node--lesson { --node-color: var(--warning); }
+.mem-graph-node--decision { --node-color: var(--success); }
+.mem-graph-node--entity { --node-color: var(--accent); }
+.mem-graph-node--other { --node-color: var(--text-muted); }
+.mem-graph-node > circle.node-halo { stroke: var(--node-color); stroke-opacity: 0.3; }
+.mem-graph-node > circle.node-skill { stroke: var(--success); }
+.mem-graph-node > circle.node-body {
+  stroke: var(--node-color);
+  fill: color-mix(in srgb, var(--node-color) 20%, transparent);
+}
+.mem-graph-node.is-hub > circle.node-body { fill: color-mix(in srgb, var(--node-color) 15%, transparent); }
 .mem-graph-node.faded { opacity: 0.12; }
-.mem-graph-edge { transition: opacity 0.12s linear; }
+/* ── Edge relation palette (semantic status vocabulary) ──────────── */
+.mem-graph-edge { stroke: var(--edge-color, var(--text-muted)); transition: opacity var(--transition-fast); }
+.mem-graph-edge--mentions { --edge-color: var(--info); }
+.mem-graph-edge--cooccur { --edge-color: var(--text-muted); }
+.mem-graph-edge--conflict { --edge-color: var(--error); }
+.mem-graph-edge--support { --edge-color: var(--success); }
 /* Hover focus: edges not belonging to the hovered node fade out together
    with their (faded) endpoints, incident edges light up -- otherwise the
    canvas stays full of orphan-looking lines that connect invisible nodes. */
 .mem-graph-edge.mg-dim { opacity: 0.05; }
 .mem-graph-edge.mg-lit { opacity: 1; }
 .mem-graph-popover {
-  position: absolute; width: 280px; pointer-events: none; z-index: 30;
-  background: var(--bg-tertiary, #1a1a1a); border: 1px solid var(--border-light, #262626);
-  border-radius: 10px; padding: 12px 14px; color: var(--text-primary, #f5f5f7);
+  position: absolute; width: 280px; pointer-events: auto; z-index: var(--z-popover);
+  background: var(--bg-tertiary); border: 1px solid var(--border-light);
+  border-radius: var(--radius-md); padding: var(--space-3) var(--space-4);
+  color: var(--text-primary);
   font-size: 12px; font-family: inherit;
-  box-shadow: var(--shadow-lg, 0 8px 30px rgba(0,0,0,0.25)); display: none;
+  box-shadow: var(--shadow-lg); display: none;
 }
-.mem-graph-popover .mg-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.mem-graph-popover .mg-head { display: flex; align-items: center; gap: var(--space-2); margin-bottom: 6px; }
 .mem-graph-popover .mg-badge {
   font-size: 10px; font-weight: 700; letter-spacing: 0.4px; flex-shrink: 0;
-  padding: 1.5px 7px; border-radius: 4px;
+  padding: 1.5px 7px; border-radius: var(--radius-xs);
+  color: var(--node-color, var(--text-muted));
+  border: 1px solid color-mix(in srgb, var(--node-color, var(--text-muted)) 40%, transparent);
+  background: color-mix(in srgb, var(--node-color, var(--text-muted)) 12%, transparent);
 }
 .mem-graph-popover .mg-title { font-weight: 700; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mem-graph-popover .mg-kv { display: flex; gap: 12px; font-size: 11px; color: var(--text-secondary, #a1a1aa); margin-bottom: 8px; }
-.mem-graph-popover .mg-kv b { font-weight: 600; color: var(--text-primary, #f5f5f7); }
-.mem-graph-popover .mg-label { font-size: 10px; font-weight: 600; letter-spacing: 0.5px; color: var(--text-tertiary, #71717a); margin: 7px 0 5px; }
-.mem-graph-popover .mg-preview { font-size: 11px; line-height: 1.5; color: var(--text-secondary, #a1a1aa); margin-bottom: 4px;
+.mem-graph-popover .mg-kv { display: flex; gap: var(--space-3); font-size: 11px; color: var(--text-secondary); margin-bottom: var(--space-2); }
+.mem-graph-popover .mg-kv b { font-weight: 600; color: var(--text-primary); }
+.mem-graph-popover .mg-skill { color: var(--success); font-size: 11px; }
+.mem-graph-popover .mg-label { font-size: 10px; font-weight: 600; letter-spacing: 0.5px; color: var(--text-tertiary); margin: 7px 0 5px; }
+.mem-graph-popover .mg-preview { font-size: 11px; line-height: 1.5; color: var(--text-secondary); margin-bottom: 4px;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .mem-graph-popover .mg-links { display: flex; flex-direction: column; gap: 4px; }
 .mem-graph-popover .mg-link { display: flex; align-items: center; gap: 7px; font-size: 11px; }
-.mem-graph-popover .mg-rel { font-size: 9.5px; font-weight: 700; padding: 0.5px 6px; border-radius: 3px; min-width: 66px; text-align: center; flex-shrink: 0; }
-.mem-graph-popover .mg-link .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary, #a1a1aa); }
-.mem-graph-popover .mg-foot { margin-top: 9px; font-size: 10px; color: var(--accent, #999999); text-align: center; }
+.mem-graph-popover .mg-rel {
+  font-size: 9.5px; font-weight: 700; padding: 0.5px 6px; border-radius: var(--radius-2xs);
+  min-width: 66px; text-align: center; flex-shrink: 0;
+  color: var(--edge-color, var(--text-muted));
+  background: color-mix(in srgb, var(--edge-color, var(--text-muted)) 12%, transparent);
+}
+.mem-graph-popover .mg-link .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
+.mem-graph-popover .mg-foot { margin-top: 9px; font-size: 10px; color: var(--text-tertiary); text-align: center; }
 `;
   document.head.appendChild(style);
 }
@@ -211,8 +281,9 @@ function loadStore(key: string): GraphStore {
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return { pos: {} };
-    const parsed = JSON.parse(raw) as GraphStore | Record<string, Pos>;
-    // Legacy shape: a bare {id: {x,y}} position map.
+    const parsed = parseJson<GraphStore | Record<string, Pos>>(raw, {});
+    // A stored value that is a bare {id: {x,y}} position map rather than the
+    // current {pos, view} shape.
     if (!("pos" in parsed)) return { pos: (parsed as Record<string, Pos>) ?? {} };
     const store = parsed as GraphStore;
     return { pos: store.pos && typeof store.pos === "object" ? store.pos : {}, view: store.view };
@@ -248,7 +319,6 @@ export function createMemoryGraph(
   options: MemoryGraphOptions = {},
 ): MemoryGraphHandle {
   ensureStyles();
-  const typeColors = { ...DEFAULT_COLORS, ...(options.typeColors || {}) };
   const hubTypes = new Set(options.hubTypes || ["entity"]);
 
   const stage = document.createElement("div");
@@ -277,8 +347,9 @@ export function createMemoryGraph(
     if (!empty) {
       empty = document.createElement("div");
       empty.className = "mem-graph-empty";
-      empty.innerHTML = `<span class="mem-graph-empty-icon">◌</span><span class="mem-graph-empty-text"></span>`;
-      (empty.querySelector(".mem-graph-empty-text") as HTMLElement).textContent = "No memory nodes yet";
+      empty.innerHTML = `<span class="mem-graph-empty-icon">${lucideIcon("network", "lucide", "width:var(--icon-xl);height:var(--icon-xl);")}</span><span class="mem-graph-empty-text"></span>`;
+      (empty.querySelector(".mem-graph-empty-text") as HTMLElement).textContent =
+        t("settings.noMemoryEntries");
       stage.appendChild(empty);
     }
   }
@@ -328,10 +399,6 @@ export function createMemoryGraph(
     return { x: p.x, y: p.y };
   }
 
-  function colorOf(n: MemoryGraphNode): string {
-    return typeColors[n.type] || "#64748b";
-  }
-
   function layout(): void {
     nodeIndex.clear();
     posIndex.clear();
@@ -369,10 +436,6 @@ export function createMemoryGraph(
     return base * (0.75 + Math.max(0, Math.min(1, n.confidence)) * 0.5);
   }
 
-  function relColor(rel: string): string {
-    return (EDGE_STYLE[rel] || { color: "#94a3b8" }).color;
-  }
-
   function showPopover(node: MemoryGraphNode): void {
     // Always read the freshest entry: the DOM may outlive several data
     // updates (structural-diff update path), so the captured closure node
@@ -384,14 +447,16 @@ export function createMemoryGraph(
       ...outs.map((e) => ({ rel: e.relation, dir: "→", other: nodeIndex.get(e.to) })),
       ...ins.map((e) => ({ rel: e.relation, dir: "←", other: nodeIndex.get(e.from) })),
     ].filter((r) => r.other);
-    const color = colorOf(n);
+    // Colour comes from CSS: the badge reads --node-color (set by the node
+    // type class) and each relation chip reads --edge-color (set by the
+    // edge relation class). No inline hex, no alpha-suffix strings.
     popover.innerHTML = `
-      <div class="mg-head"><span class="mg-badge" style="color:${color};border:1px solid ${color}55;background:${color}1a">${n.type}</span><span class="mg-title"></span></div>
-      <div class="mg-kv"><span>置信 <b>${n.confidence.toFixed(2)}</b></span><span>召回 <b>${n.uses} 次</b></span>${n.skill_candidate ? `<span style="color:var(--success,#22c55e)"><b>技能候选</b></span>` : ""}</div>
+      <div class="mg-head"><span class="mg-badge mem-graph-node--${typeClass(n.type)}">${n.type}</span><span class="mg-title"></span></div>
+      <div class="mg-kv"><span>置信 <b>${n.confidence.toFixed(2)}</b></span><span>召回 <b>${n.uses} 次</b></span>${n.skill_candidate ? `<span class="mg-skill"><b>技能候选</b></span>` : ""}</div>
       ${n.preview ? `<div class="mg-preview"></div>` : ""}
       ${rows.length ? `<div class="mg-label">关系边（${rows.length}）</div>
       <div class="mg-links">${(n.type === HUB_TYPE ? rows : rows.slice(0, 4)).map((r) => `
-        <div class="mg-link"><span class="mg-rel" style="color:${relColor(r.rel)};background:${relColor(r.rel)}1a">${r.rel}</span><span style="opacity:0.55">${r.dir}</span><span class="t">${r.other?.title ?? ""}</span></div>`).join("")}
+        <div class="mg-link"><span class="mg-rel mem-graph-edge--${edgeClass(r.rel)}">${r.rel}</span><span style="opacity:0.55">${r.dir}</span><span class="t">${r.other?.title ?? ""}</span></div>`).join("")}
         ${n.type !== HUB_TYPE && rows.length > 4 ? `<div class="mg-link" style="opacity:0.5">… 共 ${rows.length} 条</div>` : ""}
       </div>` : ""}`;
     (popover.querySelector(".mg-title") as HTMLElement).textContent = n.title;
@@ -472,14 +537,14 @@ export function createMemoryGraph(
       const a = posIndex.get(e.from);
       const b = posIndex.get(e.to);
       if (!a || !b) continue;
-      const s = EDGE_STYLE[e.relation] || { color: "#94a3b8", width: 1.2, dash: "" };
+      const shape = edgeShape(e.relation);
       const line = el("line", {
         x1: a.x, y1: a.y, x2: b.x, y2: b.y,
-        stroke: s.color, "stroke-width": s.width,
-        ...(s.dash ? { "stroke-dasharray": s.dash } : {}),
+        "stroke-width": shape.width,
+        ...(shape.dash ? { "stroke-dasharray": shape.dash } : {}),
         opacity: 0.8,
       }) as SVGLineElement;
-      line.classList.add("mem-graph-edge");
+      line.classList.add("mem-graph-edge", `mem-graph-edge--${edgeClass(e.relation)}`);
       gEdges.appendChild(line);
       edgeEls.push({ edge: e, line });
     }
@@ -487,26 +552,34 @@ export function createMemoryGraph(
     for (const n of data.nodes) {
       const p = posIndex.get(n.id);
       if (!p) continue;
-      const color = colorOf(n);
+      const isHub = hubTypes.has(n.type);
       const r = radiusOf(n);
-      const g = el("g", { class: "mem-graph-node", "data-id": n.id }) as SVGGElement;
+      const g = el("g", {
+        class: `mem-graph-node mem-graph-node--${typeClass(n.type)}${isHub ? " is-hub" : ""}`,
+        "data-id": n.id,
+        // Keyboard-reachable: every node is a focusable button that opens the
+        // same detail surface a click does (Enter/Space handled below).
+        tabindex: "0",
+        role: "button",
+      }) as SVGGElement;
 
-      if (hubTypes.has(n.type)) {
+      if (isHub) {
         g.appendChild(el("circle", {
+          class: "node-halo",
           cx: p.x, cy: p.y, r: r + 9, fill: "none",
-          stroke: color, "stroke-opacity": 0.3,
+          "stroke-width": 1,
         }));
       }
       if (n.skill_candidate) {
         g.appendChild(el("circle", {
+          class: "node-skill",
           cx: p.x, cy: p.y, r: r + 4, fill: "none",
-          stroke: "#22c55e", "stroke-dasharray": "3 3", "stroke-width": 1.2,
+          "stroke-dasharray": "3 3", "stroke-width": 1.2,
         }));
       }
       g.appendChild(el("circle", {
+        class: "node-body",
         cx: p.x, cy: p.y, r,
-        fill: hubTypes.has(n.type) ? `${color}26` : `${color}33`,
-        stroke: color,
         "stroke-width": n.weakened ? 1 : 1.8,
         "stroke-opacity": n.weakened ? 0.45 : 1,
       }));
@@ -536,7 +609,7 @@ export function createMemoryGraph(
           const incident = edge.from === n.id || edge.to === n.id;
           line.classList.toggle("mg-dim", !incident);
           line.classList.toggle("mg-lit", incident);
-          const base = (EDGE_STYLE[edge.relation] || { width: 1.2 }).width;
+          const base = edgeShape(edge.relation).width;
           line.setAttribute("stroke-width", String(incident ? base + 0.7 : base));
         });
       });
@@ -545,8 +618,21 @@ export function createMemoryGraph(
         nodeEls.forEach((ng) => ng.classList.remove("faded"));
         edgeEls.forEach(({ edge, line }) => {
           line.classList.remove("mg-dim", "mg-lit");
-          line.setAttribute("stroke-width", String((EDGE_STYLE[edge.relation] || { width: 1.2 }).width));
+          line.setAttribute("stroke-width", String(edgeShape(edge.relation).width));
         });
+      });
+      // Keyboard parity with hover + click: focusing a node spotlights its
+      // family and shows the popover; Enter/Space opens the detail surface.
+      g.addEventListener("focus", () => {
+        if (dragState || panState) return;
+        showPopover(n);
+      });
+      g.addEventListener("blur", () => hidePopover());
+      g.addEventListener("keydown", (ev) => {
+        if ((ev as KeyboardEvent).key === "Enter" || (ev as KeyboardEvent).key === " ") {
+          ev.preventDefault();
+          options.onSelect?.(n);
+        }
       });
       g.addEventListener("click", (ev) => {
         if (suppressClick) {

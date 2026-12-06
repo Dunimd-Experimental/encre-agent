@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,7 +23,7 @@
 
 from __future__ import annotations
 
-"""Task-local session variables for gateway turns.
+"""Task-local variables that identify the conversation a gateway turn runs in.
 
 A single process serves many concurrent conversations -- multiple HTTP API
 requests, multiple chat platforms, and background approval flows.  Deeper
@@ -34,11 +34,11 @@ running inside without threading a context object through every call.
 task and the tasks it spawns, and are invisible to siblings, so concurrent
 turns never bleed into one another.
 
-This module stores each field in its own :class:`contextvars.ContextVar`.
+Each field lives in its own :class:`contextvars.ContextVar`.
 :func:`set_session_vars` returns one reset token per field; the caller passes
-that list back to :func:`clear_session_vars` (or lets the list fall out of
-scope) to restore the previous values.  Passing no tokens resets every field to
-its default, which is the convenient path for a fresh task.
+that list to :func:`clear_session_vars` (or lets the list fall out of scope) to
+restore the prior values.  Passing no tokens resets every field to its default,
+which is the convenient path for a fresh task.
 """
 
 import contextvars
@@ -75,8 +75,8 @@ _extra: contextvars.ContextVar[dict[str, Any]] = contextvars.ContextVar(
     "encre_session_extra", default={}
 )
 
-# The canonical fields, in the order their tokens are produced.  ``_extra`` is
-# handled separately because it is a single mapping rather than a scalar.
+# The scalar fields, in token-production order.  ``_extra`` is excluded here
+# because it is a single mapping rather than a scalar value.
 _FIELD_VARS: tuple[tuple[str, contextvars.ContextVar[Any], Any], ...] = (
     ("platform", _platform, ""),
     ("chat_id", _chat_id, ""),
@@ -87,7 +87,7 @@ _FIELD_VARS: tuple[tuple[str, contextvars.ContextVar[Any], Any], ...] = (
 
 
 def _as_str(value: Any) -> str:
-    """Coerce an id-like value to a stripped string (``None`` -> ``""``)."""
+    """Coerce an id-like value to a stripped string, treating ``None`` as ``""``."""
     if value is None:
         return ""
     return str(value).strip()
@@ -102,6 +102,10 @@ def set_session_vars(
     **extra: Any,
 ) -> list[contextvars.Token]:
     """Bind session variables for the current task.
+
+    Each field is stored in its own ContextVar so nested turns see only their
+    own values.  The returned tokens let :func:`clear_session_vars` restore
+    whatever was bound before this call.
 
     Args:
         platform: Platform name, e.g. ``"api_server"`` or ``"telegram"``.
@@ -134,8 +138,8 @@ def clear_session_vars(tokens: list[contextvars.Token] | None = None) -> None:
     Args:
         tokens: The token list returned by :func:`set_session_vars`.  Tokens are
             reset in reverse order so nested binds unwind correctly.  When
-            ``None`` or empty, every field is reset to its default, which is the
-            right behaviour for a fresh task that never bound anything.
+            ``None`` or empty, every field is reset to its default, which suits
+            a fresh task that never bound anything.
     """
     if tokens:
         for token in reversed(list(tokens)):
@@ -147,15 +151,15 @@ def clear_session_vars(tokens: list[contextvars.Token] | None = None) -> None:
 
 
 def _reset_token(token: Any) -> None:
-    """Best-effort reset of a single token, tolerating cross-context misuse."""
+    """Reset one token, tolerating tokens owned by another context."""
     var = getattr(token, "var", None)
     if var is None:
         return
     try:
         var.reset(token)
     except (ValueError, RuntimeError):
-        # Token created in a different context, or already reset; nothing safe
-        # to do beyond leaving the current value in place.
+        # The token came from a different context or was already reset; there
+        # is nothing safe to do beyond leaving the current value in place.
         pass
 
 
@@ -163,8 +167,9 @@ def get_session_vars() -> dict[str, Any]:
     """Return a snapshot of all session variables as a mapping.
 
     Returns:
-        A dict with ``platform``, ``chat_id``, ``session_key``, ``session_id``,
-        ``async_delivery``, plus any extra fields that were bound.
+        A dict containing ``platform``, ``chat_id``, ``session_key``,
+        ``session_id`` and ``async_delivery``, merged with any extra fields
+        that were bound.
     """
     snapshot: dict[str, Any] = {
         "platform": _platform.get(),
@@ -185,7 +190,7 @@ def get_session_var(key: str, default: Any = None) -> Any:
         default: Returned when the field is unset or empty.
 
     Returns:
-        The field's value, or *default*.
+        The field's value, or *default* when unset.
     """
     vars_map = get_session_vars()
     value = vars_map.get(key)
@@ -195,25 +200,25 @@ def get_session_var(key: str, default: Any = None) -> Any:
 
 
 def get_platform() -> str:
-    """Return the current platform name (``""`` when unbound)."""
+    """Return the platform name bound to the current task (``""`` when unbound)."""
     return _platform.get()
 
 
 def get_chat_id() -> str:
-    """Return the current chat id (``""`` when unbound)."""
+    """Return the chat id bound to the current task (``""`` when unbound)."""
     return _chat_id.get()
 
 
 def get_session_key() -> str:
-    """Return the current session key (``""`` when unbound)."""
+    """Return the session key bound to the current task (``""`` when unbound)."""
     return _session_key.get()
 
 
 def get_session_id() -> str:
-    """Return the current session id (``""`` when unbound)."""
+    """Return the session id bound to the current task (``""`` when unbound)."""
     return _session_id.get()
 
 
 def is_async_delivery() -> bool:
-    """Return whether the current turn delivers replies asynchronously."""
+    """Return whether the current task delivers replies asynchronously."""
     return bool(_async_delivery.get())

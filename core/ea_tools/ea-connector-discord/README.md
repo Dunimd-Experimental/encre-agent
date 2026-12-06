@@ -1,31 +1,22 @@
-# ea-connector-discord
+# Discord
 
-System-default Discord connector plugin for Encre Agent.
+Integrates Discord bots to manage server channel messages and interactions.
 
-Bridges Discord (via the third-party `discord.py` library) into the Encre
-Agent gateway as a first-class platform adapter. Ships as a plugin so the
-connector lifecycle (registration, start/stop, teardown) follows the plugin
-system instead of being compiled into the core gateway.
+## What it does
 
-## Features
+A Discord platform adapter built on the third-party `discord.py` library — the largest single adapter shipped with the Encre Agent gateway.
 
-- Message, forum-channel, and thread support with reply and history context
-- Native slash commands with dynamic `/skill` autocomplete and server-side
-  authorization gating
-- Interactive component views (exec approval, slash confirm, clarify choice,
-  update prompt, model picker)
-- Voice channels end-to-end: UDP voice connection, per-SSRC opus decode, and
-  continuous ambient/speech mixing (needs the optional `numpy` dependency and
-  a system `ffmpeg` binary)
-- Durable missed-message recovery backed by a per-profile SQLite ledger
+- **Inbound:** `discord.py` fires `on_message` → dispatch → the shared ingress gate (deduplication, bot/mention/channel policy) → `handle_message` builds a `MessageEvent` (source, media, reply and history context) → the runner resolves an agent session and executes.
+- **Outbound:** the runner calls `send` and `edit_message` with the agent's streamed text, and the stream consumer re-issues it per accumulated tick, so a long reply renders as one growing message.
+
+## How to use
+
+Enable the Discord connector in the gateway config and supply the bot token. The adapter is instantiated once per configured Discord profile, and its lifecycle (`connect`/`send`/`disconnect`) is owned by the gateway runner.
 
 ## Configuration
 
-Required environment variables (or per-adapter settings):
+Required environment variable: `DISCORD_BOT_TOKEN`. Optional dependency group `all`: `aiohttp>=3.9`, `discord.py>=2.3`, `PyNaCl>=1.5` (for voice).
 
-- `DISCORD_BOT_TOKEN` — Discord bot token
+## Requirements
 
-The adapter SDK dependencies (`discord.py`, `PyNaCl`, `aiohttp`) install via
-the `all` extra: `pip install ea-connector-discord[all]`.
-
-Reference: https://discord.com/developers/docs
+Bundled with Encre Agent; `discord.py>=2.3` is installed on demand when the connector is activated.

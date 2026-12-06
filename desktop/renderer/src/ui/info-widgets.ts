@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
@@ -33,25 +33,22 @@
  *   eaui.call("info-widget.card", spec)  -> one titled summary card
  */
 
+import { escapeAttr as esc } from "../core/text.js";
+import { lucideIcon } from "./primitives.js";
+
 /** Semantic tone of an info fragment; only the dot/icon takes the hue. */
 export type InfoTone = "neutral" | "ok" | "warn" | "danger" | "info";
 
-/** Tone hues (dot fills); text keeps the theme's own colors. */
+/** Tone hues (dot fills); text keeps the theme's own colors. These read the
+ *  shared status vocabulary so a plugin chip reports the same colour as the
+ *  host UI for the same state, and follows the active skin. */
 const TONE_HUE: Record<InfoTone, string> = {
   neutral: "var(--text-secondary)",
-  ok: "#34c77b",
-  warn: "#f5a623",
-  danger: "#ff5d5d",
-  info: "#4f9eff",
+  ok: "var(--success)",
+  warn: "var(--warning)",
+  danger: "var(--error)",
+  info: "var(--info)",
 };
-
-function esc(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
 
 function toneOf(raw: unknown): InfoTone {
   return raw === "ok" || raw === "warn" || raw === "danger" || raw === "info" ? raw : "neutral";
@@ -61,7 +58,7 @@ function iconHtml(icon: unknown, size: number): string {
   // Lucide glyph names are plain identifiers; escape anyway so a crafted
   // name can never break out of the attribute.
   if (typeof icon !== "string" || !icon || !/^[a-z0-9-]+$/i.test(icon)) return "";
-  return `<i data-lucide="${esc(icon)}" class="lucide" style="width:${size}px;height:${size}px;flex:none"></i>`;
+  return `${lucideIcon(esc(icon), "lucide", `width:${size}px;height:${size}px;flex:none`)}`;
 }
 
 export interface InfoChipSpec {

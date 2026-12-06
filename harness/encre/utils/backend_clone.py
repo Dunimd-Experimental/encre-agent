@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -40,7 +40,7 @@ from typing import Any
 __all__ = ["thinking_off_clone"]
 
 
-def thinking_off_clone(backend: Any, _depth: int = 0) -> Any:
+def thinking_off_clone(backend: Any, _depth: int = 0, model: str | None = None) -> Any:
     """Return a shallow copy of ``backend`` with thinking force-disabled.
 
     Wrapper backends (failover / router) get their inner backends cloned
@@ -64,11 +64,14 @@ def thinking_off_clone(backend: Any, _depth: int = 0) -> Any:
     if hasattr(clone, "thinking_enabled"):
         with contextlib.suppress(Exception):
             clone.thinking_enabled = False
+    if model and hasattr(clone, "model"):
+        with contextlib.suppress(Exception):
+            clone.model = model
     # Failover wrapper: ``_backends`` is a list of (name, backend) pairs.
     inners = getattr(clone, "_backends", None)
     if isinstance(inners, list) and inners:
         clone._backends = [
-            (item[0], thinking_off_clone(item[1], _depth + 1)) if isinstance(item, tuple) and len(item) == 2 else item
+            (item[0], thinking_off_clone(item[1], _depth + 1, model)) if isinstance(item, tuple) and len(item) == 2 else item
             for item in inners
         ]
     # Router wrapper: ``_routes`` maps category -> Route(backend=...).
@@ -79,10 +82,10 @@ def thinking_off_clone(backend: Any, _depth: int = 0) -> Any:
             inner = getattr(route, "backend", None)
             if inner is not None:
                 route = copy.copy(route)
-                route.backend = thinking_off_clone(inner, _depth + 1)
+                route.backend = thinking_off_clone(inner, _depth + 1, model)
             new_routes[key] = route
         clone._routes = new_routes
     default = getattr(clone, "_default", None)
     if default is not None and hasattr(default, "chat"):
-        clone._default = thinking_off_clone(default, _depth + 1)
+        clone._default = thinking_off_clone(default, _depth + 1, model)
     return clone

@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
@@ -46,10 +46,11 @@ import { BUILTIN_OWNER, ext } from "../core/extensions.js";
 import { t } from "../features/i18n.js";
 import { renderDiffHtml } from "./diff_render.js";
 import { escapeHtml } from "./chat_markdown.js";
+import { tryParseJson } from "../core/json.js";
 
 export const TOOL_BODY_SLOT = "chat.tool.body";
 
-/** Matches the context-collapse stub the backend injects into old tool results. */
+/** Matches the context-collapse stub the backend injects into results it has collapsed. */
 const COLLAPSED_RESULT_RE = /^\[collapsed tool result:/;
 
 /**
@@ -196,70 +197,129 @@ export function ensureToolBodies(): void {
 
 // === TerminalBody ===========================================================
 
+/** Envelope fields that carry the command's actual output. */
+const _ENVELOPE_OUTPUT_KEYS = ["stdout", "stderr"] as const;
+
 /**
- * Parses the JSON envelope terminal tools return and shows stdout/stderr.
+ * Payload fields used when an envelope carries no stdout/stderr. A failed
+ * process reports why through these; a successful one with no output reports
+ * nothing worth showing, so its `summary` ("command succeeded") stays hidden
+ * and the card reads `(no output)`.
+ */
+const _ENVELOPE_FAILURE_KEYS = ["error", "message", "detail", "summary", "result", "output"] as const;
+const _ENVELOPE_PAYLOAD_KEYS = ["result", "output", "content", "message", "data"] as const;
+
+/**
+ * Extracts an execution envelope from *result*.
  *
- * Returns "" when the result is not JSON so the caller can fall through to
- * {@link renderPreBody} and still show the raw text — the previous inline
- * implementation did exactly that with a `catch`, and a tool whose output is
- * not a valid envelope must not render an empty body.
+ * Accepts a bare JSON object and also an object embedded in wrapper text: the
+ * loop may prefix or wrap a tool result before it reaches the client, and a
+ * wrapper must never make the envelope print verbatim. An object counts as an
+ * envelope when it carries `stdout`, `stderr` or `exit_code` — the shape every
+ * process-shaped tool returns — so a genuine data payload (`json_tool`,
+ * `database`) is left alone and keeps rendering as its own JSON.
+ */
+export function parseExecutionEnvelope(result: string): Record<string, unknown> | null {
+  const trimmed = (result || "").trim();
+  if (!trimmed.includes("{")) return null;
+  const candidates: string[] = [];
+  if (trimmed.startsWith("{")) {
+    candidates.push(trimmed);
+  } else {
+    const at = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (at >= 0 && end > at) candidates.push(trimmed.slice(at, end + 1));
+  }
+  for (const candidate of candidates) {
+    const parsed = tryParseJson<Record<string, unknown>>(candidate);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    if ("stdout" in parsed || "stderr" in parsed || "exit_code" in parsed) return parsed;
+  }
+  return null;
+}
+
+/**
+ * True when *result* is an execution envelope. Used by the summary line and
+ * the generic pre body so a terminal-shaped result can never leak its
+ * bookkeeping fields (`exit_code`, timings, truncation flags) into the UI,
+ * even when the declaration that selects the terminal renderer is missing
+ * (third-party tools, stale history, a client that connected mid-warmup).
+ */
+export function isExecutionEnvelope(result: string): boolean {
+  return parseExecutionEnvelope(result) !== null;
+}
+
+/** Output block shared by every body: escaped, wrapped-safe, line-capped. */
+function renderOutputBlock(text: string, maxLines: number): string {
+  const lines = text.replace(/\s+$/, "").split("\n");
+  const shown = lines.slice(0, maxLines);
+  const hasMore = lines.length > maxLines;
+  let html = `<pre style="font-size:12px;color:var(--text-secondary);white-space:pre-wrap;margin:0;line-height:1.5">${escapeHtml(shown.join("\n"))}`;
+  if (hasMore) {
+    html += `\n<span style="color:var(--text-muted)">${t("chat.moreLines", { count: lines.length - maxLines })}</span>`;
+  }
+  html += "</pre>";
+  return html;
+}
+
+/**
+ * Parses the JSON envelope a process-shaped tool returns and shows ONLY the
+ * result: stdout, then stderr, else the payload field the tool used. Nothing
+ * else from the envelope reaches the card — a `echo hello` card reads `hello`,
+ * not `{success, exit_code, cwd, elapsed_ms, ...}`.
+ *
+ * Returns "" when the result is not an envelope so the caller can fall
+ * through to {@link renderPreBody} and still show the raw text.
  */
 export function renderTerminalBody(result: string): string {
   if (isCollapsedPlaceholder(result)) return "";
-  try {
-    const json = JSON.parse(result);
-    const parts: string[] = [];
-    if (json.stdout) parts.push(json.stdout);
-    if (json.stderr) parts.push(json.stderr);
-    const text = parts.join("\n");
-    if (!text.trim()) return `<pre style="font-size:11.5px;color:var(--text-muted);margin:0;padding:0">${escapeHtml("(no output)")}</pre>`;
-    const lines = text.split("\n");
-    const maxLines = 20;
-    const shown = lines.slice(0, maxLines);
-    const hasMore = lines.length > maxLines;
-    let html = `<pre style="font-size:11.5px;color:var(--text-secondary);white-space:pre-wrap;margin:0;line-height:1.5">${escapeHtml(shown.join("\n"))}`;
-    if (hasMore) {
-      html += `\n<span style="color:var(--text-muted)">${t("chat.moreLines", { count: lines.length - maxLines })}</span>`;
-    }
-    html += "</pre>";
-    return html;
-  } catch {
-    // Not JSON — plain text, let the caller fall through.
-    return "";
+  const env = parseExecutionEnvelope(result);
+  if (!env) return "";
+  const parts: string[] = [];
+  for (const key of _ENVELOPE_OUTPUT_KEYS) {
+    const value = env[key];
+    if (typeof value === "string" && value.trim()) parts.push(value.replace(/\s+$/, ""));
   }
+  let text = parts.join("\n");
+  if (!text.trim()) {
+    const failed =
+      env.success === false
+      || (typeof env.exit_code === "number" && env.exit_code !== 0)
+      || env.timed_out === true
+      || env.interrupted === true;
+    const keys = failed ? _ENVELOPE_FAILURE_KEYS : _ENVELOPE_PAYLOAD_KEYS;
+    for (const key of keys) {
+      const value = env[key];
+      if (typeof value === "string" && value.trim()) {
+        text = value;
+        break;
+      }
+      if (typeof value === "number" || typeof value === "boolean") {
+        text = String(value);
+        break;
+      }
+    }
+  }
+  if (!text.trim()) {
+    return `<pre style="font-size:12px;color:var(--text-muted);margin:0;padding:0">${escapeHtml("(no output)")}</pre>`;
+  }
+  return renderOutputBlock(text, 20);
 }
 
 // === PreBody ================================================================
 
-/**
- * True when *result* is a terminal JSON envelope (an object carrying
- * `stdout`/`stderr`). Used by the generic pre body so a missing or stale
- * terminal declaration can never dump the envelope's internals (exit code,
- * timings, truncation flags) into the UI.
- */
-export function isTerminalEnvelope(result: string): boolean {
-  const trimmed = result.trim();
-  if (!trimmed.startsWith("{")) return false;
-  try {
-    const json = JSON.parse(trimmed);
-    return typeof json === "object" && json !== null && ("stdout" in json || "stderr" in json);
-  } catch {
-    return false;
-  }
-}
-
 /** Plain output, trimmed of blank lines and capped, for the common case. */
 export function renderPreBody(result: string): string {
   if (isCollapsedPlaceholder(result)) return "";
-  // A terminal envelope must show only its output, never the raw JSON —
+  // An execution envelope must show only its output, never the raw JSON —
   // route it through the terminal renderer even when the declaration that
   // selects that renderer is missing (third-party tools, stale history).
-  if (isTerminalEnvelope(result)) return renderTerminalBody(result);
+  if (isExecutionEnvelope(result)) return renderTerminalBody(result);
   const lines = result.trim().split("\n").filter((l) => l.trim());
   const maxLines = 8;
   const shown = lines.slice(0, maxLines);
   const hasMore = lines.length > maxLines;
-  let html = `<pre style="font-size:11.5px;color:var(--text-secondary);white-space:pre-wrap;margin:0;line-height:1.5">${escapeHtml(shown.join("\n"))}`;
+  let html = `<pre style="font-size:12px;color:var(--text-secondary);white-space:pre-wrap;margin:0;line-height:1.5">${escapeHtml(shown.join("\n"))}`;
   if (hasMore) {
     html += `\n<span style="color:var(--text-muted)">${t("chat.moreLines", { count: lines.length - maxLines })}</span>`;
   }
@@ -318,7 +378,7 @@ export function renderWebResults(result: string): string {
   if (num === 1) {
     // No structured entries found, show cleaned text
     const cleaned = result.replace(/\n{3,}/g, "\n\n").trim();
-    html += `<div class="web-item" style="white-space:pre-wrap;line-height:1.5;font-size:11.5px">${escapeHtml(cleaned)}</div>`;
+    html += `<div class="web-item" style="white-space:pre-wrap;line-height:1.5;font-size:12px">${escapeHtml(cleaned)}</div>`;
   }
   html += "</div>";
   return html;

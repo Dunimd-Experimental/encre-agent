@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -53,62 +53,14 @@ metadata already lives in the static registry
 from typing import Any
 
 from encre.backends.adapter_api import BackendConfig
-from encre.backends.aigateway import AIGatewayBackend
-from encre.backends.alibaba import AlibabaBackend
 from encre.backends.anthropic import AnthropicBackend
-from encre.backends.arcee import ArceeBackend
 from encre.backends.base import BaseBackend
-from encre.backends.bedrock import BedrockBackend
-from encre.backends.deepseek import DeepSeekBackend
 from encre.backends.failover import FailoverBackend
-from encre.backends.gateway_providers import (
-    AtomicChatBackend,
-    AzureCognitiveBackend,
-    AzureOpenAIBackend,
-    BasetenBackend,
-    CerebrasBackend,
-    CortecsBackend,
-    DeepInfraBackend,
-    FireworksBackend,
-    FrogBotBackend,
-    HeliconeBackend,
-    IONetBackend,
-    LlamaCppBackend,
-    NebiusBackend,
-    OVHCloudBackend,
-    OllamaCloudBackend,
-    OpenAI302Backend,
-    ScalewayBackend,
-    STACKITBackend,
-    TogetherBackend,
-    VeniceBackend,
-    VercelAIGatewayBackend,
-    XAIBackend,
-    ZAIBackend,
-    ZenMuxBackend,
-)
-from encre.backends.github_copilot import GitHubCopilotBackend
-from encre.backends.glm import GLMBackend
-from encre.backends.gmi import GMIBackend
 from encre.backends.google import GoogleBackend
-from encre.backends.groq import GroqBackend
-from encre.backends.huggingface import HuggingFaceBackend
-from encre.backends.kilocode import KiloCodeBackend
-from encre.backends.kimi import KimiBackend
-from encre.backends.lmstudio import LMStudioBackend
-from encre.backends.local import LocalBackend
-from encre.backends.minimax import MiniMaxBackend
-from encre.backends.novita import NovitaBackend
-from encre.backends.ollama import OllamaBackend
 from encre.backends.openai import OpenAIBackend
 from encre.backends.openai_compatible import OpenAICompatibleBackend
-from encre.backends.opencode import OpenCodeGoBackend, OpenCodeZenBackend
-from encre.backends.openrouter import OpenRouterBackend
 from encre.backends.registry import ModelInfo
 from encre.backends.router import RouterBackend
-from encre.backends.tencent import TencentBackend
-from encre.backends.volcengine import VolcengineArkBackend
-from encre.backends.xiaomi import XiaomiBackend
 from encre.utils.types import (
     AdaptiveThinking,
     EnabledThinking,
@@ -117,10 +69,10 @@ from encre.utils.types import (
 
 
 def _build_thinking_kwargs(
-    backend_type: str,
+    protocol: str,
     thinking_config: ThinkingConfig | None,
 ) -> dict[str, Any]:
-    """Translate a ThinkingConfig into backend-specific constructor kwargs."""
+    """Translate a ThinkingConfig into protocol-family constructor kwargs."""
     if thinking_config is None:
         return {}
 
@@ -134,10 +86,11 @@ def _build_thinking_kwargs(
     else:
         budget = 0
 
-    # Anthropic / Bedrock (Claude models) use mode + budget/effort.
-    # Adaptive mode does NOT accept budget_tokens; it optionally accepts
-    # an effort/level parameter instead.
-    if backend_type in ("anthropic", "bedrock"):
+    family = (protocol or "").strip().lower()
+
+    # Anthropic Messages: mode + budget/effort.  Adaptive mode does not
+    # accept a budget; it optionally accepts an effort level instead.
+    if family == "anthropic":
         if isinstance(thinking_config, AdaptiveThinking):
             mode = "adaptive"
             budget = 0
@@ -153,99 +106,22 @@ def _build_thinking_kwargs(
             result["thinking_effort"] = level
         return result
 
-    # Google Gemini uses enable + level + budget.
-    if backend_type == "google":
+    # Google Gemini: enable + budget + level.
+    if family == "google":
         return {
             "enable_thinking": enabled,
             "thinking_budget": budget,
             "thinking_level": level,
         }
 
-    # DeepSeek uses the thinking envelope plus an optional reasoning_effort.
-    if backend_type == "deepseek":
+    # Every OpenAI-family protocol (Responses / Chat) shares the generic
+    # thinking toggle plus an optional reasoning effort.  Provider-specific
+    # envelopes are declared on the ProviderProfile instead.
+    if family.startswith("openai"):
         result = {"thinking_enabled": enabled}
         if level:
             result["reasoning_effort"] = level
         return result
-
-    # Alibaba Qwen uses enable_thinking plus an optional thinking_budget.
-    if backend_type == "alibaba":
-        result = {"thinking_enabled": enabled}
-        if budget > 0:
-            result["thinking_budget"] = budget
-        return result
-
-    # OpenAI-protocol backends that accept reasoning_effort (o-series, GPT-5.x,
-    # and the gateway/infra providers verified to forward it -- the level probe
-    # in encre.backends.multimodal decides the real set per endpoint live).
-    if backend_type in (
-        "openai",
-        "openai_compatible",
-        "openrouter",
-        "novita",
-        "aigateway",
-        "groq",
-        "github-copilot",
-        "lmstudio",
-        "opencode-zen",
-        "opencode-go",
-        "huggingface",
-        "302ai",
-        "azure-openai",
-        "azure-cognitive",
-        "baseten",
-        "cerebras",
-        "cortecs",
-        "deep-infra",
-        "fireworks",
-        "helicone",
-        "ionet",
-        "nebius",
-        "ollama-cloud",
-        "ovhcloud",
-        "scaleway",
-        "stackit",
-        "together",
-        "venice",
-        "vercel",
-        "xai",
-        "zenmux",
-    ):
-        result = {"thinking_enabled": enabled}
-        if level:
-            result["reasoning_effort"] = level
-        return result
-
-    # Kimi accepts the DeepSeek-style envelope, and Kimi K3 additionally
-    # honors a top-level ``reasoning_effort``; forward the level so the
-    # request builder can use it for K3.
-    if backend_type == "kimi":
-        result = {"thinking_enabled": enabled}
-        if level:
-            result["reasoning_effort"] = level
-        return result
-
-    # Xiaomi MiMo accepts the DeepSeek-style thinking envelope together
-    # with a ``reasoning_effort`` (low/medium/high); forward the level.
-    if backend_type == "xiaomi":
-        result = {"thinking_enabled": enabled}
-        if level:
-            result["reasoning_effort"] = level
-        return result
-
-    # OpenAI-protocol backends that use the DeepSeek-style thinking envelope.
-    if backend_type in (
-        "glm",
-        "tencent",
-        "volcengine-ark",
-        "arcee",
-        "gmi",
-        "minimax",
-        "kilocode",
-        "ollama",
-        "zai",
-    ):
-        return {"thinking_enabled": enabled}
 
     return {}
 
@@ -254,7 +130,7 @@ def _build_failover_backends(
     models: list[Any],
     default_api_key: str = "",
     default_base_url: str = "",
-    default_model: str = "",
+    fallback_model: str = "",
 ) -> list[tuple[str, BaseBackend]]:
     """Convert a list of model configs into ``(name, backend)`` pairs."""
     # Deferred import: the factory facade composes this module, while the
@@ -271,10 +147,11 @@ def _build_failover_backends(
             bt = m.backend_type or "openai"
             ak = m.api_key or default_api_key
             bu = m.base_url or default_base_url
-            md = m.model_id or default_model
+            md = m.model_id or fallback_model
             tc = getattr(m, "thinking_config", None)
             cw = getattr(m, "context_window", 0) or 0
             eh = getattr(m, "headers", None) or None
+            proto = getattr(m, "protocol", "") or ""
             # Provider "advanced config" sampling overrides (None = unset).
             temp = getattr(m, "temperature", None)
             topp = getattr(m, "top_p", None)
@@ -284,10 +161,11 @@ def _build_failover_backends(
             bt = m.get("backend_type", "openai")
             ak = m.get("api_key", default_api_key)
             bu = m.get("base_url", default_base_url)
-            md = m.get("model_id", default_model)
+            md = m.get("model_id", fallback_model)
             tc = m.get("thinking_config")
             cw = m.get("context_window", 0) or 0
             eh = m.get("headers") or None
+            proto = m.get("protocol", "") or ""
             temp = m.get("temperature")
             topp = m.get("top_p")
             topk = m.get("top_k")
@@ -300,6 +178,7 @@ def _build_failover_backends(
             model=md,
             thinking_config=tc,
             context_window=cw,
+            protocol=proto,
             extra_headers=eh,
             temperature=temp,
             top_p=topp,
@@ -329,7 +208,7 @@ def _create_failover(**kwargs: Any) -> FailoverBackend:
             models,
             default_api_key=kwargs.get("api_key", ""),
             default_base_url=kwargs.get("base_url", ""),
-            default_model=kwargs.get("model", ""),
+            fallback_model=kwargs.get("model", ""),
         )
         if built:
             return FailoverBackend(backends=built, **{
@@ -350,9 +229,15 @@ class SimpleBackendAdapter:
     merge the provider-specific thinking kwargs, then construct.
     """
 
-    def __init__(self, name: str, backend_cls: type[BaseBackend]) -> None:
+    def __init__(
+        self,
+        name: str,
+        backend_cls: type[BaseBackend],
+        protocol: str = "openai-chat",
+    ) -> None:
         self.name = name
         self.backend_cls = backend_cls
+        self.protocol = protocol
 
     def matches(self, config: BackendConfig) -> bool:
         """Serve only the exact ``backend_type`` this adapter was built for."""
@@ -363,7 +248,7 @@ class SimpleBackendAdapter:
         kwargs = dict(config.kwargs)
         kwargs.pop("models", None)
         thinking_config: ThinkingConfig | None = kwargs.pop("thinking_config", None)
-        thinking_kwargs = _build_thinking_kwargs(self.name, thinking_config)
+        thinking_kwargs = _build_thinking_kwargs(self.protocol, thinking_config)
         for key, value in thinking_kwargs.items():
             kwargs.setdefault(key, value)
         return self.backend_cls(**kwargs)
@@ -407,59 +292,15 @@ class FailoverAdapter:
 # ---------------------------------------------------------------------------
 
 BUILTIN_ADAPTERS: tuple[Any, ...] = (
-    SimpleBackendAdapter("openai", OpenAIBackend),
-    SimpleBackendAdapter("anthropic", AnthropicBackend),
-    SimpleBackendAdapter("ollama", OllamaBackend),
-    SimpleBackendAdapter("deepseek", DeepSeekBackend),
-    SimpleBackendAdapter("google", GoogleBackend),
-    SimpleBackendAdapter("groq", GroqBackend),
-    SimpleBackendAdapter("local", LocalBackend),
-    SimpleBackendAdapter("bedrock", BedrockBackend),
-    SimpleBackendAdapter("openai_compatible", OpenAICompatibleBackend),
+    # The four wire protocols.  Vendor-specific backends are declared as
+    # ProviderProfile data in the product layer and registered at import
+    # time through ``encre.provider_catalog.install_providers()``.
+    SimpleBackendAdapter("openai", OpenAIBackend, protocol="openai-responses"),
+    SimpleBackendAdapter("anthropic", AnthropicBackend, protocol="anthropic"),
+    SimpleBackendAdapter("google", GoogleBackend, protocol="google"),
+    SimpleBackendAdapter(
+        "openai_compatible", OpenAICompatibleBackend, protocol="openai-chat"
+    ),
     FailoverAdapter(),
-    SimpleBackendAdapter("router", RouterBackend),
-    SimpleBackendAdapter("openrouter", OpenRouterBackend),
-    SimpleBackendAdapter("novita", NovitaBackend),
-    SimpleBackendAdapter("aigateway", AIGatewayBackend),
-    SimpleBackendAdapter("glm", GLMBackend),
-    SimpleBackendAdapter("kimi", KimiBackend),
-    SimpleBackendAdapter("arcee", ArceeBackend),
-    SimpleBackendAdapter("gmi", GMIBackend),
-    SimpleBackendAdapter("minimax", MiniMaxBackend),
-    SimpleBackendAdapter("alibaba", AlibabaBackend),
-    SimpleBackendAdapter("kilocode", KiloCodeBackend),
-    SimpleBackendAdapter("xiaomi", XiaomiBackend),
-    SimpleBackendAdapter("tencent", TencentBackend),
-    SimpleBackendAdapter("huggingface", HuggingFaceBackend),
-    SimpleBackendAdapter("opencode-zen", OpenCodeZenBackend),
-    SimpleBackendAdapter("opencode-go", OpenCodeGoBackend),
-    SimpleBackendAdapter("lmstudio", LMStudioBackend),
-    SimpleBackendAdapter("github-copilot", GitHubCopilotBackend),
-    SimpleBackendAdapter("volcengine-ark", VolcengineArkBackend),
-    # OpenAI-compatible gateway providers (base URLs verified against each
-    # provider's official documentation; see gateway_providers.py).
-    SimpleBackendAdapter("302ai", OpenAI302Backend),
-    SimpleBackendAdapter("atomic-chat", AtomicChatBackend),
-    SimpleBackendAdapter("azure-openai", AzureOpenAIBackend),
-    SimpleBackendAdapter("azure-cognitive", AzureCognitiveBackend),
-    SimpleBackendAdapter("baseten", BasetenBackend),
-    SimpleBackendAdapter("cerebras", CerebrasBackend),
-    SimpleBackendAdapter("cortecs", CortecsBackend),
-    SimpleBackendAdapter("deep-infra", DeepInfraBackend),
-    SimpleBackendAdapter("fireworks", FireworksBackend),
-    SimpleBackendAdapter("frogbot", FrogBotBackend),
-    SimpleBackendAdapter("helicone", HeliconeBackend),
-    SimpleBackendAdapter("ionet", IONetBackend),
-    SimpleBackendAdapter("llamacpp", LlamaCppBackend),
-    SimpleBackendAdapter("nebius", NebiusBackend),
-    SimpleBackendAdapter("ollama-cloud", OllamaCloudBackend),
-    SimpleBackendAdapter("ovhcloud", OVHCloudBackend),
-    SimpleBackendAdapter("scaleway", ScalewayBackend),
-    SimpleBackendAdapter("stackit", STACKITBackend),
-    SimpleBackendAdapter("together", TogetherBackend),
-    SimpleBackendAdapter("venice", VeniceBackend),
-    SimpleBackendAdapter("vercel", VercelAIGatewayBackend),
-    SimpleBackendAdapter("xai", XAIBackend),
-    SimpleBackendAdapter("zai", ZAIBackend),
-    SimpleBackendAdapter("zenmux", ZenMuxBackend),
+    SimpleBackendAdapter("router", RouterBackend, protocol=""),
 )

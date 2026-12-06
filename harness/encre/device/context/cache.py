@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -29,14 +29,12 @@ The cache avoids re-probing hardware at every agent startup.  A TTL
 (default 24h) controls how often the cache is refreshed.
 """
 
-import json
 import os
 import time
 from typing import Any
 
-
-
 from encre.logging_config import get_logger
+
 logger = get_logger(__name__)
 
 
@@ -49,7 +47,7 @@ class DeviceContextCache:
         if not os.path.isfile(self._path):
             return None
         try:
-            from encre.secure_io import read_json
+            from encre.storage.io import read_json
 
             data = read_json(self._path, default=None)
             if not isinstance(data, dict):
@@ -63,7 +61,7 @@ class DeviceContextCache:
 
     def save(self, data: dict[str, dict[str, Any] | None]) -> None:
         try:
-            from encre.secure_io import write_json
+            from encre.storage.io import write_json
 
             payload = dict(data)
             payload["_timestamp"] = time.time()

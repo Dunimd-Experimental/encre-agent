@@ -1,25 +1,26 @@
-# ea-skill-doc-coauthoring
+# Doc Coauthoring
 
-EA (Encre Agent) system-default skill package.
+Co-authors a substantial document with the user through three structured stages.
 
-| Field | Value |
-| --- | --- |
-| Skill | `doc-coauthoring` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A guided co-authoring process across three stages:
 
-```
-ea-skill-doc-coauthoring/
-  pyproject.toml
-  ea_skill_doc_coauthoring/
-    __init__.py
-    plugin.py
-    skills/
-      doc-coauthoring/   # SKILL.md + references/assets
-```
+1. **Context Gathering** — understand the audience, goal, and constraints before drafting.
+2. **Refinement and Structure** — build the outline and iterate on the draft with the user.
+3. **Reader Testing** — validate that the document lands with a reader before finalizing.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+- **When to use:** documentation, proposals, tech specs, PRDs, design docs, RFCs, decision docs, or any substantial writing with real stakes.
+- **When not to use:** API refs / READMEs / changelogs / tutorials derived from source (use `write-docs`), polishing an existing draft (use `writing-guidelines`), short internal messages (use `internal-comms`), or emails/newsletters (use `newsletter-generation`).
+
+## How to use
+
+Trigger on a substantial writing request. Use `file_write` to create the draft, then iterate through the stages with the user before finalizing.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

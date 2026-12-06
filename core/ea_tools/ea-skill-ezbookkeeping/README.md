@@ -1,25 +1,23 @@
-# ea-skill-ezbookkeeping
+# Ezbookkeeping
 
-EA (Encre Agent) system-default skill package.
+Uses the ezBookkeeping API Tools script to record new transactions, query transactions, and retrieve account/category/tag information.
 
-| Field | Value |
-| --- | --- |
-| Skill | `ezbookkeeping` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A thin CLI wrapper around the ezBookkeeping API for personal bookkeeping.
 
-```
-ea-skill-ezbookkeeping/
-  pyproject.toml
-  ea_skill_ezbookkeeping/
-    __init__.py
-    plugin.py
-    skills/
-      ezbookkeeping/   # SKILL.md + references/assets
-```
+- **Record** new transactions.
+- **Query** transactions.
+- **Retrieve** account information, categories, and tags.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Run the script to list all supported commands (`--help` for a specific command), then call the API with the matching subcommand. Set the server base URL and token via environment variables (`EBKTOOL_SERVER_BASEURL`, `EBKTOOL_TOKEN`) or a `.env` file in the user home directory.
+
+## Configuration
+
+Required environment variables: `EBKTOOL_SERVER_BASEURL` and `EBKTOOL_TOKEN` (or the same values in `~/.env`). If the script reports them unset, define them as system environment variables or create the `.env` file.
+
+## Requirements
+
+Bundled with Encre Agent; requires an ezBookkeeping instance ([ezbookkeeping.mayswind.net](https://ezbookkeeping.mayswind.net) or self-hosted) and an access token.

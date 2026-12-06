@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -218,7 +218,7 @@ class MCPManager:
         p = pathlib.Path(path)
         if not p.is_file():
             return []
-        from encre.secure_io import read_json
+        from encre.storage.io import read_json
 
         raw = read_json(path, default=None)
         if raw is None:
@@ -502,16 +502,14 @@ def default_mcp_config_path() -> str:
 
     Order:
     1. ``$ENCRE_MCP_CONFIG`` env var if set.
-    2. ``<data_dir>/mcp.json`` where data_dir = ``encre.config.get_data_dir()``.
+    2. ``<data_root>/mcp.json``, resolved through :func:`encre.paths.get_data_dir`.
     """
     override = os.environ.get("ENCRE_MCP_CONFIG")
     if override:
         return override
-    try:
-        from encre.config import get_data_dir
-        return str(pathlib.Path(get_data_dir()) / "mcp.json")
-    except Exception:
-        return str(pathlib.Path.home() / ".dunimd" / "encre" / "mcp.json")
+    from encre.paths import get_data_dir
+
+    return str(get_data_dir("mcp.json", ensure=False))
 
 
 async def bootstrap_mcp_servers(

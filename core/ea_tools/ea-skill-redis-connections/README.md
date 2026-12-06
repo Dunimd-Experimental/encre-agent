@@ -1,25 +1,27 @@
-# ea-skill-redis-connections
+# Redis Connections
 
-EA (Encre Agent) system-default skill package.
+Manages Redis client connections, pooling, and timeouts.
 
-| Field | Value |
-| --- | --- |
-| Skill | `redis-connections` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A skill for Redis connection hygiene across clients (redis-py, Jedis, Lettuce, NRedisStack):
 
-```
-ea-skill-redis-connections/
-  pyproject.toml
-  ea_skill_redis_connections/
-    __init__.py
-    plugin.py
-    skills/
-      redis-connections/   # SKILL.md + references/assets
-```
+- **Pool/multiplex** — never open one connection per request; reuse a shared pool.
+- **Pipeline** bulk work to cut round-trips.
+- **Avoid scan-everything** — use `SCAN` instead of `KEYS`/`SMEMBERS`/`HGETALL` on large keyspaces.
+- **Client-side caching** (RESP3) for hot keys.
+- **Set explicit connect/read timeouts** so calls fail fast instead of hanging.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Python and Java (Lettuce) examples live in `references/pooling.md`.
+
+## How to use
+
+Trigger it when configuring Redis clients. Apply pooling, pipelining, SCAN-based iteration, RESP3 caching for hot keys, and explicit timeouts.
+
+## Configuration
+
+None required beyond the Redis connection settings.
+
+## Requirements
+
+Bundled with Encre Agent; requires a reachable Redis server.

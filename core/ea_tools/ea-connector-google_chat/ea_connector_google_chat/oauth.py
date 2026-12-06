@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -24,19 +24,18 @@
 from __future__ import annotations
 
 """
-User-OAuth helper for the Google Chat gateway adapter.
+Per-user OAuth helper backing native file attachments in the Google Chat adapter.
 
-Layer context
--------------
-Part of the Python gateway layer (:mod:`encre.gateway`). The consumer is
-:class:`encre.gateway.platforms.google_chat.adapter.GoogleChatAdapter`,
-which imports the four library functions listed under "Library API" below at
-runtime and shells out to this module's :func:`main` CLI via
-``oauth_helper.<fn>`` for the in-chat ``/setup-files`` flow.
+Placement
+---------
+Part of the Python gateway layer. The consumer is
+`GoogleChatAdapter` in `adapter.py`, which imports the four library
+functions listed under "Library API" at runtime and drives the
+`main` CLI from the in-chat `/setup-files` flow.
 
-Why user OAuth at all
----------------------
-Google Chat's ``media.upload`` REST endpoint hard-rejects service-account
+Why user OAuth is required
+-------------------------
+Google Chat's `media.upload` REST endpoint hard-rejects service-account
 authentication:
 
     "This method doesn't support app authentication with a service
@@ -45,25 +44,25 @@ authentication:
 (See https://developers.google.com/workspace/chat/api/reference/rest/v1/media/upload
 and https://developers.google.com/chat/api/guides/auth/users.)
 
-So the bot's own Service Account -- which drives every other Chat REST call --
-cannot upload files. To deliver native file attachments (the same drag-and-drop
-file widget a human gets when uploading manually), each user grants the bot the
-``chat.messages.create`` scope ONCE inside their own DM. The bot stores a
-per-user refresh token and then calls ``media.upload`` followed by the
-subsequent ``messages.create`` *as that user* whenever a file needs sending.
+So the bot's own Service Account -- which authenticates every other Chat REST
+call -- cannot upload files. To deliver native file attachments (the same
+drag-and-drop file widget a human gets when uploading manually), each user
+grants the bot the `chat.messages.create` scope ONCE inside their own DM. The
+bot stores a per-user refresh token and then calls `media.upload` followed by
+the subsequent `messages.create` *as that user* whenever a file needs sending.
 
 Scope decision
 --------------
 The minimum scope for native attachment delivery is requested on purpose.
-``chat.messages.create`` covers BOTH ``media.upload`` and the follow-up
-``messages.create`` that references the returned ``attachmentDataRef``.
-No ``drive.file`` scope is requested: pure Drive-picker shares cannot be
+`chat.messages.create` covers BOTH `media.upload` and the follow-up
+`messages.create` that references the returned `attachmentDataRef`.
+No `drive.file` scope is requested: pure Drive-picker shares cannot be
 uploaded natively and instead degrade to a text notice.
 
 Dual purpose
 ------------
 This module is BOTH a CLI tool (driven by the agent via slash commands or
-terminal commands) AND a library imported by ``adapter.py``:
+terminal commands) AND a library imported by `adapter.py`:
 
     Library API (called from the adapter at runtime):
         load_user_credentials(email=None) -> Credentials | None
@@ -79,30 +78,30 @@ terminal commands) AND a library imported by ``adapter.py``:
         --revoke                         Revoke and delete stored token
         --install-deps                   Install Python dependencies
         --email EMAIL                    Scope CLI ops to a specific user
-                                         (defaults to legacy single-user
-                                         mode when omitted)
+                                         (defaults to the single-user
+                                         path when omitted)
 
 The flow mirrors the in-repo google-workspace skill so anyone familiar with
 that consent flow can read this without surprises.
 
 Token storage layout
 --------------------
-All paths live under the profile data dir (``encre.config.get_data_dir``), so
-tests can redirect them by pointing the data dir at a scratch location.
+All paths live under the profile data dir (`get_data_dir`), so tests can
+redirect them by pointing the data dir at a scratch location.
 
 - Per-user tokens (keyed by the sanitized sender email):
-    ``<data dir>/google_chat_user_tokens/<sanitized_email>.json``
-- Legacy single-user token (fallback, owner is unknown):
-    ``<data dir>/google_chat_user_token.json``
-- Per-user pending OAuth state between ``--auth-url`` and ``--auth-code``:
-    ``<data dir>/google_chat_user_oauth_pending/<sanitized_email>.json``
-- Legacy pending state:
-    ``<data dir>/google_chat_user_oauth_pending.json``
+    `<data dir>/google_chat_user_tokens/<sanitized_email>.json`
+- Single-user token (fallback, owner is unknown):
+    `<data dir>/google_chat_user_token.json`
+- Per-user pending OAuth state between `--auth-url` and `--auth-code`:
+    `<data dir>/google_chat_user_oauth_pending/<sanitized_email>.json`
+- Single-user pending state:
+    `<data dir>/google_chat_user_oauth_pending.json`
 - OAuth client secret (profile-scoped -- each profile registers its own):
-    ``<data dir>/google_chat_user_client_secret.json``
+    `<data dir>/google_chat_user_client_secret.json`
 
 Every one of those files is written encrypted, with owner-only file modes, by
-:func:`_write_private_json`.
+`_write_private_json`.
 """
 
 import argparse
@@ -122,22 +121,22 @@ import google_auth_oauthlib  # noqa: F401
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 
-# Logger name is pinned to the legacy in-tree module path so operator-side
-# log filters and grep aliases keep matching. ``__name__`` resolves to a
-# namespaced plugin module once the plugin loader imports this file, which
-# would otherwise silently break every downstream log monitor that greps
-# for ``encre.gateway.platforms.google_chat``.
+# Logger name is pinned to the in-tree module path so operator-side log filters
+# and grep aliases keep matching. `__name__` resolves to a namespaced plugin
+# module once the plugin loader imports this file, which would otherwise
+# silently break every downstream log monitor that greps for
+# `encre.gateway.platforms.google_chat`.
 logger = logging.getLogger("encre.gateway.platforms.google_chat_user_oauth")
 
 # Resolve the data dir through the project helper so tokens follow the
 # user's active profile. The try/except keeps this module importable in
 # stripped-down environments (CI image, bare plugin test) where the full
-# ``encre.config`` package is not present.
+# `encre.config` package is not present.
 try:
-    from encre.config import get_data_dir
+    from encre.pluginapi.system import get_data_dir
 except (ModuleNotFoundError, ImportError):
     # Fallback that mirrors the same shim used by the google-workspace
-    # skill's ``_data_dir`` helper.
+    # skill's `_data_dir` helper.
     def get_data_dir() -> Path:
         """Return the effective Encre data dir for this process.
 
@@ -167,10 +166,11 @@ except (ModuleNotFoundError, ImportError):
         except ValueError:
             return str(home)
 
-# Token/pending-file writes go through :func:`_write_private_json`, which
-# performs its own fsync + owner-only mode + atomic rename. Replaces that
+
+# Token/pending-file writes go through `_write_private_json`, which
+# performs its own fsync + owner-only mode + atomic rename. Replace that
 # with a no-op when the real atomic-rename helper is not importable; the
-# surrounding try/finally in ``_write_private_json`` still cleans the temp
+# surrounding try/finally in `_write_private_json` still cleans the temp
 # file up, so a stub here cannot leave partial state behind.
 atomic_replace = lambda *a, **kw: 0
 
@@ -208,14 +208,14 @@ def _sanitize_email(email: str) -> str:
     Returns:
         Sanitized stem, or ``"_unknown_"`` when the input collapses to
         nothing (never returns an empty string, which would silently
-        collide with the legacy path).
+        collide with the single-user path).
     """
     cleaned = _EMAIL_FS_RE.sub("_", (email or "").strip().lower())
     return cleaned or "_unknown_"
 
 
 def _legacy_token_path() -> Path:
-    """Return the pre-multi-user single-token path.
+    """Return the single-user token path.
 
     Kept on disk for installs that authorized before per-user tokens
     existed; the owner of this file is unknown, so it is only ever used as
@@ -237,7 +237,7 @@ def _user_tokens_dir() -> Path:
 
 
 def _legacy_pending_path() -> Path:
-    """Return the pre-multi-user pending-OAuth-state path.
+    """Return the single-user pending-OAuth-state path.
 
     Returns:
         ``<data dir>/google_chat_user_oauth_pending.json``.
@@ -255,11 +255,11 @@ def _user_pending_dir() -> Path:
 
 
 def _token_path(email: Optional[str] = None) -> Path:
-    """Return the on-disk token path for ``email`` or the legacy path.
+    """Return the on-disk token path for ``email`` or the single-user path.
 
     Args:
         email: Sender email selecting the per-user file. ``None``
-            addresses the legacy single-user file.
+            addresses the single-user file.
 
     Returns:
         Resolved token file path.
@@ -279,7 +279,7 @@ def _client_secret_path() -> Path:
 
 
 def _pending_auth_path(email: Optional[str] = None) -> Path:
-    """Return the pending OAuth state path for ``email`` or the legacy one.
+    """Return the pending OAuth state path for ``email`` or the single-user one.
 
     The state file carries the PKCE verifier and ``state`` nonce that must
     survive between ``--auth-url`` and ``--auth-code``; the ``email`` key
@@ -287,7 +287,7 @@ def _pending_auth_path(email: Optional[str] = None) -> Path:
 
     Args:
         email: Sender email selecting the per-user file. ``None``
-            addresses the legacy single-user file.
+            addresses the single-user file.
 
     Returns:
         Resolved pending-state file path.
@@ -328,8 +328,8 @@ def load_user_credentials(email: Optional[str] = None) -> Optional[Any]:
     """Load + validate persisted user OAuth credentials.
 
     ``email`` selects the per-user token file; ``None`` falls back to the
-    legacy single-user path (left in place for installs that ran the
-    pre-multi-user flow). Returns a ``google.oauth2.credentials.Credentials``
+    single-user path (left in place for installs that ran the
+    single-user flow). Returns a ``google.oauth2.credentials.Credentials``
     instance ready for use, or ``None`` if no token is stored, the token
     is corrupt, or refresh fails. Adapter callers should treat ``None``
     as "user has not run /setup-files yet" and surface the setup-instructions
@@ -341,7 +341,7 @@ def load_user_credentials(email: Optional[str] = None) -> Optional[Any]:
     if not token_path.exists():
         return None
 
-    from encre.secure_io import read_json
+    from encre.pluginapi.system import read_json
 
     token_info = read_json(token_path, default=None)
     if token_info is None:
@@ -355,7 +355,8 @@ def load_user_credentials(email: Optional[str] = None) -> Optional[Any]:
     except Exception as exc:
         logger.warning(
             "[google_chat_user_oauth] token at %s is corrupt: %s",
-            token_path, exc,
+            token_path,
+            exc,
         )
         return None
 
@@ -367,8 +368,8 @@ def load_user_credentials(email: Optional[str] = None) -> Optional[Any]:
             creds.refresh(Request())
         except Exception as exc:
             logger.warning(
-                "[google_chat_user_oauth] token refresh failed (user "
-                "should re-run /setup-files): %s", exc,
+                "[google_chat_user_oauth] token refresh failed (user should re-run /setup-files): %s",
+                exc,
             )
             return None
         # Persist refreshed token so next start picks up the new access
@@ -386,7 +387,7 @@ def refresh_or_none(creds: Any, email: Optional[str] = None) -> Optional[Any]:
     Used by the adapter just before calling media.upload to ensure the
     token is current. Returns ``None`` if refresh fails -- caller falls
     back to the text-notice path. ``email`` controls where the refreshed
-    token is written back; ``None`` keeps the legacy single-file path.
+    token is written back; ``None`` keeps the single-file path.
     """
     if creds is None:
         return None
@@ -403,7 +404,8 @@ def refresh_or_none(creds: Any, email: Optional[str] = None) -> Optional[Any]:
             return creds
         except Exception as exc:
             logger.warning(
-                "[google_chat_user_oauth] refresh failed: %s", exc,
+                "[google_chat_user_oauth] refresh failed: %s",
+                exc,
             )
             return None
 
@@ -418,13 +420,14 @@ def build_user_chat_service(creds: Any) -> Any:
     client (``self._chat_api`` in the adapter) is for everything else.
     """
     from googleapiclient.discovery import build as build_service
+
     return build_service("chat", "v1", credentials=creds, cache_discovery=False)
 
 
 def list_authorized_emails() -> List[str]:
     """Return the set of user emails that have stored per-user tokens.
 
-    Lists files in the per-user tokens dir; does NOT include the legacy
+    Lists files in the per-user tokens dir; does NOT include the
     single-user token (its owner is unknown). Sanitized filenames lose
     the ``+suffix`` part of plus-addressed emails -- accept that and use
     this list only for admin display, not for trust decisions.
@@ -459,7 +462,8 @@ def _persist_credentials(creds: Any, token_path: Path) -> None:
     except Exception:
         logger.debug(
             "[google_chat_user_oauth] failed to persist credentials at %s",
-            token_path, exc_info=True,
+            token_path,
+            exc_info=True,
         )
 
 
@@ -492,7 +496,7 @@ def _write_private_json(path: Path, data: Any) -> None:
             stat.S_IRUSR | stat.S_IWUSR,
         )
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            from encre.crypto import encrypt
+            from encre.pluginapi.system import encrypt
 
             fh.write(encrypt(json.dumps(data, indent=2, ensure_ascii=False)))
             fh.flush()
@@ -533,7 +537,7 @@ def install_deps() -> bool:
 
     print("Installing Google Chat OAuth dependencies...")
     try:
-        from encre.tools_config import _pip_install
+        from encre.pluginapi.system import _pip_install
 
         result = _pip_install(["--quiet"] + _REQUIRED_PACKAGES)
         if result.returncode != 0:
@@ -550,7 +554,7 @@ def install_deps() -> bool:
 def check_auth(email: Optional[str] = None) -> bool:
     """Print status; return True if creds are usable.
 
-    Per-user when ``email`` given, legacy single-user when omitted.
+    Per-user when ``email`` given, single-user when omitted.
     """
     token_path = _token_path(email)
     if not token_path.exists():
@@ -580,13 +584,8 @@ def store_client_secret(path: str) -> None:
         sys.exit(1)
 
     if "installed" not in data and "web" not in data:
-        print(
-            "ERROR: Not a Google OAuth client secret file (missing "
-            "'installed' or 'web' key)."
-        )
-        print(
-            "Download from: https://console.cloud.google.com/apis/credentials"
-        )
+        print("ERROR: Not a Google OAuth client secret file (missing 'installed' or 'web' key).")
+        print("Download from: https://console.cloud.google.com/apis/credentials")
         sys.exit(1)
 
     target = _client_secret_path()
@@ -594,8 +593,7 @@ def store_client_secret(path: str) -> None:
     print(f"OK: Client secret saved to {target}")
 
 
-def _save_pending_auth(*, state: str, code_verifier: str,
-                      email: Optional[str] = None) -> None:
+def _save_pending_auth(*, state: str, code_verifier: str, email: Optional[str] = None) -> None:
     """Persist the PKCE state for an in-flight OAuth consent session.
 
     Args:
@@ -636,7 +634,7 @@ def _load_pending_auth(email: Optional[str] = None) -> dict:
         print("ERROR: No pending OAuth session found. Run --auth-url first.")
         sys.exit(1)
     try:
-        from encre.secure_io import read_json
+        from encre.pluginapi.system import read_json
 
         data = read_json(pending, default=None)
         if data is None:
@@ -681,7 +679,7 @@ def get_auth_url(email: Optional[str] = None) -> None:
     _ensure_deps()
     from google_auth_oauthlib.flow import Flow
 
-    from encre.secure_io import read_json
+    from encre.pluginapi.system import read_json
 
     flow = Flow.from_client_config(
         read_json(_client_secret_path(), default={}) or {},
@@ -701,8 +699,8 @@ def exchange_auth_code(code: str, email: Optional[str] = None) -> None:
     """Exchange an auth code (or pasted redirect URL) for a refresh token.
 
     ``email`` selects the destination token path. ``None`` writes to the
-    legacy single-user path (kept for the existing CLI entrypoint and for
-    pre-multi-user installs).
+    single-user path (kept for the existing CLI entrypoint and for
+    installs that authorized before per-user tokens existed).
     """
     if not _client_secret_path().exists():
         print("ERROR: No client secret stored. Run --client-secret first.")
@@ -712,10 +710,7 @@ def exchange_auth_code(code: str, email: Optional[str] = None) -> None:
     raw_callback = code
     code, returned_state = _extract_code_and_state(code)
     if returned_state and returned_state != pending_auth["state"]:
-        print(
-            "ERROR: OAuth state mismatch. Run --auth-url again to start a "
-            "fresh session."
-        )
+        print("ERROR: OAuth state mismatch. Run --auth-url again to start a fresh session.")
         sys.exit(1)
 
     _ensure_deps()
@@ -729,7 +724,7 @@ def exchange_auth_code(code: str, email: Optional[str] = None) -> None:
         if scope_val:
             granted_scopes = scope_val.split()
 
-    from encre.secure_io import read_json
+    from encre.pluginapi.system import read_json
 
     flow = Flow.from_client_config(
         read_json(_client_secret_path(), default={}) or {},
@@ -751,11 +746,7 @@ def exchange_auth_code(code: str, email: Optional[str] = None) -> None:
     creds = flow.credentials
     token_payload = _normalize_authorized_user_payload(json.loads(creds.to_json()))
 
-    actually_granted = (
-        list(creds.granted_scopes or [])
-        if hasattr(creds, "granted_scopes") and creds.granted_scopes
-        else []
-    )
+    actually_granted = list(creds.granted_scopes or []) if hasattr(creds, "granted_scopes") and creds.granted_scopes else []
     if actually_granted:
         token_payload["scopes"] = actually_granted
     elif granted_scopes != SCOPES:
@@ -777,7 +768,7 @@ def exchange_auth_code(code: str, email: Optional[str] = None) -> None:
 def revoke(email: Optional[str] = None) -> None:
     """Revoke the stored token with Google and delete it locally.
 
-    Per-user when ``email`` given, legacy single-user when omitted.
+    Per-user when ``email`` given, single-user when omitted.
     """
     token_path = _token_path(email)
     if not token_path.exists():
@@ -794,6 +785,7 @@ def revoke(email: Optional[str] = None) -> None:
             creds.refresh(Request())
 
         import urllib.request
+
         urllib.request.urlopen(
             urllib.request.Request(
                 f"https://oauth2.googleapis.com/revoke?token={creds.token}",
@@ -818,27 +810,19 @@ def main() -> None:
     indirectly from the in-chat ``/setup-files`` flow, which calls the
     individual helpers directly and captures their stdout. The mutually
     exclusive action group plus the optional ``--email`` scope keep the
-    legacy single-user mode working alongside per-user tokens.
+    single-user mode working alongside per-user tokens.
     """
-    parser = argparse.ArgumentParser(
-        description="Google Chat user-OAuth setup for Encre (native attachment delivery)"
-    )
+    parser = argparse.ArgumentParser(description="Google Chat user-OAuth setup for Encre (native attachment delivery)")
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--check", action="store_true",
-                       help="Check if auth is valid (exit 0=yes, 1=no)")
-    group.add_argument("--client-secret", metavar="PATH",
-                       help="Store OAuth client_secret.json")
-    group.add_argument("--auth-url", action="store_true",
-                       help="Print OAuth URL for user to visit")
-    group.add_argument("--auth-code", metavar="CODE",
-                       help="Exchange auth code for token")
-    group.add_argument("--revoke", action="store_true",
-                       help="Revoke and delete stored token")
-    group.add_argument("--install-deps", action="store_true",
-                       help="Install Python dependencies")
-    parser.add_argument("--email", metavar="EMAIL", default=None,
-                       help="Scope operation to a specific user's token "
-                            "(default: legacy single-user path)")
+    group.add_argument("--check", action="store_true", help="Check if auth is valid (exit 0=yes, 1=no)")
+    group.add_argument("--client-secret", metavar="PATH", help="Store OAuth client_secret.json")
+    group.add_argument("--auth-url", action="store_true", help="Print OAuth URL for user to visit")
+    group.add_argument("--auth-code", metavar="CODE", help="Exchange auth code for token")
+    group.add_argument("--revoke", action="store_true", help="Revoke and delete stored token")
+    group.add_argument("--install-deps", action="store_true", help="Install Python dependencies")
+    parser.add_argument(
+        "--email", metavar="EMAIL", default=None, help="Scope operation to a specific user's token (default: single-user path)"
+    )
     args = parser.parse_args()
 
     email = args.email or None

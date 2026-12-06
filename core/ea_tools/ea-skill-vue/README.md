@@ -1,25 +1,25 @@
-# ea-skill-vue
+# Vue
 
-EA (Encre Agent) system-default skill package.
+Builds Vue 3 applications with the Composition API, correct reactivity patterns, and production-ready components.
 
-| Field | Value |
-| --- | --- |
-| Skill | `vue` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Composition-first structure with reactivity that actually tracks and performance that does not degrade as the app grows:
 
-```
-ea-skill-vue/
-  pyproject.toml
-  ea_skill_vue/
-    __init__.py
-    plugin.py
-    skills/
-      vue/   # SKILL.md + references/assets
-```
+- **Composition API philosophy** — `<script setup>`, refs, and composables.
+- **Reactivity traps** — `ref` vs `reactive`, shallow, readonly, raw; watch vs computed.
+- **Props, emits, v-model** — correct component contracts.
+- **Composables** — designing reusable logic.
+- **Lifecycle traps** — side effects (fetch, log, scroll, persist) placed in `watch`/lifecycle correctly.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger for Vue component design, composables, state management, and performance tuning. Read the full reference set before deep work: `reactivity.md` (ref vs reactive, shallow, readonly, raw), `components.md` (props, emits, slots, dynamic/async components, Teleport), `composables.md` (reusable logic), `performance.md` (render, list, build).
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

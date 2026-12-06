@@ -1,27 +1,26 @@
-# ea-connector-wecom
+# WeCom (Enterprise WeChat)
 
-System-default WeCom (Enterprise WeChat) connector plugin for Encre Agent.
+Enables WeCom internal message notifications and collaboration by binding the bot via QR code.
 
-Bridges WeCom into the Encre Agent gateway as a first-class platform
-adapter through two integration modes:
+## What it does
 
-- **AI Bot (WebSocket)** — `WeComAdapter` speaks WeCom's `aibot_*` JSON
-  frames over a WebSocket control connection, with media up/downloads via
-  HTTP and QR-code bind provisioning (`qr_scan_for_bot_info`).
-- **Callback (HTTP)** — `WecomCallbackAdapter` serves WeCom's encrypted
-  XML callbacks on a local aiohttp endpoint (AES-256-CBC envelope codec
-  with SHA-1 signature verification in `wecom_crypto`) and delivers agent
-  replies through the proactive `message/send` API.
+The WebSocket half of Encre's WeCom support, for WeCom AI Bots. A WeCom AI Bot reaches the adapter over a persistent WebSocket rather than being called back, so the adapter owns both directions of the wire:
 
-Ships as a plugin so the connector lifecycle (registration, start/stop,
-teardown) follows the plugin system instead of being compiled into the
-core gateway.
+- **Authenticates** with `aibot_subscribe` and maintains the socket with a heartbeat loop.
+- **Receives** inbound `aibot_msg_callback` events (image, file, voice, video), downloading attachments best-effort and caching them as local paths so the agent can read them.
+- **Sends** agent output with `aibot_send_msg` or a reply frame bound to an inbound `req_id`.
+- **Uploads** outbound attachments through the `aibot_upload_media_init` / `_chunk` / `_finish` sequence.
+
+A callback-mode sibling in `wecom.callback_adapter` covers self-built apps and shares no code with this module.
+
+## How to use
+
+Enable the WeCom connector in the gateway config, provide the bot ID and secret, and scan the QR code with WeCom to bind the bot. The adapter then subscribes and relays messages both ways.
 
 ## Configuration
 
-Required environment variables (or per-adapter settings):
+Required environment variables: `WECOM_BOT_ID`, `WECOM_SECRET`. Optional dependency group `all`: `aiohttp>=3.9`, `httpx>=0.27`, `qrcode>=7.0`, `cryptography>=41.0`, `defusedxml>=0.7`.
 
-- `WECOM_BOT_ID` — WeCom bot id
-- `WECOM_SECRET` — WeCom bot secret
+## Requirements
 
-Reference: https://developer.work.weixin.qq.com/document/path/91770
+Bundled with Encre Agent; requires a WeCom AI Bot (or a self-built app using the callback-mode sibling).

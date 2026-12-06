@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -36,8 +36,8 @@
  * the main process through the `electronAPI` exposed by `preload.ts`.
  */
 
-import { app, BrowserWindow, ipcMain, shell, dialog, Tray, nativeImage, nativeTheme, session, protocol, net, webContents, clipboard, screen, powerSaveBlocker } from "electron";
-import { ChildProcess, spawn, execSync, exec, execFile } from "child_process";
+import { app, BrowserWindow, ipcMain, shell, dialog, Tray, nativeImage, nativeTheme, session, protocol, net, webContents, clipboard, screen, powerSaveBlocker, powerMonitor, Notification } from "electron";
+import { ChildProcess, spawn, execSync, exec, execFile, execFileSync } from "child_process";
 import { promisify } from "util";
 import * as path from "path";
 import * as fs from "fs";
@@ -46,6 +46,7 @@ import { pathToFileURL, fileURLToPath } from "url";
 import * as os from "os";
 import * as WebSocket from "ws";
 import * as http from "http";
+import * as https from "https";
 import { Readable } from "node:stream";
 import { WebSocketServer, WebSocket as WS } from "ws";
 
@@ -63,6 +64,14 @@ let isQuitting = false;
 let winKeyCapture = false;
 // WebSocket / HTTP port the Python backend listens on.
 const WS_PORT = 7110;
+// Whether the backend serves TLS.  Opt-in through the environment so a local
+// developer loop keeps the historical plaintext listener, while packaged builds
+// and remote-listener deployments get `wss://` + `https://`.  Every local
+// request goes through `localFetch` / `localScheme`, so flipping this one flag
+// moves the whole main process at once instead of touching a dozen call sites.
+const LOCAL_TLS = process.env.ENCRE_TLS === "1";
+const LOCAL_SCHEME = LOCAL_TLS ? "https" : "http";
+const WS_SCHEME = LOCAL_TLS ? "wss" : "ws";
 // Root directory for all Encre user data (~/.dunimd/encre).
 const DATA_DIR = getDataDir();
 // Set of auxiliary "child" BrowserWindows (e.g. the Encre Agent Desktop Subwindow / ESD window).
@@ -105,7 +114,7 @@ app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
 // third-party AppInit hook DLL (PGPmapih.dll, Symantec Encryption Desktop)
 // was burning a core and freezing paints for ~20s at startup -- the stale
 // fragment artifacts were blamed on DirectComposition's oversized surface.
-// With the DLL out of the picture the legacy present path is strictly worse:
+// Without such a DLL in the picture the fallback present path is strictly worse:
 // its swapchain desyncs from the window during interactive resizes (the
 // renderer's viewport stays at the old size, so flex layouts overflow past
 // the real window edge) and it reintroduces exactly the artifacts it claimed
@@ -118,7 +127,11 @@ app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
 // therefore the startup index cost) bounded for every session after this.
 app.commandLine.appendSwitch("disk-cache-size", "134217728");
 
-/* 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?Encrypted browser cookie store 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶?*/
+/* ── Encrypted browser data store ────────────────────────────────────────
+ * Paths for the AES-256-GCM encrypted browser stores (cookies, localStorage,
+ * bookmarks, history, passwords, downloads) and the in-app browser session
+ * partition used to persist them. Everything the in-app browser saves is
+ * encrypted at rest under a per-install key. */
 
 // Dedicated directory for all browser data.
 const BROWSER_DIR = path.join(DATA_DIR, "browser");
@@ -131,8 +144,59 @@ const BROWSER_LOCALSTORAGE_FILE = path.join(BROWSER_DIR, "localstorage.enc");
 const BROWSER_BOOKMARKS_FILE = path.join(BROWSER_DIR, "bookmarks.enc");
 const BROWSER_HISTORY_FILE = path.join(BROWSER_DIR, "history.enc");
 const BROWSER_PASSWORDS_FILE = path.join(BROWSER_DIR, "passwords.enc");
+const BROWSER_DOWNLOADS_FILE = path.join(BROWSER_DIR, "downloads.enc");
 // Partition with persist: prefix so Chromium persists IndexedDB/Cache to disk.
 const BROWSER_PARTITION = "persist:encre-browser";
+
+/** Host-page zoom for the main window and the ESD child window.
+ *
+ *  `HOST_ZOOM` is the DEFAULT ("medium") interface size; the user can pick
+ *  "large" in Settings -> Personalization, which is exactly +0.10 on top of
+ *  the current factor (0.85 -> 0.95). All host zoom pins read the live
+ *  `hostZoom` variable, never this constant, so a size change survives the
+ *  geometry/DPI re-pins below. The tray popup keeps its own compact 0.85. */
+const HOST_ZOOM = 0.85;
+const HOST_ZOOM_LARGE = 0.95;
+const HOST_ZOOM_CACHE_FILE = path.join(DATA_DIR, "ui-interface-size.txt");
+
+/** Read the persisted interface size before any window is created. Unknown or
+ *  missing values fall back to "medium" (0.85). */
+function resolveStartupHostZoom(): number {
+  try {
+    const stored = fs.readFileSync(HOST_ZOOM_CACHE_FILE, "utf8").trim();
+    if (stored === "large") return HOST_ZOOM_LARGE;
+  } catch {
+    // First run or unreadable cache: use the medium default.
+  }
+  return HOST_ZOOM;
+}
+
+/** Persist and apply the host interface size ("medium" | "large"). */
+function setHostInterfaceSize(size: string): number {
+  hostZoom = size === "large" ? HOST_ZOOM_LARGE : HOST_ZOOM;
+  try {
+    fs.mkdirSync(path.dirname(HOST_ZOOM_CACHE_FILE), { recursive: true });
+    fs.writeFileSync(HOST_ZOOM_CACHE_FILE, hostZoom === HOST_ZOOM_LARGE ? "large" : "medium", "utf8");
+  } catch {
+    // Best effort only; the current session still switches immediately.
+  }
+  const apply = (wc: Electron.WebContents | null | undefined): void => {
+    if (!wc || wc.isDestroyed()) return;
+    try {
+      wc.setZoomFactor(hostZoom);
+      wc.invalidate();
+    } catch {
+      // Window gone between enumeration and write.
+    }
+  };
+  apply(mainWindow?.webContents);
+  for (const w of childWindows) {
+    if (!w.isDestroyed()) apply(w.webContents);
+  }
+  return hostZoom;
+}
+
+let hostZoom = resolveStartupHostZoom();
 
 // Desktop-Chrome identity for every in-app browser request and page. Electron's
 // stock UA advertises `Electron/x` plus the app name, and plenty of sites (MSN,
@@ -240,7 +304,27 @@ protocol.registerSchemesAsPrivileged([
 function getBrowserEncryptionKey(): Buffer {
   try {
     if (fs.existsSync(BROWSER_KEY_FILE)) {
-      return fs.readFileSync(BROWSER_KEY_FILE);
+      const existing = fs.readFileSync(BROWSER_KEY_FILE);
+      // A stored key MUST be exactly 32 bytes for AES-256-GCM. A truncated or
+      // corrupted key file (any other length) made `createCipheriv` throw
+      // "Invalid key length" on every write; the throw was swallowed by the
+      // save helpers' try/catch, so bookmark/history/cookie writes silently
+      // no-op'd while the IPC handlers still reported success. Treat a bad
+      // length as "no key" and regenerate one instead of failing forever.
+      if (existing.length === 32) return existing;
+      console.warn(
+        `[browser] stored encryption key has invalid length ${existing.length} (expected 32); backing up and regenerating`,
+      );
+      // The stored blob is the only copy of the key every browser store was
+      // encrypted under. Rotating without keeping it made the rotation
+      // irreversible: stores written under the old key could never be
+      // decrypted again. Park the unreadable blob next to the key file so a
+      // later recovery pass still has the bytes.
+      try {
+        fs.copyFileSync(BROWSER_KEY_FILE, BROWSER_KEY_FILE + ".bak");
+      } catch (bakErr) {
+        console.warn(`[browser] could not back up the unreadable key file: ${bakErr}`);
+      }
     }
   } catch {}
   // Generate a new 32-byte AES-256 key
@@ -345,6 +429,9 @@ function saveBrowserBookmarks(json: string): void {
     fs.writeFileSync(BROWSER_BOOKMARKS_FILE, encrypted);
   } catch (e) {
     console.error("[browser] failed to save bookmarks:", e);
+    // Rethrow so the IPC layer cannot swallow this and still report success —
+    // a broken key would otherwise make the star "work" while nothing persists.
+    throw e;
   }
 }
 
@@ -358,6 +445,104 @@ function loadBrowserBookmarks(): string | null {
     return decryptCookies(data);
   } catch {
     return null;
+  }
+}
+
+// ===== Download records (downloads flyout history) =====
+/** One entry in the download history. Persisted encrypted; completed rows are
+ *  capped (DOWNLOADS_KEEP) so the file cannot grow without bound. State:
+ *  progress | paused | completed | cancelled | interrupted. `sourceId` is the
+ *  guest webContents that initiated the transfer — the downloads flyout opens
+ *  automatically only in the view that hosts it (main window vs. ESD). */
+interface DownloadRecord {
+  id: string;
+  filename: string;
+  url: string;
+  path: string;
+  state: string;
+  receivedBytes: number;
+  totalBytes: number;
+  startedAt: number;
+  sourceId?: number;
+  /** File identity captured when the transfer completes, so existence can be
+   *  judged per-record instead of per-path. A deleted-then-re-downloaded file
+   *  lands on the SAME path with a NEWER birth time and a NEW file id; the id
+   *  (NTFS file index on Windows) is the strongest marker — it never changes
+   *  on edit, only on re-creation — so only the record that actually created
+   *  the current file reads as "exists" (the older records strike through). */
+  fileId?: number;
+  fileBirth?: number;
+  fileMtime?: number;
+  fileSize?: number;
+}
+const DOWNLOADS_KEEP = 100;
+/** Live DownloadItems by record id, so pause / resume can reach them after
+ *  the will-download callback returns. Swept on "done". */
+const activeDownloads = new Map<string, Electron.DownloadItem>();
+
+function loadBrowserDownloads(): DownloadRecord[] {
+  try {
+    if (!fs.existsSync(BROWSER_DOWNLOADS_FILE)) return [];
+    const raw = decryptCookies(fs.readFileSync(BROWSER_DOWNLOADS_FILE));
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? (arr as DownloadRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveBrowserDownloads(list: DownloadRecord[]): void {
+  try {
+    fs.mkdirSync(BROWSER_DIR, { recursive: true });
+    fs.writeFileSync(BROWSER_DOWNLOADS_FILE, encryptCookies(JSON.stringify(list)));
+  } catch (e) {
+    console.error("[browser] failed to save download records:", e);
+  }
+}
+
+/** Broadcast a download record to every window rendering the browser UI. */
+function broadcastDownload(rec: DownloadRecord): void {
+  const targets: Array<Electron.WebContents | undefined> = [
+    mainWindow?.webContents,
+    ...[...childWindows].map((w) => (w.isDestroyed() ? undefined : w.webContents)),
+  ];
+  for (const wc of targets) {
+    try { wc?.send("browser-download-progress", rec); } catch {}
+  }
+}
+
+/** Whether THIS record's file is still at its recorded path. A path can be
+ *  reused after deletion (a re-download lands on the freed name), so a plain
+ *  path-exists check would mark every record sharing that path as present.
+ *  Instead compare the stored file identity:
+ *   - fileId (NTFS file index / inode) is the strongest marker — it changes
+ *     only when the file is re-created, never on edit, so only the record
+ *     that actually created the CURRENT file matches;
+ *   - birth time / mtime+size are fallbacks when the id is unavailable;
+ *   - legacy records saved before identity capture have no fingerprint: the
+ *     file THAT download created has a birth time ≈ its startedAt (Chromium
+ *     opens the file when the transfer begins), so a file at the path created
+ *     much later is a re-download of the same name — NOT this record's file. */
+function downloadFileExists(rec: DownloadRecord): boolean {
+  if (!rec.path) return false;
+  try {
+    const st = fs.statSync(rec.path);
+    if (!st.isFile()) return false;
+    if (rec.fileId !== undefined && rec.fileId !== 0 && st.ino !== 0) {
+      return st.ino === rec.fileId && st.size === rec.fileSize;
+    }
+    if (rec.fileBirth !== undefined && st.birthtimeMs > 0) {
+      return Math.abs(st.birthtimeMs - rec.fileBirth) < 1;
+    }
+    if (rec.fileMtime !== undefined && rec.fileSize !== undefined) {
+      return Math.abs(st.mtimeMs - rec.fileMtime) < 1 && st.size === rec.fileSize;
+    }
+    // Legacy record: the file at the path was created near this record's own
+    // download start only if it IS the record's file. A re-created file has a
+    // birth time far past `startedAt`, so the record reads as missing.
+    return Math.abs(st.birthtimeMs - rec.startedAt) < 120000;
+  } catch {
+    return false;
   }
 }
 
@@ -468,7 +653,6 @@ interface BrowserOpts {
   doNotTrack: boolean;
   denyPermissions: boolean;
   blockThirdPartyCookies: boolean;
-  askBeforeDownload: boolean;
   downloadDir: string;
   forceLightPage: boolean;
   mobileIdentity: boolean;
@@ -480,7 +664,6 @@ const _browserOpts: BrowserOpts = {
   doNotTrack: false,
   denyPermissions: false,
   blockThirdPartyCookies: false,
-  askBeforeDownload: true,
   downloadDir: "",
   forceLightPage: true,
   mobileIdentity: false,
@@ -495,14 +678,20 @@ const _browserPromptablePermissions = new Set([
   "clipboard-read", "display-capture",
 ]);
 
-// The browser partition's storage init (Chromium opening every LevelDB under
-// it and rebuilding the Simple Cache / Code Cache / Service Worker indexes)
-// scales with the partition's file count -- 330MB / ~3000 files froze the
-// main thread for ~20s at startup (watchdog). Startup therefore loads the
-// session EAGERLY and IN PARALLEL: first a threadpool-side pre-clean shrinks
-// the regenerable cache dirs (fs.promises -- never the main loop), then the
-// partition is opened over a few MB instead of 330MB. Window, backend and
-// tray startup all proceed simultaneously; nothing waits for this chain.
+// The in-app browser partition must never be opened on the startup path:
+// initializing persist:encre-browser posts native storage/network-context
+// init tasks onto the browser-process UI thread, and on the reference machine
+// those blocked the loop for 20-35s straight (watchdog) -- the whole app froze
+// (window could not be dragged, the renderer's first sync storage IPC stalled
+// the same 20s+). session.fromPartition() itself returns in 2-3ms; the block
+// is the native init that follows, and it reproduced even with a trimmed 26MB
+// or a brand-new partition, so it is the open itself on that machine, not
+// cache size. The session is therefore initialized LAZILY: will-attach-webview
+// and every browser IPC handler call ensureBrowserSession() before touching
+// the partition, so the one-time open cost is paid at the first in-app browser
+// use instead of at every startup. A threadpool-side pre-clean still runs
+// first, shrinking regenerable cache dirs (fs.promises -- never the main
+// loop) before the partition is opened.
 let _browserSessionReady = false;
 let _browserSetupScheduled = false;
 
@@ -599,9 +788,27 @@ function setupBrowserSession(): void {
 
   // Downloads.  With no handler Chromium already puts up its own Save-As
   // prompt, so "ask where to save" is just not interfering; the other choice
-  // resolves a path here so a click never stalls on a dialog.
-  bs.on("will-download", (_event, item) => {
-    if (_browserOpts.askBeforeDownload) return;
+  // resolves a path here so a click never stalls on a dialog.  EITHER WAY the
+  // item is tracked into the encrypted download history so the toolbar's
+  // downloads flyout can show progress and re-open finished files.
+  bs.on("will-download", (_event, item, webContents) => {
+    const rec: DownloadRecord = {
+      id: `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      filename: path.basename(item.getFilename() || "") || `download-${Date.now()}`,
+      url: item.getURL() || "",
+      path: "",
+      state: "progress",
+      receivedBytes: 0,
+      totalBytes: item.getTotalBytes() || 0,
+      startedAt: Date.now(),
+      sourceId: webContents?.id,
+    };
+    // Keep the live item reachable for pause / resume (browser:download-*).
+    activeDownloads.set(rec.id, item);
+    // Browser downloads never pop the system Save-As dialog: the transfer
+    // always goes straight to the folder picked in Settings (or the OS default
+    // when none is configured) and its progress shows in the toolbar's
+    // downloads flyout — the Edge behavior a download history relies on.
     try {
       const dir = _browserOpts.downloadDir && fs.existsSync(_browserOpts.downloadDir)
         ? _browserOpts.downloadDir
@@ -615,9 +822,72 @@ function setupBrowserSession(): void {
       let target = path.join(dir, raw);
       for (let n = 1; fs.existsSync(target); n++) target = path.join(dir, `${stem} (${n})${ext}`);
       item.setSavePath(target);
+      rec.path = target;
+      // The history row must show the ACTUAL on-disk name: the dedup above may
+      // have turned "a.zip" into "a (2).zip", and the record must reflect that
+      // or the flyout shows two rows both named "a.zip" and looks like no
+      // auto-rename happened.
+      rec.filename = path.basename(target);
     } catch {
-      // Anything unexpected: leave the prompt in place rather than lose it.
+      // Anything unexpected (e.g. an unwritable folder): leave the record in
+      // place and let Chromium fall back to its own save prompt rather than
+      // silently lose the file.
     }
+    const persist = () => {
+      const list = loadBrowserDownloads();
+      const idx = list.findIndex((r) => r.id === rec.id);
+      if (idx >= 0) list[idx] = rec;
+      else list.unshift(rec);
+      // Keep the newest completed rows only; in-flight ones are never dropped.
+      const cut = list.filter((r, i) => r.state !== "completed" || i < DOWNLOADS_KEEP);
+      saveBrowserDownloads(cut);
+    };
+    // Persist at most twice a second while bytes flow (each write decrypts the
+    // whole store); the final state always saves immediately.
+    let saveTimer: ReturnType<typeof setTimeout> | null = null;
+    item.on("updated", () => {
+      rec.receivedBytes = item.getReceivedBytes();
+      rec.totalBytes = item.getTotalBytes() || rec.totalBytes;
+      // Pausing keeps the item in the "progressing" state, so reflect it in the
+      // record explicitly — the row must show a Resume control, not a paused bar.
+      rec.state = item.isPaused() ? "paused" : "progress";
+      broadcastDownload(rec);
+      if (!saveTimer) {
+        saveTimer = setTimeout(() => {
+          saveTimer = null;
+          persist();
+        }, 500);
+      }
+    });
+    item.once("done", () => {
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+      activeDownloads.delete(rec.id);
+      rec.receivedBytes = item.getReceivedBytes();
+      rec.totalBytes = item.getTotalBytes() || rec.totalBytes;
+      // For the Save-As path the chosen file only exists after the prompt.
+      // Also re-read the real name so the record matches the file on disk.
+      try {
+        const sp = item.getSavePath();
+        if (sp) { rec.path = sp; rec.filename = path.basename(sp); }
+      } catch {}
+      rec.state = item.getState() === "completed" ? "completed" : item.getState() === "cancelled" ? "cancelled" : "interrupted";
+      // Capture the file identity so a later existence check compares the
+      // record to ITS file, not to whatever currently occupies the path.
+      // Done BEFORE persist so the stored record carries the fingerprint.
+      if (rec.state === "completed" && rec.path) {
+        try {
+          const st = fs.statSync(rec.path);
+          rec.fileId = st.ino;
+          rec.fileBirth = st.birthtimeMs;
+          rec.fileMtime = st.mtimeMs;
+          rec.fileSize = st.size;
+        } catch {}
+      }
+      persist();
+      broadcastDownload(rec);
+    });
+    broadcastDownload(rec);
+    persist();
   });
 
   // In-memory cache of the latest cookie JSON …used for synchronous save on quit
@@ -849,6 +1119,24 @@ function setupBrowserSession(): void {
     }
     callback(allowed.has(permission));
   });
+  // Some APIs (notably geolocation) consult the CHECK layer first, and without
+  // a check handler the renderer never learns a denial: a page that fired
+  // getCurrentPosition() sits on its "定位中" indicator forever even though the
+  // request handler said no. Mirror the request gate here so a denied
+  // permission reads as "denied" to navigator.permissions.query() and the call
+  // rejects immediately with PERMISSION_DENIED instead of hanging.
+  bs.setPermissionCheckHandler((_wc, permission, requestingOrigin, _details) => {
+    if (_browserOpts.denyPermissions && _browserPromptablePermissions.has(permission)) {
+      return false;
+    }
+    let origin = "";
+    try { origin = new URL(requestingOrigin).origin; } catch {}
+    if (origin) {
+      const perms = originPerms.get(origin);
+      if (perms && perms.has(permission)) return perms.get(permission)!;
+    }
+    return allowed.has(permission);
+  });
   (global as any).__browserOriginPerms = originPerms;
   (global as any).__browserRequestedPerms = originRequestedPerms;
 
@@ -1030,6 +1318,50 @@ ipcMain.handle("browser:list-permissions", async (): Promise<Array<{ origin: str
 });
 
 // ===== Bookmarks IPC =====
+/**
+ * Fetches the site's favicon and returns it as a data URL so it can be
+ * STORED with the bookmark. Real-time favicon services (e.g. Google s2)
+ * are unreachable in some networks, so the icon is captured once, at save
+ * time, offline thereafter. Falls back through the site's own
+ * `/favicon.ico`; returns undefined when nothing can be fetched.
+ */
+async function fetchFaviconDataUrl(pageUrl: string, knownUrl?: string): Promise<string | undefined> {
+  try {
+    const u = new URL(pageUrl);
+    // The page's own <link rel="icon"> URL (reported by page-favicon-updated)
+    // is the only reliable source — most sites don't serve /favicon.ico at the
+    // origin (they ship an asset path like /assets/favicon.svg instead).
+    const candidates = [
+      ...(knownUrl ? [knownUrl] : []),
+      `${u.origin}/favicon.ico`,
+    ];
+    for (const url of candidates) {
+      try {
+        const res = await fetch(url, {
+          signal: AbortSignal.timeout(8000),
+          redirect: "follow",
+        });
+        if (!res.ok) continue;
+        const buf = Buffer.from(await res.arrayBuffer());
+        // Too small to be a real icon (a 0-byte or 1-byte 404 body).
+        if (buf.length < 64) continue;
+        // Sniff the MIME: servers often mislabel favicons.
+        let mime = "image/x-icon";
+        if (buf[0] === 0x89 && buf[1] === 0x50) mime = "image/png";
+        else if (buf[0] === 0xff && buf[1] === 0xd8) mime = "image/jpeg";
+        else if (buf[0] === 0x47 && buf[1] === 0x49) mime = "image/gif";
+        else if (buf.length > 12 && buf.toString("ascii", 0, 4) === "RIFF") mime = "image/webp";
+        else {
+          const head = buf.toString("utf8", 0, Math.min(256, buf.length)).trimStart();
+          if (head.startsWith("<svg") || head.startsWith("<?xml")) mime = "image/svg+xml";
+        }
+        return `data:${mime};base64,${buf.toString("base64")}`;
+      } catch {}
+    }
+  } catch {}
+  return undefined;
+}
+
 ipcMain.handle("browser:get-bookmarks", async () => {
   const raw = loadBrowserBookmarks();
   if (raw) {
@@ -1050,12 +1382,97 @@ ipcMain.handle("browser:set-bookmarks", async (_e, data: any) => {
   return { success: true };
 });
 
-ipcMain.handle("browser:add-bookmark", async (_e, entry: { url: string; title: string }) => {
+// ===== Downloads history IPC =====
+// The renderer needs to know whether each row's file is still at its recorded
+// path (the row shows a strikethrough once it was moved / deleted). Computed on
+// every fetch so a flyout reopened after a deletion reflects reality, while the
+// record itself is never dropped — it stays as history either way. The check is
+// identity-based (birth time / mtime + size), never path-only: a re-downloaded
+// file reuses the freed path, so only the record that created the CURRENT file
+// reads as existing.
+ipcMain.handle("browser:get-downloads", async () =>
+  loadBrowserDownloads().map((r) => ({ ...r, exists: downloadFileExists(r) }))
+);
+ipcMain.handle("browser:download-open", async (_e, id: string) => {
+  const rec = loadBrowserDownloads().find((r) => r.id === id);
+  if (!rec?.path) return { success: false };
+  try {
+    await shell.openPath(rec.path);
+    return { success: true };
+  } catch (e: any) {
+    return { success: false, error: String(e?.message || e) };
+  }
+});
+ipcMain.handle("browser:download-show", async (_e, id: string) => {
+  const rec = loadBrowserDownloads().find((r) => r.id === id);
+  if (!rec?.path) return { success: false };
+  shell.showItemInFolder(rec.path);
+  return { success: true };
+});
+ipcMain.handle("browser:download-remove", async (_e, id: string) => {
+  activeDownloads.delete(id);
+  saveBrowserDownloads(loadBrowserDownloads().filter((r) => r.id !== id));
+  return { success: true };
+});
+
+/** Update one record's state in the encrypted store and relay the change to
+ *  every window (used by the pause/resume/retry actions below). */
+function setDownloadState(id: string, state: string): void {
+  const list = loadBrowserDownloads();
+  const rec = list.find((r) => r.id === id);
+  if (!rec) return;
+  rec.state = state;
+  saveBrowserDownloads(list);
+  broadcastDownload(rec);
+}
+
+ipcMain.handle("browser:download-pause", async (_e, id: string) => {
+  const item = activeDownloads.get(id);
+  if (!item || item.getState() !== "progressing") return { success: false };
+  try {
+    item.pause();
+    setDownloadState(id, "paused");
+    return { success: true };
+  } catch (e: any) {
+    return { success: false, error: String(e?.message || e) };
+  }
+});
+
+ipcMain.handle("browser:download-resume", async (_e, id: string) => {
+  const item = activeDownloads.get(id);
+  if (!item) return { success: false };
+  try {
+    item.resume();
+    setDownloadState(id, "progress");
+    return { success: true };
+  } catch (e: any) {
+    return { success: false, error: String(e?.message || e) };
+  }
+});
+
+// Retry re-issues the ORIGINAL URL as a brand-new transfer (Edge/Chrome Retry
+// behaviour). will-download fires again for the new item, which creates a fresh
+// record at the top of the history — the failed row stays visible beneath it.
+ipcMain.handle("browser:download-retry", async (_e, id: string) => {
+  const rec = loadBrowserDownloads().find((r) => r.id === id);
+  if (!rec?.url) return { success: false };
+  try {
+    session.fromPartition(BROWSER_PARTITION).downloadURL(rec.url);
+    return { success: true };
+  } catch (e: any) {
+    return { success: false, error: String(e?.message || e) };
+  }
+});
+
+ipcMain.handle("browser:add-bookmark", async (_e, entry: { url: string; title: string; faviconUrl?: string }) => {
   const raw = loadBrowserBookmarks();
   const data = raw ? JSON.parse(raw) : { checksum: "", roots: { bookmark_bar: { children: [], date_added: "0", date_modified: "0", guid: "", id: "1", name: "Bookmarks bar", type: "folder" }, other: { children: [], date_added: "0", date_modified: "0", guid: "", id: "2", name: "Other bookmarks", type: "folder" } }, version: 1 };
   const bar = data.roots.bookmark_bar;
   const guid = "bm_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
   const id = String(bar.children.length + 1);
+  // Capture the site's favicon NOW and store it with the entry: the page's own
+  // icon URL (knownUrl) is tried first, then the origin's /favicon.ico.
+  const icon = entry.url ? await fetchFaviconDataUrl(entry.url, entry.faviconUrl) : undefined;
   bar.children.push({
     date_added: String(Date.now() * 1000 + 11644473600000000),
     guid,
@@ -1063,11 +1480,40 @@ ipcMain.handle("browser:add-bookmark", async (_e, entry: { url: string; title: s
     name: entry.title || entry.url,
     type: "url",
     url: entry.url,
+    ...(icon ? { icon } : {}),
   });
   bar.date_modified = String(Date.now() * 1000 + 11644473600000000);
   data.checksum = guid;
   saveBrowserBookmarks(JSON.stringify(data));
   return { success: true };
+});
+
+// Backfill a stored favicon for an existing bookmark that was saved before the
+// real-icon capture (or whose capture failed). The flyout calls this lazily for
+// entries still on the lettered fallback; the icon is persisted so the next
+// open needs no network. Returns the data URL, or null when nothing is found.
+ipcMain.handle("browser:backfill-bookmark-icon", async (_e, url: string) => {
+  if (!url) return null;
+  const data = loadBrowserBookmarks();
+  if (!data) return null;
+  try {
+    const parsed = JSON.parse(data);
+    const icon = await fetchFaviconDataUrl(url);
+    if (!icon) return null;
+    let found = false;
+    const apply = (arr: any[]) => {
+      for (const c of arr) {
+        if (c.type === "url" && c.url === url && !c.icon) { c.icon = icon; found = true; }
+        if (c.type === "folder" && c.children) apply(c.children);
+      }
+    };
+    apply(parsed.roots?.bookmark_bar?.children || []);
+    apply(parsed.roots?.other?.children || []);
+    if (found) saveBrowserBookmarks(JSON.stringify(parsed));
+    return icon;
+  } catch {
+    return null;
+  }
 });
 
 ipcMain.handle("browser:remove-bookmark", async (_e, url: string) => {
@@ -1178,59 +1624,138 @@ interface DetectedBrowser {
   hasBookmarks: boolean;
   hasCookies: boolean;
   hasHistory: boolean;
+  hasPasswords: boolean;
 }
 
+/** Per-OS profile dirs: Windows keeps browser data under %LOCALAPPDATA% /
+ *  %APPDATA%, macOS under ~/Library/Application Support, Linux under
+ *  ~/.config. Firefox uses its own base (passed to the profiles.ini reader). */
+const winLocal = process.env.LOCALAPPDATA || "";
+const winRoam = process.env.APPDATA || "";
+const macSupport = (rel: string): string => path.join(os.homedir(), "Library", "Application Support", ...rel.split("/"));
+const linConfig = (rel: string): string => path.join(os.homedir(), ".config", ...rel.split("/"));
+const byPlatform = (winRel: string, macRel: string, linRel: string): string =>
+  process.platform === "darwin" ? macSupport(macRel)
+  : process.platform === "win32" ? path.join(winLocal, ...winRel.split("\\"))
+  : linConfig(linRel);
+const firefoxBase = (): string =>
+  process.platform === "darwin" ? macSupport("Firefox")
+  : process.platform === "win32" ? path.join(winRoam, "Mozilla", "Firefox")
+  : path.join(os.homedir(), ".mozilla", "firefox");
+
 const BROWSER_PROFILES: Array<{ id: string; name: string; profileDir: string; executableDir: string; exeName: string }> = [
-  { id: "chrome", name: "Google Chrome", profileDir: path.join(process.env.LOCALAPPDATA || "", "Google\\Chrome\\User Data\\Default"), executableDir: path.join(process.env.LOCALAPPDATA || "", "Google\\Chrome\\Application"), exeName: "chrome.exe" },
-  { id: "edge", name: "Microsoft Edge", profileDir: path.join(process.env.LOCALAPPDATA || "", "Microsoft\\Edge\\User Data\\Default"), executableDir: path.join(process.env.LOCALAPPDATA || "", "Microsoft\\Edge\\Application"), exeName: "msedge.exe" },
-  { id: "brave", name: "Brave", profileDir: path.join(process.env.LOCALAPPDATA || "", "BraveSoftware\\Brave-Browser\\User Data\\Default"), executableDir: path.join(process.env.LOCALAPPDATA || "", "BraveSoftware\\Brave-Browser\\Application"), exeName: "brave.exe" },
-  { id: "opera", name: "Opera", profileDir: path.join(process.env.APPDATA || "", "Opera Software\\Opera Stable"), executableDir: path.join(process.env.PROGRAMFILES || "C:\\Program Files", "Opera"), exeName: "launcher.exe" },
-  { id: "vivaldi", name: "Vivaldi", profileDir: path.join(process.env.LOCALAPPDATA || "", "Vivaldi\\User Data\\Default"), executableDir: path.join(process.env.LOCALAPPDATA || "", "Vivaldi\\Application"), exeName: "vivaldi.exe" },
-  { id: "yandex", name: "Yandex Browser", profileDir: path.join(process.env.LOCALAPPDATA || "", "Yandex\\YandexBrowser\\User Data\\Default"), executableDir: path.join(process.env.LOCALAPPDATA || "", "Yandex\\YandexBrowser\\Application"), exeName: "browser.exe" },
-  { id: "chromium", name: "Chromium", profileDir: path.join(process.env.LOCALAPPDATA || "", "Chromium\\User Data\\Default"), executableDir: path.join(process.env.LOCALAPPDATA || "", "Chromium\\Application"), exeName: "chrome.exe" },
+  { id: "chrome", name: "Google Chrome", profileDir: byPlatform("Google\\Chrome\\User Data\\Default", "Google/Chrome/Default", "google-chrome/Default"), executableDir: path.join(winLocal, "Google\\Chrome\\Application"), exeName: "chrome.exe" },
+  { id: "edge", name: "Microsoft Edge", profileDir: byPlatform("Microsoft\\Edge\\User Data\\Default", "Microsoft Edge/Default", "microsoft-edge/Default"), executableDir: path.join(winLocal, "Microsoft\\Edge\\Application"), exeName: "msedge.exe" },
+  { id: "brave", name: "Brave", profileDir: byPlatform("BraveSoftware\\Brave-Browser\\User Data\\Default", "BraveSoftware/Brave-Browser/Default", "BraveSoftware/Brave-Browser/Default"), executableDir: path.join(winLocal, "BraveSoftware\\Brave-Browser\\Application"), exeName: "brave.exe" },
+  { id: "opera", name: "Opera", profileDir: byPlatform("Opera Software\\Opera Stable", "com.operasoftware.Opera", "opera"), executableDir: path.join(process.env.PROGRAMFILES || "C:\\Program Files", "Opera"), exeName: "launcher.exe" },
+  { id: "vivaldi", name: "Vivaldi", profileDir: byPlatform("Vivaldi\\User Data\\Default", "Vivaldi/Default", "vivaldi/Default"), executableDir: path.join(winLocal, "Vivaldi\\Application"), exeName: "vivaldi.exe" },
+  { id: "yandex", name: "Yandex Browser", profileDir: byPlatform("Yandex\\YandexBrowser\\User Data\\Default", "Yandex/YandexBrowser/Default", "yandex-browser/Default"), executableDir: path.join(winLocal, "Yandex\\YandexBrowser\\Application"), exeName: "browser.exe" },
+  { id: "chromium", name: "Chromium", profileDir: byPlatform("Chromium\\User Data\\Default", "Chromium/Default", "chromium/Default"), executableDir: path.join(winLocal, "Chromium\\Application"), exeName: "chrome.exe" },
+  // Chromium forks with stable, well-known data locations.
+  { id: "360chrome", name: "360 极速浏览器", profileDir: path.join(winLocal, "360Chrome\\Chrome\\User Data\\Default"), executableDir: "", exeName: "" },
+  { id: "qqbrowser", name: "QQ 浏览器", profileDir: path.join(winRoam, "Tencent\\QQBrowser\\User Data\\Default"), executableDir: "", exeName: "" },
+  { id: "whale", name: "NAVER Whale", profileDir: byPlatform("Naver\\Whale\\User Data\\Default", "Naver/Whale/Default", "naver-whale/Default"), executableDir: "", exeName: "" },
+  { id: "coccoc", name: "Cốc Cốc", profileDir: byPlatform("CocCoc\\Browser\\User Data\\Default", "CocCoc/Browser/Default", "coccoc/Default"), executableDir: "", exeName: "" },
   { id: "firefox", name: "Firefox", profileDir: "", executableDir: path.join(process.env.PROGRAMFILES || "C:\\Program Files", "Mozilla Firefox"), exeName: "firefox.exe" },
 ];
 
-function findFirefoxProfileDir(): string | null {
-  const profilesIni = path.join(process.env.APPDATA || "", "Mozilla\\Firefox\\profiles.ini");
-  if (!fs.existsSync(profilesIni)) return null;
+function findFirefoxProfileDirs(): string[] {
+  const base = firefoxBase();
+  const profilesIni = path.join(base, "profiles.ini");
+  if (!fs.existsSync(profilesIni)) return [];
   try {
+    // profiles.ini declares EVERY profile ([Profile] sections with Path=…);
+    // parse them all instead of only the default one.
     const content = fs.readFileSync(profilesIni, "utf-8");
-    const match = content.match(/Default=Profiles\/([^\r\n]+)/);
-    if (match) {
-      const dir = path.join(process.env.APPDATA || "", "Mozilla\\Firefox\\Profiles", match[1]);
-      if (fs.existsSync(dir)) return dir;
+    const dirs: string[] = [];
+    const re = /Path=(?:Profiles\/)?([^\r\n]+)/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(content)) !== null) {
+      const dir = path.join(base, "Profiles", m[1]);
+      if (fs.existsSync(dir) && !dirs.includes(dir)) dirs.push(dir);
     }
-    const fallback = content.match(/Path=Profiles\/([^\r\n]+)/);
-    if (fallback) {
-      const dir = path.join(process.env.APPDATA || "", "Mozilla\\Firefox\\Profiles", fallback[1]);
-      if (fs.existsSync(dir)) return dir;
-    }
+    return dirs;
   } catch {}
-  return null;
+  return [];
+}
+
+/** Every candidate profile dir of a Chromium-family browser: the configured
+ *  "Default" itself plus ALL sibling dirs under the same "User Data" root,
+ *  so extra profiles ("Profile 1", "Profile 2", …) are found recursively at
+ *  the level Chromium actually stores them. */
+function findChromiumProfileDirs(root: string, configured: string): string[] {
+  const dirs = fs.existsSync(configured) ? [configured] : [];
+  if (fs.existsSync(root)) {
+    try {
+      for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const dir = path.join(root, entry.name);
+        if (!dirs.includes(dir)) dirs.push(dir);
+      }
+    } catch {}
+  }
+  return dirs;
+}
+
+/** Friendly profile label from the browser's "Local State" (the display name
+ *  the user gave the profile), falling back to the folder name. */
+function chromiumProfileLabel(root: string, dir: string): string {
+  try {
+    const localState = JSON.parse(fs.readFileSync(path.join(root, "Local State"), "utf-8"));
+    const cache = localState?.profile?.info_cache || {};
+    const info = cache[path.basename(dir)];
+    if (info?.name) return String(info.name);
+  } catch {}
+  return path.basename(dir);
 }
 
 ipcMain.handle("browser:detect-browsers", async (): Promise<DetectedBrowser[]> => {
   const result: DetectedBrowser[] = [];
   for (const b of BROWSER_PROFILES) {
-    let profilePath = b.profileDir;
+    /** Availability of the four importable data kinds inside one profile dir. */
+    const inspect = (profilePath: string) => ({
+      hasBookmarks: b.id === "firefox"
+        ? fs.existsSync(path.join(profilePath, "places.sqlite"))
+        : fs.existsSync(path.join(profilePath, "Bookmarks")),
+      hasCookies: b.id === "firefox"
+        ? fs.existsSync(path.join(profilePath, "cookies.sqlite"))
+        : fs.existsSync(path.join(profilePath, "Cookies")),
+      hasHistory: b.id === "firefox"
+        ? fs.existsSync(path.join(profilePath, "places.sqlite"))
+        : fs.existsSync(path.join(profilePath, "History")),
+      // Passwords: Chrome-family keeps them in the "Login Data" SQLite; Firefox
+      // uses its own key4.db encryption, which is not read here, so only the
+      // Chromium family advertises password import.
+      hasPasswords: b.id !== "firefox"
+        && fs.existsSync(path.join(profilePath, "Login Data")),
+    });
+
     if (b.id === "firefox") {
-      const ff = findFirefoxProfileDir();
-      if (!ff) continue;
-      profilePath = ff;
+      for (const dir of findFirefoxProfileDirs()) {
+        const has = inspect(dir);
+        if (has.hasBookmarks || has.hasCookies || has.hasHistory || has.hasPasswords) {
+          const label = path.basename(dir).replace(/^[^.]+\./, "");
+          result.push({ id: b.id, name: label ? `${b.name} · ${decodeURIComponent(label)}` : b.name, profilePath: dir, ...has });
+        }
+      }
+      continue;
     }
-    if (!fs.existsSync(profilePath)) continue;
-    const hasBookmarks = b.id === "firefox"
-      ? fs.existsSync(path.join(profilePath, "places.sqlite"))
-      : fs.existsSync(path.join(profilePath, "Bookmarks"));
-    const hasCookies = b.id === "firefox"
-      ? fs.existsSync(path.join(profilePath, "cookies.sqlite"))
-      : fs.existsSync(path.join(profilePath, "Cookies"));
-    const hasHistory = b.id === "firefox"
-      ? fs.existsSync(path.join(profilePath, "places.sqlite"))
-      : fs.existsSync(path.join(profilePath, "History"));
-    if (hasBookmarks || hasCookies || hasHistory) {
-      result.push({ id: b.id, name: b.name, profilePath, hasBookmarks, hasCookies, hasHistory });
+
+    // Chromium family: scan the "User Data" root for every profile dir.
+    const configured = b.profileDir;
+    const root = path.basename(configured) === "Default" ? path.dirname(configured) : configured;
+    const found: Array<{ dir: string; label: string; has: ReturnType<typeof inspect> }> = [];
+    for (const dir of findChromiumProfileDirs(root, configured)) {
+      const has = inspect(dir);
+      if (has.hasBookmarks || has.hasCookies || has.hasHistory || has.hasPasswords) {
+        found.push({ dir, label: chromiumProfileLabel(root, dir), has });
+      }
+    }
+    for (const f of found) {
+      // Only decorate the name when the browser really has several profiles,
+      // so a plain single-profile install keeps its clean label.
+      const name = found.length > 1 ? `${b.name} · ${f.label}` : b.name;
+      result.push({ id: b.id, name, profilePath: f.dir, ...f.has });
     }
   }
   return result;
@@ -1549,9 +2074,9 @@ ipcMain.handle("browser:export-all", async (): Promise<{ success: boolean; error
 });
 
 
-/* 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?Terminal sessions 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶?*/
+/* Registry of live pseudo-terminal (pty) sessions and their id counter. node-pty is loaded lazily; terminal features degrade gracefully when it is unavailable. */
 
-/* 闂傚倷绀侀崯鍧楀储濠婂牆纾婚柟鍓х帛閻撳啴鏌涜箛鎿冩Ц濞?CDP WebSocket Relay 闂傚倷绀侀崯鍧楀储濠婂牆纾婚柟鍓х帛閻撳啴鏌涜箛鎿冩Ц濞存粓绠栧娲礃閹绘帒杈呴梺绋款儐閹瑰洭寮诲澶婄濠㈣泛锕ｆ竟鏇㈡⒒娴ｇ鏆遍柛妯荤矒瀹曟垿骞樼紒妯煎帗闂佺绻愰ˇ顖涚妤ｅ啯鈷戦柛鎰絻鐢劑鏌涚€ｎ偅宕岄柡灞界Ч瀹曟寰勬繝浣割棜闂傚倷绀侀崯鍧楀储濠婂牆纾婚柟鍓х帛閻撳啴鏌涜箛鎿冩Ц濞存粓绠栧娲礃閹绘帒杈呴梺绋款儐閹瑰洭寮诲澶婄濠㈣泛锕ｆ竟鏇㈡⒒娴ｇ鏆遍柛妯荤矒瀹曟垿骞樼紒妯煎帗闂佺绻愰ˇ顖涚妤ｅ啯鈷戦柛鎰絻鐢劑鏌涚€ｎ偅宕岄柡灞界Ч瀹曟寰勬繝浣割棜闂傚倷绀侀崯鍧楀储濠婂牆纾婚柟鍓х帛閻撳啴鏌涜箛鎿冩Ц濞存粓绠栧娲礃閹绘帒杈呴梺绋款儐閹瑰洭寮诲澶婄濠㈣泛锕ｆ竟鏇㈡⒒娴ｇ鏆遍柛妯荤矒瀹曟垿骞樼紒妯煎帗闂佺绻愰ˇ顖涚妤ｅ啯鈷戦柛鎰絻鐢劑鏌涚€ｎ偅宕岄柡灞界Ч瀹曟寰勬繝浣割棜闂傚倷绀侀崯鍧楀储濠婂牆纾婚柟鍓х帛閻撳啴鏌涜箛鎿冩Ц濞存粓绠栧娲礃閹绘帒杈呴梺绋款儐閹瑰洭寮诲澶婄濠㈣泛锕ｆ竟鏇㈡⒒娴ｇ鏆遍柛妯荤矒瀹曟垿骞樼紒妯煎帗闂佺绻愰ˇ顖涚妤ｅ啯鈷戦柛鎰絻鐢劑鏌涚€ｎ偅宕岄柡灞界Ч瀹曟寰勬繝浣割棜闂傚倷绀侀崯鍧楀储濠婂牆纾婚柟鍓х帛閻撳啴鏌涜箛鎿冩Ц濞存粓绠栧娲礃閹绘帒杈呴梺绋款儐閹瑰洭寮诲澶婄濠㈣泛锕ｆ竟鏇㈡⒒娴ｇ鏆遍柛妯荤矒瀹曟垿骞樼紒妯煎帗闂佺绻愰ˇ顖涚妤ｅ啯鈷戦柛鎰絻鐢劑鏌涚€ｎ偅宕岄柡灞界Ч瀹曟寰勬繝浣割棜闂傚倷绀侀崯鍧楀储濠婂牆纾婚柟鍓х帛閻撳啴鏌涜箛鎿冩Ц濞存粓绠栧娲礃閹绘帒杈呴梺绋款儐閹瑰洭寮诲澶婄濠㈣泛锕ｆ竟鏇㈡⒒娴ｇ鏆遍柛妯荤矒瀹曟垿骞樼紒妯煎帗闂佺绻愰ˇ顖涚妤ｅ啯鈷戦柛鎰絻鐢劑鏌涚€ｎ偅宕岄柡灞界Ч瀹曟寰勬繝浣割棜 */
+/* WebSocket relay that bridges the in-app BrowserView DevTools protocol to the renderer, plus client-side CDP connection tracking. */
 
 let cdpServer: http.Server | null = null;
 let cdpWss: WebSocketServer | null = null;
@@ -1595,7 +2120,7 @@ function getDataDir(): string {
   return path.join(home, ".dunimd", "encre");
 }
 
-/* 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?Service management helpers 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑?*/
+/* Helpers for starting, stopping, and tracking long-lived background services (bundled backend processes) and reporting their health and status. */
 
 /**
  * Reads the PID recorded in the service PID file.
@@ -1627,16 +2152,23 @@ function isProcessRunning(pid: number): boolean {
 }
 
 /**
- * Kills a backend process (and its children) by PID.
+ * Kills a backend process (and its children) by PID without ever blocking
+ * the browser-process main thread: a synchronous taskkill here froze the
+ * welcome screen for up to its full timeout whenever a previous run left a
+ * half-dead backend behind (the probabilistic startup freeze).
  * On Windows uses `taskkill /F /T` (force + tree); on POSIX sends SIGKILL to
- * the process group (negative pid).
+ * the process group (negative pid). The spawned taskkill survives this
+ * process's own exit, so quit paths may fire-and-forget it.
  * @param pid - The process id (or process-group id) to kill.
  */
-function killServiceByPid(pid: number): void {
+async function killServiceByPid(pid: number): Promise<void> {
   try {
     if (process.platform === "win32") {
       // /F = force, /T = tree kill (children too)
-      execSync(`taskkill /PID ${pid} /F /T`, { stdio: "ignore", timeout: 3000 });
+      await promisify(execFile)("taskkill", ["/PID", String(pid), "/F", "/T"], {
+        windowsHide: true,
+        timeout: 5000,
+      });
     } else {
       // Kill the full process group …-pid means "process group id"
       try { process.kill(-pid, "SIGKILL"); } catch { process.kill(pid, "SIGKILL"); }
@@ -1649,7 +2181,7 @@ function killProcessOnPort(port: number): void {
   if (process.platform === "win32") {
     // Detached fire-and-forget: netstat/Get-NetTCPConnection enumeration is
     // slow and must never block quit. The tracked server tree has already
-    // been killed synchronously; this only sweeps a stray port holder.
+    // been killed asynchronously; this only sweeps a stray port holder.
     spawn(
       "powershell",
       [
@@ -1737,6 +2269,7 @@ function startPythonServer(): Promise<void> {
       console.log(`[server] using bundled exe: ${bundledExe}`);
       spawnCmd = bundledExe;
       spawnArgs = ["--port", String(WS_PORT), "--service", "--log-level", "INFO"];
+      if (LOCAL_TLS) spawnArgs.push("--tls");
       spawnEnv = { ...process.env, ENCRE_DATA_DIR: DATA_DIR };
       spawnCwd = path.dirname(bundledExe);
     } else {
@@ -1752,6 +2285,7 @@ function startPythonServer(): Promise<void> {
         : `${harnessDir}:${coreDir}:${rootDir}:${process.env.PYTHONPATH || ""}`;
       spawnCmd = pythonCmd;
       spawnArgs = ["-m", "encre.server.app", "--port", String(WS_PORT), "--service", "--log-level", "INFO"];
+      if (LOCAL_TLS) spawnArgs.push("--tls");
       spawnEnv = { ...process.env, PYTHONPATH: pythonPath, ENCRE_DATA_DIR: DATA_DIR };
       spawnCwd = rootDir;
     }
@@ -1796,7 +2330,7 @@ function startPythonServer(): Promise<void> {
         stderrOutput = (stderrOutput + text).slice(-STDERR_TAIL_MAX);
       }
       if (!resolved) {
-        const match = text.match(/Server ready: ws:\/\/[\w.-]+:(\d+)\/ws/);
+        const match = text.match(/Server ready: wss?:\/\/[\w.-]+:(\d+)\/ws/);
         if (match) {
           resolved = true;
           clearTimeout(timeout);
@@ -1842,7 +2376,7 @@ async function restartService(event: Electron.IpcMainInvokeEvent): Promise<{ suc
   // Kill existing process via PID file (most reliable across detached processes)
   const existingPid = readPidFile();
   if (existingPid !== null && isProcessRunning(existingPid)) {
-    killServiceByPid(existingPid);
+    await killServiceByPid(existingPid);
   }
   // Also kill serverProcess reference if we have one
   if (serverProcess) {
@@ -1872,8 +2406,48 @@ async function restartService(event: Electron.IpcMainInvokeEvent): Promise<{ suc
   }
 }
 
-// Currently selected tray locale ("en" or "zh").
-let currentTrayLocale = "en";
+// Currently selected tray locale ("en" or "zh" or any supported locale id).
+// Persisted across cold starts: the renderer's localStorage can lose recent
+// writes on a hard kill, so this cache is the boot-time fallback that keeps
+// the first frame in the user's language instead of a guessed one.
+const LOCALE_CACHE_FILE = path.join(DATA_DIR, "ui-locale.txt");
+
+// True only when the cache file actually held a value from a previous
+// session. When false the startup locale is a default, NOT user data — the
+// renderer must keep treating its locale as a guess so the backend's
+// persisted `language` can still repair it once config lands.
+let startupLocaleKnown = false;
+
+function resolveStartupLocale(): string {
+  try {
+    const stored = fs.readFileSync(LOCALE_CACHE_FILE, "utf8").trim();
+    // Loose shape check (e.g. "zh", "en", "pt-BR"); the renderer validates
+    // against its own LOCALES list before adopting.
+    if (/^[a-z]{2}(-[A-Za-z]{2,4})?$/.test(stored)) {
+      startupLocaleKnown = true;
+      return stored;
+    }
+  } catch {
+    // First run or unreadable cache: fall through to the default.
+  }
+  return "en";
+}
+
+/**
+ * Persists the last renderer-reported locale for the next cold start.
+ * Best-effort: a failed write only means the next start guesses again.
+ * @param locale - The active UI locale id.
+ */
+function persistTrayLocale(locale: string): void {
+  try {
+    fs.mkdirSync(path.dirname(LOCALE_CACHE_FILE), { recursive: true });
+    fs.writeFileSync(LOCALE_CACHE_FILE, locale, "utf8");
+  } catch {
+    // Best effort only; startup just re-resolves from the previous value.
+  }
+}
+
+let currentTrayLocale = resolveStartupLocale();
 // Currently selected tray theme ("dark" or "light"). Light matches the app's
 // own default, so a popup opened before the renderer reports its theme is not
 // briefly dark.
@@ -1892,6 +2466,15 @@ let trayPopup: BrowserWindow | null = null;
 const TRAY_LABELS: Record<string, { openYim: string; quit: string; tooltip: string }> = {
   en: { openYim: "Open Encre Agent", quit: "Quit", tooltip: "Encre Agent" },
   zh: { openYim: "打开 Encre Agent", quit: "退出", tooltip: "Encre Agent" },
+  "zh-Hant": { openYim: "開啟 Encre Agent", quit: "結束", tooltip: "Encre Agent" },
+  ja: { openYim: "Encre Agent を開く", quit: "終了", tooltip: "Encre Agent" },
+  ko: { openYim: "Encre Agent 열기", quit: "종료", tooltip: "Encre Agent" },
+  de: { openYim: "Encre Agent öffnen", quit: "Beenden", tooltip: "Encre Agent" },
+  es: { openYim: "Abrir Encre Agent", quit: "Salir", tooltip: "Encre Agent" },
+  pt: { openYim: "Abrir Encre Agent", quit: "Sair", tooltip: "Encre Agent" },
+  tr: { openYim: "Encre Agent'ı Aç", quit: "Çıkış", tooltip: "Encre Agent" },
+  ar: { openYim: "فتح Encre Agent", quit: "إنهاء", tooltip: "Encre Agent" },
+  he: { openYim: "פתח את Encre Agent", quit: "יציאה", tooltip: "Encre Agent" },
 };
 
 /**
@@ -1980,7 +2563,7 @@ let currentTraySkin = resolveStartupSkin();
 
 /**
  * Persists the resolved skin for the next cold start. Best-effort.
- * @param skin - The active colour skin id ("ink" | "spring" | ...).
+ * @param skin - The active colour skin id ("ink" | "song" | "indigo" | "zhu").
  */
 function persistTraySkin(skin: string): void {
   try {
@@ -1992,12 +2575,23 @@ function persistTraySkin(skin: string): void {
 }
 
 /**
- * Reads the persisted skin for the tray popup. Unknown/missing values
- * keep the ink default.
+ * Skins removed in the V6 palette convergence, mapped to their closest
+ * replacement. ui-skin.txt written by an older build may still hold one.
+ */
+const LEGACY_SKIN_MAP: Record<string, string> = {
+  spring: "zhu", autumn: "zhu", sunset: "zhu", honey: "zhu",
+  winter: "indigo", grass: "song",
+};
+
+/**
+ * Reads the persisted skin for the tray popup. Legacy ids are migrated to
+ * their replacement; unknown/missing values keep the ink default.
  */
 function resolveStartupSkin(): string {
   try {
     const stored = fs.readFileSync(SKIN_CACHE_FILE, "utf8").trim();
+    const mapped = LEGACY_SKIN_MAP[stored];
+    if (mapped && TRAY_SKINS.includes(mapped)) return mapped;
     if (TRAY_SKINS.includes(stored)) return stored;
   } catch {
     // First run or unreadable cache: fall through to the ink default.
@@ -2024,32 +2618,30 @@ function sendTrayDataToPopup(): void {
 }
 
 /**
- * Closes and destroys the tray popup window if it is open.
+ * Dismisses the tray popup: hides it now and cancels any deferred blur-close.
+ * The window is kept alive for the rest of the app's life and re-shown by the
+ * next right-click, so toggling never waits on renderer-process startup.
  */
 function closeTrayPopup(): void {
   if (pendingTrayBlurClose) {
     clearTimeout(pendingTrayBlurClose);
     pendingTrayBlurClose = null;
   }
-  if (trayPopup && !trayPopup.isDestroyed()) {
-    trayPopup.close();
-    trayPopup = null;
+  if (trayPopup && !trayPopup.isDestroyed() && trayPopup.isVisible()) {
+    trayPopup.hide();
   }
 }
 
-/* Tray popup timing marks. The tray right-click is a plain toggle, but the
-   popup needs a few hundred milliseconds to load before it can be shown, and
-   its own `blur` fires from the very click that toggled it. Without these the
-   two handlers race and the popup either cancels its own opening or reopens
-   right after that blur closed it — which is why the tray sometimes needed
-   several right-clicks. */
+/* Tray popup timing marks. The popup is one reused window kept for the
+   app's lifetime (hidden, never destroyed), so toggling never waits on
+   renderer startup. Its own `blur` still fires from the very click that
+   toggled it: without these marks the two handlers race and the popup either
+   cancels its own opening or reopens right after that blur closed it — which
+   is why the tray sometimes needed several right-clicks. */
 let trayPopupShownAt = 0; // when the popup last became visible
 let trayPopupClosedAt = 0; // when its `blur` last closed it
-let trayPopupCreatedAt = 0; // when the current popup started loading
 /** Events arriving within this window belong to the same click. */
 const TRAY_POPUP_GUARD_MS = 350;
-/** A popup that never reaches `ready-to-show` must not wedge the tray. */
-const TRAY_POPUP_LOAD_MAX_MS = 4000;
 /* On Windows a right-click on the tray icon deactivates the popup *before*
    the `right-click` event fires, so `blur` closes the popup and stamps
    trayPopupClosedAt; the right-click then lands inside the 350ms guard and
@@ -2087,36 +2679,15 @@ function cursorOnTrayIcon(): boolean {
 }
 
 /**
- * Shows or hides the tray popup window. When opening, it creates a small
- * frameless window, positions it above the tray icon, and loads the popup
- * HTML. Clicking outside (blur) closes it.
+ * Creates the tray popup window once and loads its page. The window stays
+ * hidden and alive for the app's lifetime: re-showing it is instant, and a
+ * right-click can never land in a "loading but invisible" dead zone where
+ * the click appears to do nothing. A failed load or a dead renderer destroys
+ * the window so the next toggle recreates it.
  */
-function toggleTrayPopup(): void {
-  // A right-click arriving now is the user's intent; cancel any deferred
-  // blur-close so the same click doesn't both close (via blur) and toggle.
-  if (pendingTrayBlurClose) {
-    clearTimeout(pendingTrayBlurClose);
-    pendingTrayBlurClose = null;
-  }
-  const now = Date.now();
-  if (trayPopup && !trayPopup.isDestroyed()) {
-    // Still loading: never destroy a popup the user is waiting to see, or a
-    // second right-click cancels the opening it just started. Only a popup
-    // that never reached `ready-to-show` is replaced.
-    if (!trayPopup.isVisible() && now - trayPopupCreatedAt < TRAY_POPUP_LOAD_MAX_MS) {
-      return;
-    }
-    closeTrayPopup();
-    return;
-  }
-  // The popup's own `blur` already closed it a moment ago: that blur was this
-  // same right-click landing on the tray, so reopening here would make the
-  // click look like it did nothing (or as if it could never close the popup).
-  if (now - trayPopupClosedAt < TRAY_POPUP_GUARD_MS) return;
-
+function ensureTrayPopup(): void {
+  if (trayPopup && !trayPopup.isDestroyed()) return;
   if (!tray) return;
-  const bounds = tray.getBounds();
-
   trayPopup = new BrowserWindow({
     width: 280,
     height: 440,
@@ -2134,7 +2705,6 @@ function toggleTrayPopup(): void {
       spellcheck: false,
     },
   });
-  trayPopupCreatedAt = now;
 
   if (process.platform === "win32" || process.platform === "darwin") {
     trayPopup.setHasShadow(true);
@@ -2148,38 +2718,25 @@ function toggleTrayPopup(): void {
     sendTrayDataToPopup();
   });
 
-  trayPopup.loadFile(path.join(__dirname, "..", "renderer", "tray-popup.html"));
-
-  trayPopup.once("ready-to-show", () => {
+  // The two ways a reused popup can die. Either would leave a hidden-but-
+  // alive window that swallows every future right-click — destroy it so
+  // the next toggle recreates it instead.
+  trayPopup.webContents.on("did-fail-load", (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+    if (!isMainFrame || !trayPopup || trayPopup.isDestroyed()) return;
+    console.error(`[tray-popup] load failed (${errorCode} ${errorDescription}); recreating on next open`);
+    destroyTrayPopup();
+  });
+  trayPopup.webContents.on("render-process-gone", (_event, details) => {
     if (!trayPopup || trayPopup.isDestroyed()) return;
-    const popupBounds = trayPopup.getBounds();
-    // Anchor above the icon, flipping below when there is no room, then clamp
-    // to the display's work area — centered on a tray icon near a screen edge
-    // the popup would otherwise hang off it.
-    const area = screen.getDisplayNearestPoint({ x: bounds.x, y: bounds.y }).workArea;
-    let x = Math.round(bounds.x + bounds.width / 2 - popupBounds.width / 2);
-    let y = Math.round(bounds.y - popupBounds.height - 8);
-    if (y < 0) {
-      y = Math.round(bounds.y + bounds.height + 8);
-    }
-    x = Math.max(area.x + 4, Math.min(x, area.x + area.width - popupBounds.width - 4));
-    y = Math.max(area.y + 4, Math.min(y, area.y + area.height - popupBounds.height - 4));
-    trayPopup.setPosition(x, y);
-    trayPopupShownAt = Date.now();
-    trayPopup.show();
-    // The popup moved before showing: clear any stale surface content the
-    // reposition left behind (same present-path class as the main windows).
-    trayPopup.webContents.invalidate();
-    // Take focus explicitly: show() alone can leave focus with whatever the
-    // click had focused, and the popup then blurs — and closes — on the spot.
-    trayPopup.focus();
+    console.error(`[tray-popup] renderer gone (${details.reason}); recreating on next open`);
+    destroyTrayPopup();
   });
 
   trayPopup.on("blur", () => {
     // Ignore the blur caused by the opening click itself.
     if (Date.now() - trayPopupShownAt < TRAY_POPUP_GUARD_MS) return;
-    // A spurious blur on a popup that never reached `ready-to-show` would
-    // strand the load (no right-click can recover it); ignore it.
+    // Ignore a blur while the popup is not shown (e.g. closeTrayPopup hid
+    // it in the same turn); there is nothing to close.
     if (!trayPopup || trayPopup.isDestroyed() || !trayPopup.isVisible()) return;
     // If the cursor is on the tray icon, this blur was caused by the very
     // right-click the user just threw at the tray — Windows deactivates the
@@ -2199,7 +2756,92 @@ function toggleTrayPopup(): void {
     trayPopupClosedAt = Date.now();
     closeTrayPopup();
   });
+  // Only the failure handlers above destroy the window; null the reference
+  // from the destruction side as well so no stale window is ever toggled.
   trayPopup.on("closed", () => { trayPopup = null; });
+
+  trayPopup.loadFile(path.join(__dirname, "..", "renderer", "tray-popup.html"));
+}
+
+/**
+ * Destroys the tray popup window outright (failed load / dead renderer).
+ */
+function destroyTrayPopup(): void {
+  if (pendingTrayBlurClose) {
+    clearTimeout(pendingTrayBlurClose);
+    pendingTrayBlurClose = null;
+  }
+  if (trayPopup && !trayPopup.isDestroyed()) {
+    trayPopup.destroy();
+  }
+  trayPopup = null;
+}
+
+/**
+ * Anchors the popup above the live tray-icon position and shows it.
+ */
+function anchorAndShowTrayPopup(): void {
+  if (!tray || !trayPopup || trayPopup.isDestroyed()) return;
+  const bounds = tray.getBounds();
+  const popupBounds = trayPopup.getBounds();
+  // Anchor above the icon, flipping below when there is no room, then clamp
+  // to the display's work area — centered on a tray icon near a screen edge
+  // the popup would otherwise hang off it.
+  const area = screen.getDisplayNearestPoint({ x: bounds.x, y: bounds.y }).workArea;
+  let x = Math.round(bounds.x + bounds.width / 2 - popupBounds.width / 2);
+  let y = Math.round(bounds.y - popupBounds.height - 8);
+  if (y < 0) {
+    y = Math.round(bounds.y + bounds.height + 8);
+  }
+  x = Math.max(area.x + 4, Math.min(x, area.x + area.width - popupBounds.width - 4));
+  y = Math.max(area.y + 4, Math.min(y, area.y + area.height - popupBounds.height - 4));
+  trayPopup.setPosition(x, y);
+  trayPopupShownAt = Date.now();
+  trayPopup.show();
+  // The window may have moved, and a hidden window's surface can hold a
+  // stale frame (throttled painting) — present the current one instead
+  // (same present-path class as the main windows).
+  trayPopup.webContents.invalidate();
+  // Take focus explicitly: show() alone can leave focus with whatever the
+  // click had focused, and the popup then blurs — and closes — on the spot.
+  trayPopup.focus();
+  sendTrayDataToPopup();
+}
+
+/**
+ * Shows or hides the tray popup window. The window is created once, shown
+ * immediately (its background paints at once; the page lands a moment
+ * later), and hidden — not destroyed — on close, so every right-click
+ * visibly toggles it without waiting on renderer startup. Clicking outside
+ * (blur) hides it.
+ */
+function toggleTrayPopup(): void {
+  // A right-click arriving now is the user's intent; cancel any deferred
+  // blur-close so the same click doesn't both close (via blur) and toggle.
+  if (pendingTrayBlurClose) {
+    clearTimeout(pendingTrayBlurClose);
+    pendingTrayBlurClose = null;
+  }
+  if (trayPopup && !trayPopup.isDestroyed()) {
+    if (trayPopup.isVisible()) {
+      closeTrayPopup();
+      return;
+    }
+    // Hidden by a blur this very right-click caused (Windows deactivates the
+    // popup before dispatching `right-click`): showing it again would make
+    // the close-then-reopen click appear to do nothing.
+    if (Date.now() - trayPopupClosedAt < TRAY_POPUP_GUARD_MS) return;
+    anchorAndShowTrayPopup();
+    return;
+  }
+  // The popup's own `blur` closed it a moment ago: that blur was this same
+  // right-click landing on the tray, so reopening here would make the click
+  // look like it did nothing (or as if it could never close the popup).
+  if (Date.now() - trayPopupClosedAt < TRAY_POPUP_GUARD_MS) return;
+  ensureTrayPopup();
+  // Show in the same turn as the click: the click must always have a
+  // visible effect, even while the page is still loading.
+  anchorAndShowTrayPopup();
 }
 
 /**
@@ -2250,7 +2892,7 @@ function loadAppIcon(): Electron.NativeImage {
       if (!img.isEmpty()) return img;
     }
   } catch { /* fall through to fallback */ }
-  // 16x16 green briefcase fallback (matches legacy tray look)
+  // 16x16 green briefcase fallback (matches the tray look)
   const fallbackDataUrl =
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAI0lEQVR4nGNgoDZQOhr3HxsmyQBixIi2mWiXjBowasAINwAAHBA4uJJpecIAAAAASUVORK5CYII=";
   return nativeImage.createFromDataURL(fallbackDataUrl);
@@ -2337,7 +2979,7 @@ function createTray(): void {
   });
 }
 
-/* 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?Window creation 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎?*/
+/* Creation, sizing, and lifecycle wiring for the main application window and its BrowserView children. */
 
 /**
  * Creates the main application BrowserWindow: a frameless, hidden-by-default
@@ -2363,8 +3005,8 @@ function createWindow(opts?: { immediate?: boolean }): void {
     titleBarStyle: "hidden",
     titleBarOverlay: false,
     backgroundColor: startupTheme === "dark" ? "#000000" : "#ffffff",
-    title: "Encre Agent Desktop",
-    icon: resolveAppIconPath(),
+    title: "Encre Agent",
+    icon: loadAppIcon(),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -2391,11 +3033,10 @@ function createWindow(opts?: { immediate?: boolean }): void {
   // splash logo in index.html (see the splash markup there). Showing the window
   // any earlier puts an empty window on screen — just the raw
   // `backgroundColor`, with no splash at all — and that reads as a black app.
-  // The renderer's first paint used to be withheld for ten-plus seconds while
-  // the window was hidden, so this used to force a show on a short timer; the
-  // occlusion opt-out plus `backgroundThrottling: false` below keep the hidden
-  // renderer painting, so `ready-to-show` now arrives on its own within a
-  // couple of seconds. The timeout stays only as a last-resort net so the
+  // The occlusion opt-out plus `backgroundThrottling: false` below keep the
+  // hidden renderer painting, so `ready-to-show` arrives on its own within a
+  // couple of seconds; the short timer forces a show only if that is ever
+  // delayed. The timeout stays as a last-resort net so the
   // window can never remain hidden.
   //
   // Wired BEFORE loadFile(): the event fires once and never repeats, so
@@ -2424,6 +3065,31 @@ function createWindow(opts?: { immediate?: boolean }): void {
     setTimeout(reveal, REVEAL_MAX_MS);
   }
   mainWindow.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
+  // The boot guard is only cleared once the renderer actually survived to
+  // `did-finish-load`: a crashed renderer still trips the reveal timer above,
+  // and treating that as a working configuration would persist a white window
+  // forever.
+  const startupContents = mainWindow.webContents;
+  let startupRendererGone = false;
+  startupContents.on("render-process-gone", (_event, details) => {
+    startupRendererGone = true;
+    console.warn(`[gpu] renderer process gone (${details.reason}); keeping GPU fallback armed`);
+  });
+  startupContents.once("did-finish-load", () => {
+    setTimeout(() => {
+      if (startupRendererGone || startupContents.isDestroyed()) return;
+      disarmGpuBootGuard();
+    }, 1500);
+  });
+  // Windows repaints the taskbar button from the process icon (electron.exe)
+  // unless the window carries an explicit icon; passing it in the constructor
+  // is not always enough before the shell registers the AUMID, so restate it
+  // once the window exists. No-op on macOS/Linux where the icon comes from the
+  // bundle/desktop file.
+  if (process.platform === "win32") {
+    const winIcon = loadAppIcon();
+    if (!winIcon.isEmpty()) mainWindow.setIcon(winIcon);
+  }
   // Push maximize-state changes to the renderer so the custom maximize/restore
   // button icon follows native state changes (Win+Up snap, drag-to-top,
   // double-click on the drag region), not just in-app button clicks.
@@ -2444,11 +3110,18 @@ function createWindow(opts?: { immediate?: boolean }): void {
   if (process.env.ENCRE_DEVTOOLS === "1") {
     mainWindow.webContents.openDevTools({ mode: "detach" });
   }
-  // Force-reset and lock zoom to 85% to avoid accidental Ctrl+-/Ctrl+wheel shrink.
-  mainWindow.webContents.setZoomFactor(0.85);
+  // Force-reset and lock zoom to the configured host size to avoid accidental Ctrl+-/Ctrl+wheel shrink.
+  mainWindow.webContents.setZoomFactor(hostZoom);
   mainWindow.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
-  mainWindow.webContents.on("did-finish-load", () => {
-    mainWindow?.webContents.setZoomFactor(0.85);
+  mainWindow.webContents.once("did-finish-load", () => {
+    mainWindow?.webContents.setZoomFactor(hostZoom);
+  });
+  // Ctrl+wheel is its own zoom channel (the hotkey block below never caught
+  // it), so a stray gesture could rescale the window until the next re-pin.
+  mainWindow.webContents.on("zoom-changed", (event) => {
+    event.preventDefault();
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.setZoomFactor(hostZoom);
   });
   // Re-pin the zoom on geometry changes: resizing, and dragging the window
   // onto a monitor with a different DPI scale, both make Chromium re-derive
@@ -2458,7 +3131,7 @@ function createWindow(opts?: { immediate?: boolean }): void {
   // every live drag (the second setBounds restored bounds captured before the
   // user's last movement, visibly reverting the resize) and it also fired on
   // `show`, moving a freshly revealed window under the cursor. The stale
-  // viewport it papered over was a legacy-present-path artifact; with
+  // viewport it papered over only exists on the fallback present path; with
   // DirectComposition (the default, see the NOTE at the top of this file)
   // Chromium re-derives the viewport on every real resize on its own.
   let mainZoomPinTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2467,15 +3140,50 @@ function createWindow(opts?: { immediate?: boolean }): void {
     mainZoomPinTimer = setTimeout(() => {
       mainZoomPinTimer = null;
       if (!mainWindow || mainWindow.isDestroyed()) return;
-      mainWindow.webContents.setZoomFactor(0.85);
+      mainWindow.webContents.setZoomFactor(hostZoom);
     }, 120);
   };
   mainWindow.on("resize", pinMainZoom);
-  mainWindow.on("move", pinMainZoom);
-  // Tray reveal / un-minimize can land on a monitor with a different DPI
-  // scale than the one the window was pinned on — re-pin there too.
+  // Same idempotent-write rationale as the ESD child: Chromium re-derives the
+  // effective zoomFactor on DPI changes it never reported as a resize
+  // (monitor hops, sleep/resume, docking).  These geometry events plus the
+  // periodic watchdog below catch every path.
   mainWindow.on("show", pinMainZoom);
   mainWindow.on("restore", pinMainZoom);
+  mainWindow.on("maximize", pinMainZoom);
+  mainWindow.on("unmaximize", pinMainZoom);
+  mainWindow.on("moved", pinMainZoom);
+
+  // ── Zoom watchdog ────────────────────────────────────────────────────
+  // Some zoomFactor re-derivations fire NO window event at all: Chromium
+  // silently rescales on a DPI topology change, on a session-screen unlock,
+  // or when a display's resolution changes.  A cheap periodic check compares
+  // the FACTUAL zoomFactor (getZoomFactor), and re-pins on the tiniest drift,
+  // so the host pages can never sit at the wrong scale for more than ~2s.
+  // The write itself is idempotent when there is no drift, so the check is
+  // free of visual side effects.
+  const checkZoomDrift = (wc: Electron.WebContents | null | undefined, expected = hostZoom): void => {
+    if (!wc || wc.isDestroyed()) return;
+    if (Math.abs(wc.getZoomFactor() - expected) > 0.001) {
+      wc.setZoomFactor(expected);
+    }
+  };
+  setInterval(() => {
+    checkZoomDrift(mainWindow?.webContents);
+    for (const w of childWindows) {
+      if (!w.isDestroyed()) checkZoomDrift(w.webContents);
+    }
+    if (trayPopup && !trayPopup.isDestroyed()) checkZoomDrift(trayPopup.webContents, 0.85);
+  }, 2000);
+  // Display topology changes (docking, resolution swap, monitor add/remove)
+  // re-derive zoom on every window at once — re-pin immediately.
+  screen.on("display-metrics-changed", () => {
+    checkZoomDrift(mainWindow?.webContents);
+    for (const w of childWindows) {
+      if (!w.isDestroyed()) w.webContents.setZoomFactor(hostZoom);
+    }
+    if (trayPopup && !trayPopup.isDestroyed()) trayPopup.webContents.setZoomFactor(0.85);
+  });
   mainWindow.webContents.on("before-input-event", (event, input) => {
     const key = (input.key || "").toLowerCase();
     // Block Win key when capturing shortcuts, preventing Start menu from opening
@@ -2488,7 +3196,7 @@ function createWindow(opts?: { immediate?: boolean }): void {
       (key === "-" || key === "_" || key === "+" || key === "=" || key === "0");
     if (isZoomHotkey) {
       event.preventDefault();
-      mainWindow?.webContents.setZoomFactor(0.85);
+      mainWindow?.webContents.setZoomFactor(hostZoom);
     }
   });
 
@@ -2505,9 +3213,22 @@ function createWindow(opts?: { immediate?: boolean }): void {
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
+
+  // Windows-only: veto a system shutdown/restart/log-off while a task is
+  // running so the OS shows its native "app is preventing shutdown" prompt and
+  // the USER decides.  We never hard-block.  `query-session-end` is the one
+  // point where preventDefault() can still delay the session end (`session-end`
+  // fires too late).  See the shutdown-interception block above for the cache.
+  if (process.platform === "win32") {
+    mainWindow.on("query-session-end", (event) => {
+      if (runningTasksForShutdown) {
+        event.preventDefault();
+      }
+    });
+  }
 }
 
-// 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?IPC handlers 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?
+/* Registration of all main-process IPC handlers that serve the renderer and the in-app browser. */
 
 // Returns the backend WebSocket port to the renderer.
 ipcMain.handle("getServerPort", () => {
@@ -2532,6 +3253,27 @@ ipcMain.handle("pickDirectory", async () => {
   return result.canceled ? null : result.filePaths[0] || null;
 });
 
+// Single extension → MIME map shared by readFile / readFileBase64.  Formats
+// that a provider does not accept natively (HEIC/HEIF/AVIF/TIFF/BMP) are
+// still recognized here so the harness can transcode them instead of
+// treating them as unknown binaries.
+const MIME_BY_EXTENSION: Record<string, string> = {
+  ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+  ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+  ".tif": "image/tiff", ".tiff": "image/tiff", ".ico": "image/x-icon",
+  ".avif": "image/avif", ".heic": "image/heic", ".heif": "image/heif",
+  ".svg": "image/svg+xml",
+  ".mp4": "video/mp4", ".webm": "video/webm",
+  ".pdf": "application/pdf",
+  ".zip": "application/zip",
+};
+const BINARY_EXTENSIONS = new Set([
+  ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff",
+  ".ico", ".avif", ".heic", ".heif",
+  ".mp4", ".webm", ".pdf", ".zip", ".gz", ".tar", ".exe", ".dll", ".so",
+  ".dylib", ".bin", ".dat", ".ttf", ".otf", ".woff", ".woff2",
+]);
+
 // Reads a file from disk, returning its UTF-8 content (for text files) or empty content (for binary files).
 ipcMain.handle("readFile", async (_event, filePath: string) => {
   try {
@@ -2539,17 +3281,8 @@ ipcMain.handle("readFile", async (_event, filePath: string) => {
     // window input, so opening a large preview froze the entire app.
     const buf = await fs.promises.readFile(filePath);
     const ext = path.extname(filePath).toLowerCase();
-    const mimeMap: Record<string, string> = {
-      ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
-      ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
-      ".ico": "image/x-icon", ".svg": "image/svg+xml",
-      ".mp4": "video/mp4", ".webm": "video/webm",
-      ".pdf": "application/pdf",
-      ".zip": "application/zip",
-    };
-    const mime = mimeMap[ext] || "";
-    const binaryExts = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".ico", ".mp4", ".webm", ".pdf", ".zip", ".gz", ".tar", ".exe", ".dll", ".so", ".dylib", ".bin", ".dat", ".ttf", ".otf", ".woff", ".woff2"]);
-    const isBinary = binaryExts.has(ext) || buf.indexOf(0) !== -1;
+    const mime = MIME_BY_EXTENSION[ext] || "";
+    const isBinary = BINARY_EXTENSIONS.has(ext) || buf.indexOf(0) !== -1;
     return {
       content: isBinary ? "" : buf.toString("utf-8"),
       size: buf.length,
@@ -2720,14 +3453,35 @@ ipcMain.handle("fs:paste-files", async (_event, sourcePaths: string[], targetDir
       }
     };
     const results: Array<{ source: string; target: string }> = [];
+    const errors: string[] = [];
+    // Pasting a folder into itself (or into one of its own descendants) would
+    // recurse forever, so those sources are skipped with an explanation.
+    const isInsideOrSame = (child: string, parent: string): boolean => {
+      const rel = path.relative(parent, child);
+      if (rel === "") return true;
+      return !rel.startsWith("..") && !path.isAbsolute(rel);
+    };
     for (const src of sourcePaths) {
       if (!fs.existsSync(src)) continue;
+      const st = fs.statSync(src);
+      const samePath = (a: string, b: string): boolean =>
+        process.platform === "win32" || process.platform === "darwin"
+          ? a.toLowerCase() === b.toLowerCase()
+          : a === b;
+      if (st.isDirectory() && isInsideOrSame(targetDir, src)) {
+        errors.push(`${path.basename(src)}: cannot paste a folder into itself`);
+        continue;
+      }
       const name = path.basename(src.replace(/[\\/]+$/, ""));
       const dest = uniqueDest(name);
+      if (samePath(dest, src)) {
+        errors.push(`${name}: already exists in the destination`);
+        continue;
+      }
       copyRec(src, dest);
       results.push({ source: src, target: dest });
     }
-    return { success: results.length > 0, results };
+    return { success: results.length > 0, results, errors };
   } catch (err) {
     console.error("fs:paste-files error:", err);
     return { success: false, error: String(err) };
@@ -2790,10 +3544,106 @@ ipcMain.handle("fs:create-folder", async (_event, parentDir: string, name: strin
 ipcMain.handle("fs:delete", async (_event, targetPath: string) => {
   try {
     if (!targetPath) return { success: false, error: "Missing path" };
-    await shell.trashItem(targetPath);
+    if (!fs.existsSync(targetPath)) return { success: true };
+    try {
+      await shell.trashItem(targetPath);
+    } catch {
+      // Recycle Bin / OS trash is unavailable (portable builds, files on a
+      // drive without one, some Linux desktops).  Fall back to a permanent
+      // delete so the explorer's Delete always removes the entry.
+      const st = fs.lstatSync(targetPath);
+      if (st.isDirectory()) fs.rmSync(targetPath, { recursive: true, force: true });
+      else fs.unlinkSync(targetPath);
+    }
     return { success: true };
   } catch (err) {
     console.error("fs:delete error:", err);
+    return { success: false, error: String(err) };
+  }
+});
+
+// Renames a file/folder inside its own directory. Separators are stripped so
+// a rename can never move an entry out of the folder the user right-clicked,
+// and an existing target is rejected instead of silently overwritten.
+ipcMain.handle("fs:rename", async (_event, targetPath: string, newName: string) => {
+  try {
+    if (!targetPath || !newName) return { success: false, error: "Missing path or name" };
+    const clean = newName.replace(/[/\\]/g, "").trim();
+    if (!clean) return { success: false, error: "Invalid name" };
+    // Platform-specific reserved characters/trailing dots (Windows) are
+    // rejected up-front so the dialog can show a usable message instead of a
+    // raw EINVAL from renameSync.
+    if (/[<>:"|?*\u0000-\u001f]/.test(clean)) {
+      return { success: false, error: "Name contains characters that are not allowed" };
+    }
+    if (clean === "." || clean === ".." || /[. ]$/.test(clean)) {
+      return { success: false, error: "Name cannot end with a dot or space" };
+    }
+    const dir = path.dirname(targetPath);
+    const next = path.join(dir, clean);
+    if (next === targetPath) return { success: true, path: next, name: clean };
+    if (fs.existsSync(next)) return { success: false, error: "A file or folder with that name already exists" };
+    fs.renameSync(targetPath, next);
+    return { success: true, path: next, name: clean };
+  } catch (err) {
+    console.error("fs:rename error:", err);
+    return { success: false, error: String(err) };
+  }
+});
+
+// Moves a file/folder into another folder (drag-and-drop in the explorer).
+// Same-volume moves use renameSync; a cross-device move falls back to a
+// recursive copy followed by removal of the source.
+ipcMain.handle("fs:move", async (_event, sourcePath: string, targetDir: string) => {
+  try {
+    if (!sourcePath || !targetDir) return { success: false, error: "Missing path" };
+    if (!fs.existsSync(sourcePath)) return { success: false, error: "Source does not exist" };
+    if (!fs.statSync(targetDir).isDirectory()) return { success: false, error: "Target is not a folder" };
+    const src = path.resolve(sourcePath);
+    const destDir = path.resolve(targetDir);
+    if (destDir === src || destDir.startsWith(src + path.sep)) {
+      return { success: false, error: "Cannot move a folder into itself" };
+    }
+    if (path.dirname(src) === destDir) return { success: true, path: src };
+    const destPath = path.join(destDir, path.basename(src));
+    if (fs.existsSync(destPath)) {
+      return { success: false, error: `"${path.basename(destPath)}" already exists in the target folder` };
+    }
+    try {
+      fs.renameSync(src, destPath);
+    } catch {
+      if (fs.statSync(src).isDirectory()) {
+        fs.cpSync(src, destPath, { recursive: true });
+        fs.rmSync(src, { recursive: true, force: true });
+      } else {
+        fs.copyFileSync(src, destPath);
+        fs.unlinkSync(src);
+      }
+    }
+    return { success: true, path: destPath };
+  } catch (err) {
+    console.error("fs:move error:", err);
+    return { success: false, error: String(err) };
+  }
+});
+
+// Reveals a file/folder in the OS file manager.  Windows and macOS highlight
+// the entry (Explorer / Finder); several Linux desktops ignore that call, so
+// there we open the containing folder instead.
+ipcMain.handle("fs:reveal", async (_event, targetPath: string) => {
+  try {
+    if (!targetPath) return { success: false, error: "Missing path" };
+    if (!fs.existsSync(targetPath)) return { success: false, error: "Path does not exist" };
+    if (process.platform !== "linux") {
+      shell.showItemInFolder(targetPath);
+      return { success: true };
+    }
+    const dir = fs.statSync(targetPath).isDirectory() ? targetPath : path.dirname(targetPath);
+    const err = await shell.openPath(dir);
+    if (err) shell.showItemInFolder(targetPath);
+    return { success: true };
+  } catch (err) {
+    console.error("fs:reveal error:", err);
     return { success: false, error: String(err) };
   }
 });
@@ -2803,7 +3653,12 @@ ipcMain.handle("getAppPath", () => {
   return getDataDir();
 });
 
-// 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?Crypto keyfile access 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫?
+// Returns the user's system Downloads directory path.
+ipcMain.handle("getDownloadsPath", () => {
+  return app.getPath("downloads");
+});
+
+/* Reading and validating the per-install keyfile used to encrypt browser data at rest, plus helpers that derive and cache the master key. */
 
 // Reads the user's transport-encryption keyfile. The canonical location is
 // <data_dir>/keys/keyfile, matching the Python side's `keyfile_path()`; the
@@ -2943,8 +3798,82 @@ ipcMain.handle("readKeyWrapMaterial", () => {
   return _keyWrapMaterialPromise;
 });
 
+// Single egress point for every request the main process makes to the local
+// backend.  Before this existed the admin channel, the stats panels, the git
+// helpers and the plugin-asset protocol each built their own
+// `http://127.0.0.1:<port>` string, so switching the listener to TLS meant
+// finding a dozen scattered call sites.  Everything now goes through here.
+function localUrl(pathname: string): string {
+  return `${LOCAL_SCHEME}://127.0.0.1:${WS_PORT}${pathname}`;
+}
+
+/**
+ * SHA-256 fingerprint of the backend's self-signed certificate, or null.
+ *
+ * The certificate is generated by the Python listener on first start under
+ * `<data>/tls/cert.pem`; both the Chromium request path and the Node fetch path
+ * pin against this value instead of disabling verification globally.
+ */
+function localCertFingerprint(): string | null {
+  try {
+    const pem = fs.readFileSync(path.join(DATA_DIR, "tls", "cert.pem"));
+    const cert = new crypto.X509Certificate(pem);
+    return cert.fingerprint256.replace(/:/g, "").toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch one local-backend URL.
+ *
+ * On the plaintext transport this is a plain `fetch`.  On TLS the global fetch
+ * would reject the self-signed certificate and the only knob Node exposes is a
+ * process-wide verification switch, which would also weaken every outbound
+ * HTTPS call.  Instead the TLS path issues the request through `https.request`
+ * with the generated certificate as its CA, so exactly one host is trusted and
+ * only inside this function.
+ */
+function localFetch(pathname: string, init?: RequestInit): Promise<Response> {
+  const url = localUrl(pathname);
+  if (!LOCAL_TLS) return fetch(url, init);
+  let ca: Buffer | undefined;
+  try {
+    ca = fs.readFileSync(path.join(DATA_DIR, "tls", "cert.pem"));
+  } catch {
+    ca = undefined;
+  }
+  return new Promise<Response>((resolve, reject) => {
+    const request = https.request(
+      url,
+      {
+        method: init?.method || "GET",
+        ca,
+        headers: (init?.headers as Record<string, string> | undefined) || undefined,
+        timeout: 10_000,
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.on("end", () => {
+          resolve(
+            new Response(Buffer.concat(chunks), {
+              status: response.statusCode || 0,
+              headers: response.headers as Record<string, string>,
+            }),
+          );
+        });
+      },
+    );
+    request.on("error", reject);
+    request.on("timeout", () => request.destroy(new Error("local request timeout")));
+    init?.signal?.addEventListener("abort", () => request.destroy(new Error("aborted")), { once: true });
+    request.end();
+  });
+}
+
 // Proxies a same-origin GET to the backend's local admin channel for the
-// renderer. The renderer cannot fetch http://127.0.0.1:<WS_PORT> itself:
+// renderer. The renderer cannot fetch the local admin channel itself:
 // pages loaded from file:// are an opaque origin, and the admin channel
 // deliberately sends no CORS headers (anti drive-by, see admin.py), so
 // Chromium blocks the response even though the server answered 200. The
@@ -2955,7 +3884,7 @@ ipcMain.handle("adminFetch", async (_event, urlPath: string) => {
     return { ok: false, status: 0, error: "bad admin path" };
   }
   try {
-    const res = await fetch(`http://127.0.0.1:${WS_PORT}${urlPath}`, {
+    const res = await localFetch(urlPath, {
       signal: AbortSignal.timeout(10_000),
     });
     const body = await res.text();
@@ -2965,7 +3894,7 @@ ipcMain.handle("adminFetch", async (_event, urlPath: string) => {
   }
 });
 
-// 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?Service IPC 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?
+/* IPC channels that let the renderer manage background services (start/stop/status) and stream their output. */
 
 // Reports whether the backend service is running (via PID file).
 ipcMain.handle("getServiceStatus", () => {
@@ -2974,7 +3903,7 @@ ipcMain.handle("getServiceStatus", () => {
   if (pid !== null && isProcessRunning(pid)) {
     running = true;
   }
-  return { running, pid, port: WS_PORT, error: running ? null : serverStartError };
+  return { running, pid, port: WS_PORT, scheme: WS_SCHEME, error: running ? null : serverStartError };
 });
 
 // Restarts the backend service on demand.
@@ -2982,7 +3911,7 @@ ipcMain.handle("restartService", async (event) => {
   return await restartService(event);
 });
 
-// 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?Logs & Diagnostics IPC 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?
+/* IPC channels for collecting runtime logs, diagnostics, and crash/error reports from the renderer and services. */
 
 // Opens the active log file (or its folder) in the system file manager.
 ipcMain.handle("openLogs", async () => {
@@ -3050,7 +3979,7 @@ ipcMain.handle("getDiagnostics", async () => {
   };
 });
 
-// 闂傚倷绀侀崯鍧楀储濠婂牆纾婚柟鍓х帛閻撳啴鏌涜箛鎿冩Ц濞?Structured Log Reader 闂傚倷绀侀崯鍧楀储濠婂牆纾婚柟鍓х帛閻撳啴鏌涜箛鎿冩Ц濞存粓绠栧娲礃閹绘帒杈呴梺绋款儐閹瑰洭寮诲澶婄濠㈣泛锕ｆ竟鏇㈡⒒娴ｇ鏆遍柛妯荤矒瀹曟垿骞樼紒妯煎帗闂佺绻愰ˇ顖涚妤ｅ啯鈷戦柛鎰絻鐢劑鏌涚€ｎ偅宕岄柡灞界Ч瀹曟寰勬繝浣割棜闂傚倷绀侀崯鍧楀储濠婂牆纾婚柟鍓х帛閻撳啴鏌涜箛鎿冩Ц濞存粓绠栧娲礃閹绘帒杈呴梺绋款儐閹瑰洭寮诲澶婄濠㈣泛锕ｆ竟鏇㈡⒒娴ｇ鏆遍柛妯荤矒瀹曟垿骞樼紒妯煎帗闂佺绻愰ˇ顖涚妤ｅ啯鈷戦柛鎰絻鐢劑鏌涚€ｎ偅宕岄柡灞界Ч瀹曟寰勬繝浣割棜闂傚倷绀侀崯鍧楀储濠婂牆纾婚柟鍓х帛閻撳啴鏌涜箛鎿冩Ц濞存粓绠栧娲礃閹绘帒杈呴梺绋款儐閹瑰洭寮诲澶婄濠㈣泛锕ｆ竟鏇㈡⒒娴ｇ鏆遍柛妯荤矒瀹曟垿骞樼紒妯煎帗闂佺绻愰ˇ顖涚妤ｅ啯鈷戦柛鎰絻鐢劑鏌涚€ｎ偅宕岄柡灞界Ч瀹曟寰勬繝浣割棜闂傚倷绀侀崯鍧楀储濠婂牆纾婚柟鍓х帛閻撳啴鏌涜箛鎿冩Ц濞存粓绠栧娲礃閹绘帒杈呴梺绋款儐閹瑰洭寮诲澶婄濠㈣泛锕ｆ竟鏇㈡⒒娴ｇ鏆遍柛妯荤矒瀹曟垿骞樼紒妯煎帗闂佺绻愰ˇ顖涚妤ｅ啯鈷戦柛鎰絻鐢劑鏌涚€ｎ偅宕岄柡灞界Ч瀹曟寰勬繝浣割棜闂傚倷绀侀崯鍧楀储濠婂牆纾婚柟鍓х帛閻撳啴鏌涜箛鎿冩Ц濞存粓绠栧娲礃閹绘帒杈呴梺绋款儐閹瑰洭寮诲澶婄濠㈣泛锕ｆ竟鏇㈡⒒娴ｇ鏆遍柛妯荤矒瀹曟垿骞樼紒妯煎帗闂佺绻愰ˇ顖涚妤ｅ啯鈷戦柛鎰絻鐢劑鏌涚€ｎ偅宕岄柡灞界Ч瀹曟寰勬繝浣割棜闂傚倷绀侀崯鍧楀储濠婂牆纾婚柟鍓х帛閻撳啴鏌涜箛鎿冩Ц濞存粓绠栧娲礃閹绘帒杈呴梺绋款儐閹瑰洭寮诲澶婄濠㈣泛锕ｆ竟?
+/* Reader that parses the backend structured JSONL log stream into typed log entries for the UI, including filtering and tailing. */
 
 interface LogEntry {
   timestamp: string;
@@ -3169,15 +4098,9 @@ ipcMain.handle("readFileBase64", async (_event, filePath: string) => {
   try {
     const buf = await fs.promises.readFile(filePath);
     const ext = path.extname(filePath).toLowerCase();
-    const mimeMap: Record<string, string> = {
-      ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
-      ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
-      ".ico": "image/x-icon", ".svg": "image/svg+xml",
-      ".mp4": "video/mp4", ".webm": "video/webm",
-    };
     return {
       data: buf.toString("base64"),
-      mime_type: mimeMap[ext] || "application/octet-stream",
+      mime_type: MIME_BY_EXTENSION[ext] || "application/octet-stream",
     };
   } catch {
     return null;
@@ -3195,7 +4118,7 @@ ipcMain.handle("clearLogs", async () => {
   }
 });
 
-// 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?Auto-start IPC 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩?
+/* IPC channel that controls whether the app launches at system startup and reports the current auto-start state. */
 
 // Path to the persisted auto-start preference file.
 const AUTOSTART_FILE = path.join(DATA_DIR, "autostart.json");
@@ -3305,13 +4228,73 @@ ipcMain.handle("setAutoStart", async (_event, enabled: boolean) => {
   }
 });
 
-// 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?Tray popup IPC 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?
+/* ── Prevent computer sleep ─────────────────────────────────────────
+   A user-facing setting (Settings · Flow · System) that keeps the machine
+   running through a long agent run or monitored task — so the OS never
+   suspends the process (or sleeps the system) mid-run.
+
+   This holds a `prevent-app-suspension` blocker: it keeps the system/CPU
+   active so tasks keep running, while still ALLOWING the display to turn
+   off or lock.  That matches "even with the screen locked/asleep, the task
+   keeps going" — we do NOT want to force the screen on (the old
+   `prevent-display-sleep` type did that and burned power for nothing).
+
+   This is deliberately a SEPARATE blocker from the resident
+   `powerSaveBlocker.start("prevent-app-suspension")` above: that one stops
+   the OS from throttling (Windows EcoQoS) the hidden-tray renderer for the
+   app's whole lifetime, whereas this one is tied to the user toggle and can
+   be released again.  They answer different questions and must be
+   independently startable/stoppable.  We track the blocker id so the toggle
+   can stop exactly the request it started (starting the same type twice
+   would leak a second OS-level wake lock). */
+let sleepBlockerId: number | null = null;
+
+ipcMain.handle("setPreventSleep", (_event, enabled: boolean) => {
+  try {
+    if (enabled) {
+      // Only start if we don't already hold one — a duplicate start leaks an
+      // extra wake lock the toggle's "off" would never release.
+      if (sleepBlockerId === null) {
+        sleepBlockerId = powerSaveBlocker.start("prevent-app-suspension");
+      }
+    } else if (sleepBlockerId !== null) {
+      powerSaveBlocker.stop(sleepBlockerId);
+      sleepBlockerId = null;
+    }
+    return { success: true };
+  } catch (err: any) {
+    console.error("Failed to set prevent-sleep:", err);
+    return { success: false, error: err.message };
+  }
+});
+
+/* IPC channel for the system-tray popup menu (show/hide window, open panel, quit). */
 
 // Updates the tray locale from the renderer.
 ipcMain.on("tray-locale", (_event, locale: string) => {
   currentTrayLocale = locale;
+  persistTrayLocale(locale);
   updateTrayStatus(true);
   sendTrayDataToPopup();
+});
+
+// Synchronous appearance handshake for the preload script: exposes the last
+// known locale/skin BEFORE any page script runs, so the pre-paint inline
+// script and initLocale() can restore the user's language on the first frame
+// even when the renderer's localStorage was lost (hard kill, wiped profile).
+ipcMain.on("appearance:get-sync", (event) => {
+  event.returnValue = {
+    locale: currentTrayLocale,
+    skin: currentTraySkin,
+    localeKnown: startupLocaleKnown,
+    interfaceSize: hostZoom === HOST_ZOOM_LARGE ? "large" : "medium",
+  };
+});
+
+// Renderer -> main: switch the host interface size. Applied immediately to
+// the main window and every ESD child, and persisted for cold starts.
+ipcMain.on("appearance-interface-size", (_event, size: string) => {
+  setHostInterfaceSize(size);
 });
 
 // Updates the in-app browser Accept-Language header so multi-language
@@ -3514,7 +4497,7 @@ async function requestQuitWithTaskCheck(): Promise<void> {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 2000);
-    const res = await fetch(`http://localhost:${WS_PORT}/stats`, { signal: ctrl.signal });
+    const res = await localFetch("/stats", { signal: ctrl.signal });
     clearTimeout(timer);
     runningTasks = res.ok && ((await res.json() as { running_sessions?: number }).running_sessions || 0) > 0;
   } catch {
@@ -3602,7 +4585,7 @@ nativeTheme.on("updated", () => {
   }
 });
 
-// 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?Terminal IPC 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?
+/* IPC channels for terminal sessions: create, resize, write input, and stream output and exit events. */
 
 // Spawns a new pseudo-terminal (pty) session for the in-app terminal.
 ipcMain.handle("terminal:spawn", async (_event, shell?: string, shellArgs?: string[], cwd?: string) => {
@@ -3732,7 +4715,7 @@ ipcMain.handle("terminal:kill", (_event, id: number) => {
   if (t) { t.pty.kill(); terminals.delete(id); }
 });
 
-// 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?Files IPC 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎?
+/* IPC channels for file operations (open, save, reveal, pick) handled by the main process. */
 
 // Lists directory entries (directories first, then alphabetical).
 ipcMain.handle("listDirectory", async (_event, dirPath: string) => {
@@ -3749,6 +4732,24 @@ ipcMain.handle("listDirectory", async (_event, dirPath: string) => {
   } catch {
     return [];
   }
+});
+
+// Returns the per-session files directory, creating it when absent. This is
+// the general-mode explorer root: the renderer binds it exactly like it binds
+// a workspace path in iwork mode, so both modes drive ONE tree component with
+// only the root differing. Resolving it here (instead of over the WS config
+// snapshot) removes every async frame in between -- a dropped snapshot used
+// to leave the tree permanently empty.
+ipcMain.handle("session-files-dir", async (_event, sessionId: string) => {
+  // Guard against path traversal: session ids are UUID-ish tokens only.
+  if (!sessionId || !/^[A-Za-z0-9_-]{1,64}$/.test(sessionId)) return "";
+  const dir = path.join(DATA_DIR, "sessions", sessionId, "files");
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    /* an unwritable dir still returns its path; the tree shows empty */
+  }
+  return dir;
 });
 
 // Returns metadata for a single directory path (or null if not a directory).
@@ -3777,7 +4778,7 @@ ipcMain.handle("getDrives", async () => {
   return ["/"];
 });
 
-// 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?Git IPC (proxied to Python backend) 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶?
+/* IPC channels for Git operations, proxied to the Python backend over the gateway. */
 
 ipcMain.handle("gitStatus", async (_event, repoPath: string) => {
   const now = Date.now();
@@ -3786,7 +4787,7 @@ ipcMain.handle("gitStatus", async (_event, repoPath: string) => {
     return cached.result;
   }
   try {
-    const res = await fetch(`http://localhost:${WS_PORT}/git/status?workspace=${encodeURIComponent(repoPath)}`);
+    const res = await localFetch(`/git/status?workspace=${encodeURIComponent(repoPath)}`);
     const data: any = await res.json();
     const result = data.error ? { error: data.error } : { output: data.output || "" };
     GIT_STATUS_CACHE.set(repoPath, { ts: Date.now(), result });
@@ -3806,7 +4807,7 @@ ipcMain.handle("gitDiff", async (_event, repoPath: string, filePath?: string) =>
   try {
     const params = new URLSearchParams({ workspace: repoPath, filter: "all" });
     if (filePath) params.set("file", filePath);
-    const res = await fetch(`http://localhost:${WS_PORT}/git/diff?${params}`);
+    const res = await localFetch(`/git/diff?${params}`);
     const data: any = await res.json();
     const result = data.error ? { error: data.error } : { output: data.output || "" };
     GIT_DIFF_CACHE.set(cacheKey, { ts: Date.now(), result });
@@ -3826,7 +4827,7 @@ ipcMain.handle("gitDiffEx", async (_event, repoPath: string, filter: string, fil
   try {
     const params = new URLSearchParams({ workspace: repoPath, filter });
     if (filePath) params.set("file", filePath);
-    const res = await fetch(`http://localhost:${WS_PORT}/git/diff?${params}`);
+    const res = await localFetch(`/git/diff?${params}`);
     const data: any = await res.json();
     const result = data.error ? { error: data.error } : { output: data.output || "" };
     GIT_DIFF_CACHE.set(cacheKey, { ts: Date.now(), result });
@@ -3839,7 +4840,7 @@ ipcMain.handle("gitDiffEx", async (_event, repoPath: string, filter: string, fil
 ipcMain.handle("gitCommit", async (_event, repoPath: string, message: string) => {
   try {
     const params = new URLSearchParams({ workspace: repoPath, message });
-    const res = await fetch(`http://localhost:${WS_PORT}/git/commit?${params}`);
+    const res = await localFetch(`/git/commit?${params}`);
     const data: any = await res.json();
     return data.error ? { error: data.error } : { output: data.output || "" };
   } catch (e) {
@@ -3850,7 +4851,7 @@ ipcMain.handle("gitCommit", async (_event, repoPath: string, message: string) =>
 ipcMain.handle("gitPush", async (_event, repoPath: string) => {
   try {
     const params = new URLSearchParams({ workspace: repoPath });
-    const res = await fetch(`http://localhost:${WS_PORT}/git/push?${params}`);
+    const res = await localFetch(`/git/push?${params}`);
     const data: any = await res.json();
     return data.error ? { error: data.error } : { output: data.output || "" };
   } catch (e) {
@@ -3861,7 +4862,7 @@ ipcMain.handle("gitPush", async (_event, repoPath: string) => {
 ipcMain.handle("gitCreatePr", async (_event, repoPath: string) => {
   try {
     const params = new URLSearchParams({ workspace: repoPath });
-    const res = await fetch(`http://localhost:${WS_PORT}/git/pr?${params}`);
+    const res = await localFetch(`/git/pr?${params}`);
     const data: any = await res.json();
     return {
       error: data.error || "",
@@ -3876,7 +4877,7 @@ ipcMain.handle("gitCreatePr", async (_event, repoPath: string) => {
 ipcMain.handle("gitBehind", async (_event, repoPath: string) => {
   try {
     const params = new URLSearchParams({ workspace: repoPath });
-    const res = await fetch(`http://localhost:${WS_PORT}/git/behind?${params}`);
+    const res = await localFetch(`/git/behind?${params}`);
     const data: any = await res.json();
     return { behind: data.behind ?? -1, error: data.error || "" };
   } catch (e) {
@@ -3887,7 +4888,44 @@ ipcMain.handle("gitBehind", async (_event, repoPath: string) => {
 ipcMain.handle("gitPull", async (_event, repoPath: string) => {
   try {
     const params = new URLSearchParams({ workspace: repoPath });
-    const res = await fetch(`http://localhost:${WS_PORT}/git/pull?${params}`);
+    const res = await localFetch(`/git/pull?${params}`);
+    const data: any = await res.json();
+    return data.error ? { error: data.error } : { output: data.output || "" };
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+});
+
+ipcMain.handle("gitWorktreeList", async (_event, repoPath: string) => {
+  try {
+    const params = new URLSearchParams({ workspace: repoPath });
+    const res = await localFetch(`/git/worktree/list?${params}`);
+    const data: any = await res.json();
+    return data.error
+      ? { error: data.error }
+      : { worktrees: data.worktrees || [] };
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+});
+
+ipcMain.handle("gitWorktreeAdd", async (_event, repoPath: string, wtPath: string, branch?: string) => {
+  try {
+    const params = new URLSearchParams({ workspace: repoPath, path: wtPath });
+    if (branch) params.set("branch", branch);
+    const res = await localFetch(`/git/worktree/add?${params}`);
+    const data: any = await res.json();
+    return data.error ? { error: data.error } : { output: data.output || "" };
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+});
+
+ipcMain.handle("gitWorktreeRemove", async (_event, repoPath: string, wtPath: string, force?: boolean) => {
+  try {
+    const params = new URLSearchParams({ workspace: repoPath, path: wtPath });
+    if (force) params.set("force", "1");
+    const res = await localFetch(`/git/worktree/remove?${params}`);
     const data: any = await res.json();
     return data.error ? { error: data.error } : { output: data.output || "" };
   } catch (e) {
@@ -4300,7 +5338,7 @@ ipcMain.handle("getDocumentContent", async (_event, docId: string, region: strin
   }
   // Fall back to the OS-reported country jurisdiction so the document always
   // matches the user's real region rather than being inferred from the UI
-  // language (which previously produced mismatched language/country combos).
+  // language (which would produce mismatched language/country combos).
   const systemRegion = systemLegalRegion();
   if (systemRegion && !candidates.some((c) => c.includes(LEGAL_REGIONS[systemRegion]))) {
     candidates.push(path.join(rootDir, LEGAL_REGIONS[systemRegion], fileName));
@@ -4342,7 +5380,7 @@ ipcMain.handle("openChildWindow", (_event, view: string, label: string) => {
       titleBarOverlay: false,
       backgroundColor: "#0f0f0f",
       title: "ESD",
-      icon: resolveAppIconPath(),
+      icon: loadAppIcon(),
       show: false,
       webPreferences: {
         preload: path.join(__dirname, "preload.js"),
@@ -4369,29 +5407,54 @@ ipcMain.handle("openChildWindow", (_event, view: string, label: string) => {
         }
       }
     });
-    // Force-reset and lock zoom to 85% to avoid accidental Ctrl+-/Ctrl+wheel shrink.
-    child.webContents.setZoomFactor(0.85);
+    // Force-reset and lock zoom to the configured host size to avoid accidental Ctrl+-/Ctrl+wheel shrink.
+    child.webContents.setZoomFactor(hostZoom);
     child.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
-    child.webContents.on("did-finish-load", () => {
-      child?.webContents.setZoomFactor(0.85);
+    // Only the FIRST document pins the host zoom.  Later loads (a tab
+    // navigating inside the ESD) also fire did-finish-load, and re-pinning
+    // there raced the guest's own `browser_zoom_percent` write — the window
+    // appeared to change zoom by itself at random moments.
+    child.webContents.once("did-finish-load", () => {
+      child?.webContents.setZoomFactor(hostZoom);
     });
-    // Same re-pin policy as the main window: keep ESD at 85% across resizes
-    // and monitor DPI changes (debounced, see pinMainZoom in createWindow).
-    // Mirrors the main-window policy exactly: zoom re-pin only — no 1px
-    // setBounds nudge (it raced live drags) and no invalidate() passes (they
-    // compensated for the legacy present path; DirectComposition repaints
-    // resize damage on its own).
+    // Debounced re-pin on RESIZE only.  `move` is deliberately not wired:
+    // dragging the window re-pinned every 120ms while a guest could be
+    // mid-navigation, and whichever write landed last won — exactly the
+    // "zoom changes on its own while I drag it around" symptom.
     let childZoomPinTimer: ReturnType<typeof setTimeout> | null = null;
     const pinChildZoom = () => {
       if (childZoomPinTimer) clearTimeout(childZoomPinTimer);
       childZoomPinTimer = setTimeout(() => {
         childZoomPinTimer = null;
         if (!child || child.isDestroyed()) return;
-        child.webContents.setZoomFactor(0.85);
+        child.webContents.setZoomFactor(hostZoom);
       }, 120);
     };
     child.on("resize", pinChildZoom);
-    child.on("move", pinChildZoom);
+    // Zoom WRITES are idempotent here: setting the same 0.85 always renders
+    // the identical viewport, so re-pin on every geometry event.  Chromium
+    // re-derives the effective zoomFactor on DPI changes WITHOUT firing
+    // resize (window hopping monitors, sleep/resume, docking) — those were
+    // the "the interface rescaled by itself even though I did nothing"
+    // reports.  The events below cover the cheap paths; a watchdog in
+    // createWindow covers anything that still slips past.
+    const pinChildZoomNow = () => {
+      if (!child || child.isDestroyed()) return;
+      child.webContents.setZoomFactor(hostZoom);
+    };
+    child.on("show", pinChildZoomNow);
+    child.on("restore", pinChildZoomNow);
+    child.on("maximize", pinChildZoomNow);
+    child.on("unmaximize", pinChildZoomNow);
+    child.on("moved", pinChildZoomNow);
+    // Ctrl+wheel is a SEPARATE zoom channel from the Ctrl+/- hotkeys below and
+    // was never blocked: a stray Ctrl+wheel silently rescaled the whole ESD,
+    // then the next re-pin snapped it back.  Clamp it to a no-op.
+    child.webContents.on("zoom-changed", (event) => {
+      event.preventDefault();
+      if (!child || child.isDestroyed()) return;
+      child.webContents.setZoomFactor(hostZoom);
+    });
     child.webContents.on("before-input-event", (event, input) => {
       const key = (input.key || "").toLowerCase();
       const isZoomHotkey =
@@ -4439,19 +5502,88 @@ ipcMain.on("forward-to-child", (_event, channel: string, ...args: any[]) => {
 });
 
 ipcMain.handle("open-settings", (event, panel: string) => {
-  // Target the window that asked (main or ESD child) instead of always
-  // raising the main window, which stole focus from the child and pulled the
-  // main window back to the foreground.
-  const win = BrowserWindow.fromWebContents(event.sender);
+  // Settings belongs to the MAIN window: the ESD is a sub-app whose shell
+  // hides #main-content in child-mode, so rendering the full settings UI
+  // inside it was doubly wrong (wrong surface, half-broken panels).  When the
+  // sender IS the main window keep targeting it; any other window (ESD child)
+  // gets its request routed to the main window, which is raised and focused.
+  const sender = BrowserWindow.fromWebContents(event.sender);
+  const isMainSender = !!sender && !sender.isDestroyed() && sender === mainWindow;
+  const win = isMainSender ? sender : mainWindow;
   if (!win || win.isDestroyed()) return;
   win.webContents.send("open-settings-panel", panel);
   win.show();
   win.focus();
 });
 
-/* 闂傚倷绀侀崯鍧楀储濠婂牆纾婚柟鍓х帛閻撳啴鏌涜箛鎿冩Ц濞?CDP WebSocket Relay for BrowserView 闂傚倷绀侀崯鍧楀储濠婂牆纾婚柟鍓х帛閻撳啴鏌涜箛鎿冩Ц濞?*/
+/* WebSocket relay that forwards DevTools protocol traffic for the in-app BrowserView between the renderer and Chromium. */
 const cdpRelays = new Map<number, { wsc: WebSocket.Server; clients: Set<WebSocket.WebSocket>; debuggerAttached: boolean }>();
 const cdpRelayPending = new Map<number, Promise<number>>();
+
+/**
+ * Single owner of the per-WebContents CDP debugger session.
+ *
+ * Two features need the protocol: the relay that hands a browser guest to the
+ * agent, and the emulation applied to that same guest.  Both used to call
+ * `wc.debugger.attach("1.3")` on their own and each had to guess whether the
+ * other had already attached, because a second attach throws and silently
+ * leaves the guest without a message forwarder.  This manager makes attach
+ * idempotent and owns the detach path, so a guest is attached exactly once and
+ * released exactly once regardless of the order the two features run in.
+ */
+class DevtoolsManager {
+  private readonly attached = new Set<number>();
+
+  /** Whether this manager (or anyone else) already holds the debugger. */
+  isAttached(wc: Electron.WebContents): boolean {
+    if (!wc || wc.isDestroyed()) return false;
+    if (this.attached.has(wc.id)) return true;
+    return wc.debugger.isAttached();
+  }
+
+  /** Attach if needed. Returns false when the guest cannot be debugged. */
+  attach(wc: Electron.WebContents): boolean {
+    if (!wc || wc.isDestroyed()) return false;
+    if (this.isAttached(wc)) {
+      this.attached.add(wc.id);
+      return true;
+    }
+    try {
+      wc.debugger.attach("1.3");
+      this.attached.add(wc.id);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Release the debugger. Safe to call when nothing is attached. */
+  detach(wc: Electron.WebContents): void {
+    if (!wc) return;
+    this.attached.delete(wc.id);
+    if (wc.isDestroyed()) return;
+    try {
+      if (wc.debugger.isAttached()) wc.debugger.detach();
+    } catch {
+      // Already detached by a guest teardown; nothing to release.
+    }
+  }
+
+  /** Send one CDP command, attaching on demand; rejects when unavailable. */
+  command(wc: Electron.WebContents, method: string, params: Record<string, unknown>): Promise<unknown> {
+    if (!this.attach(wc)) {
+      return Promise.reject(new Error("debugger unavailable"));
+    }
+    return wc.debugger.sendCommand(method, params);
+  }
+
+  /** Send one CDP command, attaching on demand and swallowing failures. */
+  send(wc: Electron.WebContents, method: string, params: Record<string, unknown>): void {
+    this.command(wc, method, params).catch(() => {});
+  }
+}
+
+const devtools = new DevtoolsManager();
 
 function startCdpRelay(webContentsId: number): Promise<number> {
   // Synchronous de-dup: overlapping dom-ready registrations (guest rebuild,
@@ -4488,11 +5620,11 @@ function createCdpRelay(webContentsId: number): Promise<number> {
       const wc = webContents.fromId(webContentsId);
       if (wc && !wc.isDestroyed()) {
         try {
-          // A browser guest is usually attached already by
-          // applyBrowserGuestEmulation. Attaching twice throws, and the message
-          // forwarder below would never be registered — silently cutting the
+          // Idempotent: a browser guest is usually attached already by
+          // applyBrowserGuestEmulation, and a second raw attach would throw
+          // before the forwarder below is registered — silently cutting the
           // agent off from this target's CDP.
-          if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
+          if (!devtools.attach(wc)) throw new Error("debugger unavailable");
           const relay = cdpRelays.get(webContentsId);
           if (relay) relay.debuggerAttached = true;
           wc.debugger.on("message", (_event: any, method: string, params: any) => {
@@ -4545,7 +5677,7 @@ function createCdpRelay(webContentsId: number): Promise<number> {
             }
             return;
           }
-          wc.debugger.sendCommand(msg.method, msg.params || {})
+          devtools.command(wc, msg.method, msg.params || {})
             .then((result: any) => {
               if (msg.id !== undefined) ws.send(JSON.stringify({ id: msg.id, result }));
             })
@@ -4575,7 +5707,7 @@ function stopCdpRelay(webContentsId: number): void {
   relay.clients.clear();
   try { relay.wsc.close(); } catch {}
   const wc = webContents.fromId(webContentsId);
-  if (wc && !wc.isDestroyed() && relay.debuggerAttached) { try { wc.debugger.detach(); } catch {} }
+  if (wc && relay.debuggerAttached) devtools.detach(wc);
   cdpRelays.delete(webContentsId);
 }
 
@@ -4717,6 +5849,35 @@ ipcMain.on("agent-takeover", (_event, taken: boolean) => {
 });
 
 /**
+ * Task-completion OS notification (对话流 panel toggle drives this).
+ *
+ * Uses Electron's native `Notification`, which renders through each
+ * platform's own notification centre — Windows Action Centre / macOS
+ * Notification Centre / Linux libnotify — and, by default, plays THAT
+ * platform's default notification sound (silent:false is Electron's
+ * default, stated explicitly here so the intent is obvious).
+ */
+ipcMain.on("task-complete-notify", (_event, payload: { title?: string; body?: string }) => {
+  if (!Notification.isSupported()) return;
+  const title = typeof payload?.title === "string" && payload.title.trim() ? payload.title.trim() : "Encre Agent";
+  const body = typeof payload?.body === "string" ? payload.body : "";
+  const notification = new Notification({
+    title,
+    body,
+    silent: false,
+  });
+  notification.on("click", () => {
+    const win = BrowserWindow.getAllWindows().find((w) => !w.getParentWindow());
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
+  });
+  notification.show();
+});
+
+/**
  * Force a browser guest to behave like a plain, light-mode desktop browser,
  * independently of the app's own theme and of Electron's stock identity.
  *
@@ -4738,13 +5899,11 @@ ipcMain.on("agent-takeover", (_event, taken: boolean) => {
  */
 function applyBrowserGuestEmulation(wc: Electron.WebContents): void {
   if (!wc || wc.isDestroyed()) return;
-  try {
-    if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
-  } catch {
+  if (!devtools.attach(wc)) {
     return; // Debugger unavailable for this guest — nothing else we can do.
   }
   const send = (method: string, params: Record<string, unknown>) => {
-    try { wc.debugger.sendCommand(method, params).catch(() => {}); } catch {}
+    devtools.send(wc, method, params);
   };
   // 1. Colour scheme the page is allowed to see.  "light" is the historical
   //    pin (no site may pick its dark stylesheet); switching it off clears the
@@ -4786,8 +5945,13 @@ app.on("web-contents-created", (_event, wc) => {
     ensureBrowserSession();
     wc.setWindowOpenHandler((details) => {
       // Blocking popups means never offering the tab: the renderer only learns
-      // about a window request if this handler forwards it.
-      if (_browserOpts.blockPopups) return { action: "deny" };
+      // about a window request if this handler forwards it.  A USER gesture
+      // (Ctrl+Shift click / middle click on a link, disposition new-window or
+      // background-tab) must survive popup blocking though — Edge opens those
+      // in a tab even when the popup blocker is on — so only silent
+      // (script-initiated) window.open calls are denied.
+      const gesture = (details as Electron.HandlerDetails & { userGesture?: boolean }).userGesture;
+      if (_browserOpts.blockPopups && !gesture) return { action: "deny" };
       let url = details.url;
       if (url && !/^https?:\/\//i.test(url)) {
         try { url = new URL(url, wc.getURL()).href; } catch {}
@@ -4814,6 +5978,32 @@ app.on("web-contents-created", (_event, wc) => {
       try { wc.setZoomFactor(factor); } catch {}
       try { wc.setVisualZoomLevelLimits(1, 1).catch(() => {}); } catch {}
     };
+
+    // ── Edge-parity browser/ESD shortcut relay ──────────────────────────
+    // When the guest page owns keyboard focus, the renderer's keydown
+    // dispatcher never sees a keypress — Electron routes them straight into
+    // the guest. Intercept them HERE on the guest (the renderer still handles
+    // the same configurable keybinds whenever focus sits on the host shell)
+    // and forward the ACTION id to the embedder, which routes to the active
+    // BrowserView. Only keys whose browser meaning exists are consumed; a
+    // key not in the map keeps its default guest behaviour (typing, F12 …).
+    wc.on("before-input-event", (event, input) => {
+      if (input.type !== "keyDown") return;
+      const ctrl = input.control || input.meta;
+      const alt = input.alt;
+      let action: string | null = null;
+      if (alt && !ctrl && input.key === "ArrowLeft") action = "browser_back";
+      else if (alt && !ctrl && input.key === "ArrowRight") action = "browser_forward";
+      else if (ctrl && !alt && input.key === "d") action = "browser_bookmark";
+      else if (ctrl && !alt && input.key === "t") action = "browser_new_tab";
+      else if (ctrl && alt && (input.key || "").toLowerCase() === "b") action = "browser_bookmarks";
+      else if (ctrl && alt && input.key === ",") action = "browser_settings";
+      else if (input.key === "F5" || (ctrl && !alt && (input.key || "").toLowerCase() === "r")) action = "browser_reload";
+      if (!action) return;
+      event.preventDefault();
+      const hostWc = wc.hostWebContents;
+      if (hostWc) hostWc.send("browser-shortcut-relay", action);
+    });
     // Proximity-revealed scrollbars for guest documents.  A webview is its
     // own document: the host renderer's reveal listener (ui/scrollbar-reveal.ts)
     // cannot reach it, so the same behaviour is injected here.  The scrollbar
@@ -4870,10 +6060,25 @@ app.on("web-contents-created", (_event, wc) => {
         lockZoom();
       }
     });
+    // Ctrl+wheel over a PAGE is the zoom channel the hotkey block above can
+    // never see (the window-level clamps only cover the host webContents, a
+    // webview is its own webContents). Worse than a transient rescale: the
+    // resulting per-site zoom is PERSISTED in this partition, and Chromium
+    // replays it on every later commit of that site — the "zoom changed by
+    // itself for no reason" reports. Clamp it back to the configured factor.
+    wc.on("zoom-changed", (event) => {
+      event.preventDefault();
+      lockZoom();
+    });
+    // SPA route changes commit a new document WITHOUT firing did-navigate;
+    // Chromium replays remembered per-site zoom there too, and nothing was
+    // re-asserting — a leftover persisted zoom resurrected on those commits
+    // and survived until the next full navigation.
+    wc.on("did-navigate-in-page", () => enforceBrowserView());
   }
 });
 
-// 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛?App lifecycle 闂傚倸鍊风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾惧鏌熼崜褏甯涢柣鎾冲暣閺屾稖绠涢幙鍐┬︽繛瀛樼矒缁犳牕顫忓ú顏勭闁圭粯甯掓潏鍛存⒑缁嬫鍎愰柟鐟版喘瀵顓兼径濠勵槯婵犮垼娉涢敃锝嗙珶閺囥垺鈷掑ù锝囶焾閺嗛亶鏌涘Ο鑽ょ煉鐎规洘鍨块獮妯肩磼濡厧甯楅梻浣侯焾缁绘劙藝椤栨稓顩插Δ锝呭暞閳锋垿鏌涢幇顓炵祷閻㈩垬鍔戦弻娑氣偓锝庡亝瀹曞矂鏌＄仦鐣屝х€规洘顨嗗鍕節娴ｅ壊妫滈梻鍌氬€风粈渚€宕崸妤€鍌ㄦ繝濠傜墕绾?
+/* Application lifecycle handling: single-instance lock, activation, before-quit cleanup, and shutdown of background services. */
 
 /**
  * Pings the backend `/health` endpoint to verify it is responsive.
@@ -4881,23 +6086,391 @@ app.on("web-contents-created", (_event, wc) => {
  */
 async function healthCheck(): Promise<boolean> {
   try {
-    const response = await fetch(`http://localhost:${WS_PORT}/health`);
+    const response = await localFetch("/health");
     return response.ok;
   } catch {
     return false;
   }
 }
 
+/* ── OS shutdown / restart interception ─────────────────────────────
+   While an agent task is running we ask the OS to hold off on a
+   shutdown/restart/logoff so the run isn't killed mid-flight.  Crucially we
+   never hard-block: calling `preventDefault()` only VETOES the immediate
+   request, which hands the decision to the operating system — Windows pops
+   its native "This app is preventing shutdown / Force / Cancel" screen and
+   the user decides; macOS/Linux delay the shutdown so we can exit cleanly.
+   The user is always in control; we just surface that a task is running.
+
+   `preventDefault()` must be called SYNCHRONOUSLY inside the handler, but
+   whether a task is running is only known from an async `/stats` fetch.  So
+   we keep a lightweight synchronous cache (`runningTasksForShutdown`)
+   refreshed by a periodic poll, and the handlers veto off that cache.  A
+   stale cache can at worst veto once spuriously (the OS prompt still lets
+   the user force through) or miss a task that started in the last poll
+   interval — both acceptable for a convenience safety net. */
+
+/** Synchronous "is a task running" cache for the shutdown handlers. */
+let runningTasksForShutdown = false;
+
+/**
+ * Refreshes the synchronous shutdown cache from the backend `/stats`.
+ * @returns True when at least one session is currently running.
+ */
+async function refreshRunningTasksForShutdown(): Promise<boolean> {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2000);
+    const res = await localFetch("/stats", { signal: ctrl.signal });
+    clearTimeout(timer);
+    runningTasksForShutdown = res.ok && ((await res.json() as { running_sessions?: number }).running_sessions || 0) > 0;
+  } catch {
+    // Backend unreachable: assume nothing is running so we never block a
+    // legitimate shutdown because our own service is down.
+    runningTasksForShutdown = false;
+  }
+  return runningTasksForShutdown;
+}
+
+// Poll at a modest cadence — this is only a freshness bound for the veto
+// cache, not a hot path.  The interval is registered in `whenReady`.
+const SHUTDOWN_POLL_MS = 5000;
+let shutdownPollTimer: ReturnType<typeof setInterval> | null = null;
+
+function startShutdownTaskPolling(): void {
+  if (shutdownPollTimer) return;
+  void refreshRunningTasksForShutdown();
+  shutdownPollTimer = setInterval(() => { void refreshRunningTasksForShutdown(); }, SHUTDOWN_POLL_MS);
+}
+
+// --- OS shutdown / restart hooks ------------------------------------------
+// Windows: `query-session-end` fires on shutdown/restart/log-off BEFORE the
+// session actually ends, and is the ONLY point where `preventDefault()` can
+// delay it — `session-end` (also on the window) fires too late to veto.  It is
+// a BrowserWindow event (not `app`), and it is NOT covered by
+// `before-quit`/`will-quit`, which Electron deliberately does not emit for a
+// system session end.  We attach it to the main window in `createWindow`
+// (the window lives for the app's lifetime — it parks to the tray rather than
+// being destroyed).  Vetoing surfaces the native Windows
+// "This app is preventing shutdown / Force / Cancel" prompt.
+
+// macOS/Linux: `powerMonitor` "shutdown" fires when the system is about to
+// reboot or shut down.  `preventDefault()` asks the OS to delay so the app can
+// exit cleanly while a task is still running.  NOTE: Electron's `.d.ts` types
+// this listener as `() => void` with no event arg, yet the documented behaviour
+// (and runtime) passes an event carrying `preventDefault()` — hence the cast.
+powerMonitor.on("shutdown", ((event: { preventDefault: () => void }) => {
+  if (runningTasksForShutdown) {
+    event.preventDefault();
+  }
+}) as unknown as () => void);
+
+// --- Application identity ------------------------------------------------
+// Electron derives `app.name` (and with it the menu titles, the Windows
+// taskbar tooltip and the jump-list "Electron" entry) from package.json's
+// `name` field. Override it before anything reads it so every surface that
+// renders the product name shows "Encre Agent" instead of the raw package id.
+app.setName("Encre Agent");
+
+// --- Windows ACL repair for the Chromium sandbox --------------------------
+// Chromium runs its GPU and renderer processes inside an LPAC (AppContainer)
+// sandbox. Before starting them it walks the DACL of the folder holding the
+// executable and aborts with a breakpoint (0x80000003, reported as
+// `exit_code=-2147483645`) as soon as it encounters an AppContainer SID that no
+// longer resolves — typically an ACE left behind by an agent/Codex sandbox that
+// was removed afterwards. The abort happens before any handler, so the app
+// cannot react; instead it repairs the DACL here, before Chromium spawns any
+// child process. Only the folder owning the explicit ACE is repaired, and the
+// removal runs in the background (see `stripZombieAppContainerAces`).
+//
+// Only long package SIDs are treated as leftovers: the well-known
+// ALL APPLICATION PACKAGES (S-1-15-2-1) and ALL RESTRICTED APPLICATION
+// PACKAGES (S-1-15-2-2) entries are what the sandbox needs and are never
+// touched. Removing an ACE requires only ownership, which the user has over the
+// repository; failures are ignored and reported instead.
+const ZOMBIE_APPCONTAINER_SID = /S-1-15-2-(?:\d+-){4,}\d+/g;
+
+/**
+ * Recorded outcome of the background ACL repair, keyed by SID.
+ *
+ * The repair is one-shot per SID rather than "every boot": removing an
+ * inheritable ACE makes Windows rewrite the ACL of the entire subtree, so a SID
+ * that cannot be removed must never be retried on every start.
+ */
+interface AclRepairEntry {
+  outcome: "pending" | "ok" | "failed";
+  attempts: number;
+}
+type AclRepairState = Record<string, AclRepairEntry>;
+const ACL_REPAIR_STATE_FILE = path.join(DATA_DIR, "acl-repair.json");
+/** Bounded retries: a SID that keeps coming back must not grind the disk forever. */
+const ACL_REPAIR_MAX_ATTEMPTS = 3;
+/** Whole-subtree ACL propagation can legitimately take minutes; never truncate it. */
+const ACL_REPAIR_TIMEOUT_MS = 10 * 60 * 1000;
+let aclRepairFailed = false;
+
+/**
+ * Reads the outcome of previous background ACL repairs.
+ * @returns Map of SID -> recorded outcome, empty when nothing was recorded.
+ */
+function readAclRepairState(): AclRepairState {
+  try {
+    const raw = fs.readFileSync(ACL_REPAIR_STATE_FILE, "utf-8").replace(/^\uFEFF/, "");
+    return JSON.parse(raw) as AclRepairState;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Persists the background ACL repair state. Best effort: losing it only costs
+ * one redundant repair attempt on the next start.
+ * @param state - The state to store.
+ */
+function writeAclRepairState(state: AclRepairState): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(ACL_REPAIR_STATE_FILE, JSON.stringify(state), "utf-8");
+  } catch { /* best effort */ }
+}
+
+/**
+ * Lists the unresolvable AppContainer package SIDs present in a folder's DACL.
+ * @param dir - Folder whose DACL is inspected.
+ * @param explicitOnly - Report only ACEs the folder owns itself, ignoring the
+ *        copies it inherits from its parent.
+ * @returns Unique SID strings, empty when the folder is clean or unreadable.
+ */
+function zombieAppContainerSids(dir: string, explicitOnly = false): string[] {
+  let listing: string;
+  try {
+    listing = execFileSync("icacls", [dir], { encoding: "utf-8", windowsHide: true, timeout: 5000 });
+  } catch {
+    return [];
+  }
+  const sids: string[] = [];
+  // icacls prints one ACE per line; inherited entries carry an "(I)" flag.
+  for (const line of listing.split(/\r?\n/)) {
+    if (explicitOnly && line.includes("(I)")) continue;
+    sids.push(...(line.match(ZOMBIE_APPCONTAINER_SID) ?? []));
+  }
+  return Array.from(new Set(sids));
+}
+
+/**
+ * Repairs the DACL that makes Chromium's sandbox preflight abort, off the
+ * startup path.
+ *
+ * Only the folder that OWNS the ACE explicitly is touched: every other folder
+ * inherits the entry from it, so removing the inherited copies (the previous
+ * approach) left the source entry in place and made Windows rewrite the ACL of
+ * each folder's whole subtree. On a repository-sized tree that cost minutes of
+ * synchronous `icacls` on every start and every quit — and because the removal
+ * ran inside `before-quit`, it also kept the single-instance lock held long
+ * after the window was gone.
+ *
+ * The scan stays synchronous (a DACL read per folder, milliseconds); the
+ * removal runs in the background because Windows propagates it through the
+ * whole subtree. While it runs the DACL is still poisoned, so the current boot
+ * falls back to "no-sandbox"; the next boot sees a clean folder and returns to
+ * `hardware`.
+ */
+function stripZombieAppContainerAces(): void {
+  if (process.platform !== "win32") return;
+  const exeDir = path.dirname(app.getPath("exe"));
+  if (zombieAppContainerSids(exeDir).length === 0) return;
+
+  // Walk up to the drive root: the highest folder that carries the ACE
+  // explicitly is the only place where a removal has a lasting effect.
+  const chain: string[] = [];
+  let dir = exeDir;
+  for (;;) {
+    chain.push(dir);
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  const sids = new Set<string>();
+  let owner: string | null = null;
+  for (const target of chain) {
+    const explicit = zombieAppContainerSids(target, true);
+    if (explicit.length === 0) continue;
+    owner = target;
+    for (const sid of explicit) sids.add(sid);
+  }
+  if (owner === null || sids.size === 0) {
+    aclRepairFailed = true;
+    console.warn("[acl] unresolvable AppContainer ACEs come from outside the launch path; cannot repair");
+    return;
+  }
+  const aclOwner = owner;
+
+  const state = readAclRepairState();
+  const pending = [...sids].filter((sid) => {
+    const entry = state[sid];
+    if (!entry) return true;
+    return entry.outcome !== "failed" && entry.attempts < ACL_REPAIR_MAX_ATTEMPTS;
+  });
+  // The SID stays in the DACL until the background removal lands, so this boot
+  // must not hand a sandboxed GPU process a poisoned folder.
+  aclRepairFailed = true;
+  if (pending.length === 0) {
+    console.warn('[acl] unresolvable AppContainer ACEs could not be removed; keeping "no-sandbox"');
+    return;
+  }
+  for (const sid of pending) {
+    const attempts = (state[sid]?.attempts ?? 0) + 1;
+    writeAclRepairState({ ...readAclRepairState(), [sid]: { outcome: "pending", attempts } });
+    // stdio is discarded on purpose: piping icacls output makes it hang on
+    // large trees, and the JSON state file carries the result instead.
+    execFile("icacls", [aclOwner, "/remove:g", `*${sid}`], {
+      windowsHide: true,
+      timeout: ACL_REPAIR_TIMEOUT_MS,
+    }, (err) => {
+      const next = readAclRepairState();
+      next[sid] = { outcome: err ? "failed" : "ok", attempts };
+      writeAclRepairState(next);
+      if (err) {
+        console.warn(`[acl] failed to remove ${sid} from ${aclOwner}: ${err.message}`);
+      } else {
+        console.log(`[acl] removed unresolvable AppContainer SID ${sid} from ${aclOwner}`);
+      }
+    });
+  }
+  console.warn(`[acl] repairing ${aclOwner} in the background; this boot uses "no-sandbox"`);
+}
+
+// --- GPU / sandbox fallback ---------------------------------------------
+// Chromium cannot recover when its GPU process is unusable: on some Windows
+// setups (VMs, remote sessions, Chromium sandbox initialization blocked by
+// security software) that process exits with a breakpoint code six times in a
+// row and the browser process then aborts with "GPU process isn't usable.
+// Goodbye." before the first window exists. The same environments can also
+// crash the renderer process, which leaves a white window with no controls.
+// Both abort before any handler can help, so the failure is observed across
+// boots instead: a guard record is written before Electron becomes ready and
+// cleared only after the renderer reached `did-finish-load` and stayed alive.
+// Finding the guard still armed at the next start means the previous start
+// died (or never rendered), and the app then runs without the Chromium
+// sandbox:
+//
+//   hardware    -> normal Chromium sandbox (default)
+//   no-sandbox  -> `--no-sandbox`; the only switch that also recovers a
+//                  renderer process that dies during sandbox setup
+//
+// `ENCRE_GPU_FALLBACK=1` forces `no-sandbox`; `ENCRE_GPU_FALLBACK=0` forces
+// `hardware` and resets the recorded decision.
+const GPU_STATE_FILE = path.join(DATA_DIR, "gpu-state.json");
+type GpuMode = "hardware" | "no-sandbox";
+let gpuBootGuardArmed = false;
+let gpuMode: GpuMode = "hardware";
+
+interface GpuState {
+  mode?: GpuMode;
+  bootInProgress?: boolean;
+  /**
+   * True when the recorded mode was forced by the ACL repair rather than by an
+   * observed crash, so a repaired DACL can return to `hardware` instead of
+   * keeping "no-sandbox" forever.
+   */
+  aclFallback?: boolean;
+}
+
+/**
+ * Reads the persisted GPU decision, falling back to an empty record.
+ * @returns The stored GPU state, or {} when missing/invalid.
+ */
+function readGpuState(): GpuState {
+  try {
+    // Strip a UTF-8 BOM: PowerShell's `Set-Content -Encoding utf8` adds one and
+    // JSON.parse rejects it, which would silently reset the recorded decision.
+    const raw = fs.readFileSync(GPU_STATE_FILE, "utf-8").replace(/^\uFEFF/, "");
+    return JSON.parse(raw) as GpuState;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Persists the GPU decision. Best effort: a failed write only loses the
+ * automatic fallback, never blocks startup.
+ * @param state - The state to store.
+ */
+function writeGpuState(state: GpuState): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(GPU_STATE_FILE, JSON.stringify(state), "utf-8");
+  } catch { /* best effort */ }
+}
+
+/**
+ * Chooses the GPU sandbox mode for this boot and arms the guard.
+ * Must run before `app.whenReady()` and only for the process holding the
+ * single-instance lock, so a second instance never fakes a failed boot.
+ */
+function configureGpuFallback(): void {
+  const previous = readGpuState();
+  const forced = process.env.ENCRE_GPU_FALLBACK;
+  let mode: GpuMode = previous.mode === "no-sandbox" ? "no-sandbox" : "hardware";
+  if (previous.aclFallback && !aclRepairFailed) {
+    // The only reason this installation dropped the sandbox was the poisoned
+    // DACL, and it is clean now: return to the normal sandbox instead of
+    // keeping "no-sandbox" for the rest of the installation's life.
+    mode = "hardware";
+  }
+  if (forced === "1") mode = "no-sandbox";
+  if (forced === "0") mode = "hardware";
+  if (previous.bootInProgress) {
+    // The previous start died before its renderer finished loading: disable
+    // the Chromium sandbox, the part that fails to initialize on this machine.
+    mode = "no-sandbox";
+    console.warn('[gpu] previous start died before the renderer loaded; using "no-sandbox" mode');
+  }
+  if (aclRepairFailed && forced !== "0") {
+    // The DACL still contains an unresolvable AppContainer SID (the background
+    // removal has not landed yet), so a sandboxed GPU process would abort
+    // before the first window.
+    mode = "no-sandbox";
+    console.warn('[acl] using "no-sandbox" mode because the folder DACL is still poisoned');
+  }
+  gpuMode = mode;
+  gpuBootGuardArmed = true;
+  writeGpuState({ mode, bootInProgress: true, aclFallback: aclRepairFailed || undefined });
+  if (mode === "no-sandbox") app.commandLine.appendSwitch("no-sandbox");
+  if (process.platform === "linux") {
+    // Containers, WSL and plain VMs expose no usable GL driver, so Chromium
+    // blocklists WebGL1 ("ContextResult::kFatalFailure: WebGL1 blocklisted")
+    // and refuses the SwiftShader fallback unless it is explicitly allowed.
+    // That kills the terminal's WebGL renderer and every WebGL page in the
+    // embedded browser. Hardware GL still wins when the driver is usable.
+    app.commandLine.appendSwitch("enable-unsafe-swiftshader");
+  }
+}
+
+/**
+ * Clears the boot guard once the renderer has loaded and stayed alive,
+ * recording that this mode works so the next start keeps using it.
+ */
+function disarmGpuBootGuard(): void {
+  if (!gpuBootGuardArmed) return;
+  gpuBootGuardArmed = false;
+  // Preserve the ACL-fallback flag: it is what lets the next boot return to
+  // `hardware` once the background repair has cleared the DACL.
+  writeGpuState({ ...readGpuState(), mode: gpuMode, bootInProgress: false });
+}
+
 // --- Single-instance lock -----------------------------------------------
 // Prevents multiple app instances from fighting over port 7110 / the backend
-// (which produced a stuck splash: the old instance owned the WebSocket while
-// the new window could never establish its own connection). The lock must be
+// (which would produce a stuck splash: the already-running instance owns the
+// WebSocket while the new window can never establish its own connection). The lock must be
 // requested before whenReady(). If another instance is already running we quit
 // immediately and ask it to bring its main window to the foreground instead.
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   app.quit();
 } else {
+  stripZombieAppContainerAces();
+  configureGpuFallback();
   app.on("second-instance", () => {
     if (!mainWindow) return;
     raiseMainWindow();
@@ -4922,11 +6495,35 @@ app.on("web-contents-created", (_event, contents) => {
 
 // Application entry: runs once Electron is ready.
 app.whenReady().then(async () => {
+  // Trust exactly one TLS certificate: the self-signed one the local backend
+  // generated.  Verification is replaced by a fingerprint pin rather than being
+  // switched off, so a swapped certificate is rejected.  Loopback only -- any
+  // other host keeps Chromium's default verification (-3).
+  if (LOCAL_TLS) {
+    session.defaultSession.setCertificateVerifyProc((request, callback) => {
+      if (request.hostname !== "127.0.0.1" && request.hostname !== "localhost") {
+        callback(-3);
+        return;
+      }
+      const pinned = localCertFingerprint();
+      const presented = (request.certificate?.fingerprint || "")
+        .split("/")
+        .pop()!
+        .replace(/:/g, "")
+        .toLowerCase();
+      callback(pinned !== null && presented === pinned ? 0 : -2);
+    });
+  }
+
   // Pin the app to light so native browser widgets (e.g. the <input type="date">
   // calendar popup) and any `prefers-color-scheme` query in the UI render light
   // regardless of the OS-level light/dark setting. Encre's default appearance is
   // light; an explicitly chosen theme is applied by the renderer on top.
   nativeTheme.themeSource = "light";
+
+  // Start the lightweight "is a task running" poll that keeps the OS
+  // shutdown/restart veto cache fresh (see the interception block above).
+  startShutdownTaskPolling();
 
   // Main-process event-loop stall watchdog: a frameless window's dragging
   // and input go through the browser process, so any main-thread block shows
@@ -4964,17 +6561,28 @@ app.whenReady().then(async () => {
     void (async () => {
       try {
         const aumidKey = "HKCU\\Software\\Classes\\AppUserModelId\\com.encre.desktop";
-        await promisify(execFile)(
-          "reg", ["add", aumidKey, "/v", "DisplayName", "/t", "REG_SZ", "/d", "Encre Agent Desktop", "/f"],
-          { timeout: 5000 },
-        );
-        // IconUri must be a plain-disk file Explorer can read; paths inside
-        // app.asar are virtual and unreadable to Explorer, so only register it
-        // for unpackaged runs (packaged builds use the exe's embedded icon).
+        const appDisplayName = "Encre Agent";
+        // The taskbar right-click flyout is a jump list. Explorer builds its
+        // pinned/task entries from RelaunchDisplayName + RelaunchCommand and
+        // falls back to the exe's version info ("Electron") when they are
+        // missing, so all three describe our relaunch entry explicitly.
+        const values: Array<[string, string]> = [
+          ["DisplayName", appDisplayName],
+          ["RelaunchDisplayName", appDisplayName],
+          ["RelaunchCommand", `"${process.execPath}"`],
+        ];
+        // IconUri / RelaunchIconResource must be a plain-disk file Explorer can
+        // read; paths inside app.asar are virtual and unreadable to Explorer,
+        // so they are only registered for unpackaged runs (packaged builds use
+        // the icon electron-builder embeds into the exe).
         const aumidIconPath = resolveAppIconPath();
         if (!app.isPackaged && fs.existsSync(aumidIconPath)) {
+          values.push(["IconUri", aumidIconPath]);
+          values.push(["RelaunchIconResource", aumidIconPath]);
+        }
+        for (const [name, data] of values) {
           await promisify(execFile)(
-            "reg", ["add", aumidKey, "/v", "IconUri", "/t", "REG_SZ", "/d", aumidIconPath, "/f"],
+            "reg", ["add", aumidKey, "/v", name, "/t", "REG_SZ", "/d", data, "/f"],
             { timeout: 5000 },
           );
         }
@@ -4992,7 +6600,7 @@ app.whenReady().then(async () => {
         return new Response("Not found", { status: 404 });
       }
       const res = await net.fetch(
-        `http://127.0.0.1:${WS_PORT}${url.pathname}${url.search}`,
+        localUrl(`${url.pathname}${url.search}`),
         { method: "GET" },
       );
       const headers = new Headers(res.headers);
@@ -5007,8 +6615,8 @@ app.whenReady().then(async () => {
 
   // Register local:// protocol to serve local files (for notification media, etc.)
   // Streams instead of reading the whole file: chat thumbnails, screenshots and
-  // videos used to be fully buffered on the main thread, freezing every window
-  // until the copy finished. Range support also lets <video> seek.
+  // videos would otherwise be fully buffered on the main thread, freezing every
+  // window until the copy finished. Range support also lets <video> seek.
   protocol.handle("local", async (request) => {
     const rawPath = decodeURIComponent(request.url.slice("local://".length)).replace(/^\//, "");
     const filePath = path.resolve(rawPath);
@@ -5069,12 +6677,11 @@ app.whenReady().then(async () => {
     }
   });
 
-  // Set up encrypted browser cookie store.
-  // Eager + parallel: the browser session loads right at startup, alongside
-  // window/backend/tray creation. A threadpool-side pre-clean first shrinks
-  // oversized cache dirs so Chromium's partition init rebuilds its indexes
-  // over a few MB instead of the 330MB that froze startup for ~20s.
-  ensureBrowserSession();
+  // NOTE: the in-app browser partition (persist:encre-browser) is NOT opened
+  // here -- its native init blocks the browser-process UI thread for tens of
+  // seconds on some machines, which used to freeze the whole app at startup.
+  // ensureBrowserSession() runs lazily from will-attach-webview and the
+  // browser IPC handlers; see the comment above _browserSessionReady.
 
   // Create the main window directly — no native splash window. The renderer's
   // in-app splash screen covers the loading phase, so the main window is
@@ -5103,7 +6710,7 @@ app.whenReady().then(async () => {
       }
       // PID is stale/zombie …kill it and restart fresh
       console.log(`Server PID ${existingPid} is unresponsive, restarting`);
-      killServiceByPid(existingPid);
+      await killServiceByPid(existingPid);
       await new Promise(r => setTimeout(r, 1500));
     }
 
@@ -5162,12 +6769,12 @@ function cleanupOnQuit(): void {
   // 1. Kill by PID file
   const pid = readPidFile();
   if (pid !== null) {
-    killServiceByPid(pid);
+    void killServiceByPid(pid);
   }
 
   // 2. Direct kill the serverProcess reference
   if (serverProcess) {
-    if (serverProcess.pid) killServiceByPid(serverProcess.pid);
+    if (serverProcess.pid) void killServiceByPid(serverProcess.pid);
     try { serverProcess.kill("SIGKILL"); } catch {}
     try { serverProcess.kill(); } catch {}
     serverProcess = null;
@@ -5181,6 +6788,10 @@ function cleanupOnQuit(): void {
 
   // 5. Delete PID file
   try { fs.unlinkSync(PID_FILE); } catch {}
+
+  // The DACL repair deliberately runs only at startup: doing it here used to
+  // block the main process (and with it the single-instance lock) until the
+  // whole subtree had been re-ACLed, which made quitting look frozen.
 }
 app.on("before-quit", cleanupOnQuit);
 

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -34,13 +34,14 @@ front the real platform.  The gateway never learns which concrete platform it
 is fronting -- the connector owns all platform-specific socket handling,
 identity, and credential material.  Because of that, one ``RelayAdapter`` can
 stand in for Discord, Telegram, Matrix, and others at once; the per-platform
-behaviour is derived from the :class:`encre.gateway.relay.descriptor.CapabilityDescriptor`
-returned at handshake, which is why ``max_message_length`` and
-``splits_long_messages`` here are properties rather than class constants.
+behaviour is derived from the
+:class:`encre.gateway.relay.descriptor.CapabilityDescriptor` returned at
+handshake, which is why ``max_message_length`` and ``splits_long_messages`` here
+are properties rather than class constants.
 
 The adapter presents itself to :class:`encre.gateway.run.GatewayRunner` as an
-ordinary platform, so the runner's authorization gate, session routing,
-stream consumer, and delivery router all apply unchanged.  What differs:
+ordinary platform, so the runner's authorization gate, session routing, stream
+consumer, and delivery router all apply unchanged.  What differs:
 
 - ``authorization_is_upstream`` is True, so
   :meth:`encre.gateway.platforms.base.BasePlatformAdapter.handle_message` skips
@@ -66,10 +67,9 @@ import logging
 from typing import Any
 
 from encre.gateway.platforms.base import BasePlatformAdapter, MessageEvent, MessageType, SendResult
-from encre.gateway.session import SessionSource
 from encre.gateway.relay.descriptor import CapabilityDescriptor
 from encre.gateway.relay.transport import RelayTransport
-from encre.gateway.relay.ws_transport import WebSocketRelayTransport
+from encre.gateway.session import SessionSource
 
 logger = logging.getLogger("encre.gateway.relay.adapter")
 
@@ -87,17 +87,17 @@ class RelayAdapter(BasePlatformAdapter):
 
     Lifecycle: constructed with a transport -> :meth:`connect` opens the
     transport, runs the capability handshake, and spawns the revocation
-    monitor -> inbound frames arrive as coroutines on
-    ``_background_tasks`` -> :meth:`disconnect` tears the transport down.
+    monitor -> inbound frames arrive as coroutines on ``_background_tasks`` ->
+    :meth:`disconnect` tears the transport down.
 
     Invariants:
 
     - ``_running`` is False unless the transport connected **and** the
       capability handshake produced a descriptor.  ``_mark_connected`` is
       called only after ``handshake()``, never on a bare socket open.
-    - ``authorization_is_upstream`` is always True, so the adapter never
-      runs the local authorization check.  Reversing this would double-gate
-      messages the connector already authorized.
+    - ``authorization_is_upstream`` is always True, so the adapter never runs
+      the local authorization check.  Reversing this would double-gate messages
+      the connector already authorized.
     - Every outbound call goes through ``_platform_by_chat`` for the platform
       stamp.  Dropping the stamp would leave the connector unable to route a
       reply back to the right vendored identity.
@@ -181,11 +181,11 @@ class RelayAdapter(BasePlatformAdapter):
         self._authz = None
         self._pairing = None
         # Outbound reply platform stamp: chat_id -> originating platform name.
-        # A single WebSocket fronts N platforms, so the connector's egress guard
-        # needs to know which platform a reply targets.
+        # One WebSocket fronts N platforms, so the connector's egress guard must
+        # know which platform a reply targets.
         self._platform_by_chat: dict[str, str] = {}
 
-    # ---- capability bits ----
+    # -- capability bits --
 
     @property
     def authorization_is_upstream(self) -> bool:
@@ -209,8 +209,8 @@ class RelayAdapter(BasePlatformAdapter):
 
         :class:`encre.gateway.stream_consumer` and
         :class:`encre.gateway.delivery.DeliveryRouter` read this before deciding
-        whether to chunk or truncate an outbound payload, so it must reflect
-        the connector's fronted platform rather than a relay-level constant.
+        whether to chunk or truncate an outbound payload, so it must reflect the
+        connector's fronted platform rather than a relay-level constant.
 
         Returns:
             The negotiated limit, or 0 when no descriptor has been negotiated
@@ -237,7 +237,7 @@ class RelayAdapter(BasePlatformAdapter):
         """
         return bool(self._descriptor and self._descriptor.supports_edit)
 
-    # Connectivity is reported from the transport, not from a local vendor client.
+    # Connectivity comes from the transport, not from a local vendor client.
     @property
     def is_connected(self) -> bool:
         """Return True when the relay transport is connected and running.
@@ -254,7 +254,7 @@ class RelayAdapter(BasePlatformAdapter):
         """
         return self._running and self._transport is not None and getattr(self._transport, "is_connected", True)
 
-    # ---- lifecycle ----
+    # -- lifecycle --
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         """Open the relay transport and register inbound and passthrough handlers.
@@ -276,10 +276,9 @@ class RelayAdapter(BasePlatformAdapter):
             (retryable ``connect_failed``).
 
         Raises:
-            RuntimeError: Propagated from
-                :meth:`RelayTransport.handshake` if the handshake response is
-                structurally invalid.  The caller (registration) treats this as
-                a failed registration.
+            RuntimeError: Propagated from :meth:`RelayTransport.handshake` if
+                the handshake response is structurally invalid.  The caller
+                (registration) treats this as a failed registration.
         """
         if self._transport is None:
             self._set_fatal_error(RELAY_DISABLED_CODE, "no relay transport configured")
@@ -299,7 +298,7 @@ class RelayAdapter(BasePlatformAdapter):
         self._descriptor = await self._transport.handshake()
         self._running = True
         self._mark_connected()
-        # Monitor for a post-handshake revocation (4401) in the background.
+        # Watch for a post-handshake revocation (4401) in the background.
         _t = asyncio.ensure_future(self._monitor_revocation())
         self._background_tasks.add(_t)
         _t.add_done_callback(self._background_tasks.discard)
@@ -366,7 +365,7 @@ class RelayAdapter(BasePlatformAdapter):
             return False
         return await self._transport.go_idle()
 
-    # ---- BasePlatformAdapter abstract surface ----
+    # -- BasePlatformAdapter abstract surface --
 
     async def send(
         self,
@@ -495,7 +494,7 @@ class RelayAdapter(BasePlatformAdapter):
             error_kind=result.get("error_kind"),
         )
 
-    # ---- inbound / passthrough / interrupt bridging ----
+    # -- inbound / passthrough / interrupt bridging --
 
     def _on_inbound(self, event: dict[str, Any]) -> None:
         """Bridge a connector ``inbound`` frame into the adapter's ``handle_message``.
@@ -516,8 +515,8 @@ class RelayAdapter(BasePlatformAdapter):
             carried as ``media_urls`` / ``media_types`` lists, mirroring how
             in-process adapters represent an attachment alongside text.
         """
-        # interrupt_inbound frames arrive via the same inbound handler path
-        # (the transport tags them with __interrupt__).
+        # interrupt_inbound frames share the inbound handler path (the transport
+        # tags them with __interrupt__).
         if event.get("__interrupt__"):
             self.on_interrupt(event.get("session_key", ""), event.get("chat_id", ""))
             return
@@ -563,7 +562,7 @@ class RelayAdapter(BasePlatformAdapter):
         """
         logger.info("[relay] passthrough forward: platform=%s method=%s",
                     forward.get("platform"), forward.get("method"))
-        # Subclasses / connectors decode platform-specific bodies; the base
+        # Subclasses/connectors decode platform-specific bodies; the base
         # implementation logs and drops, since decoding is platform-specific.
 
     def on_interrupt(self, session_key: str, chat_id: str) -> None:
@@ -585,8 +584,8 @@ class RelayAdapter(BasePlatformAdapter):
             nothing to set.
         """
         logger.info("[relay] interrupt_inbound session=%s chat=%s", session_key, chat_id)
-        # Setting the event is what the base guard checks for; nothing else in
-        # the relay path needs to react to an interrupt.
+        # Setting the event is what the base guard checks; nothing else in the
+        # relay path needs to react to an interrupt.
         for key in [session_key, chat_id]:
             if key in self._active_sessions:
                 self._active_sessions[key].set()

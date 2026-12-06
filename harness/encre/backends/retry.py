@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -77,11 +77,12 @@ import re
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from enum import Enum
 from functools import wraps
 from typing import Any, TypeVar
 
 import httpx
+
+from encre.errors import ErrorCode, classify_exception
 
 logger = logging.getLogger("encre.backends.retry")
 
@@ -90,76 +91,6 @@ F = TypeVar("F", bound=Callable[..., Any])
 # ---------------------------------------------------------------------------
 # Error classification
 # ---------------------------------------------------------------------------
-
-
-class ErrorClass(Enum):
-    """Categorised API error types for analytics and retry decision-making."""
-
-    RATE_LIMIT = "rate_limit"            # 429
-    OVERLOADED = "overloaded"            # 529 or overloaded_error in body
-    SERVER_ERROR = "server_error"        # 5xx (500, 502, 503, 504)
-    AUTH_ERROR = "auth_error"            # 401, 403
-    TIMEOUT = "timeout"                  # 408 / APIConnectionTimeout
-    CONNECTION_ERROR = "connection_error"  # DNS, TCP, SSL failures
-    STALE_CONNECTION = "stale_connection"  # ECONNRESET, EPIPE
-    CONTEXT_OVERFLOW = "context_overflow"  # 400 input_length + max_tokens > limit
-    INVALID_REQUEST = "invalid_request"   # 400 / 422 (non-overflow)
-    NOT_FOUND = "not_found"              # 404
-    UNKNOWN = "unknown"
-
-
-def classify_error(exc: Exception) -> ErrorClass:
-    """Classify an exception into a specific error category.
-
-    Walks the cause chain for connection-level errors and inspects
-    ``httpx.HTTPStatusError`` status codes / response bodies for API-level
-    errors.
-    """
-    if isinstance(exc, httpx.TimeoutException):
-        return ErrorClass.TIMEOUT
-    if isinstance(exc, httpx.ConnectError):
-        cause = _walk_cause_chain(exc)
-        if cause and hasattr(cause, "code"):
-            code = cause.code
-            if code in ("ECONNRESET", "EPIPE"):
-                return ErrorClass.STALE_CONNECTION
-        return ErrorClass.CONNECTION_ERROR
-    if isinstance(exc, httpx.RemoteProtocolError):
-        if "connection closed" in str(exc).lower():
-            return ErrorClass.STALE_CONNECTION
-        return ErrorClass.CONNECTION_ERROR
-    if isinstance(exc, httpx.TransportError):
-        cause_error = _walk_cause_chain(exc)
-        if cause_error and hasattr(cause_error, "code"):
-            if cause_error.code in ("ECONNRESET", "EPIPE"):
-                return ErrorClass.STALE_CONNECTION
-        return ErrorClass.CONNECTION_ERROR
-
-    if isinstance(exc, httpx.HTTPStatusError):
-        status = exc.response.status_code
-        body = _try_read_body(exc.response)
-
-        if status == 429:
-            return ErrorClass.RATE_LIMIT
-        if status in (502, 503, 504, 500):
-            return ErrorClass.SERVER_ERROR
-        if status == 529:
-            return ErrorClass.OVERLOADED
-        if status in (401, 403):
-            return ErrorClass.AUTH_ERROR
-        if status == 408:
-            return ErrorClass.TIMEOUT
-        if status == 404:
-            return ErrorClass.NOT_FOUND
-        if status == 400:
-            if body and _is_context_overflow(body):
-                return ErrorClass.CONTEXT_OVERFLOW
-            return ErrorClass.INVALID_REQUEST
-        if status == 422:
-            return ErrorClass.INVALID_REQUEST
-        return ErrorClass.UNKNOWN
-
-    return ErrorClass.UNKNOWN
 
 
 def _walk_cause_chain(exc: Exception, depth: int = 5) -> Exception | None:
@@ -227,7 +158,7 @@ class RetryEvent:
         attempt: Which retry attempt this is (1-indexed).
         max_retries: The configured maximum number of retries.
         delay_ms: How long the caller will wait before retrying (milliseconds).
-        error_class: The :class:`ErrorClass` of the triggering error.
+        error_class: The :class:`~encre.errors.ErrorCode` of the triggering error.
         status_code: HTTP status code (0 for non-HTTP errors).
         message: Human-readable error summary.
     """
@@ -235,7 +166,7 @@ class RetryEvent:
     attempt: int
     max_retries: int
     delay_ms: int
-    error_class: ErrorClass
+    error_class: ErrorCode
     status_code: int
     message: str
 
@@ -321,6 +252,17 @@ RETRY_NOTICE_SINK: ContextVar[Callable[[RetryEvent], Any] | None] = ContextVar(
     "encre_retry_notice_sink", default=None
 )
 
+#: Ambient retry-budget sink for the turn currently being run.
+#:
+#: The same turn-scoped :class:`~encre.recovery.RetryBudget` that governs the
+#: loop and the tool executor is installed here so transport-level retries
+#: spend from the SAME budget instead of stacking an independent counter on
+#: top.  ``None`` (a background probe or a compaction outside a turn) leaves
+#: the transport retry self-contained.
+RETRY_BUDGET_SINK: ContextVar[Any | None] = ContextVar(
+    "encre_retry_budget_sink", default=None
+)
+
 # Static 529 close-code that some providers return.
 _529_STATUS = 529
 
@@ -358,7 +300,7 @@ def _get_rate_limit_reset(response: httpx.Response) -> float | None:
     return None
 
 
-def _is_retryable_status(status: int, body: str | None, error_class: ErrorClass, config: RetryConfig) -> bool:
+def _is_retryable_status(status: int, body: str | None, error_class: ErrorCode, config: RetryConfig) -> bool:
     """Decide whether *status* + *error_class* warrants a retry.
 
     Source-aware: background queries skip 529/overloaded retries.
@@ -381,7 +323,7 @@ def _is_retryable_status(status: int, body: str | None, error_class: ErrorClass,
         return True
 
     # Context overflow is retryable only if auto-adjust is enabled.
-    if error_class == ErrorClass.CONTEXT_OVERFLOW and config.adjust_max_tokens_on_overflow:
+    if error_class == ErrorCode.CONTEXT_OVERFLOW and config.adjust_max_tokens_on_overflow:
         return True
 
     return base_retryable
@@ -435,7 +377,7 @@ class _RetryState:
         self.consecutive_529_errors = 0
         self.persistent_attempt = 0
         self.last_error: Exception | None = None
-        self.last_error_class: ErrorClass = ErrorClass.UNKNOWN
+        self.last_error_class: ErrorCode = ErrorCode.UNKNOWN
         self.last_status_code: int = 0
         self.last_body: str | None = None
         # Context overflow adjustment (propagated via kwargs passthrough)
@@ -443,7 +385,7 @@ class _RetryState:
 
     def record_error(self, exc: Exception) -> None:
         self.last_error = exc
-        self.last_error_class = classify_error(exc)
+        self.last_error_class = classify_exception(exc)
 
         if isinstance(exc, httpx.HTTPStatusError):
             self.last_status_code = exc.response.status_code
@@ -533,6 +475,25 @@ async def _notify_on_retry(config: RetryConfig, event: RetryEvent) -> None:
         logger.exception("retry notice observer failed")
 
 
+def _spend_transport_budget() -> bool:
+    """Spend one ``model`` unit of the ambient turn budget before a retry.
+
+    Returns ``False`` when the turn's budget is exhausted, so the transport
+    stops retrying and surfaces the error to the loop (which owns the final
+    decision) instead of stacking an independent retry counter.  When no turn
+    is active (compaction, background probe) there is nothing to spend from,
+    so the transport retry stays self-contained.
+    """
+    budget = RETRY_BUDGET_SINK.get()
+    if budget is None:
+        return True
+    try:
+        return bool(budget.try_spend("model"))
+    except Exception:
+        logger.exception("retry budget sink failed")
+        return True
+
+
 async def _notify_fallback(config: RetryConfig, original: str, fallback: str) -> None:
     """Invoke the fallback callback if registered."""
     if config.on_fallback_triggered is None:
@@ -576,7 +537,7 @@ async def _sleep_with_heartbeat(
     remaining = delay_ms / 1000.0
     hb = config.heartbeat_interval
     while remaining > 0:
-        if emit and state.last_error_class == ErrorClass.OVERLOADED:
+        if emit and state.last_error_class == ErrorCode.SERVER_OVERLOADED:
             event = state.make_retry_event(int(remaining * 1000))
             emit(event)
         chunk = min(remaining, hb)
@@ -619,7 +580,7 @@ def retry_with_backoff(
                     state.record_error(exc)
 
                     # --- Handle context overflow: adjust max_tokens and retry ---
-                    if state.last_error_class == ErrorClass.CONTEXT_OVERFLOW:
+                    if state.last_error_class == ErrorCode.CONTEXT_OVERFLOW:
                         if not config.adjust_max_tokens_on_overflow:
                             raise
                         overflow_max_tokens = state.check_context_overflow()
@@ -632,6 +593,8 @@ def retry_with_backoff(
                         delay = state.compute_delay()
                         event = state.make_retry_event(int(delay * 1000), attempt)
                         await _notify_on_retry(config, event)
+                        if not _spend_transport_budget():
+                            raise
                         await asyncio.sleep(delay)
                         attempt += 1
                         continue
@@ -667,6 +630,8 @@ def retry_with_backoff(
                         raise
 
                     # --- Sleep & notify ---
+                    if not _spend_transport_budget():
+                        raise
                     delay = state.compute_delay()
                     delay_ms = int(delay * 1000)
                     event = state.make_retry_event(delay_ms, attempt)
@@ -720,7 +685,7 @@ def _wrap_async_gen(func, config: RetryConfig):
                 state.record_error(exc)
 
                 # --- Context overflow ---
-                if state.last_error_class == ErrorClass.CONTEXT_OVERFLOW:
+                if state.last_error_class == ErrorCode.CONTEXT_OVERFLOW:
                     if not config.adjust_max_tokens_on_overflow:
                         raise
                     overflow_max_tokens = state.check_context_overflow()
@@ -733,6 +698,8 @@ def _wrap_async_gen(func, config: RetryConfig):
                     delay = state.compute_delay()
                     event = state.make_retry_event(int(delay * 1000), attempt)
                     await _notify_on_retry(config, event)
+                    if not _spend_transport_budget():
+                        raise
                     await asyncio.sleep(delay)
                     attempt += 1
                     continue
@@ -763,6 +730,8 @@ def _wrap_async_gen(func, config: RetryConfig):
                     raise
 
                 # --- Sleep & notify ---
+                if not _spend_transport_budget():
+                    raise
                 delay = state.compute_delay()
                 delay_ms = int(delay * 1000)
                 event = state.make_retry_event(delay_ms, attempt)

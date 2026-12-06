@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -28,13 +28,12 @@ OpenAI-compatible HTTP API server platform adapter.
 
 Module position inside Encre
 -----------------------------
-This is the HTTP wire surface of the Python :mod:`encre` package, sitting in the
-same layer as the WebSocket transports (:mod:`encre.transport.ws`,
-) and alongside
+This is the HTTP wire surface of the Python :mod:`encre` package, sitting
+beside the WebSocket transports (:mod:`encre.transport.ws`) and
 :class:`encre.transport.http.channel.HTTPChannel`. It is the only entry point
 that lets a third-party client talk to the Encre agent core in the wire format
 those clients already speak, so the desktop renderer, headless drivers and the
-gateway platforms all remain usable at the same time.
+gateway platforms all stay usable at once.
 
 Surface implemented here
 ------------------------
@@ -110,9 +109,6 @@ import errno
 import hashlib
 import hmac
 import json
-from contextlib import contextmanager, nullcontext
-from contextvars import ContextVar
-from functools import wraps
 import logging
 import os
 import re
@@ -120,27 +116,30 @@ import sqlite3
 import sys
 import time
 import uuid
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+from functools import wraps
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-# Uniquely identifies "a /p/<profile>/ prefix was supplied but this gateway does
+# Sentinel marking "a /p/<profile>/ prefix was supplied but this gateway does
 # not serve that profile", which handlers and the profile middleware translate to
 # a 404. It must stay distinct from ``None``, which instead means "no prefix, or
-# multiplexing disabled", i.e. handle the request as the default profile.
+# multiplexing disabled", i.e. treat the request as the default profile.
 _PROFILE_REJECTED = object()
 
-# Profile name selected by the ``/p/<profile>/`` URL prefix for the request being
-# handled. The profile-prefix middleware writes it at the top of the request, and
-# handlers plus :func:`APIServerAdapter._run_agent` read it later. Read through a
-# ContextVar rather than a request attribute because the agent actually runs in a
-# worker thread via ``run_in_executor``; the value is captured on the event-loop
-# thread and re-entered as an explicit argument there.
+# Profile name selected by the ``/p/<profile>/`` URL prefix for the request
+# being handled. The profile-prefix middleware writes it at the top of the
+# request, and handlers plus :func:`APIServerAdapter._run_agent` read it later.
+# Read through a ContextVar rather than a request attribute because the agent
+# runs in a worker thread via ``run_in_executor``; the value is captured on the
+# event-loop thread and re-entered as an explicit argument there.
 _api_request_profile: ContextVar[Optional[str]] = ContextVar(
     "api_server_request_profile", default=None
 )
 
 def _approval_event_choices(*, smart_denied: bool, allow_permanent: bool) -> list[str]:
-    """Return the approval choices offered on an ``approval.request`` SSE event.
+    """Build the approval choices offered for an ``approval.request`` SSE event.
 
     ``allow_permanent`` mirrors whether the flagged tool permits a "always"
     grant for its own class of action, so a permanent approval can never be
@@ -161,10 +160,11 @@ def _approval_event_choices(*, smart_denied: bool, allow_permanent: bool) -> lis
 
 
 from aiohttp import web
+
 AIOHTTP_AVAILABLE = True
 
-from encre.gateway.config import Platform, PlatformConfig
 from encre.auth import has_usable_secret
+from encre.gateway.config import Platform, PlatformConfig
 from encre.gateway.platforms.base import (
     MEDIA_TAG_CLEANUP_RE,
     BasePlatformAdapter,
@@ -172,8 +172,10 @@ from encre.gateway.platforms.base import (
     is_network_accessible,
     validate_media_delivery_path,
 )
+
+
 def redact_sensitive_text(text, *a, **kw):
-    """Return *text* unchanged; a local stand-in for the gateway redactor.
+    """Return *text* unchanged; a local stand-in for the gateway redaction seam.
 
     The gateway connector adapters (now shipped as ``ea-connector-*``
     plugins) define the same identity stub, so call sites written against
@@ -196,7 +198,7 @@ logger = logging.getLogger(__name__)
 
 
 def _encre_version() -> str:
-    """Return the installed Encre version string, or ``"dev"`` if unavailable.
+    """Return the installed Encre version string, or ``"dev"`` when unavailable.
 
     The string is surfaced by ``GET /health`` and ``GET /health/detailed`` so an
     external dashboard can correlate reported behaviour with a specific Encre
@@ -218,21 +220,21 @@ def _encre_version() -> str:
 # ---------------------------------------------------------------------------
 # Default settings and defensive request-shape limits
 # ---------------------------------------------------------------------------
-# Loopback is the default bind so that the agent's terminal and file tools stay
-# unreachable from the LAN unless an operator opts into an explicit address.
+# Loopback is the default bind, keeping the agent's terminal and file tools off
+# the LAN unless an operator opts into an explicit bind address.
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8642
-# Response objects retained for the stateful Responses API. Each entry stores
-# the full internal transcript (including tool payloads), so this is an LRU
-# bound on entry count rather than bytes.
+# Response objects kept for the stateful Responses API. Each entry stores the
+# full internal transcript (including tool payloads), so this is an LRU bound
+# on entry count rather than on bytes.
 MAX_STORED_RESPONSES = 100
 # Rejected up front by the body-limit middleware and enforced a second time by
-# aiohttp's ``client_max_size``. Ten MB is well above any realistic tool-carrying
+# aiohttp's ``client_max_size``. Ten MB sits well above any realistic tool-carrying
 # turn, including image-heavy vision prompts.
 MAX_REQUEST_BYTES = 10_000_000  # 10 MB, comfortably above any realistic tool-carrying turn
 # SSE streams stay open for the whole agent turn, which easily exceeds this
 # window while the model thinks or a long-running tool executes. A periodic
-# comment frame keeps idle proxies and load balancers from severing the socket.
+# comment frame keeps idle proxies and load balancers from dropping the socket.
 CHAT_COMPLETIONS_SSE_KEEPALIVE_SECONDS = 30.0
 # Bounds applied while flattening client-supplied content parts: each part and
 # the accumulated result are truncated here so a hostile payload cannot drive
@@ -244,11 +246,11 @@ MAX_CONTENT_LIST_SIZE = 1_000  # Max items when content is an array
 
 
 def _coerce_port(value: Any, default: int = DEFAULT_PORT) -> int:
-    """Parse a listen port without letting a malformed config value crash startup.
+    """Coerce a listen port so a malformed config value cannot crash startup.
 
     ``config.yaml`` and ``API_SERVER_PORT`` are both operator-supplied and may
     hold a non-numeric placeholder or a stale fragment. Failing the entire
-    gateway over one platform's typo is worse than silently using the historical
+    gateway over one platform's typo is worse than silently using the configured
     default, which is then surfaced loudly by the bind attempt in
     :func:`APIServerAdapter.connect`.
 
@@ -265,14 +267,14 @@ def _coerce_port(value: Any, default: int = DEFAULT_PORT) -> int:
         return default
 
 
-# Accepted spellings for string-valued booleans in request payloads. Kept as
+# Recognized spellings for string-valued booleans in API request payloads. Kept as
 # frozensets so membership tests on untrusted input stay O(1) and hash-free.
 _TRUE_REQUEST_BOOL_STRINGS = frozenset({"1", "true", "yes", "on"})
 _FALSE_REQUEST_BOOL_STRINGS = frozenset({"0", "false", "no", "off"})
 
 
 def _coerce_request_bool(value: Any, default: bool = False) -> bool:
-    """Normalize boolean-like API payload values.
+    """Coerce boolean-like API payload values.
 
     External clients should send real JSON booleans, but some OpenAI-compatible
     frontends and middleware serialize flags like ``stream`` as strings.  Using
@@ -365,25 +367,25 @@ def _normalize_chat_content(
                             total_len += len(part)
                         except Exception:
                             pass
-                # Ignore image_url and any other non-text part: this helper is
-                # the text-only path, and stringifying an image dict would put
-                # noise in the model prompt. Multimodal turns use
+                # Ignore image_url and other non-text parts: this helper is the
+                # text-only path, and stringifying an image dict would inject
+                # noise into the model prompt. Multimodal turns use
                 # _normalize_multimodal_content, which preserves them.
             elif isinstance(item, list):
                 nested = _normalize_chat_content(item, _max_depth=_max_depth, _depth=_depth + 1)
                 if nested:
                     parts.append(nested)
                     total_len += len(nested)
-            # Stop early once the accumulated text hits the cap, so a
-            # thousands-of-parts payload cannot force a full scan.
+            # Stop early once the accumulated text reaches the cap, so a
+            # thousands-of-parts payload cannot cause a full scan.
             if total_len >= MAX_NORMALIZED_TEXT_LENGTH:
                 break
         result = "\n".join(parts)
         return result[:MAX_NORMALIZED_TEXT_LENGTH] if len(result) > MAX_NORMALIZED_TEXT_LENGTH else result
 
-    # Last resort for unexpected scalars (int, float, bool). Converting rather
-    # than returning empty keeps a client that sends content: 42 from failing
-    # the "no user message" check instead of getting a confusing 400.
+    # Fallback for unexpected scalar types (int, float, bool). Converting the
+    # value rather than returning empty keeps a client that sends content: 42
+    # from failing the "no user message" check instead of getting a 400.
     try:
         result = str(content)
         return result[:MAX_NORMALIZED_TEXT_LENGTH] if len(result) > MAX_NORMALIZED_TEXT_LENGTH else result
@@ -391,25 +393,26 @@ def _normalize_chat_content(
         return ""
 
 
-# Content part type aliases used by the OpenAI Chat Completions and Responses
+# Content part type sets used by the OpenAI Chat Completions and Responses
 # APIs. Both spellings of each concept are accepted on the way in and emitted in
 # one canonical internal shape (``{"type": "text", ...}`` /
 # ``{"type": "image_url", ...}``) that the rest of the agent pipeline already
 # understands. Chat Completions and the Responses API name the same concepts
-# differently, so the sets are the single place where that divergence is absorbed.
+# differently, so these sets are the single place that absorbs the divergence.
 _TEXT_PART_TYPES = frozenset({"text", "input_text", "output_text"})
 _IMAGE_PART_TYPES = frozenset({"image_url", "input_image"})
 _FILE_PART_TYPES = frozenset({"file", "input_file"})
 
 
 def _normalize_multimodal_content(content: Any) -> Any:
-    """Validate and normalize multimodal content for the API server.
+    """Validate and normalize multimodal content for the API-server surface.
 
-    Returns a plain string when the content is text-only, or a list of
-    ``{"type": "text"|"image_url", ...}`` parts when images are present.
-    The output shape is the native OpenAI Chat Completions vision format,
-    which the agent pipeline accepts verbatim (OpenAI-wire providers) or
-    converts (``_preprocess_anthropic_content`` for Anthropic).
+    Returns a plain string when the content is text-only, or a list when
+    images / files / audio are present.  Images keep the native OpenAI
+    vision shape; ``file`` / ``input_file`` / ``input_audio`` parts become
+    provider-agnostic ``media`` parts that each backend maps onto the surface
+    it actually supports (Gemini accepts all three, Anthropic/Bedrock accept
+    PDF documents, OpenAI accepts PDF and audio, the rest degrade to text).
 
     Unlike :func:`_normalize_chat_content`, this validator rejects anything it
     cannot faithfully represent instead of silently dropping it, because a
@@ -421,31 +424,33 @@ def _normalize_multimodal_content(content: Any) -> Any:
             Completions or Responses spelling.
 
     Returns:
-        A ``str`` for text-only input, or ``list[dict]`` when image parts are
+        A ``str`` for text-only input, or ``list[dict]`` when media parts are
         present. ``""`` when the input carries no visible payload.
 
     Raises:
         ValueError: Carries an ``"<code>:<message>"`` payload understood by
             :func:`_multimodal_validation_error`:
-            * ``unsupported_content_type`` - file/input_file parts, or a
-              non-image ``data:`` URL.
+            * ``unsupported_content_type`` - non-image data URLs, unresolved
+              ``file_id`` references.
             * ``invalid_image_url`` - missing URL or unsupported scheme.
-            * ``invalid_content_part`` - malformed text or image object.
+            * ``invalid_content_part`` - malformed text/image/file/audio
+              object.
 
     Note:
         Only ``http(s)://`` URLs and ``data:image/...`` payloads are accepted
         for images. ``file://`` and bare local paths are refused because the
         caller controls them and the server would otherwise fetch arbitrary
-        local files on the caller's behalf.
+        local files on the caller's behalf. ``file_data`` must be a base64
+        data URL; remote file URLs are not fetched.
     """
-    # Scalar passthrough mirrors ``_normalize_chat_content``.
+    # Scalar input is passed through as-is, mirroring ``_normalize_chat_content``.
     if content is None:
         return ""
     if isinstance(content, str):
         return content[:MAX_NORMALIZED_TEXT_LENGTH] if len(content) > MAX_NORMALIZED_TEXT_LENGTH else content
     if not isinstance(content, list):
-        # Mirror the legacy text-normalizer's fallback so callers that
-        # pre-existed image support still get a string back.
+        # Mirror the text normalizer's fallback so non-list scalars still get
+        # a string back rather than being rejected.
         return _normalize_chat_content(content)
 
     items = content[:MAX_CONTENT_LIST_SIZE] if len(content) > MAX_CONTENT_LIST_SIZE else content
@@ -462,8 +467,8 @@ def _normalize_multimodal_content(content: Any) -> Any:
 
         if not isinstance(part, dict):
             # Ignore unknown scalars for forward compatibility with future
-            # Responses API additions (e.g. ``refusal``).  The same policy
-            # the text normalizer applies.
+            # Responses API additions (e.g. ``refusal``), matching the text
+            # normalizer's behaviour.
             continue
 
         raw_type = part.get("type")
@@ -486,7 +491,7 @@ def _normalize_multimodal_content(content: Any) -> Any:
             image_ref = part.get("image_url")
             # OpenAI Responses sends ``input_image`` with a top-level
             # ``image_url`` string; Chat Completions sends ``image_url`` as
-            # ``{"url": "...", "detail": "..."}``.  Support both.
+            # ``{"url": "...", "detail": "..."}``.  Accept both spellings.
             if isinstance(image_ref, dict):
                 url_value = image_ref.get("url")
                 detail = image_ref.get("detail", detail)
@@ -515,13 +520,62 @@ def _normalize_multimodal_content(content: Any) -> Any:
             continue
 
         if part_type in _FILE_PART_TYPES:
-            raise ValueError(
-                "unsupported_content_type:Inline image inputs are supported, "
-                "but uploaded files and document inputs are not supported on this endpoint."
+            file_ref = part.get("file")
+            if not isinstance(file_ref, dict):
+                raise ValueError(
+                    "invalid_content_part:File parts must include a `file` object."
+                )
+            if file_ref.get("file_id"):
+                raise ValueError(
+                    "unsupported_content_type:file_id references cannot be resolved on this "
+                    "endpoint; send `file_data` as a base64 data URL instead."
+                )
+            file_data = str(file_ref.get("file_data") or "").strip()
+            header, sep, payload = file_data.partition(",")
+            if (
+                not sep
+                or not header.lower().startswith("data:")
+                or ";base64" not in header.lower()
+                or not payload
+            ):
+                raise ValueError(
+                    "invalid_content_part:file_data must be a non-empty base64 data URL."
+                )
+            normalized_parts.append(
+                {
+                    "type": "media",
+                    "media_type": header[5:].split(";", 1)[0].strip()
+                    or "application/octet-stream",
+                    "data": payload,
+                    "name": str(file_ref.get("filename") or "file"),
+                }
             )
+            continue
+
+        if part_type == "input_audio":
+            audio_ref = part.get("input_audio")
+            if not isinstance(audio_ref, dict):
+                raise ValueError(
+                    "invalid_content_part:input_audio parts must include an `input_audio` object."
+                )
+            audio_data = str(audio_ref.get("data") or "").strip()
+            audio_format = str(audio_ref.get("format") or "").strip().lower()
+            if not audio_data or audio_format not in ("wav", "mp3"):
+                raise ValueError(
+                    "invalid_content_part:input_audio requires base64 `data` and format wav|mp3."
+                )
+            normalized_parts.append(
+                {
+                    "type": "media",
+                    "media_type": "audio/mpeg" if audio_format == "mp3" else "audio/wav",
+                    "data": audio_data,
+                    "name": f"audio.{audio_format}",
+                }
+            )
+            continue
 
         # Unknown part type: reject explicitly so the caller gets a clear 400
-        # instead of a turn that quietly lost part of its input.
+        # rather than a turn that silently lost part of its input.
         raise ValueError(
             f"unsupported_content_type:Unsupported content part type {raw_type!r}. "
             "Only text and image_url/input_image parts are supported."
@@ -531,8 +585,8 @@ def _normalize_multimodal_content(content: Any) -> Any:
         return ""
 
     # Text-only: collapse to a plain string so downstream logging/trajectory
-    # code sees the native shape and prompt caching on text-only turns is
-    # unaffected.
+    # code sees the native shape and prompt caching on text-only turns remains
+    # intact.
     if all(p.get("type") == "text" for p in normalized_parts):
         return "\n".join(p["text"] for p in normalized_parts if p.get("text"))
 
@@ -540,7 +594,7 @@ def _normalize_multimodal_content(content: Any) -> Any:
 
 
 def _content_has_visible_payload(content: Any) -> bool:
-    """Return whether *content* carries any text or image attachment.
+    """Return whether *content* holds any text or media attachment.
 
     Used to reject empty turns before an agent is spun up. Whitespace-only
     text counts as empty because most frontends submit a blank content part on
@@ -562,11 +616,13 @@ def _content_has_visible_payload(content: Any) -> bool:
                     return True
                 if ptype in _IMAGE_PART_TYPES:
                     return True
+                if ptype == "media":
+                    return True
     return False
 
 
 def _multimodal_validation_error(exc: ValueError, *, param: str) -> "web.Response":
-    """Translate a :func:`_normalize_multimodal_content` ValueError into a 400 response.
+    """Convert a :func:`_normalize_multimodal_content` ValueError into a 400 response.
 
     The normalizer encodes the OpenAI error code in the exception message using
     the ``"<code>:<message>"`` convention, so this splits on the first colon and
@@ -592,7 +648,7 @@ def _multimodal_validation_error(exc: ValueError, *, param: str) -> "web.Respons
 
 
 def _session_chat_user_message(body: Dict[str, Any], *, param: str = "message") -> tuple[Any, Optional["web.Response"]]:
-    """Extract and normalize the user message of a session chat request.
+    """Pull out and normalize the user message for a session chat request.
 
     The session chat endpoints accept either ``message`` (the Encre-native name)
     or ``input`` (the Responses API name), so callers sharing code between the
@@ -621,7 +677,7 @@ def _session_chat_user_message(body: Dict[str, Any], *, param: str = "message") 
 
 
 def check_api_server_requirements() -> bool:
-    """Report whether the optional aiohttp dependency is importable.
+    """Report whether the optional ``aiohttp`` dependency can be imported.
 
     Registered as the ``check_fn`` for the ``api_server`` platform entry in
     :mod:`encre.gateway.platform_registry`, so :class:`encre.gateway.run.GatewayRunner`
@@ -639,18 +695,18 @@ class ResponseStore:
     """
     SQLite-backed LRU store for Responses API state.
 
-    Each stored response includes the full internal conversation history
-    (with tool calls and results) so it can be reconstructed on subsequent
-    requests via previous_response_id.
+    Each stored response carries the full internal conversation history
+    (with tool calls and results) so it can be reconstructed on later requests
+    via previous_response_id.
 
-    Persists across gateway restarts.  Falls back to in-memory SQLite
+    State persists across gateway restarts.  It falls back to in-memory SQLite
     if the on-disk path is unavailable.
 
     Lifecycle
     ---------
-    Constructed once per adapter in ``APIServerAdapter.__init__`` and closed in
+    Built once per adapter in ``APIServerAdapter.__init__`` and closed in
     ``disconnect()``. Closing releases the database file and the WAL/SHM
-    sidecars; leaking it leaks two file descriptors per reconnect attempt.
+    sidecars, and leaking it costs two file descriptors per reconnect attempt.
 
     Invariants
     ----------
@@ -668,7 +724,7 @@ class ResponseStore:
     """
 
     def __init__(self, max_size: int = MAX_STORED_RESPONSES, db_path: str = None):
-        """Open the SQLite store and prepare its two tables.
+        """Open the SQLite store and create its two tables.
 
         Falls back to an in-memory database when the on-disk path cannot be
         resolved or opened, so ``previous_response_id`` chaining degrades to
@@ -682,6 +738,8 @@ class ResponseStore:
         self._max_size = max_size
         if db_path is None:
             try:
+                from encre import get_data_dir
+
                 db_path = str(get_data_dir() / "response_store.db")
             except Exception:
                 db_path = ":memory:"
@@ -691,9 +749,9 @@ class ResponseStore:
         except Exception:
             self._conn = sqlite3.connect(":memory:", check_same_thread=False)
             self._db_path = None
-        # Use shared WAL-fallback helper so response_store.db degrades
-        # gracefully on NFS/SMB/FUSE-mounted filesystem.
-        from encre.storage import apply_wal_with_fallback
+        # The shared WAL-fallback helper lets response_store.db degrade
+        # gracefully on NFS/SMB/FUSE-mounted filesystems.
+        from encre.sqlite_durability import apply_wal_with_fallback
         apply_wal_with_fallback(self._conn, db_label="response_store.db")
         self._conn.execute(
             """CREATE TABLE IF NOT EXISTS responses (
@@ -709,15 +767,15 @@ class ResponseStore:
             )"""
         )
         self._conn.commit()
-        # response_store.db contains conversation history (tool payloads,
-        # prompts, results). Tighten to owner-only after creation so other
-        # local users on a shared box cannot read it. Run once at __init__
-        # rather than after every commit - chmod-on-every-write is wasted
-        # syscalls on a hot path.
+        # response_store.db holds conversation history (tool payloads,
+        # prompts, results), so permissions are tightened to owner-only right
+        # after creation: other local users on a shared host must not read it.
+        # This runs once at __init__ rather than after every commit, since
+        # chmod-on-every-write would waste syscalls on a hot path.
         self._tighten_file_permissions()
 
     def _tighten_file_permissions(self) -> None:
-        """Force owner-only permissions on the DB and SQLite sidecars.
+        """Force owner-only permissions on the database and SQLite sidecars.
 
         SQLite writes three files: the database itself plus the ``-wal`` and
         ``-shm`` sidecars created when WAL mode is active. Any of them may hold
@@ -745,7 +803,7 @@ class ResponseStore:
                 )
 
     def get(self, response_id: str) -> Optional[Dict[str, Any]]:
-        """Retrieve a stored response by ID (updates access time for LRU).
+        """Fetch a stored response by ID (updates access time for LRU).
 
         Reading bumps ``accessed_at`` so a response that is still being chained
         via ``previous_response_id`` survives LRU eviction. The access-time
@@ -784,7 +842,7 @@ class ResponseStore:
             return None
 
     def put(self, response_id: str, data: Dict[str, Any]) -> None:
-        """Store a response, evicting the oldest if at capacity.
+        """Store a response, evicting the oldest row if at capacity.
 
         Uses ``INSERT OR REPLACE`` so re-persisting a snapshot for the same
         response id (in-progress to completed) updates in place instead of
@@ -801,10 +859,10 @@ class ResponseStore:
             "INSERT OR REPLACE INTO responses (response_id, data, accessed_at) VALUES (?, ?, ?)",
             (response_id, json.dumps(data, default=str), time.time()),
         )
-        # Evict oldest entries beyond max_size
+        # Drop the oldest entries once the store exceeds max_size.
         count = self._conn.execute("SELECT COUNT(*) FROM responses").fetchone()[0]
         if count > self._max_size:
-            # Collect IDs that will be evicted
+            # Gather the ids of the least-recently-used rows.
             evict_ids = [
                 row[0]
                 for row in self._conn.execute(
@@ -814,12 +872,12 @@ class ResponseStore:
             ]
             if evict_ids:
                 placeholders = ",".join("?" for _ in evict_ids)
-                # Clear conversation mappings pointing to evicted responses
+                # Remove conversation aliases that referenced evicted rows.
                 self._conn.execute(
                     f"DELETE FROM conversations WHERE response_id IN ({placeholders})",
                     evict_ids,
                 )
-                # Delete evicted responses
+                # Remove the evicted response rows themselves.
                 self._conn.execute(
                     f"DELETE FROM responses WHERE response_id IN ({placeholders})",
                     evict_ids,
@@ -827,7 +885,7 @@ class ResponseStore:
         self._conn.commit()
 
     def delete(self, response_id: str) -> bool:
-        """Remove a response from the store. Returns True if found and deleted.
+        """Remove a response from the store. Returns True if found and removed.
 
         Deletes the ``conversations`` mappings first so a concurrent read cannot
         resolve a conversation name to a response that no longer exists, then
@@ -840,7 +898,7 @@ class ResponseStore:
             ``True`` if a response row existed and was removed, ``False`` when
             the id was already absent (handlers map that to a 404).
         """
-        # Clear conversation mappings pointing to this response
+        # Drop any conversation alias bound to the response being removed.
         self._conn.execute(
             "DELETE FROM conversations WHERE response_id = ?", (response_id,)
         )
@@ -851,7 +909,7 @@ class ResponseStore:
         return cursor.rowcount > 0
 
     def get_conversation(self, name: str) -> Optional[str]:
-        """Get the latest response_id for a conversation name.
+        """Return the latest response_id for a conversation name.
 
         ``conversation`` is the caller-supplied conversation alias used instead
         of passing ``previous_response_id`` by hand; each ``POST /v1/responses``
@@ -871,7 +929,7 @@ class ResponseStore:
         return row[0] if row else None
 
     def set_conversation(self, name: str, response_id: str) -> None:
-        """Map a conversation name to its latest response_id.
+        """Point a conversation name at its latest response_id.
 
         Rebinding is intentionally unconditional: a conversation alias always
         points at the newest response, so ``get_conversation`` never needs an
@@ -890,7 +948,7 @@ class ResponseStore:
         self._conn.commit()
 
     def close(self) -> None:
-        """Close the database connection.
+        """Shut the database connection.
 
         Release must be idempotent and non-raising because it runs from
         ``APIServerAdapter.disconnect()``, which is invoked on the gateway
@@ -911,9 +969,9 @@ class ResponseStore:
 # ---------------------------------------------------------------------------
 # CORS middleware
 # ---------------------------------------------------------------------------
-# Baseline CORS headers applied to every allowed origin. Only the two keys the
-# browser actually needs to be told up front are listed here; the origin itself
-# and the preflight cache lifetime are computed per request in
+# Baseline CORS headers applied to each allowed origin. Only the two keys a
+# browser must be told up front are listed here; the origin itself and the
+# preflight cache lifetime are computed per request in
 # ``APIServerAdapter._cors_headers_for_origin`` so a narrow allowlist stays
 # narrow. ``Idempotency-Key`` is declared because the non-streaming
 # /v1/chat/completions and /v1/responses paths cache retries on it.
@@ -926,7 +984,7 @@ _CORS_HEADERS = {
 if AIOHTTP_AVAILABLE:
     @web.middleware
     async def cors_middleware(request, handler):
-        """Add CORS headers for explicitly allowed origins; handle OPTIONS preflight.
+        """Add CORS headers for explicitly allowed origins and handle OPTIONS preflight.
 
         Origin policy is fail-closed: a request carrying an ``Origin`` header
         that is not in the adapter's allowlist is rejected with 403 before any
@@ -959,7 +1017,7 @@ else:
     cors_middleware = None  # type: ignore[assignment]
 
 
-# Extensions eligible for inline delivery. Anything else is left as a plain
+# Extensions eligible for inline delivery. Anything else stays a plain
 # ``MEDIA:`` tag, which at least keeps the path visible to the caller.
 _MEDIA_IMG_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 # Explicit extension-to-content-type map so the emitted data URL always carries
@@ -974,21 +1032,21 @@ _MEDIA_MIME = {
     ".bmp": "image/bmp",
 }
 # Five MB inline keeps a single base64 payload (about 6.7 MB encoded) small
-# enough for typical HTTP buffers and browser limits; larger files stay as tags.
-_MEDIA_DATA_URL_MAX_BYTES = 5 * 1024 * 1024  # skip images larger than 5MB
+# enough for typical HTTP buffers and browser limits; larger files remain tags.
+_MEDIA_DATA_URL_MAX_BYTES = 5 * 1024 * 1024  # images above 5MB are skipped
 
 
 def _resolve_media_to_data_urls(text: str) -> str:
-    """Replace ``MEDIA:<path>`` image tags with inline base64 data URLs.
+    """Translate ``MEDIA:<path>`` image tags into inline base64 data URLs.
 
-    The agent expresses locally produced images as ``MEDIA:<absolute-path>``
-    tags because IM platforms deliver files by path. Remote OpenAI-compatible
+    The agent emits locally produced images as ``MEDIA:<absolute-path>`` tags
+    because IM platforms deliver files by path. Remote OpenAI-compatible
     frontends cannot read server paths, so a bare tag is useless to them; this
     helper turns small local images into markdown data URLs that render anywhere.
 
     Non-image, oversized, unreadable, or unsafe paths are left untouched rather
-    than erroring, since the input is the agent's own reply text and a
-    malformed tag should degrade to plain text instead of failing the response.
+    than erroring, since the input is the agent's own reply text and a malformed
+    tag should degrade to plain text instead of failing the response.
 
     Security
     --------
@@ -1041,7 +1099,7 @@ def _resolve_media_to_data_urls(text: str) -> str:
         suffix = p.suffix.lower()
         if suffix not in _MEDIA_IMG_EXT:
             return None
-        # Size is checked before reading so an oversized file is never loaded
+        # Size is checked before reading, so an oversized file is never loaded
         # into memory just to be discarded.
         try:
             if p.stat().st_size > _MEDIA_DATA_URL_MAX_BYTES:
@@ -1052,7 +1110,7 @@ def _resolve_media_to_data_urls(text: str) -> str:
         return f"![image](data:{_MEDIA_MIME[suffix]};base64,{b64})"
 
     def _repl(m: "re.Match[str]") -> str:
-        """Substitution callback for the media-tag regex.
+        """Substitution callback for the media-tag regex replacement.
 
         Falls back to the original match text when :func:`_to_data_url` declines
         so ``re.sub`` leaves the tag byte-identical instead of erasing it.
@@ -1066,12 +1124,12 @@ def _resolve_media_to_data_urls(text: str) -> str:
 
 
 def _redact_api_error_text(value: Any, *, limit: int | None = None) -> str:
-    """Redact API-bound error text before it crosses the HTTP boundary.
+    """Sanitize API-bound error text before it crosses the HTTP boundary.
 
     Error strings built inside the agent can embed prompts, tool arguments,
     credential fragments, and stack traces. Anything returned in a response
     body, an SSE frame, an ``X-Encre-Error`` header, or a status record goes
-    through here so that no internal secret reaches the wire.
+    through here so no internal secret reaches the wire.
 
     Args:
         value: Value to render as text; may not be a string.
@@ -1121,7 +1179,7 @@ def _openai_error(message: str, err_type: str = "invalid_request_error", param: 
     }
 
 
-# Shared reservation token for the in-flight API request owned by this context.
+# Reservation token held by the in-flight API request for this context.
 # Carries the mutable ``active``/``detached`` flags so a single slot can be
 # released by exactly one of several owners: the decorator's ``finally``, the
 # agent bookkeeping in :func:`APIServerAdapter._run_agent`, or a task's done
@@ -1132,7 +1190,7 @@ _api_agent_request_reservation: ContextVar[Optional[dict[str, bool]]] = ContextV
 
 
 def _admit_api_agent_request(handler):
-    """Reserve an authenticated API turn before its handler first awaits.
+    """Reserve an authenticated API turn before its handler first awaits any work.
 
     Gateway shutdown and aiohttp requests share an event loop. Keeping the
     drain check and reservation in one non-awaiting block prevents a request
@@ -1141,8 +1199,8 @@ def _admit_api_agent_request(handler):
     is intentionally shared with child tasks so agent/task bookkeeping releases
     this one slot exactly once.
 
-    Order matters: authentication comes first so an unauthenticated caller can
-    never influence the drain accounting, and the drain check comes before the
+    Ordering matters: authentication runs first so an unauthenticated caller can
+    never influence the drain accounting, and the drain check runs before the
     reservation is taken so a draining gateway returns 503 instead of booking
     work it will never run.
 
@@ -1155,12 +1213,12 @@ def _admit_api_agent_request(handler):
     """
     @wraps(handler)
     async def _wrapped(self, request, *args, **kwargs):
-        """Authenticate, refuse when draining, then run the handler.
+        """Authenticate, refuse while draining, then run the handler.
 
-        Returns the auth or drain error response directly when one applies.
-        Otherwise the reservation slot is taken before the handler awaits and
-        released exactly once, by whichever of the decorator or the agent's
-        task bookkeeping still owns it.
+        Returns the authentication or drain error response directly when one
+        applies. Otherwise the reservation slot is taken before the handler
+        awaits and released exactly once, by whichever of the decorator or the
+        agent's task bookkeeping still owns it.
         """
         auth_err = self._check_auth(request)
         if auth_err:
@@ -1174,7 +1232,7 @@ def _admit_api_agent_request(handler):
         try:
             return await handler(self, request, *args, **kwargs)
         finally:
-            # Only release here if nobody transferred ownership. The slot is
+            # Release here only when ownership was not transferred. The slot is
             # clamped with max() because a background task may release after the
             # handler returns, and the counter must never go negative.
             if reservation["active"]:
@@ -1186,7 +1244,7 @@ def _admit_api_agent_request(handler):
 
 
 def _release_pending_api_work(adapter, reservation: dict[str, bool]) -> None:
-    """Release a pending-work reservation exactly once.
+    """Release a pending-work reservation no more than once.
 
     Idempotent by design: the ``active`` flag is cleared before decrementing so
     a task that races with the decorator's ``finally`` cannot double-decrement
@@ -1204,7 +1262,7 @@ def _release_pending_api_work(adapter, reservation: dict[str, bool]) -> None:
 
 @contextmanager
 def _reserve_pending_api_work(adapter):
-    """Keep externally-triggered background work visible across awaits.
+    """Keep externally triggered background work visible across await boundaries.
 
     Used by entry points that start work triggered from outside a request, such
     as the Chronos fire webhook. A handler can detach the reservation to an
@@ -1230,7 +1288,7 @@ def _reserve_pending_api_work(adapter):
 if AIOHTTP_AVAILABLE:
     @web.middleware
     async def body_limit_middleware(request, handler):
-        """Reject overly large request bodies early based on Content-Length.
+        """Reject oversized request bodies early using Content-Length.
 
         Two layers of defence: the ``Content-Length`` header is checked before
         the body is read at all, so an obviously oversized request never reaches
@@ -1251,7 +1309,7 @@ if AIOHTTP_AVAILABLE:
             return await handler(request)
         except web.HTTPRequestEntityTooLarge:
             # aiohttp's client_max_size tripped mid-read (chunked bodies carry
-            # no Content-Length) -- return a proper 413 instead of letting the
+            # no Content-Length) -- return a real 413 instead of letting the
             # handler's broad JSON except turn it into 400 "Invalid JSON".
             return web.json_response(
                 _openai_error("Request body too large.", code="body_too_large"),
@@ -1265,7 +1323,7 @@ else:
 # ---------------------------------------------------------------------------
 # Baseline response hardening applied to every response, including error
 # responses and SSE streams. ``default-src 'none'`` and ``frame-ancestors
-# 'none'`` keep this JSON API from ever rendering in a browser frame or loading
+# 'none'`` keep this JSON API from rendering in a browser frame or fetching
 # resources; the remaining headers disable speculative sniffing and cross-site
 # device access that a misconfigured reverse proxy could otherwise expose.
 _SECURITY_HEADERS = {
@@ -1282,7 +1340,7 @@ _SECURITY_HEADERS = {
 if AIOHTTP_AVAILABLE:
     @web.middleware
     async def security_headers_middleware(request, handler):
-        """Add security headers to all responses (including errors).
+        """Apply security headers to every response, including errors.
 
         Runs after the handler returns so that error responses produced inside
         a handler (401, 404, 429, ...) get the same headers as successes. Uses
@@ -1298,10 +1356,10 @@ else:
 
 
 class _IdempotencyCache:
-    """In-memory idempotency cache with TTL and basic LRU semantics.
+    """In-memory idempotency cache with TTL and LRU semantics.
 
     Backs the ``Idempotency-Key`` header on the non-streaming
-    ``/v1/chat/completions`` and ``/v1/responses`` paths. It serves two
+    ``/v1/chat/completions`` and ``/v1/responses`` paths. It fulfills two
     purposes at once:
 
     * Retry deduplication. Frontends and proxies retry failed HTTP calls, and
@@ -1326,7 +1384,7 @@ class _IdempotencyCache:
     because a retried request after a restart is a fresh attempt.
     """
     def __init__(self, max_items: int = 1000, ttl_seconds: int = 300):
-        """Initialize the entry store, the inflight map, and both limits.
+        """Initialize the entry store, the in-flight map, and the two limits.
 
         Args:
             max_items: Maximum cached results before LRU eviction.
@@ -1339,7 +1397,7 @@ class _IdempotencyCache:
         self._max = max_items
 
     def _purge(self):
-        """Drop expired entries, then evict oldest until within capacity.
+        """Drop expired entries, then evict the oldest until within the capacity bound.
 
         Eviction walks the ordering front-to-back because ``OrderedDict``
         records insertion order and nothing reorders on read here, so the
@@ -1379,9 +1437,9 @@ class _IdempotencyCache:
         task = self._inflight.get(inflight_key)
         if task is None:
             async def _compute_and_store():
-                """Run the agent turn once and record the result on success."""
+                """Run the agent turn once and record the result only on success."""
                 # Compute, then record. Storing only on success means a failed
-                # turn is retriable under the same key, which is what a client
+                # turn can be retried under the same key, which is what a client
                 # that retries expects.
                 resp = await compute_coro()
                 import time as _t
@@ -1393,7 +1451,7 @@ class _IdempotencyCache:
             self._inflight[inflight_key] = task
 
             def _clear_inflight(done_task: "asyncio.Task[Any]") -> None:
-                """Drop the inflight entry if this task still owns it."""
+                """Drop the inflight entry when this task still owns it."""
                 # Only clear if this is still the recorded task, so a later
                 # distinct computation for the same key is not removed early.
                 if self._inflight.get(inflight_key) is done_task:
@@ -1404,12 +1462,12 @@ class _IdempotencyCache:
         return await asyncio.shield(task)
 
 
-# Single process-wide cache shared by both non-streaming agent endpoints.
+# One process-wide cache shared by both non-streaming agent endpoints.
 _idem_cache = _IdempotencyCache()
 
 
 def _make_request_fingerprint(body: Dict[str, Any], keys: List[str]) -> str:
-    """Hash the request fields that define a request's meaning.
+    """Hash the request fields that together define a request's meaning.
 
     Includes only the semantically meaningful keys for the given endpoint so
     that metadata-only differences (headers, session ids) do not defeat the
@@ -1460,8 +1518,8 @@ def _derive_chat_session_id(
 
 
 # Optional cron integration. The cron modules live outside the packaged
-# distribution, so _CRON_AVAILABLE is False and /api/jobs handlers degrade to
-# 501 rather than crashing the whole adapter.
+# distribution, so _CRON_AVAILABLE stays False and the /api/jobs handlers
+# degrade to 501 instead of crashing the whole adapter.
 _CRON_AVAILABLE = False
 
 _cron_list: callable = lambda *a, **kw: None  # type: ignore[assignment]
@@ -1475,8 +1533,9 @@ _cron_trigger: callable = lambda *a, **kw: None  # type: ignore[assignment]
 
 
 def _notify_cron_provider_jobs_changed() -> None:
-    """Tell the active cron scheduler provider the job set changed after a REST
-    mutation (no-op for the built-in). Best-effort - never breaks the handler.
+    """Inform the active cron scheduler provider that the job set changed after a
+    REST mutation (no-op for the built-in). Best-effort: it never breaks the
+    handler.
     """
     pass
 
@@ -1488,7 +1547,7 @@ class APIServerAdapter(BasePlatformAdapter):
     OpenAI-compatible HTTP API server adapter.
 
     Runs an aiohttp web server that accepts OpenAI-format requests
-    and routes them through encre-agent's AIAgent.
+    and routes them through Encre Agent's AIAgent.
 
     Position inside Encre
     ---------------------
@@ -1546,23 +1605,23 @@ class APIServerAdapter(BasePlatformAdapter):
     """
 
     # Stateless request/response: every route (the OpenAI-spec
-    # /v1/chat/completions and /v1/responses, and the proprietary /v1/runs SSE
+    # /v1/chat/completions and /v1/responses, plus the proprietary /v1/runs SSE
     # stream) tears down its channel when the turn ends. There is no persistent
     # outbound channel to push a background completion to a client that already
     # received its response, and ``send()`` is a no-op stub. So async-delivery
     # tools (terminal notify_on_complete / watch_patterns, delegate_task
-    # background=True) must NOT promise delivery on this path - see
+    # background=True) must NOT promise delivery on this path -- see
     # ``async_delivery_supported()``.
     supports_async_delivery: bool = False
 
-    # Same statelessness applies to the startup auto-resume prompt: no client
+    # The same statelessness applies to the startup auto-resume prompt: no client
     # is waiting to answer "session restored - what next?", so a resumed turn
-    # should complete the interrupted work rather than acknowledge and wait
+    # should finish the interrupted work rather than acknowledge and wait
     # for a follow-up that will never arrive on this interface.
     interactive_resume: bool = False
 
     def __init__(self, config: PlatformConfig):
-        """Configure the adapter and pre-allocate its transport state.
+        """Configure the adapter and pre-allocate its transport state up front.
 
         Every tunable comes from ``config.extra`` first, then the corresponding
         ``API_SERVER_*`` environment variable, then a module default. Config
@@ -1593,9 +1652,9 @@ class APIServerAdapter(BasePlatformAdapter):
         self._model_name: str = self._resolve_model_name(
             extra.get("model_name", os.getenv("API_SERVER_MODEL_NAME", "")),
         )
-        # model_routes: maps incoming ``model`` field values to specific
-        # provider/model configs so one API server instance can serve
-        # multiple clients on different backends.
+        # model_routes: maps incoming ``model`` field values to the specific
+        # provider/model configs so a single API server instance can serve
+        # multiple clients on differing backends.
         #
         # Config format (platforms.api_server.extra in the gateway config):
         #   model_routes:
@@ -1610,67 +1669,67 @@ class APIServerAdapter(BasePlatformAdapter):
             extra.get("model_routes"),
         )
         # aiohttp objects are created in connect(); kept as instance state so
-        # disconnect() can tear down exactly what connect() built and so a
-        # failed start leaves no half-initialised listener behind.
+        # disconnect() tears down exactly what connect() built, and a
+        # failed start leaves no half-initialized listener behind.
         self._app: Optional["web.Application"] = None
         self._runner: Optional["web.AppRunner"] = None
         self._site: Optional["web.TCPSite"] = None
         self._response_store = ResponseStore()
         # Active run streams: run_id -> asyncio.Queue of SSE event dicts.
-        # This is transport state only: a queue here means "someone may be
-        # reading this run", not "the run is alive".
+        # This is transport state only: a queue here means someone may be
+        # reading this run, not that the run itself is alive.
         self._run_streams: Dict[str, "asyncio.Queue[Optional[Dict]]"] = {}
-        # Creation timestamps for orphaned-run TTL sweep
+        # Creation timestamps used by the orphaned-run TTL sweep.
         self._run_streams_created: Dict[str, float] = {}
-        # Runs with a connected SSE consumer; their queue is actively draining.
-        # A subscriber is the difference between "drop the queue when it ages
-        # out" and "keep buffering for a client that is still attached".
+        # Runs with a connected SSE consumer, whose queue is actively being
+        # drained. A subscriber is the difference between "drop the queue when
+        # it ages out" and "keep buffering for a client that is still attached".
         self._run_stream_subscribers: set[str] = set()
-        # Active run agent/task references for stop support
+        # Active run agent/task references backing the stop endpoint.
         self._active_run_agents: Dict[str, Any] = {}
         self._active_run_tasks: Dict[str, "asyncio.Task"] = {}
         # Stop is cooperative: the executor thread may outlive the HTTP request.
-        # Marking here is all /stop can do synchronously; the executor notices
+        # Marking here is all /stop can do synchronously; the executor observes
         # the flag at its next loop iteration.
         self._stopping_run_ids: set[str] = set()
         # Pollable run status for dashboards and external control-plane UIs.
         # Retained past the transport queue so a control-plane poller that
-        # never connected the SSE feed still sees the outcome.
+        # never connected the SSE feed still observes the outcome.
         self._run_statuses: Dict[str, Dict[str, Any]] = {}
-        # Active approval session key for each run_id.  The approval core
+        # Active approval session key for each run id.  The approval core
         # resolves requests by session key, while API clients address the
         # in-flight run by run_id, so this map is the bridge between the two
-        # naming schemes.
+        # naming systems.
         self._run_approval_sessions: Dict[str, str] = {}
-        self._session_db: Optional[Any] = None  # Lazy-init SessionDB for session continuity
-        self._session_db_lock: Optional[asyncio.Lock] = None  # Single-flight for lazy init
-        # Concurrency cap shared across all agent-serving endpoints
+        self._session_db: Optional[Any] = None  # Lazily initialised SessionDB for session continuity
+        self._session_db_lock: Optional[asyncio.Lock] = None  # Single-flight lock guarding lazy initialisation
+        # Concurrency cap shared by every agent-serving endpoint
         # (/v1/chat/completions, /v1/responses, /v1/runs). Read from
         # config.yaml encre.gateway.api_server.max_concurrent_runs; 0 disables
-        # the cap. Bounds CPU / memory / upstream-LLM-quota exhaustion
+        # the cap. Bounds CPU, memory, and upstream-LLM-quota exhaustion
         # from a request flood.
         self._max_concurrent_runs: int = self._resolve_max_concurrent_runs()
-        # Number of in-flight runs on the non-streaming chat/responses paths
+        # In-flight run count for the non-streaming chat/responses paths
         # (the /v1/runs path tracks its own in-flight set via
         # _active_run_tasks). Incremented in _run_agent, decremented in its
-        # finally block, so it tracks agent execution rather than HTTP work.
+        # finally block, so it follows agent execution rather than HTTP work.
         self._inflight_agent_runs: int = 0
-        # Back-reference to the owning GatewayRunner (set by gateway/run.py)
+        # Back-reference to the owning GatewayRunner (set by gateway/run.py),
         # so /api/platforms/{platform}/events can resolve sibling adapters.
         # BasePlatformAdapter declares the class-level default of None.
         self.gateway_runner: Optional[Any] = None
         # Requests admitted before their handler reaches agent bookkeeping.
-        # Shutdown counts this reservation so the request cannot slip through
-        # the drain between its first await and _run_agent()/task registration.
+        # Shutdown counts this reservation so the request cannot pass through
+        # the drain between its first await and the _run_agent()/task registration.
         self._pending_agent_requests: int = 0
 
     def active_agent_work_count(self) -> int:
-        """Return all live agent work owned by this API adapter.
+        """Count all live agent work owned by this API adapter.
 
         ``/v1/runs`` registers an asyncio task before it constructs and stores
         its agent, so ``_active_run_agents`` has a real queued-before-agent gap.
         Reuse the task-based accounting used by the concurrent-run limit: it
-        covers that gap and excludes completed tasks retained until cleanup.
+        covers that gap and excludes completed tasks held until cleanup.
         """
         try:
             return (
@@ -1683,7 +1742,7 @@ class APIServerAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _gateway_is_draining() -> bool:
-        """Whether the owning gateway currently refuses new agent turns."""
+        """Return whether the owning gateway currently refuses new agent turns."""
         try:
             from encre.gateway.run import _gateway_runner_ref
 
@@ -1699,7 +1758,7 @@ class APIServerAdapter(BasePlatformAdapter):
             return False
 
     def _draining_response(self) -> Optional["web.Response"]:
-        """Return a retryable response while the gateway drains existing work.
+        """Produce a retryable response while the gateway is draining existing work.
 
         Called by :func:`_admit_api_agent_request` immediately before a request
         is admitted. A 503 with ``Retry-After`` is used rather than a 500 or a
@@ -1722,7 +1781,7 @@ class APIServerAdapter(BasePlatformAdapter):
         )
 
     def _activate_admitted_request(self) -> None:
-        """Transfer this request's drain reservation to agent bookkeeping.
+        """Move this request's drain reservation over into agent bookkeeping.
 
         Called at the point a request is about to start real agent work, so
         the pending-request reservation is swapped for the in-flight-run
@@ -1738,7 +1797,7 @@ class APIServerAdapter(BasePlatformAdapter):
             self._pending_agent_requests = max(0, self._pending_agent_requests - 1)
 
     def _readiness_work_counts(self) -> tuple[int, int, int]:
-        """Return bounded work counts from each subsystem's public state.
+        """Read the bounded work counts from each subsystem's public state.
 
         Feed for :func:`encre.gateway.readiness.collect_runtime_readiness` in
         ``GET /health/detailed``. Each count is read defensively because these
@@ -1772,7 +1831,7 @@ class APIServerAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _parse_cors_origins(value: Any) -> tuple[str, ...]:
-        """Normalize configured CORS origins into a stable tuple.
+        """Coerce configured CORS origins into a canonical tuple.
 
         Accepts a comma-separated string (the env-var convention) or a list,
         tuple, or set (the ``config.yaml`` convention) and returns one canonical
@@ -1800,10 +1859,10 @@ class APIServerAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _resolve_max_concurrent_runs() -> int:
-        """Read the concurrent-run cap from config.yaml (0 disables).
+        """Read the concurrent-run cap from config.yaml; 0 disables it.
 
         Path: ``encre.gateway.api_server.max_concurrent_runs``. Falls back to
-        the historical default of 10 when unset or malformed. Negative values
+        the default of 10 when unset or malformed. Negative values
         are clamped to 0 (disabled).
 
         A misconfiguration must not prevent the API server from starting, so
@@ -1811,7 +1870,7 @@ class APIServerAdapter(BasePlatformAdapter):
         """
         default = 10
         try:
-            from encre.config import cfg_get, load_config
+            from encre import cfg_get, load_config
 
             raw = cfg_get(
                 load_config(),
@@ -1827,7 +1886,7 @@ class APIServerAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _resolve_model_name(explicit: str) -> str:
-        """Derive the advertised model name for /v1/models.
+        """Derive the advertised model name for ``GET /v1/models``.
 
         Priority:
         1. Explicit override (config extra or API_SERVER_MODEL_NAME env var)
@@ -1857,7 +1916,7 @@ class APIServerAdapter(BasePlatformAdapter):
         return "encre-agent"
 
     def _cors_headers_for_origin(self, origin: str) -> Optional[Dict[str, str]]:
-        """Return CORS headers for an allowed browser origin.
+        """Build CORS headers for an allowed browser origin.
 
         Computes headers rather than reusing a static dict because the origin
         itself must be reflected and because a wildcard allowlist and a specific
@@ -1891,7 +1950,7 @@ class APIServerAdapter(BasePlatformAdapter):
         return headers
 
     def _origin_allowed(self, origin: str) -> bool:
-        """Allow non-browser clients and explicitly configured browser origins."""
+        """Permit non-browser clients plus explicitly configured browser origins."""
         if not origin:
             return True
 
@@ -1902,15 +1961,14 @@ class APIServerAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _clean_log_value(value: Any, *, max_len: int = 200) -> str:
-        """Sanitize request metadata before it reaches security logs."""
+        """Scrub request metadata before it reaches the security logs."""
         if value is None:
             return ""
         text = str(value).replace("\r", " ").replace("\n", " ").strip()
         return text[:max_len]
 
     def _request_audit_context(self, request: "web.Request") -> Dict[str, str]:
-        """Return non-secret source metadata for security/audit warnings."""
-        peer_ip = ""
+        """Return non-secret source metadata for security and audit logging."""
         try:
             peer = request.transport.get_extra_info("peername") if request.transport else None
             if isinstance(peer, (tuple, list)) and peer:
@@ -1946,7 +2004,7 @@ class APIServerAdapter(BasePlatformAdapter):
         return " ".join(fields) if fields else "source='unknown'"
 
     def _cron_origin_from_request(self, request: "web.Request") -> Dict[str, str]:
-        """Persist safe API source metadata on cron jobs created over HTTP."""
+        """Capture non-secret API source metadata for cron jobs created over HTTP."""
         ctx = self._request_audit_context(request)
         origin = {
             "platform": "api_server",
@@ -1965,14 +2023,14 @@ class APIServerAdapter(BasePlatformAdapter):
         return origin
 
     # ------------------------------------------------------------------
-    # Auth helper
+    # Request authentication
     # ------------------------------------------------------------------
 
     def _check_auth(self, request: "web.Request") -> Optional["web.Response"]:
         """
-        Validate Bearer token from Authorization header.
+        Validate the Bearer token from the Authorization header.
 
-        Returns None if auth is OK, or a 401 web.Response on failure.
+        Returns None when auth succeeds, or a 401 web.Response on failure.
         connect() refuses to start the API server without API_SERVER_KEY, so
         the no-key branch only exists for tests or unsupported manual wiring.
         """
@@ -1985,7 +2043,7 @@ class APIServerAdapter(BasePlatformAdapter):
             # Compare as bytes: ``hmac.compare_digest`` raises TypeError on a
             # str containing non-ASCII characters, and ``token`` is the raw
             # client-supplied header. A stray non-ASCII byte in the key would
-            # otherwise crash this handler (500) instead of returning a clean
+            # otherwise crash this handler with a 500 instead of returning a clean
             # 401. Encoding both sides keeps the timing-safe comparison and
             # matches web_server.py's dashboard-token check.
             if hmac.compare_digest(token.encode(), self._api_key.encode()):
@@ -2002,7 +2060,7 @@ class APIServerAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _normalize_callback_platform(value: str) -> str:
-        """Normalize a callback platform name to ``[a-z0-9_]+`` or ``""``.
+        """Normalize a callback platform name to ``[a-z0-9_]+``, else an empty string.
 
         The value comes straight from a URL path segment, so it is lowercased
         and hyphens are folded before being validated against a strict
@@ -2026,7 +2084,7 @@ class APIServerAdapter(BasePlatformAdapter):
         request: "web.Request",
         platform_name: str,
     ) -> Optional[Any]:
-        """Resolve the connected adapter for *platform_name*, or ``None``.
+        """Look up the connected adapter for *platform_name*, returning ``None`` when absent.
 
         Probes three sources in order of specificity: the injected adapter
         map, the flat ``<name>_adapter`` app key, and the gateway runner's own
@@ -2118,10 +2176,10 @@ class APIServerAdapter(BasePlatformAdapter):
                 ok, code = await verifier(auth_header)
             else:
                 # Platform verifiers may do blocking network I/O (e.g. Google
-                # signing-cert fetches) -- keep that off the event loop.
+                # signing-cert fetches) -- keep it off the event loop.
                 ok, code = await asyncio.to_thread(verifier, auth_header)
         except Exception:
-            # Fail closed: a crashing verifier must never admit the event.
+            # Fail closed: a verifier that crashes never admits the event.
             logger.exception(
                 "Platform HTTP event verifier failed for %s", platform_name
             )
@@ -2168,11 +2226,11 @@ class APIServerAdapter(BasePlatformAdapter):
         return web.json_response(result if isinstance(result, dict) else {})
 
     # ------------------------------------------------------------------
-    # Multi-profile multiplexing (/p/<profile>/--
+    # Multi-profile multiplexing (/p/<profile>/ prefix)
     # ------------------------------------------------------------------
 
     def _resolve_request_profile(self, request: "web.Request"):
-        """Resolve + validate the /p/<profile>/ URL prefix on an API request.
+        """Resolve and validate the ``/p/<profile>/`` URL prefix on an incoming API request.
 
         Returns:
           - ``None`` when no profile prefix is present, or multiplexing is off
@@ -2188,7 +2246,7 @@ class APIServerAdapter(BasePlatformAdapter):
         runner = getattr(self, "gateway_runner", None)
         cfg = getattr(runner, "config", None)
         if not getattr(cfg, "multiplex_profiles", False):
-            # Prefix supplied but multiplexing is off -- ignore it, behave as
+            # Prefix supplied but multiplexing is off -- ignore it, behaving as
             # the single-profile gateway (don't 404 a would-be valid route).
             return None
         try:
@@ -2203,13 +2261,13 @@ class APIServerAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _profile_scope(profile: Optional[str]):
-        """Enter the multiplex profile runtime scope, or a no-op when unset.
+        """Enter the multiplex profile runtime scope, or a no-op when no profile is set.
 
         When no ``/p/<profile>/`` prefix was given AND multiplexing is active,
         enter the DEFAULT profile's scope instead of a no-op: api_server is a
         port-binding platform that lives on the default profile, and with
         multiplex fail-closed ``get_secret`` active, an unscoped agent run
-        raises ``UnscopedSecretError`` on its first credential read (#61276).
+        raises ``UnscopedSecretError`` on its first credential read.
         Single-profile gateways keep the no-op --``get_secret`` falls through
         to ``os.environ`` there, unchanged.
         """
@@ -2218,8 +2276,8 @@ class APIServerAdapter(BasePlatformAdapter):
                 from agent.secret_scope import is_multiplex_active
 
                 if is_multiplex_active():
+                    from encre import get_data_dir
                     from encre.gateway.run import _profile_runtime_scope
-                    from encre.config import get_data_dir
 
                     return _profile_runtime_scope(get_data_dir())
             except Exception:
@@ -2231,11 +2289,11 @@ class APIServerAdapter(BasePlatformAdapter):
         return _profile_runtime_scope(get_profile_dir(profile))
 
     def _make_profile_prefix_middleware(self):
-        """Reject unknown /p/<profile>/ prefixes and scope the request home."""
+        """Reject unknown ``/p/<profile>/`` prefixes and scope the request to its home."""
 
         @web.middleware
         async def profile_prefix_middleware(request: "web.Request", handler):
-            """Reject unknown profiles, then scope the request's profile home.
+            """Reject unknown profiles, then scope the request's profile home directory.
 
             Sets the request-profile context var and enters the profile runtime
             scope for the duration of the handler, so any downstream secret or
@@ -2258,7 +2316,7 @@ class APIServerAdapter(BasePlatformAdapter):
         return profile_prefix_middleware
 
     def _http_route_table(self) -> List[tuple]:
-        """Return (method, path, handler) rows registered by ``connect()``.
+        """Return the ``(method, path, handler)`` rows registered by :meth:`connect`.
 
         Kept as a method so multiplex tests can assert the /p/<profile>/
         mirrors without starting a real aiohttp listener.
@@ -2286,7 +2344,7 @@ class APIServerAdapter(BasePlatformAdapter):
             ("DELETE", "/v1/responses/{response_id}", self._handle_delete_response),
             # Generic platform HTTP event callback ingress. Authenticated by
             # the target adapter's own verifier (platform-signed bearer), NOT
-            # API_SERVER_KEY -- external platforms hold no API server key.
+            # API_SERVER_KEY, because external platforms hold no API server key.
             ("POST", "/api/platforms/{platform}/events", self._handle_platform_event_callback),
             ("GET", "/api/jobs", self._handle_list_jobs),
             ("POST", "/api/jobs", self._handle_create_job),
@@ -2304,17 +2362,17 @@ class APIServerAdapter(BasePlatformAdapter):
         ]
         if _CRON_AVAILABLE:
             # Chronos managed-cron fire webhook (NAS -> agent). Authenticated
-            # by a NAS-minted JWT (NOT API_SERVER_KEY).
+            # by a NAS-minted JWT, not API_SERVER_KEY.
             routes.append(("POST", "/api/cron/fire", self._handle_cron_fire))
         return routes
 
     # ------------------------------------------------------------------
-    # Session header helpers
+    # Session headers
     # ------------------------------------------------------------------
 
     # Soft length cap for session identifiers.  Headers are bounded in
     # aggregate by aiohttp (``client_max_size`` / default 8 KiB per
-    # header), but we impose a tighter limit on the session headers so a
+    # header), but a tighter limit is placed on the session headers so a
     # caller can't burn memory by passing a multi-kilobyte "session key".
     # 256 chars is well above any realistic stable channel identifier
     # (e.g. ``agent:main:webui:dm:user-42``) while staying small enough
@@ -2324,7 +2382,7 @@ class APIServerAdapter(BasePlatformAdapter):
     def _parse_session_key_header(
         self, request: "web.Request"
     ) -> tuple[Optional[str], Optional["web.Response"]]:
-        """Extract and validate the ``X-Encre-Session-Key`` header.
+        """Parse and validate the ``X-Encre-Session-Key`` header.
 
         The session key is a stable per-channel identifier that scopes
         long-term memory (e.g. Honcho sessions) across transcripts.  It
@@ -2337,7 +2395,7 @@ class APIServerAdapter(BasePlatformAdapter):
 
         Security: like session continuation, accepting a caller-supplied
         memory scope requires API-key authentication so that an
-        unauthenticated client on a local-only server can't inject itself
+        unauthenticated client on a local-only server cannot inject itself
         into another user's long-term memory scope by guessing a key.
         """
         raw = request.headers.get("X-Encre-Session-Key", "").strip()
@@ -2357,8 +2415,8 @@ class APIServerAdapter(BasePlatformAdapter):
                 status=403,
             )
 
-        # Reject control characters that could enable header injection on
-        # the echo path.
+        # Reject control characters that could permit header injection on
+        # the response-echo path.
         if re.search(r'[\r\n\x00]', raw):
             return None, web.json_response(
                 {"error": {"message": "Invalid session key", "type": "invalid_request_error"}},
@@ -2374,11 +2432,11 @@ class APIServerAdapter(BasePlatformAdapter):
         return raw, None
 
     # ------------------------------------------------------------------
-    # Session DB helper
+    # Session database
     # ------------------------------------------------------------------
 
     def _open_and_cache_session_db(self, home) -> Optional[Any]:
-        """Sync core: return the cached SessionDB for ``home``, opening it once.
+        """Synchronous core: return the cached SessionDB for ``home``, opening it on first use.
 
         Shared by the sync (``_ensure_session_db``) and async
         (``_ensure_session_db_async``) entry points so both honor the same
@@ -2386,7 +2444,7 @@ class APIServerAdapter(BasePlatformAdapter):
         -- that stays reserved for an explicit test/manual override, so the first
         profile served can't pin every later request to its DB.
         """
-        from encre.state import SessionDB
+        from encre.session_db import SessionDB
 
         key = str(home)
         cache = getattr(self, "_session_dbs", None)
@@ -2400,10 +2458,10 @@ class APIServerAdapter(BasePlatformAdapter):
         return db
 
     def _ensure_session_db(self):
-        """Lazily initialise and return the SessionDB for the active profile home.
+        """Lazily initialise and return the SessionDB for the active profile home directory.
 
         Sessions are persisted to ``state.db`` so that ``encre sessions list``
-        shows API-server conversations alongside CLI and gateway ones.
+        lists API-server conversations alongside CLI and gateway ones.
 
         Under multiplex ``/p/<profile>/`` requests the profile runtime scope
         redirects ``get_data_dir()``, so each profile gets its own DB --
@@ -2412,11 +2470,11 @@ class APIServerAdapter(BasePlatformAdapter):
         handlers use ``_ensure_session_db_async`` to keep the SQLite open off
         the event loop.
         """
-        # Explicit override (tests / manual wiring) wins.
+        # An explicit override (tests / manual wiring) takes priority.
         if self._session_db is not None:
             return self._session_db
         try:
-            from encre.config import get_data_dir
+            from encre import get_data_dir
 
             return self._open_and_cache_session_db(get_data_dir())
         except Exception as e:
@@ -2425,17 +2483,17 @@ class APIServerAdapter(BasePlatformAdapter):
 
     async def _ensure_session_db_async(self):
         """Async variant for request handlers: offload the SQLite open/schema
-        init off the single aiohttp event-loop thread.
+        initialisation off the single aiohttp event-loop thread.
 
         The active profile home is captured on the loop thread (its runtime
-        scope is not visible inside ``asyncio.to_thread``); only the blocking
+        scope is invisible inside ``asyncio.to_thread``); only the blocking
         construction runs in the worker. A single-flight lock prevents duplicate
         concurrent construction for the same home.
         """
         if self._session_db is not None:
             return self._session_db
         try:
-            from encre.config import get_data_dir
+            from encre import get_data_dir
 
             home = get_data_dir()
             key = str(home)
@@ -2454,15 +2512,15 @@ class APIServerAdapter(BasePlatformAdapter):
             return None
 
     # ------------------------------------------------------------------
-    # Agent creation helper
+    # Agent construction
     # ------------------------------------------------------------------
 
     @staticmethod
     def _parse_model_routes(raw: Any) -> Dict[str, Dict[str, Any]]:
-        """Validate and normalize the ``model_routes`` config block.
+        """Validate and normalize the ``model_routes`` configuration block.
 
         Accepts a mapping of ``alias -> {model, provider?, api_key?, base_url?}``.
-        Invalid shapes are dropped (never raised) so a config typo can't take
+        Invalid shapes are dropped (never raised) so a config typo cannot take
         the whole API server down.  Route values are coerced to strings.
 
         Security: per-route ``api_key`` values are UPSTREAM provider
@@ -2503,13 +2561,13 @@ class APIServerAdapter(BasePlatformAdapter):
         return routes
 
     def _resolve_route(self, model_alias: Any) -> Optional[Dict[str, Any]]:
-        """Return the model_routes entry for *model_alias*, or None."""
+        """Return the ``model_routes`` entry for *model_alias*, else ``None``."""
         if not self._model_routes or not isinstance(model_alias, str):
             return None
         return self._model_routes.get(model_alias)
 
     def _session_model_override_for(self, session_key: Optional[str]) -> Optional[Dict[str, Any]]:
-        """Return the gateway's session ``/model`` override for *session_key*, if any.
+        """Return the gateway's session ``/model`` override for *session_key*, if any exists.
 
         The gateway tracks per-session ``/model`` switches in
         ``GatewayRunner._session_model_overrides``.  API-server requests that
@@ -2541,7 +2599,7 @@ class APIServerAdapter(BasePlatformAdapter):
         route: Optional[Dict[str, Any]] = None,
     ) -> Any:
         """
-        Create an AIAgent instance using the gateway's runtime config.
+        Create an ``AIAgent`` instance using the gateway's runtime configuration.
 
         Uses _resolve_runtime_agent_kwargs() to pick up model, api_key,
         base_url, etc. from config.yaml / env vars.  Toolsets are resolved
@@ -2560,15 +2618,15 @@ class APIServerAdapter(BasePlatformAdapter):
         this session -- its model/provider/api_key/base_url override the
         global defaults for this agent instance only.
         """
-        from run_agent import AIAgent
         from encre.gateway.run import (
-            _current_max_iterations,
-            _resolve_runtime_agent_kwargs,
-            _resolve_gateway_model,
-            _load_gateway_config,
             GatewayRunner,
+            _current_max_iterations,
+            _load_gateway_config,
+            _resolve_gateway_model,
+            _resolve_runtime_agent_kwargs,
         )
         from encre.tools_config import _get_platform_tools
+        from run_agent import AIAgent
 
         runtime_kwargs = _resolve_runtime_agent_kwargs()
         reasoning_config = GatewayRunner._load_reasoning_config()
@@ -2577,22 +2635,21 @@ class APIServerAdapter(BasePlatformAdapter):
         # When the primary provider's auth fails (expired token / 429 quota
         # cap), _resolve_runtime_agent_kwargs() falls through to the fallback
         # provider chain, whose runtime dict carries its own ``model`` key.
-        # Pop it and let it override the config model, mirroring the native
+        # Pop it and let it override the configured model, mirroring the native
         # gateway path (_resolve_session_agent_runtime in run.py). Otherwise
         # the explicit ``model=model`` below collides with the ``**runtime_kwargs``
-        # spread ->"got multiple values for keyword argument 'model'", 500ing
-        # every /v1/chat/completions request while a fallback is active.
+        # spread -- causing "got multiple values for keyword argument 'model'"
+        # and a 500 on every /v1/chat/completions request while a fallback is active.
         runtime_model = runtime_kwargs.pop("model", None)
         if runtime_model:
             model = runtime_model
 
-        # Per-client model routing (model_routes config).  The route was
+        # Per-client model routing (``model_routes`` config).  The route was
         # resolved from the request's ``model`` field by the HTTP handler.
-        # Precedence (highest first): session ``/model`` override -> model_routes
+        # Precedence, highest first: session ``/model`` override -> model_routes
         # route -> global config -- an explicit user-issued ``/model`` on the
         # session always beats static per-client route config.
         session_override = self._session_model_override_for(
-            gateway_session_key or session_id
         )
         if route and not session_override:
             if route.get("provider"):
@@ -2608,14 +2665,14 @@ class APIServerAdapter(BasePlatformAdapter):
                     provider_kwargs.pop("model", None)
                     runtime_kwargs.update(provider_kwargs)
                 except Exception:
-                    # Fall back to just switching the provider name; explicit
+                    # Fall back to switching only the provider name; explicit
                     # per-route api_key/base_url below can still complete auth.
                     runtime_kwargs["provider"] = route["provider"]
             if route.get("model"):
                 model = route["model"]
-            # Per-route secrets are upstream provider credentials. Never log
-            # them (compare _check_auth: caller auth stays the global bearer
-            # key checked with hmac.compare_digest).
+            # Per-route secrets are upstream provider credentials and must
+            # never be logged (compare _check_auth: caller auth stays the global
+            # bearer key checked with ``hmac.compare_digest``).
             if route.get("api_key"):
                 runtime_kwargs["api_key"] = route["api_key"]
             if route.get("base_url"):
@@ -2636,8 +2693,8 @@ class APIServerAdapter(BasePlatformAdapter):
 
         max_iterations = _current_max_iterations()
 
-        # Load fallback provider chain so the API server platform has the
-        # same fallback behaviour as Telegram/Discord/Slack (fixes #4954).
+        # Load the fallback provider chain so the API server platform has the
+        # same fallback behaviour as Telegram, Discord, and Slack.
         fallback_model = GatewayRunner._load_fallback_model()
 
         agent = AIAgent(
@@ -2662,17 +2719,17 @@ class APIServerAdapter(BasePlatformAdapter):
         return agent
 
     # ------------------------------------------------------------------
-    # HTTP Handlers
+    # HTTP handlers
     # ------------------------------------------------------------------
 
     async def _handle_health(self, request: "web.Request") -> "web.Response":
-        """GET /health -- simple health check."""
+        """``GET /health`` -- basic liveness probe."""
         return web.json_response(
             {"status": "ok", "platform": "encre-agent", "version": _encre_version()}
         )
 
     async def _handle_health_detailed(self, request: "web.Request") -> "web.Response":
-        """GET /health/detailed -- rich status for cross-container dashboard probing.
+        """``GET /health/detailed`` -- detailed status for cross-container dashboard probing.
 
         Returns gateway state, connected platforms, PID, and uptime so the
         dashboard can display full status without needing a shared PID file or
@@ -2694,8 +2751,7 @@ class APIServerAdapter(BasePlatformAdapter):
         gw_active = parse_active_agents(runtime.get("active_agents", 0))
         # This endpoint is served BY the gateway process, so it is by definition
         # alive -- gateway_running is True. Derive busy/drainable from the same
-        # shared contract /api/status uses so the two surfaces never disagree.
-        active_api_runs, process_depth, active_delegations = self._readiness_work_counts()
+        # shared contract /api/status uses, so the two surfaces cannot disagree.
         from encre.gateway.run import _resolve_gateway_model
 
         readiness = collect_runtime_readiness(
@@ -2728,19 +2784,19 @@ class APIServerAdapter(BasePlatformAdapter):
         })
 
     async def _handle_models(self, request: "web.Request") -> "web.Response":
-        """GET /v1/models -- list encre-agent and any configured model_routes aliases.
+        """``GET /v1/models`` -- list encre-agent plus any configured ``model_routes`` aliases.
 
         Under ``/p/<profile>/v1/models`` (multiplex on) the advertised primary
-        model id follows that profile's name/config, not the default adapter's
-        cached ``_model_name``.
+        model id follows that profile's name/config, rather than the default
+        adapter's cached ``_model_name``.
         """
         auth_err = self._check_auth(request)
         if auth_err:
             return auth_err
 
         now = int(time.time())
-        # Middleware already entered the profile runtime scope when a /p/
-        # prefix was present, so get_active_profile_name() resolves correctly.
+        # Middleware already entered the profile runtime scope when a ``/p/``
+        # prefix was present, so get_active_profile_name() resolves accurately.
         model_name = (
             self._resolve_model_name("")
             if _api_request_profile.get()
@@ -2757,12 +2813,12 @@ class APIServerAdapter(BasePlatformAdapter):
                 "parent": None,
             }
         ]
-        # Expose configured model route aliases so clients can discover them.
-        # Only the alias and resolved model name are exposed -- never provider
-        # credentials.
+        # Surface configured model route aliases so clients can discover them.
+        # Only the alias and the resolved model name are exposed -- never the
+        # provider credentials.
         for alias, route_cfg in self._model_routes.items():
             if alias == model_name:
-                continue  # already listed above
+                continue  # already emitted in the primary list above.
             models.append({
                 "id": alias,
                 "object": "model",
@@ -2776,7 +2832,7 @@ class APIServerAdapter(BasePlatformAdapter):
         return web.json_response({"object": "list", "data": models})
 
     async def _handle_capabilities(self, request: "web.Request") -> "web.Response":
-        """GET /v1/capabilities -- advertise the stable API surface.
+        """``GET /v1/capabilities`` -- advertise the stable API surface contract.
 
         External UIs and orchestrators use this endpoint to discover the API
         server's plugin-safe contract without scraping docs or assuming that
@@ -2856,12 +2912,12 @@ class APIServerAdapter(BasePlatformAdapter):
         })
 
     async def _handle_skills(self, request: "web.Request") -> "web.Response":
-        """GET /v1/skills -- list installed skills visible to the API-server agent.
+        """``GET /v1/skills`` -- list installed skills visible to the API-server agent.
 
-        Read-only listing intended for external clients that need to know
-        which skills are available without sending a chat message and asking
-        the model. Mirrors what the gateway/CLI surfaces through
-        ``/skills list``, but as a deterministic JSON payload.
+        Read-only listing for external clients that need to know which skills
+        are available without sending a chat message and asking the model.
+        Mirrors what the gateway/CLI surfaces through ``/skills list``, but as
+        a deterministic JSON payload.
 
         Returns the same skill metadata (name, description, category) the
         skills hub uses internally. Disabled skills are excluded so the
@@ -2887,20 +2943,20 @@ class APIServerAdapter(BasePlatformAdapter):
         })
 
     async def _handle_toolsets(self, request: "web.Request") -> "web.Response":
-        """GET /v1/toolsets -- list toolsets and their resolved tools.
+        """``GET /v1/toolsets`` -- list toolsets and their resolved tools.
 
         Returns the toolset surface the api_server platform actually exposes
         to its agent: each toolset's enabled/configured state plus the
         concrete tool names it expands to. This is the deterministic
         equivalent of what a client would otherwise have to recover by
-        asking the model what tools it can call.
+        asking the model which tools it can call.
         """
         auth_err = self._check_auth(request)
         if auth_err:
             return auth_err
 
         try:
-            from encre.config import load_config
+            from encre import load_config
             from encre.tools_config import (
                 _get_effective_configurable_toolsets,
                 _get_platform_tools,
@@ -2943,16 +2999,16 @@ class APIServerAdapter(BasePlatformAdapter):
         })
 
     # ------------------------------------------------------------------
-    # /api/sessions -- thin client/session resource API
+    # /api/sessions -- thin client/session resource surface
     # ------------------------------------------------------------------
 
     @staticmethod
     def _parse_nonnegative_int(value: Any, default: int, maximum: int) -> int:
-        """Coerce *value* to an int in ``[0, maximum]``, else return *default*.
+        """Coerce *value* to an int in ``[0, maximum]``, else *default*.
 
         A malformed, non-int, or negative value falls back to *default* instead
         of raising, so a hostile or mistaken query string cannot 500 the
-        handler. The result is additionally clamped to *maximum* to bound work.
+        handler. The result is also clamped to *maximum* to bound work.
 
         Args:
             value: Raw query-string value.
@@ -2972,7 +3028,7 @@ class APIServerAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _session_response(session: Dict[str, Any]) -> Dict[str, Any]:
-        """Return a stable, client-safe session representation."""
+        """Build a stable, client-safe representation of a session."""
         safe_keys = (
             "id", "source", "user_id", "model", "title", "started_at", "ended_at",
             "end_reason", "message_count", "tool_call_count", "input_tokens",
@@ -2982,15 +3038,15 @@ class APIServerAdapter(BasePlatformAdapter):
             "_lineage_root_id",
         )
         payload = {key: session.get(key) for key in safe_keys if key in session}
-        # Avoid exposing full system prompts/model_config through the client API;
-        # callers only need to know whether those snapshots exist.
+        # Do not expose full system prompts/model_config through the client API;
+        # callers only need to know whether those snapshots are present.
         payload["has_system_prompt"] = bool(session.get("system_prompt"))
         payload["has_model_config"] = bool(session.get("model_config"))
         return payload
 
     @staticmethod
     def _message_response(message: Dict[str, Any]) -> Dict[str, Any]:
-        """Return only the client-safe subset of a message record.
+        """Return only the client-safe subset of one message row.
 
         Mirrors :meth:`_session_response`: the allowlist drops internal fields
         so a message stored with extra keys cannot leak them through the API.
@@ -3009,7 +3065,7 @@ class APIServerAdapter(BasePlatformAdapter):
         return {key: message.get(key) for key in safe_keys if key in message}
 
     async def _read_json_body(self, request: "web.Request") -> tuple[Dict[str, Any], Optional["web.Response"]]:
-        """Parse the request body as a JSON object.
+        """Read the request body and parse it as a JSON object.
 
         Centralises the two checks every write handler needs so they cannot
         drift: malformed JSON and a non-object top level both become a 400
@@ -3017,7 +3073,7 @@ class APIServerAdapter(BasePlatformAdapter):
 
         Returns:
             ``(body, None)`` on success, or ``({}, error_response)`` when the
-            body is malformed or not a JSON object.
+            body is malformed or is not a JSON object.
         """
         try:
             body = await request.json()
@@ -3028,7 +3084,7 @@ class APIServerAdapter(BasePlatformAdapter):
         return body, None
 
     async def _get_existing_session_or_404(self, session_id: str) -> tuple[Optional[Dict[str, Any]], Optional["web.Response"]]:
-        """Load a session by id, or build the error response instead.
+        """Load a session by id, or build the error response when loading fails.
 
         Returns:
             ``(session, None)`` on success, or ``(None, error_response)``:
@@ -3038,9 +3094,9 @@ class APIServerAdapter(BasePlatformAdapter):
         db = await self._ensure_session_db_async()
         if db is None:
             return None, web.json_response(_openai_error("Session database unavailable", code="session_db_unavailable"), status=503)
-        # Offload the blocking SQLite read off the event loop (CWE/perf: the
+        # Offload the blocking SQLite read from the event loop (CWE/perf: the
         # API server is single-threaded aiohttp; a sync SessionDB call here
-        # freezes every in-flight request, see PR discussion on event-loop
+        # freezes every in-flight request; see the PR discussion on event-loop
         # blocking SQLite in the gateway surface).
         session = await asyncio.to_thread(db.get_session, session_id)
         if not session:
@@ -3048,7 +3104,7 @@ class APIServerAdapter(BasePlatformAdapter):
         return session, None
 
     async def _conversation_history_for_session(self, session_id: str) -> List[Dict[str, Any]]:
-        """Return a session's messages as a chat-format conversation list.
+        """Return a session's messages as a chat-format conversation.
 
         Failures are logged and turned into an empty list rather than raised,
         because a caller using this to seed an agent turn should still be able
@@ -3058,8 +3114,8 @@ class APIServerAdapter(BasePlatformAdapter):
             session_id: Session whose history to load.
 
         Returns:
-            The conversation list, or ``[]`` if the database is unavailable or
-            the read fails.
+            The conversation list, or ``[]`` when the database is unavailable
+            or the read fails.
         """
         db = await self._ensure_session_db_async()
         if db is None:
@@ -3071,8 +3127,7 @@ class APIServerAdapter(BasePlatformAdapter):
             return []
 
     async def _handle_list_sessions(self, request: "web.Request") -> "web.Response":
-        """GET /api/sessions -- list persisted Encre sessions."""
-        auth_err = self._check_auth(request)
+        """GET /api/sessions -- list the persisted Encre sessions."""
         if auth_err:
             return auth_err
 
@@ -3103,7 +3158,7 @@ class APIServerAdapter(BasePlatformAdapter):
         """POST /api/sessions -- create an empty Encre session row.
 
         The existence check, insert, title handling, and invalid-title
-        rollback run as a single off-loop operation to avoid a TOCTOU
+        rollback run as one off-loop operation to avoid a TOCTOU
         window between the duplicate check and the insert (concurrent
         same-ID creates could otherwise both pass the check and both
         return 201 via the ON CONFLICT enrichment upsert).
@@ -3133,15 +3188,15 @@ class APIServerAdapter(BasePlatformAdapter):
             return web.json_response(_openai_error("system_prompt must be a string", code="invalid_system_prompt"), status=400)
         title = body.get("title")
 
-        # Run the entire check-insert-title sequence inside a single
+        # Run the whole check-insert-title sequence inside a single
         # _execute_write call (BEGIN IMMEDIATE + commit) so the existence
         # check and the insert are atomic at the SQLite level.  Two
         # concurrent requests for the same ID serialize here: the second
         # one blocks on the write lock and sees the row the first inserted.
         def _do_create():
-            """Create the session row inside one atomic SQLite write."""
+            """Create the session row in one atomic SQLite write."""
             def _atomic(conn):
-                """Insert the session, enforcing id and title uniqueness.
+                """Insert the session, enforcing uniqueness of id and title.
 
                 Returns:
                     ``(session_row, None)`` on success, or ``(None, "exists")``
@@ -3201,8 +3256,7 @@ class APIServerAdapter(BasePlatformAdapter):
         return web.json_response({"object": "encre.session", "session": self._session_response(session)}, status=201)
 
     async def _handle_get_session(self, request: "web.Request") -> "web.Response":
-        """GET /api/sessions/{session_id}."""
-        auth_err = self._check_auth(request)
+        """GET /api/sessions/{session_id} -- fetch one persisted session."""
         if auth_err:
             return auth_err
         session, err = await self._get_existing_session_or_404(request.match_info["session_id"])
@@ -3211,8 +3265,7 @@ class APIServerAdapter(BasePlatformAdapter):
         return web.json_response({"object": "encre.session", "session": self._session_response(session)})
 
     async def _handle_patch_session(self, request: "web.Request") -> "web.Response":
-        """PATCH /api/sessions/{session_id} -- update client-safe session metadata."""
-        auth_err = self._check_auth(request)
+        """PATCH /api/sessions/{session_id} -- update the client-safe session metadata."""
         if auth_err:
             return auth_err
         session_id = request.match_info["session_id"]
@@ -3239,8 +3292,7 @@ class APIServerAdapter(BasePlatformAdapter):
         return web.json_response({"object": "encre.session", "session": self._session_response(session)})
 
     async def _handle_delete_session(self, request: "web.Request") -> "web.Response":
-        """DELETE /api/sessions/{session_id}."""
-        auth_err = self._check_auth(request)
+        """DELETE /api/sessions/{session_id} -- remove one persisted session."""
         if auth_err:
             return auth_err
         session_id = request.match_info["session_id"]
@@ -3252,8 +3304,7 @@ class APIServerAdapter(BasePlatformAdapter):
         return web.json_response({"object": "encre.session.deleted", "id": session_id, "deleted": bool(deleted)})
 
     async def _handle_session_messages(self, request: "web.Request") -> "web.Response":
-        """GET /api/sessions/{session_id}/messages."""
-        auth_err = self._check_auth(request)
+        """GET /api/sessions/{session_id}/messages -- list a session's messages."""
         if auth_err:
             return auth_err
         session_id = request.match_info["session_id"]
@@ -3270,8 +3321,7 @@ class APIServerAdapter(BasePlatformAdapter):
         })
 
     async def _handle_fork_session(self, request: "web.Request") -> "web.Response":
-        """POST /api/sessions/{session_id}/fork -- branch via current SessionDB primitives."""
-        auth_err = self._check_auth(request)
+        """POST /api/sessions/{session_id}/fork -- branch using SessionDB primitives."""
         if auth_err:
             return auth_err
         source_id = request.match_info["session_id"]
@@ -3288,7 +3338,7 @@ class APIServerAdapter(BasePlatformAdapter):
         if await asyncio.to_thread(db.get_session, fork_id):
             return web.json_response(_openai_error(f"Session already exists: {fork_id}", code="session_exists"), status=409)
 
-        # Match the CLI /branch semantics: mark the original as branched, then
+        # Mirror the CLI /branch semantics: mark the original as branched, then
         # create a child session that carries the transcript forward. This uses
         # SessionDB's native parent_session_id/end_reason visibility model rather
         # than inventing a parallel fork store.
@@ -3318,8 +3368,7 @@ class APIServerAdapter(BasePlatformAdapter):
 
     @_admit_api_agent_request
     async def _handle_session_chat(self, request: "web.Request") -> "web.Response":
-        """POST /api/sessions/{session_id}/chat -- one synchronous agent turn."""
-        gateway_session_key, key_err = self._parse_session_key_header(request)
+        """POST /api/sessions/{session_id}/chat -- run one synchronous agent turn."""
         if key_err is not None:
             return key_err
         session_id = request.match_info["session_id"]
@@ -3360,8 +3409,7 @@ class APIServerAdapter(BasePlatformAdapter):
 
     @_admit_api_agent_request
     async def _handle_session_chat_stream(self, request: "web.Request") -> "web.StreamResponse":
-        """POST /api/sessions/{session_id}/chat/stream -- SSE wrapper over _run_agent."""
-        gateway_session_key, key_err = self._parse_session_key_header(request)
+        """POST /api/sessions/{session_id}/chat/stream -- SSE stream over _run_agent."""
         if key_err is not None:
             return key_err
         session_id = request.match_info["session_id"]
@@ -3385,7 +3433,7 @@ class APIServerAdapter(BasePlatformAdapter):
         seq = 0
 
         def _event_payload(name: str, payload: Dict[str, Any]) -> tuple[str, Dict[str, Any]]:
-            """Stamp *payload* with run identity and the next sequence number.
+            """Stamp *payload* with run identity and the following sequence number.
 
             Uses ``setdefault`` so an event that already carries an explicit
             value keeps it, which lets terminal events override the default
@@ -3400,7 +3448,7 @@ class APIServerAdapter(BasePlatformAdapter):
             return name, payload
 
         def _enqueue(name: str, payload: Dict[str, Any]) -> None:
-            """Put an event on the stream queue, thread-safely if needed.
+            """Put an event on the stream queue, thread-safely when needed.
 
             Callbacks may fire from a worker thread, so the event is posted
             back onto the owning loop with ``call_soon_threadsafe`` unless it
@@ -3429,7 +3477,7 @@ class APIServerAdapter(BasePlatformAdapter):
             """Map an internal progress event onto a wire event name.
 
             Reasoning is relabelled as a pseudo-tool named ``_thinking`` so a
-            client that only understands tool progress can still render it, and
+            client that understands only tool progress can still render it, and
             the three ``tool.*`` lifecycle events pass through under their own
             names.
             """
@@ -3440,7 +3488,7 @@ class APIServerAdapter(BasePlatformAdapter):
                 _enqueue(event_name, {"message_id": message_id, "tool_name": tool_name, "preview": preview, "args": args})
 
         async def _run_and_signal() -> None:
-            """Run the agent and push the full SSE lifecycle to the queue.
+            """Run the agent and push the full SSE lifecycle onto the queue.
 
             Emits ``run.started`` and ``message.started`` before the turn so a
             client can begin rendering immediately, then the completed events
@@ -3503,9 +3551,8 @@ class APIServerAdapter(BasePlatformAdapter):
             headers["X-Encre-Session-Key"] = gateway_session_key
         response = web.StreamResponse(status=200, headers=headers)
         await response.prepare(request)
-        last_write = time.monotonic()
         try:
-            # A timeout writes a comment-only SSE frame rather than closing: a
+            # A timeout writes a comment-only SSE frame instead of closing: a
             # long agent turn can go minutes without a delta, and a silent
             # socket is indistinguishable from a dead one behind a proxy that
             # drops idle connections.
@@ -3514,14 +3561,12 @@ class APIServerAdapter(BasePlatformAdapter):
                     item = await asyncio.wait_for(queue.get(), timeout=CHAT_COMPLETIONS_SSE_KEEPALIVE_SECONDS)
                 except asyncio.TimeoutError:
                     await response.write(b": keepalive\n\n")
-                    last_write = time.monotonic()
                     continue
                 if item is None:
                     break
                 name, payload = item
                 data = json.dumps(payload, ensure_ascii=False)
                 await response.write(f"event: {name}\ndata: {data}\n\n".encode("utf-8"))
-                last_write = time.monotonic()
         except (asyncio.CancelledError, ConnectionResetError):
             task.cancel()
             raise
@@ -3531,13 +3576,13 @@ class APIServerAdapter(BasePlatformAdapter):
 
     @_admit_api_agent_request
     async def _handle_chat_completions(self, request: "web.Request") -> "web.Response":
-        """POST /v1/chat/completions -- OpenAI Chat Completions format."""
-        # Bound total in-flight agent runs (configurable; #7483).
+        """POST /v1/chat/completions -- serve the OpenAI Chat Completions format."""
+        # Bound total in-flight agent runs; the limit is configurable.
         limited = self._concurrency_limited_response()
         if limited is not None:
             return limited
 
-        # Parse request body
+        # Parse the request body as JSON
         try:
             body = await request.json()
         except (json.JSONDecodeError, Exception):
@@ -3552,7 +3597,8 @@ class APIServerAdapter(BasePlatformAdapter):
 
         stream = _coerce_request_bool(body.get("stream"), default=False)
 
-        # Extract system message (becomes ephemeral system prompt layered ON TOP of core)
+        # Extract the system message (becomes an ephemeral system prompt layered
+        # ON TOP of the core agent system prompt)
         system_prompt = None
         conversation_messages: List[Dict[str, str]] = []
 
@@ -3560,8 +3606,8 @@ class APIServerAdapter(BasePlatformAdapter):
             role = msg.get("role", "")
             raw_content = msg.get("content", "")
             if role == "system":
-                # System messages don't support images (Anthropic rejects, OpenAI
-                # text-model systems don't render them).  Flatten to text.
+                # System messages don't support images (Anthropic rejects them,
+                # OpenAI text-model systems don't render them).  Flatten to text.
                 content = _normalize_chat_content(raw_content)
                 if system_prompt is None:
                     system_prompt = content
@@ -3574,7 +3620,7 @@ class APIServerAdapter(BasePlatformAdapter):
                     return _multimodal_validation_error(exc, param=f"messages[{idx}].content")
                 conversation_messages.append({"role": role, "content": content})
 
-        # Extract the last user message as the primary input
+        # Take the last user message as the primary input
         user_message: Any = ""
         history = []
         if conversation_messages:
@@ -3587,7 +3633,7 @@ class APIServerAdapter(BasePlatformAdapter):
                 status=400,
             )
 
-        # Allow caller to scope long-term memory (e.g. Honcho) with a
+        # Allow the caller to scope long-term memory (e.g. Honcho) with a
         # stable per-channel identifier via X-Encre-Session-Key.  This
         # is independent of X-Encre-Session-Id: the key persists across
         # transcripts while the id rotates when the caller starts a new
@@ -3596,8 +3642,9 @@ class APIServerAdapter(BasePlatformAdapter):
         if key_err is not None:
             return key_err
 
-        # Allow caller to continue an existing session by passing X-Encre-Session-Id.
-        # When provided, history is loaded from state.db instead of from the request body.
+        # Allow the caller to continue an existing session by passing
+        # X-Encre-Session-Id. When provided, history is loaded from state.db
+        # instead of from the request body.
         #
         # Security: session continuation exposes conversation history, so it is
         # only allowed when the API key is configured and the request is
@@ -3618,7 +3665,7 @@ class APIServerAdapter(BasePlatformAdapter):
                     ),
                     status=403,
                 )
-            # Sanitize: reject control characters that could enable header
+            # Sanitize: reject control characters that could permit header
             # injection, and path-traversal-shaped IDs that would escape the
             # sessions directory when interpolated into on-disk artifact
             # filenames (session snapshots, request dumps). Mirrors the native
@@ -3646,8 +3693,7 @@ class APIServerAdapter(BasePlatformAdapter):
             # Derive a stable session ID from the conversation fingerprint so
             # that consecutive messages from the same Open WebUI (or similar)
             # conversation map to the same Encre session.  The first user
-            # message + system prompt are constant across all turns.
-            first_user = ""
+            # message plus the system prompt are constant across all turns.
             for cm in conversation_messages:
                 if cm.get("role") == "user":
                     first_user = cm.get("content", "")
@@ -3689,15 +3735,13 @@ class APIServerAdapter(BasePlatformAdapter):
             def _on_tool_start(tool_call_id, function_name, function_args):
                 """Emit ``encre.tool.progress`` with ``status: running``.
 
-                Replaces the old ``tool_progress_callback("tool.started",
-                ...)`` emit so SSE consumers receive a single event per
-                tool start, carrying both the legacy ``tool``/``emoji``/
-                ``label`` payload (for #6972 frontends) and the new
-                ``toolCallId``/``status`` correlation fields (#16588).
+                Emits a single event per tool start, carrying both the
+                ``tool``/``emoji``/``label`` display payload and the
+                ``toolCallId``/``status`` correlation fields that let a
+                client match the matching ``completed`` event.
 
                 Skips tools whose names start with ``_`` so internal
-                events (``_thinking``, -- stay off the wire -- matching
-                the prior ``_on_tool_progress`` filter exactly.
+                events (``_thinking``) stay off the wire.
                 """
                 if not tool_call_id or function_name.startswith("_"):
                     return
@@ -3717,7 +3761,7 @@ class APIServerAdapter(BasePlatformAdapter):
 
                 Dropped if the start was filtered (internal tool, missing
                 id, or never seen) so clients never get an orphaned
-                ``completed`` they can't correlate to a prior ``running``.
+                ``completed`` they can't correlate to a ``running``.
                 """
                 if not tool_call_id or tool_call_id not in _started_tool_call_ids:
                     return
@@ -3801,7 +3845,7 @@ class APIServerAdapter(BasePlatformAdapter):
 
         # Decide finish_reason. OpenAI uses "length" for truncation, "stop"
         # for normal completion, and downstream SDKs accept "error" / custom
-        # codes. See issue #22496.
+        # codes.
         if is_partial and err_msg and "truncat" in err_msg.lower():
             finish_reason = "length"
         elif is_failed or (not completed and err_msg):
@@ -3923,8 +3967,7 @@ class APIServerAdapter(BasePlatformAdapter):
                 Tagged tuples ``("__tool_progress__", payload)`` are sent
                 as a custom ``event: encre.tool.progress`` SSE event so
                 frontends can display them without storing the markers in
-                conversation history.  See #6972 for the original event,
-                #16588 for the ``toolCallId``/``status`` lifecycle fields.
+                conversation history.
                 """
                 if isinstance(item, tuple) and len(item) == 2 and item[0] == "__tool_progress__":
                     event_data = json.dumps(item[1])
@@ -3970,11 +4013,12 @@ class APIServerAdapter(BasePlatformAdapter):
             # Get usage from completed agent. The agent can fail two ways
             # after the content queue terminates cleanly: (1) ``agent_task``
             # raises, or (2) it returns a ``result`` dict flagged
-            # failed/partial/incomplete. Both previously fell through to a
-            # ``finish_reason: "stop"`` chunk, so OpenAI-compatible clients
-            # saw a fake success. Surface either as a non-"stop" finish so
-            # the failure is detectable -- mirroring the non-streaming path's
-            # decision logic (see the finish_reason block above).
+            # failed/partial/incomplete. Without this handling both fall
+            # through to a ``finish_reason: "stop"`` chunk, so OpenAI-compatible
+            # clients would see a fake success. Surface either as a non-"stop"
+            # finish so the failure is detectable -- mirroring the
+            # non-streaming path's decision logic (see the finish_reason block
+            # above).
             usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
             result = None
             agent_error = None
@@ -4557,7 +4601,7 @@ class APIServerAdapter(BasePlatformAdapter):
                         if isinstance(_args, dict):
                             for _k in ("content", "query", "pattern", "old_string", "new_string"):
                                 if isinstance(_args.get(_k), str) and len(_args[_k]) > 500:
-                                    _args[_k] = "[" + str(len(_args[_k])) + " chars 鈥?truncated for response.completed]"
+                                    _args[_k] = "[" + str(len(_args[_k])) + " chars — truncated for response.completed]"
                             _item["arguments"] = json.dumps(_args)
                     except Exception:
                         pass
@@ -4691,7 +4735,7 @@ class APIServerAdapter(BasePlatformAdapter):
     @_admit_api_agent_request
     async def _handle_responses(self, request: "web.Request") -> "web.Response":
         """POST /v1/responses -- OpenAI Responses API format."""
-        # Bound total in-flight agent runs (configurable; #7483).
+        # Bound total in-flight agent runs; the limit is configurable.
         limited = self._concurrency_limited_response()
         if limited is not None:
             return limited
@@ -4701,11 +4745,10 @@ class APIServerAdapter(BasePlatformAdapter):
         if key_err is not None:
             return key_err
 
-        # Parse request body
+        # Parse the request body as JSON
         try:
             body = await request.json()
-        except (json.JSONDecodeError, Exception):
-            return web.json_response(
+        except (json.JSONDecodeError, Exception):            return web.json_response(
                 {"error": {"message": "Invalid JSON in request body", "type": "invalid_request_error"}},
                 status=400,
             )
@@ -4936,7 +4979,7 @@ class APIServerAdapter(BasePlatformAdapter):
         )
 
         # Build output items from the current turn only.  AIAgent returns a
-        # full transcript in result["messages"], while older/mocked paths may
+        # full transcript in result["messages"], while mocked paths may
         # return only the current turn suffix.
         output_start_index = self._response_messages_turn_start_index(
             conversation_history,
@@ -5080,13 +5123,13 @@ class APIServerAdapter(BasePlatformAdapter):
                 return web.json_response({"error": "Name is required"}, status=400)
             if len(name) > self._MAX_NAME_LENGTH:
                 return web.json_response(
-                    {"error": f"Name must be 鈮?{self._MAX_NAME_LENGTH} characters"}, status=400,
+                    {"error": f"Name must be ≤{self._MAX_NAME_LENGTH} characters"}, status=400,
                 )
             if not schedule:
                 return web.json_response({"error": "Schedule is required"}, status=400)
             if len(prompt) > self._MAX_PROMPT_LENGTH:
                 return web.json_response(
-                    {"error": f"Prompt must be 鈮?{self._MAX_PROMPT_LENGTH} characters"}, status=400,
+                    {"error": f"Prompt must be ≤{self._MAX_PROMPT_LENGTH} characters"}, status=400,
                 )
             if prompt and _scan_cron_prompt is not None:
                 scan_error = _scan_cron_prompt(prompt)
@@ -5152,11 +5195,11 @@ class APIServerAdapter(BasePlatformAdapter):
             # Validate lengths if present
             if "name" in sanitized and len(sanitized["name"]) > self._MAX_NAME_LENGTH:
                 return web.json_response(
-                    {"error": f"Name must be 鈮?{self._MAX_NAME_LENGTH} characters"}, status=400,
+                    {"error": f"Name must be ≤{self._MAX_NAME_LENGTH} characters"}, status=400,
                 )
             if "prompt" in sanitized and len(sanitized["prompt"]) > self._MAX_PROMPT_LENGTH:
                 return web.json_response(
-                    {"error": f"Prompt must be 鈮?{self._MAX_PROMPT_LENGTH} characters"}, status=400,
+                    {"error": f"Prompt must be ≤{self._MAX_PROMPT_LENGTH} characters"}, status=400,
                 )
             if sanitized.get("prompt") and _scan_cron_prompt is not None:
                 scan_error = _scan_cron_prompt(sanitized["prompt"])
@@ -5264,7 +5307,7 @@ class APIServerAdapter(BasePlatformAdapter):
         trips NAS's HTTP timeout. The store CAS claim inside fire_due guards
         against double-fire on a NAS/scheduler retry.
         """
-        from encre.config import cfg_get, load_config
+        from encre import cfg_get, load_config
         from plugins.cron_providers.chronos.verify import get_fire_verifier
 
         auth = request.headers.get("Authorization", "")
@@ -5393,7 +5436,7 @@ class APIServerAdapter(BasePlatformAdapter):
         Emitting the authoritative per-turn transcript on ``run.completed`` lets
         any SSE consumer reconcile its live view against ground truth without a
         separate ``GET /messages`` round-trip.  Purely additive: clients that
-        ignore the field are unaffected.  Refs #34703.
+        ignore the field are unaffected.
         """
         agent_messages = result.get("messages") if isinstance(result, dict) else None
         if not isinstance(agent_messages, list) or not agent_messages:
@@ -5509,7 +5552,7 @@ class APIServerAdapter(BasePlatformAdapter):
         This is the SINGLE structural chokepoint every API-server agent-entry
         path must use to seed session context -- it hardwires
         ``platform="api_server"`` and ``async_delivery=False`` so a new route
-        physically cannot reintroduce the silent-no-op bug (#10760) by
+        cannot reintroduce the silent-no-op failure by
         forgetting to mark the channel as non-delivering. There is no
         ``async_delivery`` parameter to get wrong; the stateless HTTP path can
         never wake the agent after the turn ends, on ANY route.
@@ -5610,7 +5653,7 @@ class APIServerAdapter(BasePlatformAdapter):
                     }
                     # Include the effective session ID in the result so callers
                     # (e.g. X-Encre-Session-Id header) can track compression-
-                    # triggered session rotations. (#16938)
+                    # triggered session rotations.
                     _eff_sid = getattr(agent, "session_id", session_id)
                     if isinstance(_eff_sid, str) and _eff_sid:
                         result["session_id"] = _eff_sid
@@ -5874,9 +5917,9 @@ class APIServerAdapter(BasePlatformAdapter):
                     """Redact and broadcast an approval request to the stream."""
                     event = dict(approval_data or {})
                     # Redact credentials from the command before it enters the
-                    # SSE/API event stream -- same egress bug as #48456, second
-                    # transport: API/desktop clients would otherwise receive the
-                    # raw command Tirith flagged. Reuse the gateway seam.
+                    # SSE/API event stream, so API/desktop clients never
+                    # receive the raw command the approval layer flagged.
+                    # Reuse the gateway seam.
                     if "command" in event:
                         from encre.gateway.run import _redact_approval_command
 
@@ -5969,7 +6012,7 @@ class APIServerAdapter(BasePlatformAdapter):
                     )
                 # Check for structured failure (non-retryable client errors like
                 # 401/400 return failed=True instead of raising, so the except
-                # block below never fires -- issue #15561).
+                # block below never fires).
                 elif isinstance(result, dict) and result.get("failed"):
                     error_msg = _redact_api_error_text(result.get("error") or "agent run failed")
                     _put_event_if_active({
@@ -6273,7 +6316,7 @@ class APIServerAdapter(BasePlatformAdapter):
             self._sweep_orphaned_runs_once(time.time())
 
     def _sweep_orphaned_runs_once(self, now: Optional[float] = None) -> None:
-        """Expire old SSE buffers without treating transport age as run age."""
+        """Expire aged SSE buffers without treating transport age as run age."""
         if now is None:
             now = time.time()
         stale = [
@@ -6389,13 +6432,13 @@ class APIServerAdapter(BasePlatformAdapter):
             # Loud warning when a network-accessible API server runs against an
             # unsandboxed local terminal backend. The API server can drive the
             # agent's terminal/file tools as the host user; on a public bind
-            # that is the exact surface the 0day campaign abused to write
+            # that is the same surface a remote attacker would exploit to write
             # ~/.encre/config.yaml and plant persistence. Sandboxing (Docker /
             # remote backend) contains the blast radius. Warn, don't refuse --
             # the operator may have an external firewall / strong key.
             if is_network_accessible(self._host):
                 try:
-                    from encre.config import load_config as _load_cfg
+                    from encre import load_config as _load_cfg
                     _backend = (
                         ((_load_cfg() or {}).get("terminal") or {}).get(
                             "backend", "local"
@@ -6416,13 +6459,11 @@ class APIServerAdapter(BasePlatformAdapter):
 
             self._runner = web.AppRunner(self._app)
             await self._runner.setup()
-            # Bind directly instead of probing 127.0.0.1 first -- the old
-            # single-family pre-probe raced the real bind and reported a
-            # TIME_WAIT socket as "in use" (#10297), failing gateway
-            # restarts for up to ~60s.
+            # Bind directly instead of probing 127.0.0.1 first, which raced
+            # the real bind and reported a TIME_WAIT socket as "in use",
+            # failing gateway restarts for up to ~60s.
             #
-            # SO_REUSEADDR is platform-dependent (same rationale as the
-            # webhook adapter, #65482):
+            # SO_REUSEADDR is platform-dependent:
             #   - macOS (BSD semantics): two sockets with SO_REUSEADDR can
             #     silently split traffic while both report success -- disable.
             #   - Linux: SO_REUSEADDR only permits rebinding past TIME_WAIT
@@ -6445,9 +6486,7 @@ class APIServerAdapter(BasePlatformAdapter):
                     # transient blip -- another process holds the port for
                     # its lifetime. A bare ``return False`` makes the
                     # reconnect watcher in encre.gateway.run treat it as retryable
-                    # and loop forever at the backoff cap (observed: 1568+
-                    # retries over 5 days across multi-profile setups all
-                    # defaulting to the same port, #52132), filling
+                    # and loop forever at the backoff cap, filling
                     # errors.log and leaking the adapter's ResponseStore
                     # fds each retry. Non-retryable drops it from the
                     # reconnect queue; the operator recovers with
@@ -6482,12 +6521,12 @@ class APIServerAdapter(BasePlatformAdapter):
 
         Closes the ResponseStore SQLite connection in addition to stopping
         the aiohttp web server. Without this, every adapter instance leaks
-        2 file descriptors (the database file and its WAL sidecar) -- the
+        2 file descriptors (the database file and its WAL sidecar); the
         reconnect loop in ``encre.gateway.run`` constructs a fresh adapter on
-            every retry, so 2 fds per retry over a 300s cap is about 12 fds/hour, which
-        exhausts the default 2560 fd limit after ~12h of failed reconnects
-        and turns the whole gateway into a zombie
-        (OSError: [Errno 24] Too many open files, #37011).
+        every retry, so repeated failed reconnects accumulate fds until the
+        process exhausts its file-descriptor limit and the gateway becomes
+        unresponsive. Closing the store here is what keeps that from
+        compounding across retries.
         """
         self._mark_disconnected()
         if self._response_store is not None:
@@ -6540,12 +6579,12 @@ def _build_adapter(config):
     Returns:
         A configured ``APIServerAdapter`` instance.
     """
-    return APIAdapter(config)
+    return APIServerAdapter(config)
 
 
 # -- Platform registration ------------------------------------------------------
-from encre.gateway.platform_registry import platform_registry, PlatformEntry
-from encre.gateway.config import Platform
+from encre.gateway.platform_registry import PlatformEntry, platform_registry
+
 
 def _check_requirements():
     """Report whether the API server platform is available to start.

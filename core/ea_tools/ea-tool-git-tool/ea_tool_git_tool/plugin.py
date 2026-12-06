@@ -1,5 +1,5 @@
 """EA git_tool Plugin (system-default)."""
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_git_tool.tool import git_tool
 
 
@@ -12,7 +12,7 @@ class _GitToolPlugin(EncrePlugin):
         name="ea-tool-git-tool",
         display_name="Git Tool",
         icon="assets/icon.svg",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: git.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

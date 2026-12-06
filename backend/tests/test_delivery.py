@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -48,22 +48,45 @@ class _Adapter(BasePlatformAdapter):
     """In-memory adapter that records every send for delivery assertions."""
 
     def __init__(self, *, push_chat_id=None, splits=False, max_len=0):
-        """Configure the double without calling the base initializer, which would require credentials."""
-        # Skip BasePlatformAdapter.__init__ so no platform credentials are needed.
+        """Configure the double without calling the base initializer, which would require credentials.
+
+        Args:
+            push_chat_id: The default chat id used for bare-adapter delivery.
+            splits: Whether the adapter chunks long messages itself.
+            max_len: The adapter's own maximum message length.
+        """
+        # Bypass BasePlatformAdapter.__init__ so no platform credentials are needed.
         self.max_message_length = max_len
         self.splits_long_messages = splits
         self.default_push_chat_id = push_chat_id
         self.sent: list[tuple[str, str]] = []
 
     async def connect(self, *, is_reconnect=False) -> bool:
-        """Always report a successful connection since no real transport is used."""
+        """Always report a successful connection since no real transport is used.
+
+        Args:
+            is_reconnect: Whether this is a reconnection attempt; ignored.
+
+        Returns:
+            bool: Always True.
+        """
         return True
 
     async def disconnect(self) -> None:
         """No transport is opened, so disconnection is a no-op."""
 
     async def send(self, chat_id, content, *, reply_to=None, metadata=None):
-        """Record the (chat_id, content) pair and report success with a fixed message id."""
+        """Record the (chat_id, content) pair and report success with a fixed message id.
+
+        Args:
+            chat_id: The destination chat id.
+            content: The message content.
+            reply_to: Optional message id this replies to; ignored.
+            metadata: Optional send metadata; ignored.
+
+        Returns:
+            SendResult: A success result with a fixed message id.
+        """
         self.sent.append((chat_id, content))
         return SendResult(success=True, message_id="m1")
 
@@ -72,7 +95,17 @@ class _FailingAdapter(_Adapter):
     """Adapter that always raises on send, to prove one bad target does not abort the batch."""
 
     async def send(self, chat_id, content, *, reply_to=None, metadata=None):
-        """Always raise RuntimeError to simulate an unreachable or broken platform."""
+        """Always raise RuntimeError to simulate an unreachable or broken platform.
+
+        Args:
+            chat_id: The destination chat id; unused.
+            content: The message content; unused.
+            reply_to: Optional reply target; unused.
+            metadata: Optional send metadata; unused.
+
+        Raises:
+            RuntimeError: Always, to force a delivery failure.
+        """
         raise RuntimeError("boom")
 
 
@@ -80,7 +113,11 @@ class _Manager:
     """Minimal adapter-manager stub exposing _instances for DeliveryRouter construction."""
 
     def __init__(self, instances):
-        """Store the adapter mapping that DeliveryRouter looks up by platform name."""
+        """Store the adapter mapping that DeliveryRouter looks up by platform name.
+
+        Args:
+            instances: Mapping of platform name to adapter instance.
+        """
         self._instances = instances
 
 
@@ -92,6 +129,9 @@ def test_parse_explicit_target():
 
     Splits on the first colon so the adapter identifier stays separate from the
     destination address, giving platform == 'telegram' and chat_id == '123456'.
+
+    Raises:
+        AssertionError: If the platform or chat_id is not split as expected.
     """
     t = DeliveryTarget.parse("telegram:123456")
     assert t.platform == "telegram"
@@ -103,6 +143,9 @@ def test_parse_bare_adapter():
 
     A bare name means no explicit destination was given, so the router should
     fall back to the adapter's configured default push target.
+
+    Raises:
+        AssertionError: If a bare adapter name yields a non-None chat_id.
     """
     t = DeliveryTarget.parse("telegram")
     assert t.platform == "telegram"
@@ -110,14 +153,22 @@ def test_parse_bare_adapter():
 
 
 def test_parse_strips_whitespace_around_separator():
-    """Parsing must tolerate user-typed whitespace around the colon separator."""
+    """Parsing must tolerate user-typed whitespace around the colon separator.
+
+    Raises:
+        AssertionError: If surrounding whitespace is not stripped.
+    """
     t = DeliveryTarget.parse("  telegram : 123  ")
     assert t.platform == "telegram"
     assert t.chat_id == "123"
 
 
 def test_parse_empty_chat_falls_back_to_none():
-    """An empty chat_id suffix ('telegram:') behaves exactly like a bare adapter name."""
+    """An empty chat_id suffix ('telegram:') behaves exactly like a bare adapter name.
+
+    Raises:
+        AssertionError: If an empty suffix does not yield chat_id None.
+    """
     t = DeliveryTarget.parse("telegram:")
     assert t.platform == "telegram"
     assert t.chat_id is None
@@ -128,7 +179,11 @@ def test_parse_empty_chat_falls_back_to_none():
 
 @pytest.mark.asyncio
 async def test_deliver_explicit_target_sends_to_correct_chat():
-    """An explicit target must route straight to the chat id it names, unmodified."""
+    """An explicit target must route straight to the chat id it names, unmodified.
+
+    Raises:
+        AssertionError: If the explicit target is not delivered verbatim.
+    """
     a = _Adapter()
     router = DeliveryRouter(_Manager({"telegram": a}), audit_dir="/tmp/encre_test_audit")
     results = await router.deliver("hello", ["telegram:123"])
@@ -139,7 +194,11 @@ async def test_deliver_explicit_target_sends_to_correct_chat():
 
 @pytest.mark.asyncio
 async def test_deliver_bare_adapter_uses_default_push_chat_id():
-    """A bare adapter target resolves to that adapter's default_push_chat_id."""
+    """A bare adapter target resolves to that adapter's default_push_chat_id.
+
+    Raises:
+        AssertionError: If the bare adapter does not use its default chat id.
+    """
     a = _Adapter(push_chat_id="auto-chat")
     router = DeliveryRouter(_Manager({"telegram": a}))
     results = await router.deliver("hello", ["telegram"])
@@ -149,7 +208,12 @@ async def test_deliver_bare_adapter_uses_default_push_chat_id():
 
 @pytest.mark.asyncio
 async def test_deliver_origin_fallback_routes_to_origin_chat():
-    """Origin is used only when targets is None; explicit targets override it."""
+    """Origin is used only when targets is None; explicit targets override it.
+
+    Raises:
+        AssertionError: If origin is not used as fallback or explicit targets
+        do not take precedence over origin.
+    """
     a = _Adapter()
     router = DeliveryRouter(_Manager({"telegram": a}))
     # No targets given, so delivery falls back to the origin chat '999'.
@@ -167,7 +231,11 @@ async def test_deliver_origin_fallback_routes_to_origin_chat():
 
 @pytest.mark.asyncio
 async def test_deliver_no_targets_no_origin_returns_empty_list():
-    """With neither targets nor origin there is no destination, so nothing is sent."""
+    """With neither targets nor origin there is no destination, so nothing is sent.
+
+    Raises:
+        AssertionError: If a no-target/no-origin delivery emits anything.
+    """
     a = _Adapter()
     router = DeliveryRouter(_Manager({"telegram": a}))
     results = await router.deliver("hello", None, origin=None)
@@ -177,7 +245,11 @@ async def test_deliver_no_targets_no_origin_returns_empty_list():
 
 @pytest.mark.asyncio
 async def test_deliver_missing_adapter_reports_error_not_crash():
-    """An unknown adapter yields a recoverable failure result rather than an exception."""
+    """An unknown adapter yields a recoverable failure result rather than an exception.
+
+    Raises:
+        AssertionError: If an unknown adapter does not produce a failure result.
+    """
     router = DeliveryRouter(_Manager({}))
     results = await router.deliver("hello", ["telegram:123"])
     assert results[0].success is False
@@ -186,7 +258,11 @@ async def test_deliver_missing_adapter_reports_error_not_crash():
 
 @pytest.mark.asyncio
 async def test_deliver_bare_adapter_no_push_target_reports_error():
-    """A bare target with no default push destination fails with a chat_id error."""
+    """A bare target with no default push destination fails with a chat_id error.
+
+    Raises:
+        AssertionError: If a bare adapter without a push target does not fail.
+    """
     a = _Adapter(push_chat_id=None)
     router = DeliveryRouter(_Manager({"telegram": a}))
     results = await router.deliver("hello", ["telegram"])
@@ -199,7 +275,11 @@ async def test_deliver_bare_adapter_no_push_target_reports_error():
 
 @pytest.mark.asyncio
 async def test_deliver_under_cap_passes_through_unchanged():
-    """Content within the platform cap must be sent verbatim with no audit save."""
+    """Content within the platform cap must be sent verbatim with no audit save.
+
+    Raises:
+        AssertionError: If under-cap content is truncated or audited.
+    """
     a = _Adapter()
     router = DeliveryRouter(_Manager({"telegram": a}), max_output=100)
     content = "x" * 50
@@ -211,7 +291,15 @@ async def test_deliver_under_cap_passes_through_unchanged():
 
 @pytest.mark.asyncio
 async def test_deliver_over_cap_truncates_saves_audit_and_appends_note(tmp_path):
-    """Over-cap content is truncated for a non-chunking adapter, audited, and annotated."""
+    """Over-cap content is truncated for a non-chunking adapter, audited, and annotated.
+
+    Args:
+        tmp_path: Pytest temporary directory for the audit file.
+
+    Raises:
+        AssertionError: If over-cap content is not truncated, not audited, or
+        the audit copy does not match the original.
+    """
     a = _Adapter()  # splits_long_messages = False
     router = DeliveryRouter(_Manager({"telegram": a}), max_output=100, audit_dir=tmp_path)
     content = "y" * 500
@@ -233,7 +321,14 @@ async def test_deliver_over_cap_truncates_saves_audit_and_appends_note(tmp_path)
 
 @pytest.mark.asyncio
 async def test_deliver_chunking_adapter_gets_full_payload(tmp_path):
-    """A chunking adapter gets the full payload even beyond max_output, with no truncation."""
+    """A chunking adapter gets the full payload even beyond max_output, with no truncation.
+
+    Args:
+        tmp_path: Pytest temporary directory for the audit file.
+
+    Raises:
+        AssertionError: If a chunking adapter is truncated or audited.
+    """
     a = _Adapter(splits=True)
     router = DeliveryRouter(_Manager({"telegram": a}), max_output=100, audit_dir=tmp_path)
     content = "z" * 500
@@ -248,7 +343,11 @@ async def test_deliver_chunking_adapter_gets_full_payload(tmp_path):
 
 @pytest.mark.asyncio
 async def test_deliver_one_bad_target_does_not_abort_others():
-    """A failing target must not prevent delivery to the remaining healthy targets."""
+    """A failing target must not prevent delivery to the remaining healthy targets.
+
+    Raises:
+        AssertionError: If the healthy target is skipped because another failed.
+    """
     good = _Adapter()
     bad = _FailingAdapter()
     router = DeliveryRouter(_Manager({"telegram": good, "discord": bad}))

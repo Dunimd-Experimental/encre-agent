@@ -1,25 +1,23 @@
-# ea-skill-spotify
+# Spotify
 
-EA (Encre Agent) system-default skill package.
+Controls Spotify playback on macOS. Play/pause, skip tracks, control volume, and play artists, albums, or playlists.
 
-| Field | Value |
-| --- | --- |
-| Skill | `spotify` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A macOS CLI for Spotify control, with no API key required. Commands:
 
-```
-ea-skill-spotify/
-  pyproject.toml
-  ea_skill_spotify/
-    __init__.py
-    plugin.py
-    skills/
-      spotify/   # SKILL.md + references/assets
-```
+- **Playback** — `play` / `pause` / `skip` (next track), `status` (current track info).
+- **Volume** — `vol up` (+10%), `vol down` (-10%), `vol 50` (set to 50%), `vol N`.
+- **Play by name** — play by artist, album, or track.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger when a user asks to play music, control playback, change volume, or skip tracks on their macOS machine. Run the `spotify` CLI command for the desired action.
+
+## Configuration
+
+None required — no API key.
+
+## Requirements
+
+Bundled with Encre Agent; requires the `spotify` CLI installed on macOS.

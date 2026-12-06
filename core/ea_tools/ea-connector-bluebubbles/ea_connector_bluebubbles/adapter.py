@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -76,8 +76,8 @@ from urllib.parse import quote
 import aiohttp  # noqa: F401
 import httpx
 
-from encre.gateway.config import Platform, PlatformConfig
-from encre.gateway.platforms.base import (
+from encre.pluginapi import Platform, PlatformConfig
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
     MessageEvent,
     MessageType,
@@ -86,7 +86,7 @@ from encre.gateway.platforms.base import (
     cache_audio_from_bytes,
     cache_document_from_bytes,
 )
-from encre.gateway.platforms.helpers import strip_markdown
+from encre.pluginapi.gateway import strip_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -130,12 +130,20 @@ DEFAULT_MENTION_PATTERNS = [
 #: message events and must be filtered out, otherwise every tapback
 #: triggers an agent turn.
 _TAPBACK_ADDED = {
-    2000: "love", 2001: "like", 2002: "dislike",
-    2003: "laugh", 2004: "emphasize", 2005: "question",
+    2000: "love",
+    2001: "like",
+    2002: "dislike",
+    2003: "laugh",
+    2004: "emphasize",
+    2005: "question",
 }
 _TAPBACK_REMOVED = {
-    3000: "love", 3001: "like", 3002: "dislike",
-    3003: "laugh", 3004: "emphasize", 3005: "question",
+    3000: "love",
+    3001: "like",
+    3002: "dislike",
+    3003: "laugh",
+    3004: "emphasize",
+    3005: "question",
 }
 
 #: The only webhook event types that carry a user message. Anything else
@@ -175,6 +183,7 @@ def _redact(text: str) -> str:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def check_bluebubbles_requirements() -> bool:
     """Report whether the optional imports for this adapter are installed.
@@ -219,6 +228,7 @@ def _normalize_server_url(raw: str) -> str:
 # ---------------------------------------------------------------------------
 # Adapter
 # ---------------------------------------------------------------------------
+
 
 class BlueBubblesAdapter(BasePlatformAdapter):
     """Encre adapter for iMessage, fronted by a local BlueBubbles server.
@@ -298,22 +308,11 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         """
         super().__init__(config, Platform.BLUEBUBBLES)
         extra = config.extra or {}
-        self.server_url = _normalize_server_url(
-            extra.get("server_url") or os.getenv("BLUEBUBBLES_SERVER_URL", "")
-        )
+        self.server_url = _normalize_server_url(extra.get("server_url") or os.getenv("BLUEBUBBLES_SERVER_URL", ""))
         self.password = extra.get("password") or os.getenv("BLUEBUBBLES_PASSWORD", "")
-        self.webhook_host = (
-            extra.get("webhook_host")
-            or os.getenv("BLUEBUBBLES_WEBHOOK_HOST", DEFAULT_WEBHOOK_HOST)
-        )
-        self.webhook_port = int(
-            extra.get("webhook_port")
-            or os.getenv("BLUEBUBBLES_WEBHOOK_PORT", str(DEFAULT_WEBHOOK_PORT))
-        )
-        self.webhook_path = (
-            extra.get("webhook_path")
-            or os.getenv("BLUEBUBBLES_WEBHOOK_PATH", DEFAULT_WEBHOOK_PATH)
-        )
+        self.webhook_host = extra.get("webhook_host") or os.getenv("BLUEBUBBLES_WEBHOOK_HOST", DEFAULT_WEBHOOK_HOST)
+        self.webhook_port = int(extra.get("webhook_port") or os.getenv("BLUEBUBBLES_WEBHOOK_PORT", str(DEFAULT_WEBHOOK_PORT)))
+        self.webhook_path = extra.get("webhook_path") or os.getenv("BLUEBUBBLES_WEBHOOK_PATH", DEFAULT_WEBHOOK_PATH)
         # BlueBubbles registers the path as given, so a relative value would
         # produce a URL it cannot reach. Prefixing is cheaper than failing.
         if not str(self.webhook_path).startswith("/"):
@@ -325,9 +324,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         # str() so a YAML boolean and an env string like "1" compare the same.
         self.require_mention = str(_require_mention).strip().lower() in {"true", "1", "yes", "on"}
         self._mention_patterns = self._compile_mention_patterns(
-            extra["mention_patterns"]
-            if "mention_patterns" in extra
-            else os.getenv("BLUEBUBBLES_MENTION_PATTERNS")
+            extra["mention_patterns"] if "mention_patterns" in extra else os.getenv("BLUEBUBBLES_MENTION_PATTERNS")
         )
         self.client: Optional[httpx.AsyncClient] = None
         self._runner = None
@@ -390,11 +387,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
                 loaded = json.loads(text) if text else []
             except Exception:
                 loaded = None
-            patterns = loaded if isinstance(loaded, list) else [
-                part.strip()
-                for line in text.splitlines()
-                for part in line.split(",")
-            ]
+            patterns = loaded if isinstance(loaded, list) else [part.strip() for line in text.splitlines() for part in line.split(",")]
         elif isinstance(raw, list):
             patterns = raw
         else:
@@ -452,7 +445,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         for pattern in self._mention_patterns:
             match = pattern.match(text.lstrip())
             if match:
-                cleaned = text.lstrip()[match.end():].lstrip(" ,:-")
+                cleaned = text.lstrip()[match.end() :].lstrip(" ,:-")
                 return cleaned or text
         return text
 
@@ -526,14 +519,13 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             socket pool alive across retries and exhaust file descriptors.
         """
         if not self.server_url or not self.password:
-            logger.error(
-                "[bluebubbles] BLUEBUBBLES_SERVER_URL and BLUEBUBBLES_PASSWORD are required"
-            )
+            logger.error("[bluebubbles] BLUEBUBBLES_SERVER_URL and BLUEBUBBLES_PASSWORD are required")
             return False
         from aiohttp import web
 
         # Tighter keepalive so idle CLOSE_WAIT drains promptly (#18451).
-        from encre.gateway.platforms._http_client_limits import platform_httpx_limits
+        from encre.pluginapi.gateway import platform_httpx_limits
+
         self.client = httpx.AsyncClient(timeout=30.0, limits=platform_httpx_limits())
         try:
             await self._api_get("/api/v1/ping")
@@ -548,9 +540,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
                 self._helper_connected,
             )
         except Exception as exc:
-            logger.error(
-                "[bluebubbles] cannot reach server at %s: %s", self.server_url, exc
-            )
+            logger.error("[bluebubbles] cannot reach server at %s: %s", self.server_url, exc)
             if self.client:
                 await self.client.aclose()
                 self.client = None
@@ -764,9 +754,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             for wh in await self._find_registered_webhooks(webhook_url):
                 wh_id = wh.get("id")
                 if wh_id:
-                    res = await self.client.delete(
-                        self._api_url(f"/api/v1/webhook/{wh_id}")
-                    )
+                    res = await self.client.delete(self._api_url(f"/api/v1/webhook/{wh_id}"))
                     res.raise_for_status()
                     removed = True
             if removed:
@@ -831,9 +819,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             pass
         return None
 
-    async def _create_chat_for_handle(
-        self, address: str, message: str
-    ) -> SendResult:
+    async def _create_chat_for_handle(self, address: str, message: str) -> SendResult:
         """Create a new chat by sending the first message to *address*.
 
         Used by :meth:`send` when the target resolves to a raw address
@@ -862,7 +848,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             res = await self._api_post("/api/v1/chat/new", payload)
             data = res.get("data") or {}
             msg_id = data.get("guid") or data.get("messageGuid") or "ok"
-            return SendResult(success=True, message_id=str(msg_id), raw_response=res)
+            return SendResult(success=True, message_id=str(msg_id), raw=res)
         except Exception as exc:
             return SendResult(success=False, error=str(exc))
 
@@ -939,9 +925,9 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         # Split on paragraph breaks first (double newlines) so each thought
         # becomes its own iMessage bubble, then truncate any that are still
         # too long.
-        paragraphs = [p.strip() for p in re.split(r'\n\s*\n', text) if p.strip()]
+        paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
         chunks: List[str] = []
-        for para in (paragraphs or [text]):
+        for para in paragraphs or [text]:
             if len(para) <= self.MAX_MESSAGE_LENGTH:
                 chunks.append(para)
             else:
@@ -951,9 +937,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             guid = await self._resolve_chat_guid(chat_id)
             if not guid:
                 # If the target looks like an address, try creating a new chat
-                if self._private_api_enabled and (
-                    "@" in chat_id or re.match(r"^\+\d+", chat_id)
-                ):
+                if self._private_api_enabled and ("@" in chat_id or re.match(r"^\+\d+", chat_id)):
                     return await self._create_chat_for_handle(chat_id, chunk)
                 return SendResult(
                     success=False,
@@ -974,9 +958,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
                 res = await self._api_post("/api/v1/message/text", payload)
                 data = res.get("data") or {}
                 msg_id = data.get("guid") or data.get("messageGuid") or "ok"
-                last = SendResult(
-                    success=True, message_id=str(msg_id), raw_response=res
-                )
+                last = SendResult(success=True, message_id=str(msg_id), raw=res)
             except Exception as exc:
                 return SendResult(success=False, error=str(exc))
         return last
@@ -1057,9 +1039,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             if result.get("status") == 200:
                 rdata = result.get("data") or {}
                 msg_id = rdata.get("guid") if isinstance(rdata, dict) else None
-                return SendResult(
-                    success=True, message_id=msg_id, raw_response=result
-                )
+                return SendResult(success=True, message_id=msg_id, raw=result)
             return SendResult(
                 success=False,
                 error=result.get("message", "Attachment upload failed"),
@@ -1095,7 +1075,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             cache helper could not resolve.
         """
         try:
-            from encre.gateway.platforms.base import cache_image_from_url
+            from encre.pluginapi.gateway import cache_image_from_url
 
             local_path = await cache_image_from_url(image_url)
             return await self._send_attachment(chat_id, local_path, caption=caption)
@@ -1143,9 +1123,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             A :class:`SendResult`. The ``is_audio_message`` flag is what
             makes the recipient see a voice bubble rather than a file.
         """
-        return await self._send_attachment(
-            chat_id, audio_path, caption=caption, is_audio_message=True
-        )
+        return await self._send_attachment(chat_id, audio_path, caption=caption, is_audio_message=True)
 
     async def send_video(
         self,
@@ -1189,9 +1167,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         Returns:
             A :class:`SendResult`.
         """
-        return await self._send_attachment(
-            chat_id, file_path, filename=file_name, caption=caption
-        )
+        return await self._send_attachment(chat_id, file_path, filename=file_name, caption=caption)
 
     async def send_animation(
         self,
@@ -1215,9 +1191,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         Returns:
             A :class:`SendResult`.
         """
-        return await self.send_image(
-            chat_id, animation_url, caption, reply_to, metadata
-        )
+        return await self.send_image(chat_id, animation_url, caption, reply_to, metadata)
 
     # ------------------------------------------------------------------
     # Typing indicators
@@ -1247,9 +1221,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
                 # The GUID contains semicolons and colons, so it must be
                 # percent-encoded or the path segment would be malformed.
                 encoded = quote(guid, safe="")
-                await self.client.post(
-                    self._api_url(f"/api/v1/chat/{encoded}/typing"), timeout=5
-                )
+                await self.client.post(self._api_url(f"/api/v1/chat/{encoded}/typing"), timeout=5)
         except Exception:
             pass
 
@@ -1272,9 +1244,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             guid = await self._resolve_chat_guid(chat_id)
             if guid:
                 encoded = quote(guid, safe="")
-                await self.client.delete(
-                    self._api_url(f"/api/v1/chat/{encoded}/typing"), timeout=5
-                )
+                await self.client.delete(self._api_url(f"/api/v1/chat/{encoded}/typing"), timeout=5)
         except Exception:
             pass
 
@@ -1300,9 +1270,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             guid = await self._resolve_chat_guid(chat_id)
             if guid:
                 encoded = quote(guid, safe="")
-                await self.client.post(
-                    self._api_url(f"/api/v1/chat/{encoded}/read"), timeout=5
-                )
+                await self.client.post(self._api_url(f"/api/v1/chat/{encoded}/read"), timeout=5)
                 return True
         except Exception:
             pass
@@ -1343,15 +1311,9 @@ class BlueBubblesAdapter(BasePlatformAdapter):
                 encoded = quote(guid, safe="")
                 # with=participants opts the server into returning the
                 # participant roster, which is otherwise omitted.
-                res = await self._api_get(
-                    f"/api/v1/chat/{encoded}?with=participants"
-                )
+                res = await self._api_get(f"/api/v1/chat/{encoded}?with=participants")
                 data = (res or {}).get("data", {})
-                display_name = (
-                    data.get("displayName")
-                    or data.get("chatIdentifier")
-                    or chat_id
-                )
+                display_name = data.get("displayName") or data.get("chatIdentifier") or chat_id
                 participants = []
                 for p in data.get("participants", []) or []:
                     addr = (p.get("address") or "").strip()
@@ -1383,9 +1345,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
     # Inbound attachment downloading (from #4588)
     # ------------------------------------------------------------------
 
-    async def _download_attachment(
-        self, att_guid: str, att_meta: Dict[str, Any]
-    ) -> Optional[str]:
+    async def _download_attachment(self, att_guid: str, att_meta: Dict[str, Any]) -> Optional[str]:
         """Download an attachment from BlueBubbles and cache it locally.
 
         Returns the local file path on success, None on failure.
@@ -1472,9 +1432,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
     # Webhook handling
     # ------------------------------------------------------------------
 
-    def _extract_payload_record(
-        self, payload: Dict[str, Any]
-    ) -> Optional[Dict[str, Any]]:
+    def _extract_payload_record(self, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Locate the message record inside a webhook payload.
 
         BlueBubbles does not have one stable envelope shape across server
@@ -1585,12 +1543,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
                 from urllib.parse import parse_qs
 
                 form = parse_qs(body)
-                payload_str = (
-                    form.get("payload")
-                    or form.get("data")
-                    or form.get("message")
-                    or [""]
-                )[0]
+                payload_str = (form.get("payload") or form.get("data") or form.get("message") or [""])[0]
                 payload = json.loads(payload_str) if payload_str else {}
         except Exception as exc:
             logger.error("[bluebubbles] webhook parse error: %s", exc)
@@ -1604,11 +1557,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         record = self._extract_payload_record(payload) or {}
         # Our own outbound sends echo back as inbound events; without this
         # check the agent would answer its own replies forever.
-        is_from_me = bool(
-            record.get("isFromMe")
-            or record.get("fromMe")
-            or record.get("is_from_me")
-        )
+        is_from_me = bool(record.get("isFromMe") or record.get("fromMe") or record.get("is_from_me"))
         if is_from_me:
             return web.Response(text="ok")
 
@@ -1620,12 +1569,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         }:
             return web.Response(text="ok")
 
-        text = (
-            self._value(
-                record.get("text"), record.get("message"), record.get("body")
-            )
-            or ""
-        )
+        text = self._value(record.get("text"), record.get("message"), record.get("body")) or ""
 
         # --- Inbound attachment handling ---
         attachments = record.get("attachments") or []
@@ -1646,9 +1590,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
                     msg_type = MessageType.PHOTO
                 # The uti check catches a CAF voice memo that arrived with
                 # no mimeType at all, which happens on some server versions.
-                elif mime.startswith("audio/") or (att.get("uti") or "").endswith(
-                    "caf"
-                ):
+                elif mime.startswith("audio/") or (att.get("uti") or "").endswith("caf"):
                     msg_type = MessageType.VOICE
                 elif mime.startswith("video/"):
                     msg_type = MessageType.VIDEO
@@ -1690,9 +1632,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         # and flat on older ones; both shapes are probed.
         sender = (
             self._value(
-                record.get("handle", {}).get("address")
-                if isinstance(record.get("handle"), dict)
-                else None,
+                record.get("handle", {}).get("address") if isinstance(record.get("handle"), dict) else None,
                 record.get("sender"),
                 record.get("from"),
                 record.get("address"),
@@ -1712,9 +1652,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         is_group = bool(record.get("isGroup")) or (";+;" in (chat_guid or ""))
         if is_group and self.require_mention:
             if not self._message_matches_mention_patterns(text):
-                logger.debug(
-                    "[bluebubbles] ignoring group message (require_mention=true, no mention pattern matched)"
-                )
+                logger.debug("[bluebubbles] ignoring group message (require_mention=true, no mention pattern matched)")
                 return web.Response(text="ok")
             text = self._clean_mention_text(text)
         source = self.build_source(

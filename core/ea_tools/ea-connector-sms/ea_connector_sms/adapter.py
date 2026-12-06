@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -80,14 +80,14 @@ import urllib.parse
 from typing import Any, Dict, Optional
 import re
 
-from encre.gateway.config import Platform, PlatformConfig
-from encre.gateway.platforms.base import (
+from encre.pluginapi import Platform, PlatformConfig
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
     MessageEvent,
     MessageType,
     SendResult,
 )
-from encre.gateway.platforms.helpers import redact_phone, strip_markdown
+from encre.pluginapi.gateway import redact_phone, strip_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -219,9 +219,7 @@ class SmsAdapter(BasePlatformAdapter):
         self._account_sid: str = os.environ["TWILIO_ACCOUNT_SID"]
         self._auth_token: str = os.environ["TWILIO_AUTH_TOKEN"]
         self._from_number: str = os.getenv("TWILIO_PHONE_NUMBER", "")
-        self._webhook_port: int = int(
-            os.getenv("SMS_WEBHOOK_PORT", str(DEFAULT_WEBHOOK_PORT))
-        )
+        self._webhook_port: int = int(os.getenv("SMS_WEBHOOK_PORT", str(DEFAULT_WEBHOOK_PORT)))
         self._webhook_host: str = os.getenv("SMS_WEBHOOK_HOST", DEFAULT_WEBHOOK_HOST)
         self._webhook_url: str = os.getenv("SMS_WEBHOOK_URL", "").strip()
         self._runner = None
@@ -497,7 +495,10 @@ class SmsAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     def _validate_twilio_signature(
-        self, url: str, post_params: dict, signature: str,
+        self,
+        url: str,
+        post_params: dict,
+        signature: str,
     ) -> bool:
         """Validate an ``X-Twilio-Signature`` header value.
 
@@ -535,7 +536,10 @@ class SmsAdapter(BasePlatformAdapter):
         return False
 
     def _check_signature(
-        self, url: str, post_params: dict, signature: str,
+        self,
+        url: str,
+        post_params: dict,
+        signature: str,
     ) -> bool:
         """Compute one candidate signature and compare it in constant time.
 
@@ -593,18 +597,12 @@ class SmsAdapter(BasePlatformAdapter):
         if parsed.port == default_port:
             # The default port is written out explicitly, so it is removed
             # to yield the implicit form Twilio would have signed.
-            return urllib.parse.urlunparse(
-                (parsed.scheme, parsed.hostname, parsed.path,
-                 parsed.params, parsed.query, parsed.fragment)
-            )
+            return urllib.parse.urlunparse((parsed.scheme, parsed.hostname, parsed.path, parsed.params, parsed.query, parsed.fragment))
         elif parsed.port is None:
             # No port at all, so the scheme default is written in to yield
             # the explicit form Twilio may have signed instead.
             netloc = f"{parsed.hostname}:{default_port}"
-            return urllib.parse.urlunparse(
-                (parsed.scheme, netloc, parsed.path,
-                 parsed.params, parsed.query, parsed.fragment)
-            )
+            return urllib.parse.urlunparse((parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment))
 
         # A non-default port is meaningful identity, not ambiguity.
         return None
@@ -688,9 +686,7 @@ class SmsAdapter(BasePlatformAdapter):
                     status=403,
                 )
             flat_params = {k: v[0] for k, v in form.items() if v}
-            if not self._validate_twilio_signature(
-                self._webhook_url, flat_params, twilio_sig
-            ):
+            if not self._validate_twilio_signature(self._webhook_url, flat_params, twilio_sig):
                 logger.warning("[sms] Rejected: invalid Twilio signature")
                 return web.Response(
                     text='<?xml version="1.0" encoding="UTF-8"?><Response></Response>',
@@ -858,7 +854,8 @@ async def _standalone_send(
         return {"error": text}
 
     try:
-        from encre.gateway.platforms.base import resolve_proxy_url, proxy_kwargs_for_aiohttp
+        from encre.pluginapi.gateway import resolve_proxy_url, proxy_kwargs_for_aiohttp
+
         _proxy = resolve_proxy_url()
         _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(_proxy)
         creds = f"{account_sid}:{auth_token}"

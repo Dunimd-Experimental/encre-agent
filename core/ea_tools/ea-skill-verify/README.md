@@ -1,25 +1,24 @@
-# ea-skill-verify
+# Verify
 
-EA (Encre Agent) system-default skill package.
+Runs a code verification pipeline — static analysis, tests, and build — before considering work done.
 
-| Field | Value |
-| --- | --- |
-| Skill | `verify` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A four-step verification pipeline that checks code before it is declared complete:
 
-```
-ea-skill-verify/
-  pyproject.toml
-  ea_skill_verify/
-    __init__.py
-    plugin.py
-    skills/
-      verify/   # SKILL.md + references/assets
-```
+1. **Identify targets** — default to all modified files (from git) when no explicit target is given.
+2. **Static analysis** — syntax/import checks, type checking, and linting.
+3. **Unit + integration tests** — discover, execute, and analyze the test suite.
+4. **Build verification** — build the project and run a smoke test.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it before finishing any code change to confirm it is correct and doesn't break the build. Run the steps in order and do not skip any — each catches a different class of failure. Present the results so the user knows exactly what passed and what failed.
+
+## Configuration
+
+None required; uses the project's existing toolchain (linter, type checker, test runner, build system).
+
+## Requirements
+
+Bundled with Encre Agent; requires the project's own lint/test/build tooling.

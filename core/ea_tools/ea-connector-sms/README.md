@@ -1,25 +1,22 @@
-# ea-connector-sms
+# SMS (Twilio)
 
-System-default SMS (Twilio) connector plugin for Encre Agent.
+Connects Encre Agent to an SMS provider API (Twilio) to send and receive SMS notifications.
 
-Bridges the cellular SMS network into the Encre Agent gateway through a
-Twilio account: the adapter opens a local HTTP webhook for inbound
-deliveries (HMAC-verified) and calls the Twilio REST API for outbound
-sends, chunking replies to the SMS segment budget. Ships as a plugin so the
-connector lifecycle (registration, start/stop, teardown) follows the plugin
-system instead of being compiled into the core gateway.
+## What it does
+
+An SMS platform adapter that holds **no persistent outbound connection**: outbound delivery is a REST call to the Twilio Messages resource, and inbound delivery is an HTTP `POST` that Twilio pushes to a webhook server this adapter hosts on a local port. `connect()` therefore starts an HTTP server rather than opening a socket to a vendor.
+
+- **Inbound:** a Twilio `POST` to `/webhooks/twilio` is bounded by size, HMAC-verified, echo-suppressed, and mapped onto a `MessageEvent` whose chat id and user id are both the sender's E.164 number — that identity choice gives each distinct caller its own session key and agent session. The event is handed to `handle_message` on a tracked background task so the Twilio handshake is acknowledged before the agent turn begins.
+- **Replies:** markdown is downgraded to plaintext, the text is chunked to the segment budget, and every chunk is posted to Twilio separately.
+
+## How to use
+
+Enable the SMS connector in the gateway config and set the Twilio credentials and sending number. The adapter hosts the inbound webhook and sends replies via the Messages resource.
 
 ## Configuration
 
-Required environment variables:
+Required environment variables: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`. Optional dependency group `all`: `aiohttp>=3.9`.
 
-- `TWILIO_ACCOUNT_SID` — Twilio account SID
-- `TWILIO_AUTH_TOKEN` — Twilio auth token
-- `TWILIO_PHONE_NUMBER` — E.164 from-number (e.g. `+15551234567`)
+## Requirements
 
-Gateway-side extras: `SMS_WEBHOOK_PORT` (default 8080), `SMS_WEBHOOK_HOST`
-(default 127.0.0.1), `SMS_WEBHOOK_URL` (the public URL Twilio posts to,
-required for signature verification), `SMS_INSECURE_NO_SIGNATURE`,
-`SMS_ALLOWED_USERS`, `SMS_ALLOW_ALL_USERS`, `SMS_HOME_CHANNEL`.
-
-Requires the `aiohttp` Python package (install with the `all` extra).
+Bundled with Encre Agent; requires a Twilio account with a messaging-capable phone number.

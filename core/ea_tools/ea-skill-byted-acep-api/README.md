@@ -1,25 +1,28 @@
-# ea-skill-byted-acep-api
+# Byted ACEP API
 
-EA (Encre Agent) system-default skill package.
+Operates Volcano Engine cloud phone instances through a local CLI helper.
 
-| Field | Value |
-| --- | --- |
-| Skill | `byted-acep-api` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A skill for the Volcano Engine ACEP (cloud phone) API, using the package's built-in `scripts/vephone_cli.py` (plus `scripts/core/`). It can be run directly from the skill package directory without the repo root. Capabilities:
 
-```
-ea-skill-byted-acep-api/
-  pyproject.toml
-  ea_skill_byted_acep_api/
-    __init__.py
-    plugin.py
-    skills/
-      byted-acep-api/   # SKILL.md + references/assets
-```
+- **Query** instances and resources, host and data-center capacity.
+- **Screenshots** — capture a cloud phone screen.
+- **Exec** — run commands on an instance.
+- **Tasks** — query task state.
+- **Applications** — list/manage installed apps.
+- **Metadata** — tags, DNS, and routing.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+It is intended for operating *authorized test* cloud phone instances only.
+
+## How to use
+
+Trigger it when the user needs to control or inspect a Volcano Engine ACEP cloud phone. Run the helper with the appropriate subcommand and arguments for the operation.
+
+## Configuration
+
+Requires the Volcano Engine ACEP API credentials (access key / secret) for the target project.
+
+## Requirements
+
+Bundled with Encre Agent; requires Python 3 for the bundled CLI helper and valid ACEP credentials.

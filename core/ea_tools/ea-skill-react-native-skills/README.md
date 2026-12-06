@@ -1,25 +1,26 @@
-# ea-skill-react-native-skills
+# React Native Skills
 
-EA (Encre Agent) system-default skill package.
+Applies best practices for React Native and Expo apps.
 
-| Field | Value |
-| --- | --- |
-| Skill | `react-native-skills` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A best-practices rulebook for React Native and Expo, organized by priority category. Read the individual rule files for concrete examples, fixing issues in priority order:
 
-```
-ea-skill-react-native-skills/
-  pyproject.toml
-  ea_skill_react_native_skills/
-    __init__.py
-    plugin.py
-    skills/
-      react-native-skills/   # SKILL.md + references/assets
-```
+- **List Performance** — CRITICAL.
+- **Animation** — HIGH.
+- **Navigation** — HIGH.
+- **UI Patterns** — HIGH.
+- **State Management** — MEDIUM.
+- **Rendering** — MEDIUM.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it when working on a React Native or Expo app. Identify the relevant category for the change, read the matching rule files, and apply them.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; the rule files ship inside the skill.

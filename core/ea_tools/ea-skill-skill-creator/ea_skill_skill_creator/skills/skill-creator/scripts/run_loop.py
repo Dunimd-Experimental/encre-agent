@@ -1,10 +1,32 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
 from __future__ import annotations
 
 """Run the eval + improve loop until all pass or max iterations reached.
 
-Combines run_eval.py and improve_description.py in a loop, tracking history
-and returning the best description found. Supports train/test split to prevent
+Combines run_eval.py and improve_description.py in a loop, tracking history and
+returning the best description found. Supports train/test split to prevent
 overfitting.
 """
 
@@ -24,7 +46,21 @@ from scripts.utils import parse_skill_md
 
 
 def split_eval_set(eval_set: list[dict], holdout: float, seed: int = 42) -> tuple[list[dict], list[dict]]:
-    """Split eval set into train and test sets, stratified by should_trigger."""
+    """Split eval set into train and test sets, stratified by should_trigger.
+
+    Each polarity group (should-trigger and should-not-trigger) is shuffled
+    deterministically with `seed`, then a `holdout` fraction of each is set
+    aside as the test set. At least one item per polarity is held out so the
+    test set is never empty when the group is non-empty.
+
+    Args:
+        eval_set: List of `{"query": str, "should_trigger": bool}` items.
+        holdout: Fraction of each polarity group to hold out for testing.
+        seed: Seed for the reproducible shuffle.
+
+    Returns:
+        A `(train_set, test_set)` tuple.
+    """
     random.seed(seed)
 
     # Separate by should_trigger
@@ -61,7 +97,35 @@ def run_loop(
     live_report_path: Path | None = None,
     log_dir: Path | None = None,
 ) -> dict:
-    """Run the eval + improvement loop."""
+    """Run the eval + improvement loop.
+
+    For each iteration the train and test sets are evaluated together (for
+    parallelism) and split back apart by query, the train failure count is
+    checked, and the description is re-improved from the train results with the
+    test scores blinded out of the history. Stops early when all train queries
+    pass or `max_iterations` is reached.
+
+    Args:
+        eval_set: Full eval set to split into train/test.
+        skill_path: Path to the skill folder being optimized.
+        description_override: Optional starting description; falls back to the
+            SKILL.md description.
+        num_workers: Parallel worker count for `run_eval`.
+        timeout: Per-query timeout in seconds.
+        max_iterations: Maximum improvement rounds.
+        runs_per_query: Repetitions per query in `run_eval`.
+        trigger_threshold: Trigger-rate pass threshold.
+        holdout: Train/test split fraction; 0 disables the split.
+        model: Model used for the improvement calls.
+        verbose: Print per-iteration progress to stderr.
+        live_report_path: Optional HTML path rewritten each iteration with
+            auto-refresh so the user can watch progress.
+        log_dir: Optional directory to persist improvement transcripts.
+
+    Returns:
+        A dict with `exit_reason`, original/best/final descriptions, best
+        scores, `iterations_run`, split sizes, and the full `history`.
+    """
     project_root = find_project_root()
     name, original_description, content = parse_skill_md(skill_path)
     current_description = description_override or original_description

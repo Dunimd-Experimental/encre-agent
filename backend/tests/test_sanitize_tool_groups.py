@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -66,9 +66,9 @@ class SanitizeToolGroupsTest(unittest.TestCase):
     """Cover the message-list shapes a cancelled turn can leave behind.
 
     Nine scenarios are checked: complete groups, incomplete groups with
-    tombstones, leading orphans, orphans after a complete group, empty ids,
-    two incomplete groups, idempotency, and input immutability. Each one
-    asserts that the repaired sequence is one the backend will accept.
+    tombstones, leading orphans, orphans after a complete group, empty ids, two
+    incomplete groups, idempotency, and input immutability. Each one asserts
+    that the repaired sequence is one the backend will accept.
     """
 
     def test_verify_complete_group_unchanged(self):
@@ -87,8 +87,8 @@ class SanitizeToolGroupsTest(unittest.TestCase):
         """An incomplete group is kept and closed with a tombstone.
 
         The assistant declares A and B but only A's result landed. The group
-        must not be dropped: the real A result has to survive the repair, and
-        B receives a tombstone so the model still sees the cancelled call.
+        must not be dropped: the real A result has to survive the repair, and B
+        receives a tombstone so the model still sees the cancelled call.
         """
         # Cancel mid-turn: assistant declared A and B, only A's result landed.
         msgs = [_assistant(["A", "B"]), _tool("A")]
@@ -163,8 +163,8 @@ class SanitizeToolGroupsTest(unittest.TestCase):
     def test_verify_two_groups_both_incomplete(self):
         """Two incomplete groups each get a tombstone for their missing result.
 
-        Each group is closed independently, so all four ids appear in the
-        output and B and D carry the tombstone content.
+        Each group is closed independently, so all four ids appear in the output
+        and B and D carry the tombstone content.
         """
         msgs = [
             _assistant(["A", "B"]), _tool("A"),  # B's result never landed.

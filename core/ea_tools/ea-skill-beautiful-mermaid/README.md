@@ -1,25 +1,23 @@
-# ea-skill-beautiful-mermaid
+# Beautiful Mermaid
 
-EA (Encre Agent) system-default skill package.
+Writes clean Mermaid diagrams and renders them to PNG/SVG via the `diagram` tool.
 
-| Field | Value |
-| --- | --- |
-| Skill | `beautiful-mermaid` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A focused Mermaid-authoring skill. Mermaid is the only no-install diagram dialect in Encre (Graphviz needs the `dot` binary, PlantUML needs the `plantuml` jar), so it's the go-to for diagrams. It covers:
 
-```
-ea-skill-beautiful-mermaid/
-  pyproject.toml
-  ea_skill_beautiful_mermaid/
-    __init__.py
-    plugin.py
-    skills/
-      beautiful-mermaid/   # SKILL.md + references/assets
-```
+- **Syntax guidance** — TD (top-down vertical) vs LR (left-to-right) layouts; quoting punctuation-heavy labels, e.g. `A["(optional step)"]`.
+- **Rendering** — `diagram` tool `action=generate` with `output_path` to produce PNG/SVG.
+- **Debugging** — if the tool returns "saved source" (meaning no image was produced), fix the DSL and retry; use `action=save_source` while shaping the diagram and generate once it is stable, keeping the `.mmd` source.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it when the user wants a diagram. Write the Mermaid source with clean layout, save it with `save_source`, then generate the image once the structure is stable.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; rendering goes through the `diagram` tool (no separate Mermaid install needed).

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -47,7 +47,7 @@ from types import SimpleNamespace
 import pytest
 
 from encre.config import EncreConfig
-from encre.loop_context import ContextBuilder
+from encre.loop.context import ContextBuilder
 from encre.memdir.layers import (
     INGEST_CONTENT_HASH_KEY,
     MemoryLayerStore,
@@ -294,9 +294,9 @@ def test_curated_entrypoint_memory_reaches_build_recall_prompt(memory_dir):
 
     ``MEMORY.md`` is deliberately excluded from ingestion, so it is not
     reachable through the ``RecallEngine``.  It must instead be rendered
-    verbatim as the curated index ahead of any recall hits; otherwise the
-    hand-maintained entrypoint would silently stop reaching the model, which
-    would be a regression from the legacy facade's ``build_prompt()``.
+    verbatim as the curated index ahead of any recall hits, so the
+    hand-maintained entrypoint keeps reaching the model even when the layered
+    store is empty.
     """
     curated = "# MEMORY\n\nTeam conventions:\n- gateway always on 8080\n"
     (memory_dir / "MEMORY.md").write_text(curated, encoding="utf-8")

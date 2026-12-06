@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,18 +21,17 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-from __future__ import annotations
-
 """Shared token estimation using native Rust tokenizer, tiktoken, or fallback."""
+
+from __future__ import annotations
 
 import importlib
 import json
-import re
 from typing import Any
 
-
-
+from encre import native as _native_bridge
 from encre.logging_config import get_logger
+
 logger = get_logger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -55,154 +54,25 @@ _TIKTOKEN_AVAILABLE = importlib.util.find_spec("tiktoken") is not None
 
 
 # ---------------------------------------------------------------------------
-# Model -> tiktoken encoding name mapping
+# Default tiktoken encoding
 # ---------------------------------------------------------------------------
-# Model -> tiktoken encoding mapping ordered by prefix priority.
-# First match wins -- put longer prefixes first.
-_MODEL_ENCODING_PREFIXES: list[tuple[str, str]] = [
-    ("text-embedding-3-large", "cl100k_base"),
-    ("text-embedding-3-small", "cl100k_base"),
-    ("text-embedding-ada-002", "cl100k_base"),
-    ("gpt-5.6-sol", "o200k_base"),
-    ("gpt-5.6", "o200k_base"),
-    ("gpt-5.6-terra", "o200k_base"),
-    ("gpt-5.6-luna", "o200k_base"),
-    ("gpt-4.1-nano", "o200k_base"),
-    ("gpt-4.1-mini", "o200k_base"),
-    ("gpt-4.1", "o200k_base"),
-    ("gpt-4o-mini", "o200k_base"),
-    ("gpt-4o", "o200k_base"),
-    ("gpt-4-32k", "cl100k_base"),
-    ("gpt-4-turbo", "cl100k_base"),
-    ("gpt-4-1106", "cl100k_base"),
-    ("gpt-4-0125", "cl100k_base"),
-    ("gpt-4", "cl100k_base"),
-    ("gpt-3.5-turbo-instruct", "cl100k_base"),
-    ("gpt-3.5-turbo", "cl100k_base"),
-    ("gpt-5.5", "o200k_base"),
-    ("gpt-5.4", "o200k_base"),
-    ("gpt-5.2", "o200k_base"),
-    ("gpt-5.1", "o200k_base"),
-    ("gpt-5", "o200k_base"),
-    ("gpt-6", "o200k_base"),
-    ("o5", "o200k_base"),
-    ("o4-mini", "o200k_base"),
-    ("o4", "o200k_base"),
-    ("o3-mini", "o200k_base"),
-    ("o3", "o200k_base"),
-    ("o1-preview", "o200k_base"),
-    ("o1-mini", "o200k_base"),
-    ("o1", "o200k_base"),
-    # Claude models (all use cl100k_base approximation; Anthropic uses BPE not tiktoken)
-    ("claude-opus-4-7", "cl100k_base"),
-    ("claude-opus-4-6", "cl100k_base"),
-    ("claude-sonnet-4-6", "cl100k_base"),
-    ("claude-sonnet-4-5", "cl100k_base"),
-    ("claude-sonnet-4", "cl100k_base"),
-    ("claude-haiku-4-5", "cl100k_base"),
-    ("claude-haiku-4", "cl100k_base"),
-    ("claude", "cl100k_base"),
-    # Gemini models
-    ("gemini-3.5", "cl100k_base"),
-    ("gemini-3.1", "cl100k_base"),
-    ("gemini-3-flash", "cl100k_base"),
-    ("gemini-3", "cl100k_base"),
-    ("gemini-2.5", "cl100k_base"),
-    ("gemini-2.0", "cl100k_base"),
-    ("gemini", "cl100k_base"),
-    # DeepSeek V4
-    ("deepseek-v4", "o200k_base"),
-    ("deepseek-chat", "o200k_base"),
-    ("deepseek-reasoner", "o200k_base"),
-    ("deepseek", "o200k_base"),
-    # Qwen
-    ("qwen3.6", "o200k_base"),
-    ("qwen3", "o200k_base"),
-    ("qwen-max", "o200k_base"),
-    ("qwen-plus", "o200k_base"),
-    ("qwen-long", "o200k_base"),
-    ("qwen", "o200k_base"),
-    # Llama
-    ("llama-4", "o200k_base"),
-    ("llama-3.3", "o200k_base"),
-    ("llama-3.2", "o200k_base"),
-    ("llama-3", "o200k_base"),
-    ("llama", "o200k_base"),
-    # GLM
-    ("glm-5", "o200k_base"),
-    ("glm-4", "o200k_base"),
-    ("glm", "o200k_base"),
-    # Kimi
-    ("kimi-k2", "o200k_base"),
-    ("kimi", "o200k_base"),
-    ("moonshot", "o200k_base"),
-    # Other providers
-    ("mistral", "o200k_base"),
-    ("mixtral", "o200k_base"),
-    ("yi", "o200k_base"),
-    ("hunyuan", "o200k_base"),
-    ("ernie-4", "o200k_base"),
-    ("doubao", "o200k_base"),
-    ("minimax", "o200k_base"),
-    ("mimo", "o200k_base"),
-]
-
+# The base ships no model -> encoding table.  Estimation uses one encoding
+# name unless the compiled Rust tokenizer is available (the primary path).
 _DEFAULT_ENCODING = "o200k_base"
 
-# ---------------------------------------------------------------------------
-# Inline binary payload handling
-# ---------------------------------------------------------------------------
-# Message text can carry inline binary payloads (data URLs, raw base64 runs
-# from pasted files or tool output).  No tokenizer prices these fairly: the
-# request path either converts them to image/document blocks (billed as a
-# fixed number of tiles) or strips them entirely, so counting their raw
-# characters produced fantasy figures (tens of "millions" of tokens for one
-# screenshot).  Strip them before estimation and charge the same flat
-# per-payload constant the image-tile rule uses below.
-_PAYLOAD_IMAGE_TOKENS = 170
 
-_DATA_URL_RE = re.compile(
-    r"data:[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+"
-)
-_BASE64_RUN_RE = re.compile(r"[A-Za-z0-9+/]{1024,}={0,2}")
+def _get_encoding(model: str = "") -> Any:
+    """Return the cached tiktoken encoding used for estimation.
 
-
-def _strip_binary_payloads(text: str) -> tuple[str, int]:
-    """Replace inline binary payloads with a marker; return (text, count).
-
-    Both patterns are linear scans; long base64 runs (>=1024 chars) are
-    payload-scale and never legitimate prose, so the false-positive risk is
-    negligible while the false-negative cost (13M-token gauges) was total.
-    """
-    count = 0
-
-    def _repl(_match: re.Match[str]) -> str:
-        nonlocal count
-        count += 1
-        return "[binary payload]"
-
-    text = _DATA_URL_RE.sub(_repl, text)
-    text = _BASE64_RUN_RE.sub(_repl, text)
-    return text, count
-
-
-def _get_encoding(model: str) -> Any:
-    """Return a tiktoken Encoding for *model*, cached per encoding name.
-
-    Uses prefix matching against ``_MODEL_ENCODING_PREFIXES`` so that
-    ``gpt-5.5-2026-01-01`` matches the ``gpt-5.5`` entry, etc.
+    The base owns no model -> encoding table: *model* is accepted for
+    call-surface symmetry, and every model uses the single
+    ``_DEFAULT_ENCODING``.  The compiled Rust tokenizer remains the primary
+    counting path when available.
     """
     if not _TIKTOKEN_AVAILABLE:
         return None
 
-    model_lower = model.lower()
     encoding_name = _DEFAULT_ENCODING
-    for prefix, enc_name in _MODEL_ENCODING_PREFIXES:
-        # First matching prefix wins because longer prefixes are listed first.
-        if model_lower.startswith(prefix):
-            encoding_name = enc_name
-            break
-
     if encoding_name not in _ENCODING_CACHE:
         try:
             import tiktoken
@@ -214,10 +84,12 @@ def _get_encoding(model: str) -> Any:
     return _ENCODING_CACHE.get(encoding_name)
 
 
-def estimate_tokens(text: str, model: str = "gpt-5.6") -> int:
+def estimate_tokens(text: str, model: str = "") -> int:
     """Estimate the number of tokens in *text* for the given *model*.
 
     Priority order: native Rust tokenizer -> tiktoken -> char/4 heuristic.
+    *model* is accepted for call-surface symmetry; the base performs no
+    model-specific encoding lookup.
     """
     if not text:
         return 0
@@ -243,55 +115,81 @@ def estimate_tokens(text: str, model: str = "gpt-5.6") -> int:
 
 def count_message_tokens(
     messages: list[dict[str, Any]] | None,
-    model: str = "gpt-5.6",
+    model: str = "",
 ) -> int:
     """Estimate the total token count for a list of chat messages.
 
-    Walks through content strings, list-based content blocks, and tool calls,
-    summing token estimates for each piece of text.
-
-    Returns 0 when *messages* is ``None`` or empty.
+    Delegated to the compiled Encre Agent Core batch kernel, which walks
+    content strings, content blocks, and tool calls natively (including
+    binary-payload stripping and the flat image-tile charge).  *model* is
+    kept for signature compatibility; the native tokenizer is
+    model-agnostic.  Returns 0 when *messages* is ``None`` or empty.
     """
     if not messages:
         return 0
+    try:
+        return int(_native_bridge.count_message_tokens(json.dumps(messages)))
+    except Exception:
+        # The compiled kernel is optional (source checkouts, stale builds).
+        # Degrade to the same estimator chain the rest of the module uses so
+        # compaction triggers and the usage gauge keep working instead of
+        # raising on every turn.
+        logger.debug("native batch tokenizer unavailable; falling back", exc_info=True)
+    return sum(_fallback_message_tokens(m, model) for m in messages)
+
+
+def _fallback_message_tokens(msg: dict[str, Any], model: str) -> int:
+    """Walk one message with the estimator chain (native -> tiktoken -> chars)."""
+    content = msg.get("content", "")
     total = 0
-    for msg in messages:
-        content = msg.get("content", "")
-        if isinstance(content, str):
-            stripped, payloads = _strip_binary_payloads(content)
-            total += estimate_tokens(stripped, model) + payloads * _PAYLOAD_IMAGE_TOKENS
-        elif isinstance(content, list):
-            # Multi-part content blocks (vision / tool results, etc.).
-            for block in content:
-                if isinstance(block, dict):
-                    text = block.get("text", "")
-                    if text:
-                        stripped, payloads = _strip_binary_payloads(text)
-                        total += estimate_tokens(stripped, model) + payloads * _PAYLOAD_IMAGE_TOKENS
-                    # Vision / document blocks carry no text but still consume
-                    # tokens (image tiles + caption).  Counting them as zero
-                    # previously under-estimated multimodal context, delaying
-                    # compression until the API itself rejected the request.
-                    # ~170 tokens per image tile is a close OpenAI/Anthropic
-                    # approximation; use a flat estimate for missing detail.
-                    if text is None or text == "":
-                        img_url = block.get("image_url") or block.get("source")
-                        if img_url or block.get("type") in ("image", "image_url", "document", "file"):
-                            total += 170
-        tool_calls = msg.get("tool_calls")
-        if tool_calls:
-            # Account for the serialised tool name and arguments.
-            for tc in tool_calls:
-                total += estimate_tokens(tc.get("name", ""), model)
-                args = tc.get("arguments", "")
-                if isinstance(args, str) and args:
-                    stripped, payloads = _strip_binary_payloads(args)
-                    total += estimate_tokens(stripped, model) + payloads * _PAYLOAD_IMAGE_TOKENS
-                else:
-                    total += estimate_tokens(args, model)
-        # Per-message overhead (role, formatting tokens)
-        total += 8
-    return total
+    if isinstance(content, str):
+        total += estimate_tokens(content, model)
+    elif isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict):
+                total += estimate_tokens(
+                    str(block.get("text", block.get("input", ""))), model,
+                )
+    tool_calls = msg.get("tool_calls")
+    if tool_calls:
+        try:
+            total += estimate_tokens(json.dumps(tool_calls, default=str), model)
+        except (TypeError, ValueError):
+            total += estimate_tokens(str(tool_calls), model)
+    return total + 4  # role/framing overhead
+
+
+def estimate_message_tokens(msg: dict[str, Any]) -> int:
+    """Estimate the token count of a single chat message.
+
+    The strongest estimator that never raises: the native batch kernel
+    (multimodal-aware: content blocks, tool calls, image tiles) when the
+    compiled extension is present, degrading to the block-walking estimate
+    (text blocks, input payloads) otherwise.  Plain string content short-
+    circuits through :func:`estimate_tokens`, which already has its own
+    native -> tiktoken -> char/4 fallback chain.
+
+    Args:
+        msg: One chat message dict (``role``/``content``/``tool_calls``).
+
+    Returns:
+        The estimated token count; 0 for empty or exotic content.
+    """
+    content = msg.get("content", "")
+    if isinstance(content, str):
+        return estimate_tokens(content)
+    if isinstance(content, list):
+        if _HAS_NATIVE:
+            try:
+                return count_message_tokens([msg])
+            except Exception:
+                logger.debug("native message estimate failed; walking blocks", exc_info=True)
+        total = 0
+        for block in content:
+            if isinstance(block, dict):
+                total += estimate_tokens(str(block.get("text", block.get("input", ""))))
+        return total
+    return 0
 
 
 def estimate_tokens_simple(text: str) -> int:
@@ -300,13 +198,13 @@ def estimate_tokens_simple(text: str) -> int:
     Kept for compatibility with callers that don't care about model-specific
     tokenization but want a single consistent import point.
     """
-    return estimate_tokens(text, model="gpt-5.6")
+    return estimate_tokens(text, model="")
 
 
 def estimate_request_overhead(
     system_prompt: str | None = None,
     tools: list[dict[str, Any]] | None = None,
-    model: str = "gpt-5.6",
+    model: str = "",
 ) -> int:
     """Estimate tokens consumed by the fixed parts of an API request.
 

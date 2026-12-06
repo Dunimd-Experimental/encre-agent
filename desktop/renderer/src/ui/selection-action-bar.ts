@@ -1,4 +1,26 @@
 /**
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
+/**
  * Selection action bar — the small horizontal strip that appears when a drag
  * selection ends inside a content surface (the model's reply, previews, diffs,
  * the code editor, the terminal) and offers 复制 / 添加到对话. The composer is
@@ -20,11 +42,13 @@
  */
 
 import { t } from "../features/i18n.js";
-import { showToast } from "../core/state.js";
+import { getState, showToast, subscribe } from "../core/state.js";
 // The project-wide copy→checkmark beat (glyph fades out, swaps to a check,
 // fades back in). Same helper the chat tool actions, the notification panel and
 // the splash screen use — the strip does not invent its own feedback UI.
 import { flashCopyButton } from "../chat/chat_tool_display.js";
+import { EOK_DISPLAY_NAME, isEokMode } from "../chat/eok_profile.js";
+import { escapeHtml } from "../core/text.js";
 
 const BAR_ID = "selection-action-bar";
 
@@ -110,6 +134,117 @@ export function installSelectionActionBar(): void {
   document.addEventListener("contextmenu", () => dismissSelectionActionBar(), true);
   window.addEventListener("resize", () => dismissSelectionActionBar());
   window.addEventListener("blur", () => dismissSelectionActionBar());
+  installQuotePreview();
+}
+
+/* ── Composer quote preview ────────────────────────────────────────────
+   One quote slot shared by the selection strip ("add to conversation") and
+   Eok's per-bubble "reply".  It lives ABOVE the input row inside the same
+   composer surface: a gray vertical rule, the quoted excerpt, and an × on the
+   right — the WeChat reply layout.  It is deliberately separate from
+   `#prompt-input`, so it never touches the user's draft, caret or undo stack. */
+
+export interface ComposerQuote {
+  text: string;
+  /** Display label: "Encre Agent", "You", or the user's own name. */
+  author: string;
+  kind: "prose" | "code";
+}
+
+let _quote: ComposerQuote | null = null;
+let _quoteEl: HTMLElement | null = null;
+
+/** The pending quote, or null. `submit()` reads and clears it. */
+export function getComposerQuote(): ComposerQuote | null {
+  return _quote;
+}
+
+/** Sets (or clears, with null) the quote shown above the composer. */
+export function setComposerQuote(quote: ComposerQuote | null): void {
+  _quote = quote;
+  paintQuotePreview();
+}
+
+/**
+ * Starts a quote for *text*.  Both entry points call this so their behaviour
+ * and their UI are identical; only the wording of the invoking action differs.
+ */
+export function quoteMessage(text: string, author?: string, kind: "prose" | "code" = "prose"): void {
+  const body = text.replace(/^\s+/, "").replace(/\s+$/, "");
+  if (!body) return;
+  setComposerQuote({
+    text: body,
+    author: author || t("chat.encreAgent"),
+    kind,
+  });
+  const input = document.getElementById("prompt-input");
+  input?.focus();
+}
+
+function installQuotePreview(): void {
+  const wrap = document.querySelector(".input-wrapper");
+  if (!wrap || _quoteEl) return;
+  const row = wrap.querySelector(".input-row");
+  if (!row) return;
+  const el = document.createElement("div");
+  el.id = "composer-quote-preview";
+  el.className = "composer-quote-preview hidden";
+  el.setAttribute("role", "status");
+  // The × is a plain button; mousedown is prevented so clicking it cannot
+  // steal focus from the composer or collapse the user's text selection.
+  el.innerHTML =
+    `<span class="composer-quote-bar" aria-hidden="true"></span>` +
+    `<div class="composer-quote-body">` +
+      `<span class="composer-quote-author"></span>` +
+      `<span class="composer-quote-text"></span>` +
+    `</div>` +
+    `<button type="button" class="btn-icon btn-icon--sm composer-quote-close" data-tooltip="${escapeHtml(t("chat.clearQuote"))}" aria-label="${escapeHtml(t("chat.clearQuote"))}">` +
+      `<i data-lucide="x" class="lucide lucide-sm"></i>` +
+    `</button>`;
+  el.addEventListener("mousedown", (e) => e.preventDefault());
+  el.addEventListener("click", (e) => {
+    if ((e.target as Element).closest(".composer-quote-close")) {
+      setComposerQuote(null);
+      document.getElementById("prompt-input")?.focus();
+    }
+  });
+  wrap.insertBefore(el, row);
+  _quoteEl = el;
+  (window as any).lucide?.createIcons({ root: el });
+  // A quote belongs to one conversation: switching sessions must not carry it
+  // into another chat.  submit() clears it explicitly after a successful send.
+  let sid = getState().sessionId;
+  subscribe(() => {
+    const next = getState().sessionId;
+    if (next !== sid) {
+      sid = next;
+      setComposerQuote(null);
+    }
+  }, ["sessionId"]);
+}
+
+function paintQuotePreview(): void {
+  if (!_quoteEl) return;
+  const author = _quoteEl.querySelector(".composer-quote-author");
+  const text = _quoteEl.querySelector(".composer-quote-text");
+  const body = _quoteEl.querySelector(".composer-quote-body") as HTMLElement | null;
+  if (!_quote) {
+    _quoteEl.classList.add("hidden");
+    // Drop the tooltip with the quote: a stale native `title` kept showing the
+    // previous passage (sometimes from another message) on the next hover.
+    if (body) body.removeAttribute("data-tooltip");
+    _quoteEl.removeAttribute("title");
+    return;
+  }
+  _quoteEl.classList.remove("hidden");
+  if (author) author.textContent = `${_quote.author}:`;
+  if (text) text.textContent = _quote.text;
+  // The strip clamps to two lines, so hovering must reveal the full passage.
+  // It rides on `data-tooltip` (the app's own tooltip) instead of `title`:
+  // the custom tooltip reads the attribute at hover time, so it always shows
+  // the passage currently in the slot.
+  if (body) body.dataset.tooltip = _quote.text;
+  _quoteEl.removeAttribute("title");
 }
 
 /** Hides the strip and burns the gesture it belonged to. Ignored while a
@@ -145,8 +280,7 @@ function onMouseDown(e: MouseEvent): void {
   }
   // Only the primary button arms a gesture. A right-press is the context-menu
   // path: the menu carries its own copy item, so the strip must never open from
-  // it (that was the "only shows up on right-click" bug) and any gesture left
-  // over from the drag must not survive into it either.
+  // it, and any gesture left over from the drag must not survive into it either.
   if (e.button !== 0) {
     _down = null;
     dismissSelectionActionBar();
@@ -261,10 +395,14 @@ function ensureBar(): HTMLElement {
     `<i data-lucide="copy" class="lucide"></i>` +
     `<span>${escapeHtml(t("chat.copy"))}</span>` +
     `</button>` +
-    `<button type="button" class="sab-btn" data-act="add" data-original-icon="corner-down-left">` +
-    `<i data-lucide="corner-down-left" class="lucide"></i>` +
-    `<span>${escapeHtml(t("chat.addToConversation"))}</span>` +
-    `</button>`;
+    // Eok answers per bubble ("reply"), so a text selection there only offers
+    // copy; the add-to-conversation route would be a second, duplicate way in.
+    (isEokMode()
+      ? ""
+      : `<button type="button" class="sab-btn" data-act="add" data-original-icon="corner-down-left">` +
+        `<i data-lucide="corner-down-left" class="lucide"></i>` +
+        `<span>${escapeHtml(t("chat.addToConversation"))}</span>` +
+        `</button>`);
   bar.addEventListener("mousedown", (e) => e.preventDefault());
   bar.addEventListener("click", (e) => {
     const btn = e.target instanceof Element ? e.target.closest("button[data-act]") : null;
@@ -395,42 +533,34 @@ function copyText(text: string, btn: HTMLElement): void {
 }
 
 function addToConversation(target: Target, btn: HTMLElement): void {
-  const input = document.getElementById("prompt-input");
-  if (!input) return;
   // `selection.toString()` keeps the block breaks, so a selection that starts
-  // on a block boundary arrives with a leading newline. Trim BOTH ends:
-  // trailing whitespace is noise, and a leading `\n` pushes the quote down by
-  // a stray empty first line.
-  const body = target.text.replace(/^\s+/, "").replace(/\s+$/, "");
-  if (!body) return;
-  // Prose goes in verbatim — no `> ` blockquote prefix (it reads as a stray
-  // arrow in front of every line) — but wrapped in ONE pair of straight
-  // double quotes so the pasted quote is visibly delimited. Code/terminal
-  // keeps its fence instead: a `"` before the opening ``` would stop Markdown
-  // from recognising the fence at all.
-  const block = target.kind === "code" ? "```\n" + body + "\n```" : '"' + body + '"';
-  const hasContent = (input.textContent || "").trim().length > 0;
-  // An "empty" composer can still hold a leftover <br> from a line the user
-  // deleted; textContent stays "" so nothing is prepended, yet the <br> still
-  // renders a break and the quote lands on the second line.
-  if (!hasContent) input.querySelectorAll("br").forEach((br) => br.remove());
-  input.appendChild(document.createTextNode((hasContent ? "\n\n" : "") + block));
-  // One synthetic input event runs the composer's own draft-save, auto-grow,
-  // placeholder and send-button bookkeeping (see bindInput in app.ts).
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  input.focus();
-  // The caret jump below changes the DOM selection, which would normally burn
-  // the strip on the spot — `flashDone` locks it for the length of the beat.
+  // on a block boundary arrives with a leading newline.  The quote preview
+  // trims both ends itself.
+  if (!target.text.trim()) return;
+  const root = anchorMessageRoot();
+  quoteMessage(target.text, quoteAuthorFor(root), target.kind === "code" ? "code" : "prose");
+  // The click's focus/selection churn must not burn the strip before its
+  // check-mark beat finishes.
   flashDone(btn, "chat.added");
-  const sel = window.getSelection();
-  if (!sel) return;
-  const range = document.createRange();
-  range.selectNodeContents(input);
-  range.collapse(false);
-  sel.removeAllRanges();
-  sel.addRange(range);
 }
 
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+/** Returns the message element that owns the current selection, if any. */
+function anchorMessageRoot(): HTMLElement | null {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return null;
+  let node: Node | null = sel.getRangeAt(0).startContainer;
+  if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
+  const el = node as HTMLElement | null;
+  return el?.closest?.(".user-item, .assistant-text, .turn") ?? null;
 }
+
+/** Display name for the message being quoted: the user's own or the agent.
+ *  In Eok the agent speaks as Eok; every other session keeps its product name. */
+export function quoteAuthorFor(root: Element | null): string {
+  if (root?.closest(".user-item") || root?.classList.contains("user-item")) {
+    return t("chat.quoteYou");
+  }
+  return isEokMode() ? EOK_DISPLAY_NAME : t("chat.encreAgent");
+}
+
+

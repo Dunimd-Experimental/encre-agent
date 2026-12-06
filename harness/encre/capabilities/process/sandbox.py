@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -39,10 +39,11 @@ Workspace mode keeps paths unchanged (they already point to the workspace).
 
 Process confinement for spawned tool shells lives in the Rust core:
 :func:`spawn_confined` wraps ``encre._native.SandboxSession`` so the
-Landlock (Linux) / sandbox_init(3) (macOS) / Job Object (Windows) isolation
-is applied inside Rust, and the honest per-spawn level is surfaced on
-:class:`ConfinedProcess`.  Python only drives the pipes; it never applies
-a privilege checkpoint a child could bypass.
+Landlock (Linux) / sandbox_init(3) (macOS) / AppContainer (Windows)
+isolation is applied inside Rust, and the honest per-spawn level plus the
+capability report are surfaced on :class:`ConfinedProcess`.  Python only
+drives the pipes; it never applies a privilege checkpoint a child could
+bypass.
 """
 
 from __future__ import annotations
@@ -52,8 +53,11 @@ import contextlib
 import fnmatch
 import os
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any
+
+from encre import native
 
 try:
     from encre.logging_config import get_logger
@@ -62,6 +66,38 @@ except Exception:  # pragma: no cover - standalone use
     import logging
 
     logger = logging.getLogger("encre.sandbox")
+
+try:
+    from encre.events import EventStream
+except Exception:  # pragma: no cover - standalone use
+    EventStream = None  # type: ignore[assignment,misc]
+
+
+@dataclass(frozen=True)
+class SandboxDegradedEvent:
+    """Warning event: a spawn had to run without OS confinement."""
+
+    event_type: str = "sandbox_degraded"
+    #: First element of the degraded command vector.
+    command: str = ""
+    #: Why confinement was unavailable.
+    reason: str = ""
+
+
+#: Process-wide warning stream for sandbox degradations.  Published once per
+#: degraded spawn so consumers (UI, telemetry taps, watchdogs) can surface
+#: the isolation loss instead of it living only in the log file.  Lazily
+#: guarded: when the events package is unavailable the module still imports
+#: standalone and the publish call becomes a no-op.
+sandbox_events: Any | None = None
+
+if EventStream is not None:
+    sandbox_events = EventStream("sandbox", buffer_size=64)
+
+
+def get_sandbox_event_stream() -> Any | None:
+    """Return the process-wide sandbox warning stream (or ``None`` standalone)."""
+    return sandbox_events
 
 
 def get_session_files_dir(session_id: str = "") -> Path:
@@ -91,21 +127,37 @@ def get_sandbox_root(session_id: str = "") -> Path:
     return root
 
 
+def _loop_is_general(loop: Any) -> bool:
+    """True when the active loop runs the GENERAL capability profile.
+
+    General mode has its own file semantics regardless of whether a
+    workspace is attached (dev sessions launched via ``npm start`` often
+    carry one): every relative path resolves into the session files
+    directory, never into the workspace tree.
+    """
+    mode = getattr(loop, "mode", None)
+    return getattr(mode, "value", mode) == "general"
+
+
 def remap_tool_path(file_path: str) -> str:
     """Remap a file path from tool context (resolves loop + session).
 
     Returns the remapped absolute path suitable for the current
     session and workspace mode. In workspace mode, paths are kept
     relative to the workspace root. In general mode, relative paths
-    resolve under the session's files directory (``<data_dir>/sessions/<session_id>/files/``).
-    Paths that would escape the allowed root are forced back into the
-    allowed root by keeping only the filename.
+    resolve under the session's files directory (``<data_dir>/sessions/<session_id>/files/``)
+    — even when a workspace is attached, so generated files can never
+    leak into the workspace tree. Paths that would escape the allowed
+    root are forced back into the allowed root by keeping only the
+    filename.
     """
     from encre.tools.runtime import _resolve_loop
     loop = _resolve_loop()
     if loop is None:
         return file_path
-    ws = getattr(loop.config, "workspace", "") or ""
+    # General mode ignores any attached workspace: its file surface is
+    # the session files directory, unconditionally.
+    ws = "" if _loop_is_general(loop) else (getattr(loop.config, "workspace", "") or "")
     sid = getattr(loop.session, "id", "") or ""
 
     # Try remapping; if rejected, force-remap into the allowed root
@@ -144,57 +196,12 @@ def remap_path(
 
     # ── Workspace mode ──────────────────────────────────────────
     if workspace_root and os.path.isdir(workspace_root):
-        return _resolve_workspace_path(file_path, workspace_root)
+        # Containment kernel runs inside Encre Agent Core's Rust engine.
+        return native.resolve_workspace(file_path, workspace_root)
 
     # ── General mode: session files directory ───────────────────
     files_dir = get_session_files_dir(session_id)
     return _resolve_session_files_path(file_path, str(files_dir))
-
-
-def _resolve_workspace_path(file_path: str, workspace: str) -> str:
-    """Resolve *file_path* relative to the workspace directory.
-
-    Security: the resolved path must be strictly inside the workspace.
-    Rejects ``..`` escapes, symlinks pointing outside, and absolute
-    paths outside workspace.
-
-    Rules:
-    - If *file_path* starts with ``/workspace/``, strip that prefix
-      and resolve relative to workspace.
-    - Relative paths resolve against workspace root.
-    - Absolute paths must be inside workspace to pass.
-    """
-    p = Path(file_path)
-    workspace_abs = Path(workspace).resolve()
-
-    # Strip the model's virtual "/workspace/" prefix
-    if p.is_absolute():
-        path_str = str(p).replace("\\", "/")
-        if path_str.startswith("/workspace/") or path_str == "/workspace":
-            p = Path(path_str[11:]) if len(path_str) > 11 else Path(".")
-
-    # ── Relative paths (including stripped /workspace/) ──
-    if not p.is_absolute():
-        try:
-            resolved = (workspace_abs / p).resolve()
-        except (OSError, ValueError):
-            return ""
-        try:
-            resolved.relative_to(workspace_abs)
-        except ValueError:
-            return ""
-        return str(resolved)
-
-    # ── Absolute paths ──
-    try:
-        resolved = p.resolve()
-    except (OSError, ValueError):
-        return ""
-    try:
-        resolved.relative_to(workspace_abs)
-    except ValueError:
-        return ""
-    return str(resolved)
 
 
 def _resolve_session_files_path(
@@ -203,7 +210,7 @@ def _resolve_session_files_path(
 ) -> str:
     """Resolve *file_path* into the session files directory.
 
-    Resolution rules:
+    Resolution rules (kernel runs inside Encre Agent Core's Rust engine):
     - **Relative paths** (``output.txt``, ``./foo``) are resolved **relative
       to the session files directory** — this is the default when no path
       is specified by the user or context.
@@ -214,46 +221,19 @@ def _resolve_session_files_path(
 
     Returns the absolute path, or **empty string** when the path is empty.
     """
-    p = Path(file_path)
-
-    # Strip the model's virtual "/workspace/" prefix
-    path_str = file_path.replace("\\", "/")
-    if path_str.startswith("/workspace/"):
-        p = Path(path_str[11:])
-    elif path_str == "/workspace":
-        p = Path(".")
-
-    files_abs = Path(files_dir).resolve()
-
-    # ── Absolute path: user/context specified a location — pass through ──
-    if p.is_absolute():
-        # Verify symlinks resolve inside the session files directory
-        try:
-            resolved = p.resolve(strict=True)
-            resolved.relative_to(files_abs)
-        except (OSError, ValueError):
-            logger.debug("exception suppressed", exc_info=True)
-        return str(p)
-
-    # ── Relative paths: resolve against the session files directory ──
-    try:
-        resolved = (files_abs / p).resolve()
-    except (OSError, ValueError):
+    resolved = native.resolve_session_files(file_path, files_dir)
+    if not resolved:
         return ""
-    # Check containment: reject via ".." traversal
-    try:
-        resolved.relative_to(files_abs)
-    except ValueError:
-        return ""
-    # Symlink escape check
-    if resolved.exists() and resolved.is_symlink():
-        try:
-            resolved.resolve(strict=True).relative_to(files_abs)
-        except ValueError:
-            return ""
-    # Create parent dirs if needed
-    resolved.parent.mkdir(parents=True, exist_ok=True)
-    return str(resolved)
+    # Preserve the historical side effect: relative inputs get their parent
+    # directories created eagerly (absolute inputs pass through untouched).
+    stripped = file_path.replace("\\", "/")
+    if stripped.startswith("/workspace/"):
+        stripped = stripped[len("/workspace/"):]
+    elif stripped == "/workspace":
+        stripped = "."
+    if not Path(stripped).is_absolute():
+        Path(resolved).parent.mkdir(parents=True, exist_ok=True)
+    return resolved
 
 
 # ── Command-level path safety ─────────────────────────────────────
@@ -293,7 +273,11 @@ def check_path_safety(
         return PathViolation("path traversal detected (..)", path_str), ""
 
     # Check for symlink-based escapes
-    if path_str.startswith("/proc/") or path_str.startswith("/sys/") or path_str.startswith("/dev/"):
+    if (
+        path_str.startswith("/proc/")
+        or path_str.startswith("/sys/")
+        or path_str.startswith("/dev/")
+    ):
         return PathViolation("procedural filesystem access", path_str), ""
 
     # Resolve and check containment
@@ -352,7 +336,7 @@ def filter_allowed_env(
 # All OS confinement for spawned tool shells lives in the Rust core
 # (``encre._native.SandboxSession``): Landlock on Linux (workspace is the
 # only writable root, no network, no exec outside), sandbox_init(3) on
-# macOS, a kill-on-close Job Object on Windows.  Python never applies — and
+# macOS, AppContainer + Job Object on Windows.  Python never applies — and
 # never holds — a privilege checkpoint a child could bypass: it only drives
 # the pipes.  A missing native extension degrades honestly to an unconfined
 # subprocess with ``isolation="none"``.
@@ -365,10 +349,13 @@ class ConfinedProcess:
     path) or an unconfined ``asyncio`` subprocess (degraded fallback).
     """
 
-    #: Honest isolation level: ``"landlock"`` | ``"sandbox_init"`` |
-    #: ``"job_object"`` | ``"none"``.  Never faked — the value comes from
-    #: the Rust spawn report, not from a Python guess.
+    #: Honest isolation level: ``"appcontainer"`` | ``"restricted_token"`` |
+    #: ``"landlock"`` | ``"sandbox_init"`` | ``"job_object"`` | ``"none"``.
+    #: Never faked — the value comes from the Rust spawn report.
     isolation: str = "none"
+    #: Per-dimension capability report from the Rust spawn (empty when
+    #: degraded).  Keys match ``native.sandbox_capabilities()``.
+    capabilities: dict[str, Any] = {}
     #: Confined child's OS process id.
     pid: int = 0
 
@@ -412,11 +399,15 @@ class _NativeConfined(ConfinedProcess):
     runs in a worker thread so the asyncio loop stays responsive).
     """
 
-    __slots__ = ("_session", "isolation", "pid")
+    __slots__ = ("_session", "isolation", "capabilities", "pid")
 
     def __init__(self, session: Any, isolation: str) -> None:
         self._session = session
         self.isolation = isolation
+        try:
+            self.capabilities = dict(session.capabilities())
+        except Exception:
+            self.capabilities = {}
         self.pid = int(session.pid())
 
     async def write_stdin(self, data: bytes) -> int:
@@ -454,11 +445,12 @@ class _PlainConfined(ConfinedProcess):
     ``isolation`` level is honestly ``"none"``.
     """
 
-    __slots__ = ("_proc", "isolation", "pid")
+    __slots__ = ("_proc", "isolation", "capabilities", "pid")
 
     def __init__(self, proc: asyncio.subprocess.Process) -> None:
         self._proc = proc
         self.isolation = "none"
+        self.capabilities = {}
         self.pid = int(proc.pid or 0)
 
     async def write_stdin(self, data: bytes) -> int:
@@ -530,7 +522,7 @@ async def spawn_confined(
 
     The confinement is applied inside the Rust core at spawn time: Landlock
     (Linux, *workspace* as the only writable root), sandbox_init(3) (macOS)
-    or a kill-on-close Job Object (Windows).  Fails closed: when the Rust
+    or AppContainer + Job Object (Windows).  Fails closed: when the Rust
     spawn reports an error the exception propagates — the command is never
     run unconstrained as a silent fallback.
 
@@ -542,8 +534,8 @@ async def spawn_confined(
         cwd: Working directory for the child.
         env: Extra environment variables (fallback path only; the Rust
             spawn inherits the parent environment and adds UTF-8 hints).
-        workspace: Confinement root for the Landlock / Seatbelt paths.
-            Ignored on Windows (its Job Object has no path scope).
+        workspace: Confinement root for all three platforms (Landlock,
+            Seatbelt, AppContainer ACL).
     """
     from encre import native as _native
 
@@ -558,6 +550,37 @@ async def spawn_confined(
         "(isolation=none): %s",
         argv[0] if argv else "?",
     )
+    # Task 23: surface the isolation loss on the warning stream, not just in
+    # the log file, so taps can alert the user in real time.
+    if sandbox_events is not None:
+        with contextlib.suppress(Exception):
+            sandbox_events.publish(
+                SandboxDegradedEvent(
+                    command=argv[0] if argv else "?",
+                    reason="native extension missing",
+                )
+            )
+    return await spawn_plain(argv, cwd=cwd, env=env)
+
+
+async def spawn_plain(
+    argv: list[str],
+    cwd: str | None = None,
+    env: dict[str, str] | None = None,
+) -> ConfinedProcess:
+    """Spawn *argv* without OS confinement, reporting ``isolation="none"``.
+
+    Callers that cannot run under the native confinement layer ask for this
+    explicitly instead of pretending to be sandboxed.  The interactive
+    Windows shell is the concrete case: PowerShell's CLR fails to initialise
+    under the restricted-token/job-object spawn (``HRESULT 80004005``), while
+    the same executable runs normally from a plain subprocess.
+
+    Args:
+        argv: Command vector (executable + arguments).
+        cwd: Working directory for the child.
+        env: Extra environment variables merged over the parent environment.
+    """
     from encre.capabilities.process.spawn import hidden_subprocess_kwargs
 
     base_env = os.environ.copy()

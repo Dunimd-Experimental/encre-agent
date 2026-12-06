@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -24,8 +24,7 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass
 
 
 @dataclass
@@ -57,7 +56,7 @@ class CacheContext:
         return not self.prefix_text
 
     @classmethod
-    def from_parent_context(cls, parent_system_prompt: str, parent_session_id: str = "") -> "CacheContext":
+    def from_parent_context(cls, parent_system_prompt: str, parent_session_id: str = "") -> CacheContext:
         prefix = _extract_cacheable_prefix(parent_system_prompt)
         return cls(prefix_text=prefix, parent_session_id=parent_session_id)
 

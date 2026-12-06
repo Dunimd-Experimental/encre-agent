@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -100,6 +100,25 @@ def _apply_sampling_overrides(
         backend.sampling_overrides = overrides
 
 
+def _apply_protocol(backend: BaseBackend, protocol: str) -> None:
+    """Select the wire protocol on backends that support protocol choice.
+
+    Applied after construction (like the context-window override) so no
+    backend constructor needs a protocol parameter.  Only OpenAI-protocol
+    backends implement :meth:`~encre.backends.openai_sse.OpenAISSEBackend.set_protocol`;
+    single-protocol families (Anthropic, Gemini) ignore the value.
+
+    An unsupported protocol raises ``ValueError`` -- deliberately no silent
+    fallback, so a mistyped setting cannot behave differently per
+    environment.
+    """
+    if not protocol:
+        return
+    setter = getattr(backend, "set_protocol", None)
+    if callable(setter):
+        setter(protocol)
+
+
 def create_backend(type: str, **kwargs: Any) -> BaseBackend | None:
     """Construct the backend for ``type`` through the adapter registry.
 
@@ -122,6 +141,7 @@ def create_backend(type: str, **kwargs: Any) -> BaseBackend | None:
         return None
 
     explicit_window: int = kwargs.pop("context_window", 0) or 0
+    protocol: str = str(kwargs.pop("protocol", "") or "")
     sampling = (
         kwargs.pop("temperature", None),
         kwargs.pop("top_p", None),
@@ -130,5 +150,6 @@ def create_backend(type: str, **kwargs: Any) -> BaseBackend | None:
     config = BackendConfig(backend_type=type, kwargs=kwargs)
     backend = default_registry.resolve(config)
     _override_context_window(backend, explicit_window)
+    _apply_protocol(backend, protocol)
     _apply_sampling_overrides(backend, *sampling)
     return backend

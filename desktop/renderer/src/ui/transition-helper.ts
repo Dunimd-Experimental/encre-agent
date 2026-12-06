@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -57,6 +57,11 @@ export class TransitionHelper {
    */
   static step(token: string, fallback: number): number {
     if (typeof document === "undefined") return fallback;
+    // The motion policy (core/motion.ts) can collapse every transition at
+    // runtime. JS sequencers read their follow-up delay from the same tokens
+    // the stylesheet uses, so they must collapse with it — otherwise a
+    // caller waits 120–300ms for an animation that already finished.
+    if (document.documentElement.classList.contains("motion-off")) return 0;
     const raw = getComputedStyle(document.documentElement)
       .getPropertyValue(token)
       .trim();

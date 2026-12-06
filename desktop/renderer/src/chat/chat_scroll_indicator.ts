@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
@@ -26,6 +26,9 @@
  * Renders turn "ticks" on a vertical gear-style track and lets the user
  * drag / click to jump to a specific user turn while the model streams.
  */
+
+import { isEokMode } from "./eok_profile.js";
+
 export class ChatScrollIndicator {
   private static readonly MAX_VISIBLE = 5;
 
@@ -86,6 +89,12 @@ export class ChatScrollIndicator {
   }
 
   update(turns?: number, userTexts?: string[]): void {
+    // Eok keeps a messenger thread clean: the right-edge scroll rail is a
+    // workbench affordance and stays out of the conversation.
+    if (isEokMode()) {
+      this.root.classList.add("hidden");
+      return;
+    }
     const key = `${turns}|${(userTexts || []).join("\u0000")}`;
     if (turns !== undefined && key !== this.lastKey) {
       this.rebuildTicks(turns, userTexts || []);
@@ -143,12 +152,12 @@ export class ChatScrollIndicator {
    *  rebuild is due, and clears the transient inline styles.
    *
    *  Callers that blank the indicator on a session / view switch MUST go
-   *  through this. Emptying `.chat-scroll-track` from the outside used to
-   *  leave `lastKey` / `tickCount` stale, so the next `update()` concluded
-   *  the turn set was unchanged, skipped `rebuildTicks` and left the ruler
-   *  blank until a new user turn happened to arrive. The `hidden` class the
-   *  same reset put on the thumb was never taken back off either -- and
-   *  `.hidden` is `display:none !important` -- so the progress thumb stayed
+   *  through this. Emptying `.chat-scroll-track` from the outside leaves
+   *  `lastKey` / `tickCount` stale, so the next `update()` concludes
+   *  the turn set was unchanged, skips `rebuildTicks` and leaves the ruler
+   *  blank until a new user turn happens to arrive. The `hidden` class the
+   *  same reset puts on the thumb is never taken back off either -- and
+   *  `.hidden` is `display:none !important` -- so the progress thumb stays
    *  invisible for the rest of the window's life.
    */
   reset(): void {

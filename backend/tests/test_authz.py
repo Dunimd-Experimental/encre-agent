@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,7 +23,7 @@
 
 from __future__ import annotations
 
-"""Tests for gateway authorization (Phase 2a).
+"""Tests for gateway authorization.
 
 Covers:
 - :class:`PairingStore` code mint / redeem / expiry / persistence.
@@ -198,11 +198,11 @@ def _src(platform="telegram", user_id="42", user_id_alt=None):
 
 
 def test_verify_authz_default_allows_everyone():
-    """Validate that with no authorization configured, all messages are allowed (legacy behaviour).
+    """Validate that with no authorization configured, all messages are allowed.
 
     The test constructs a checker with empty settings and asserts the result is authorized
     at the LAYER_DEFAULT_ALLOW layer, confirming the fallback policy is permissive rather
-    than restrictive to preserve backward compatibility.
+    than restrictive.
     """
     c = _checker()
     r = c.is_authorized(_src(), "telegram")
@@ -496,20 +496,20 @@ async def test_verify_handle_message_pair_redeem_flow(tmp_path):
 
 @pytest.mark.asyncio
 async def test_verify_handle_message_no_authz_allows_everything():
-    """Validate that without an authz checker, handle_message dispatches every message (legacy mode).
+    """Validate that without an authz checker, handle_message dispatches every message.
 
     The test registers a handler, sends a message from an arbitrary user, and asserts
     the handler received exactly one event and no reject notice was sent, confirming
-    the legacy no-authz path is fully permissive.
+    the no-authz path is fully permissive.
     """
     a = _AuthzAdapter()
     dispatched = []
 
     async def handler(adapter, event):
-        """Record the event so the test can prove the legacy path dispatched it."""
+        """Record the event so the test can prove the no-authz path dispatched it."""
         dispatched.append(event)
 
     a.set_message_handler(handler)
     await a.handle_message(_event("hi", user_id="anyone"))
     assert len(dispatched) == 1, "Message must reach the handler when no authz checker is set."
-    assert a.sent == [], "No reject notice must be sent in legacy permissive mode."
+    assert a.sent == [], "No reject notice must be sent in permissive mode."

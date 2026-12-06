@@ -1,25 +1,25 @@
-# ea-skill-n8n-automation
+# n8n Automation
 
-EA (Encre Agent) system-default skill package.
+Manages n8n workflows via the n8n REST API — list, create, activate/deactivate, debug, and trigger.
 
-| Field | Value |
-| --- | --- |
-| Skill | `n8n-automation` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A management skill for n8n automation workflows. It wraps the n8n REST API so the agent can:
 
-```
-ea-skill-n8n-automation/
-  pyproject.toml
-  ea_skill_n8n_automation/
-    __init__.py
-    plugin.py
-    skills/
-      n8n-automation/   # SKILL.md + references/assets
-```
+- **List** workflows and get their details.
+- **Create** and configure new workflows.
+- **Activate / deactivate** workflows to control scheduling.
+- **Debug** workflow execution and inspect errors.
+- **Trigger** a workflow via its production webhook.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it when the user wants to manage n8n workflows. Generate an API key in n8n (Settings → n8n API → Create an API key) and set the env vars; then list, activate, deactivate, or trigger as needed.
+
+## Configuration
+
+Environment variables: `N8N_API_KEY`, `N8N_BASE_URL` (or a `.n8n-api-config` file). If unset, prompt the user for them.
+
+## Requirements
+
+Bundled with Encre Agent; requires a reachable n8n instance and an API key.

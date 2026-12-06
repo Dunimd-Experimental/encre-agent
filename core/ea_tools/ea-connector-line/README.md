@@ -1,25 +1,23 @@
-# ea-connector-line
+# Line
 
-System-default LINE connector plugin for Encre Agent.
+Connects Encre Agent to the LINE Messaging API to handle friend and group chat messages.
 
-Bridges the LINE Messaging API into the Encre Agent gateway as a
-first-class platform adapter. Runs an aiohttp webhook endpoint that verifies
-every delivery with `X-Line-Signature` (HMAC-SHA256 keyed by the channel
-secret), converts LINE webhook events into shared `MessageEvent` objects,
-and ships agent output back over the reply and push endpoints (reply token
-preferred, push fallback). Ships as a plugin so the connector lifecycle
-(registration, start/stop, teardown) follows the plugin system instead of
-being compiled into the core gateway.
+## What it does
+
+A LINE Messaging API platform adapter — a bundled platform plugin that runs an aiohttp webhook server.
+
+- Accepts LINE webhook events (signature-verified) delivered by LINE to the local webhook server.
+- Relays messages to/from the agent via the standard `BasePlatformAdapter` interface.
+- Outbound replies are sent back through the LINE Messaging API.
+
+## How to use
+
+Enable the Line connector in the gateway config and supply the channel access token and channel secret. LINE delivers events to the webhook server, which verifies the signature and hands messages to the agent.
 
 ## Configuration
 
-Required environment variables (or per-adapter settings):
+Required environment variables: `LINE_CHANNEL_ACCESS_TOKEN`, `LINE_CHANNEL_SECRET`. Optional dependency group `all`: `aiohttp>=3.9`.
 
-- `LINE_CHANNEL_ACCESS_TOKEN` — channel access token
-- `LINE_CHANNEL_SECRET` — channel secret
+## Requirements
 
-Optional extras (via `LINE_*` env vars or `platforms.line.extra`):
-`LINE_HOST`, `LINE_PORT`, `LINE_PUBLIC_URL`, `LINE_ALLOWED_USERS`,
-`LINE_ALLOWED_GROUPS`, `LINE_ALLOWED_ROOMS`, `LINE_SLOW_RESPONSE_THRESHOLD`.
-
-Reference: https://developers.line.biz/en/services/messaging-api/
+Bundled with Encre Agent; requires a LINE Messaging API channel. `aiohttp` is installed on demand.

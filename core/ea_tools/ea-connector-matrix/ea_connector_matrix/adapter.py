@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -26,101 +26,58 @@ from __future__ import annotations
 """
 Matrix gateway adapter.
 
+Connects to any Matrix homeserver (self-hosted or matrix.org) through the
+``mautrix`` Python SDK. Optional end-to-end encryption (E2EE) is available when
+installed with ``pip install "mautrix[encryption]"``.
 
-
-Connects to any Matrix homeserver (self-hosted or matrix.org) via the
-
-mautrix Python SDK.  Supports optional end-to-end encryption (E2EE)
-
-when installed with ``pip install "mautrix[encryption]"``.
-
-
+Configuration is layered: a YAML ``matrix:`` block wins over the environment
+variables listed below, which in turn fall back to plugin registry defaults.
 
 Environment variables:
 
-    MATRIX_HOMESERVER           Homeserver URL (e.g. https://matrix.example.org)
-
-    MATRIX_ACCESS_TOKEN         Access token (preferred auth method)
-
-    MATRIX_USER_ID              Full user ID (@bot:server) -- required for password login
-
-    MATRIX_PASSWORD             Password (alternative to access token)
-
-    MATRIX_ENCRYPTION           Set "true" to enable E2EE
-
-    MATRIX_E2EE_MODE            off | optional | required. Overrides MATRIX_ENCRYPTION
-
-                                when set. Legacy MATRIX_ENCRYPTION=true maps to required.
-
-    MATRIX_DEVICE_ID            Stable device ID for E2EE persistence across restarts
-
-    MATRIX_PROXY                HTTP(S) or SOCKS proxy URL for Matrix traffic
-
-    MATRIX_ALLOWED_USERS    Comma-separated Matrix user IDs (@user:server)
-
-    MATRIX_ALLOWED_ROOMS    Comma-separated Matrix room IDs allowed to trigger turns
-
-    MATRIX_HOME_ROOM        Room ID for cron/notification delivery
-
-    MATRIX_REACTIONS        Set "false" to disable processing lifecycle reactions
-
-                            (eyes/checkmark/cross). Default: true
-
-    MATRIX_REQUIRE_MENTION      Require @mention in rooms (default: true)
-
-    MATRIX_FREE_RESPONSE_ROOMS  Comma-separated room IDs exempt from mention requirement
-
-                                (alias of matrix.free_response_rooms)
-
-    MATRIX_ALLOWED_ROOMS    Comma-separated room IDs; if set, bot ONLY responds
-
-                            in these rooms (whitelist, DMs exempt; alias of
-
-                            matrix.allowed_rooms)
-
-    MATRIX_IGNORE_USER_PATTERNS Comma-separated regular expressions for appservice /
-
+    MATRIX_HOMESERVER            Homeserver URL (e.g. https://matrix.example.org)
+    MATRIX_ACCESS_TOKEN          Access token (preferred auth method)
+    MATRIX_USER_ID               Full user ID (@bot:server); required for password login
+    MATRIX_PASSWORD              Password (alternative to access token)
+    MATRIX_ENCRYPTION            Set "true" to enable E2EE
+    MATRIX_E2EE_MODE             off | optional | required; overrides MATRIX_ENCRYPTION
+    MATRIX_DEVICE_ID             Stable device ID for E2EE persistence across restarts
+    MATRIX_PROXY                 HTTP(S) or SOCKS proxy URL for Matrix traffic
+    MATRIX_ALLOWED_USERS         Comma-separated Matrix user IDs (@user:server)
+    MATRIX_ALLOWED_ROOMS         Comma-separated room IDs allowed to trigger turns
+    MATRIX_HOME_ROOM             Room ID used for cron/notification delivery
+    MATRIX_REACTIONS             Set "false" to disable lifecycle reactions
+                                (eyes/checkmark/cross); default true
+    MATRIX_REQUIRE_MENTION       Require an @mention in rooms; default true
+    MATRIX_FREE_RESPONSE_ROOMS   Comma-separated room IDs exempt from the mention
+                                requirement (alias of matrix.free_response_rooms)
+    MATRIX_IGNORE_USER_PATTERNS  Comma-separated regular expressions for appservice /
                                 bridge ghost user IDs to ignore
 
-    MATRIX_PROCESS_NOTICES      Set "true" to process inbound m.notice events
-
-                                (default: false)
-
-    MATRIX_ALLOW_ROOM_MENTIONS  Allow outbound @room mentions to notify whole rooms
-
-                                (default: false)
-
-    MATRIX_TOOLS_ALLOW_REDACTION
-
-                              Allow Matrix redaction tool execution (default: false)
-
-    MATRIX_TOOLS_ALLOW_INVITES Allow Matrix invite tool execution (default: false)
-
-    MATRIX_TOOLS_ALLOW_ROOM_CREATE
-
-                              Allow Matrix room creation tool execution (default: false)
-
-    MATRIX_AUTO_THREAD          Auto-create threads for room messages (default: true)
-
-    MATRIX_DM_AUTO_THREAD       Auto-create threads for DM messages (default: false)
-
-    MATRIX_RECOVERY_KEY         Recovery key for cross-signing verification after device key rotation
-
-    MATRIX_DM_MENTION_THREADS   Create a thread when bot is @mentioned in a DM (default: false)
-
-    MATRIX_ALLOW_PUBLIC_ROOMS   Allow Matrix tools to create public rooms (default: false)
-
-    MATRIX_MAX_MESSAGE_LENGTH   Outbound message chunk size in characters (default: 16000)
-
-    MATRIX_APPROVAL_REQUIRE_SENDER
-
-                              Require reaction controls to come from the original requester
-
-                              when requester metadata is available (default: true)
-
-    MATRIX_APPROVAL_TIMEOUT_SECONDS
-
-                              Reaction approval/model-picker timeout (default: 300)
+    MATRIX_ALLOWED_ROOMS         Comma-separated room IDs; when set the bot only
+                                responds in these rooms (whitelist, DMs exempt;
+                                alias of matrix.allowed_rooms)
+    MATRIX_PROCESS_NOTICES       Set "true" to process inbound m.notice events;
+                                default false
+    MATRIX_ALLOW_ROOM_MENTIONS   Allow outbound @room mentions to notify whole rooms;
+                                default false
+    MATRIX_TOOLS_ALLOW_REDACTION Allow Matrix redaction tool execution; default false
+    MATRIX_TOOLS_ALLOW_INVITES   Allow Matrix invite tool execution; default false
+    MATRIX_TOOLS_ALLOW_ROOM_CREATE Allow Matrix room creation tool execution;
+                                default false
+    MATRIX_AUTO_THREAD           Auto-create threads for room messages; default true
+    MATRIX_DM_AUTO_THREAD        Auto-create threads for DM messages; default false
+    MATRIX_RECOVERY_KEY          Recovery key used to verify cross-signing after a
+                                device key rotation
+    MATRIX_DM_MENTION_THREADS    Create a thread when the bot is @mentioned in a DM;
+                                default false
+    MATRIX_ALLOW_PUBLIC_ROOMS    Allow Matrix tools to create public rooms; default false
+    MATRIX_MAX_MESSAGE_LENGTH    Outbound chunk size in characters; default 16000
+    MATRIX_APPROVAL_REQUIRE_SENDER Require reaction controls to come from the
+                                original requester when requester metadata exists;
+                                default true
+    MATRIX_APPROVAL_TIMEOUT_SECONDS Timeout in seconds for reaction approval and
+                                model-picker prompts; default 300
 
 """
 
@@ -157,215 +114,178 @@ import markdown as _md
 from aiohttp_socks import ProxyConnector
 
 
-
-
 from mautrix.types import (
-
     ContentURI,
-
     EventID,
-
     EventType,
-
     PaginationDirection,
-
     PresenceState,
-
     RoomCreatePreset,
-
     RoomID,
-
     SyncToken,
-
     TrustState,
-
     UserID,
-
 )
 
-from encre.gateway.config import Platform, PlatformConfig
+from encre.pluginapi import Platform, PlatformConfig
 
-from encre.gateway.platforms.base import (
-
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
-
     MessageEvent,
-
     MessageType,
-
     ProcessingOutcome,
-
     SendResult,
-
     resolve_proxy_url,
-
     proxy_kwargs_for_aiohttp,
-
     _ssrf_redirect_guard,
-
 )
 
-from encre.gateway.platforms.helpers import ThreadParticipationTracker
+from encre.pluginapi.gateway import ThreadParticipationTracker
 
 
 logger = logging.getLogger(__name__)
 
 
 _MATRIX_BANG_COMMAND_RE = re.compile(
-
     r"^!([A-Za-z][A-Za-z0-9_-]*)(?=$|\s)(.*)$",
-
     re.DOTALL,
-
 )
 
 
 def _resolve_matrix_bang_command(name: str) -> str | None:
-
     """Resolve a ``!command`` token to a dispatchable Encre command token.
 
+    Matrix clients reserve a leading ``/`` for client-local commands, so users
+    cannot type gateway commands directly. ``!command`` is therefore accepted as
+    an alias, but only for tokens the gateway can actually dispatch: an ordinary
+    exclamation stays ordinary chat text.
 
-
-    Matrix clients often reserve leading ``/`` for local client commands.
-
-    Encre accepts ``!command`` as a Matrix-friendly alias, but only for
-
-    commands that the gateway can actually dispatch so ordinary exclamations
-
-    remain normal chat text.
-
-
-
-    Returns the token form that actually resolves (which may differ from
-
-    *name* only by underscore->hyphen normalization, e.g. ``reload_skills`` ->
-
-    ``reload-skills``) so the emitted ``/command`` always resolves downstream,
-
-    or ``None`` when *name* is not a known command. Aliases are intentionally
-
-    left as-is -- the gateway dispatcher resolves them to their canonical name.
-
+    Returns:
+        The candidate that resolves, which differs from *name* only by
+        underscore-to-hyphen normalisation (``reload_skills`` ->
+        ``reload-skills``) so the emitted ``/command`` always resolves
+        downstream. ``None`` when *name* is not a known command. Aliases are
+        passed through untouched because the gateway dispatcher canonicalises
+        them itself.
     """
 
     if not name:
-
         return None
 
-    # Try the raw lowercased token first, then its hyphenated variant, so
-
-    # forms like ``!reload_skills`` resolve against ``reload-skills``. We emit
-
-    # whichever candidate resolved (not a forced canonical form) to preserve
-
-    # alias passthrough -- the gateway dispatcher canonicalizes aliases itself.
+    # Try the raw lowercased token first, then its hyphenated variant, so a form
+    # like ``!reload_skills`` still resolves against ``reload-skills``.
 
     candidates = [name.lower()]
 
     hyphenated = name.lower().replace("_", "-")
 
     if hyphenated != candidates[0]:
-
         candidates.append(hyphenated)
 
     try:
-
-        from encre.commands import is_gateway_known_command
+        from encre.pluginapi.system import is_gateway_known_command
 
         for candidate in candidates:
-
             if is_gateway_known_command(candidate):
-
                 return candidate
 
     except Exception:
-
-        logger.debug(
-
-            "Matrix: is_gateway_known_command failed for %r", name, exc_info=True
-
-        )
+        logger.debug("Matrix: is_gateway_known_command failed for %r", name, exc_info=True)
 
     try:
-
         from agent.skill_commands import get_skill_commands
 
         skill_commands = get_skill_commands() or {}
 
-        # Skill command keys are stored slash-prefixed (e.g. "/arxiv"), so
-
-        # compare against the "/candidate" form, not the bare token.
+        # Skill command keys are stored with a leading slash (e.g. "/arxiv"),
+        # so compare the "/candidate" form rather than the bare token.
 
         for candidate in candidates:
-
             if f"/{candidate}" in skill_commands:
-
                 return candidate
 
     except Exception:
-
         logger.debug("Matrix: get_skill_commands failed for %r", name, exc_info=True)
 
     return None
 
 
 def _normalize_matrix_bang_command(text: str) -> str:
+    """Rewrite a leading Matrix ``!command`` alias into Encre ``/command`` text.
 
-    """Convert Matrix ``!command`` aliases to normal Encre ``/command`` text."""
+    Text that does not start with ``!``, that does not match the bang-command
+    pattern, or whose token is not a known gateway/skill command is returned
+    unchanged so ordinary exclamations survive intact.
+    """
 
     if not text or not text.startswith("!"):
-
         return text
 
     match = _MATRIX_BANG_COMMAND_RE.match(text)
 
     if not match:
-
         return text
 
     resolved = _resolve_matrix_bang_command(match.group(1))
 
     if resolved is None:
-
         return text
 
     return f"/{resolved}{match.group(2) or ''}"
 
 
 class _MatrixHtmlSanitizer(HTMLParser):
-
-    """Allowlist sanitizer for Matrix-compatible formatted HTML."""
+    """Rebuild untrusted HTML onto the small allowlist Matrix clients render."""
 
     _ALLOWED_TAGS = {
-
-        "a", "b", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3",
-
-        "h4", "h5", "h6", "hr", "i", "li", "ol", "p", "pre", "s", "strike",
-
-        "strong", "table", "tbody", "td", "th", "thead", "tr", "ul",
-
+        "a",
+        "b",
+        "blockquote",
+        "br",
+        "code",
+        "del",
+        "em",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "hr",
+        "i",
+        "li",
+        "ol",
+        "p",
+        "pre",
+        "s",
+        "strike",
+        "strong",
+        "table",
+        "tbody",
+        "td",
+        "th",
+        "thead",
+        "tr",
+        "ul",
     }
 
     _VOID_TAGS = {"br", "hr"}
 
     def __init__(self) -> None:
-
         """Configure the parser to keep character references verbatim.
 
-        Passing ``convert_charrefs=False`` makes :meth:`handle_entityref` and
-
+        ``convert_charrefs=False`` makes :meth:`handle_entityref` and
         :meth:`handle_charref` fire instead of the parser silently folding
-
-        ``&amp;`` into ``&``.  The sanitizer re-emits references itself, so
-
+        ``&amp;`` into ``&``. The sanitizer re-emits references itself, so
         collapsing them here would let ``&lt;script&gt;`` reach the output as a
-
         literal ``<script>`` tag.
 
-        Invariant: ``_parts`` and ``_skip_depth`` must start empty/zero, since
+        Attributes:
+            _parts: Fragments accumulated by the callbacks; :meth:`get_html` is
+                the only reader.
+            _skip_depth: Depth inside a dropped ``script``/``style`` subtree.
 
-        :meth:`get_html` is the only reader of the accumulated fragments.
-
+        Both start empty/zero so the first callback always appends.
         """
 
         super().__init__(convert_charrefs=False)
@@ -375,27 +295,20 @@ class _MatrixHtmlSanitizer(HTMLParser):
         self._skip_depth = 0
 
     @staticmethod
-
     def _safe_url(value: str) -> str:
-
         """Validate an ``href`` value before it is emitted into Matrix HTML.
 
         Matrix clients fetch links on the user's behalf, so an unsanitized
-
         attribute is a client-side open redirect and a potential SSRF vector.
-
         Control characters are stripped first because they can terminate a
-
-        scheme scan early (``java\\x00script:``), then only the schemes the
-
-        Matrix HTML spec renders as real links are admitted.
+        scheme scan early (``java\\x00script:``); only the schemes the Matrix
+        HTML spec renders as real links are admitted.
 
         Args:
             value: Raw attribute text as parsed from the inbound event.
 
         Returns:
             The cleaned URL, or an empty string when no link should be kept.
-
         """
 
         stripped = re.sub(r"[\x00-\x1f\x7f]+", "", value or "").strip()
@@ -405,23 +318,19 @@ class _MatrixHtmlSanitizer(HTMLParser):
         scheme = match.group(1).lower() if match else ""
 
         if scheme and scheme not in {"http", "https", "matrix", "mailto"}:
-
             return ""
 
         return stripped
 
     def _safe_attrs(self, tag: str, attrs: list[tuple[str, str | None]]) -> str:
-
         """Render the attribute subset that is legal for one allowlisted tag.
 
-        Only two attributes survive, each gated on its tag: ``href`` on
-        ``<a>`` (re-validated by :meth:`_safe_url`) and ``class`` on ``<code>``
+        Only two attributes survive, each gated on its tag: ``href`` on ``<a>``
+        (re-validated by :meth:`_safe_url`) and ``class`` on ``<code>``
         (restricted to a ``language-*`` token so syntax highlighting works
-        without enabling arbitrary CSS hooks).
-
-        Every ``on*`` handler is dropped unconditionally, which is what blocks
-
-        event-handler attributes such as ``onclick`` from reaching a client.
+        without enabling arbitrary CSS hooks). Every ``on*`` handler is dropped
+        unconditionally, which is what blocks event-handler attributes such as
+        ``onclick`` from reaching a client.
 
         Args:
             tag: Lowercased tag name being emitted.
@@ -431,44 +340,36 @@ class _MatrixHtmlSanitizer(HTMLParser):
         Returns:
             A concatenated `` key="escaped"`` fragment, safe to append directly
             to the opening tag.
-
         """
 
         safe: list[str] = []
 
         for key, value in attrs:
-
             attr = str(key or "").lower()
 
             raw_value = "" if value is None else str(value)
 
             if attr.startswith("on"):
-
                 continue
 
             if tag == "a" and attr == "href":
-
                 href = self._safe_url(raw_value)
 
                 if href:
-
                     safe.append(f' href="{_html_escape(href, quote=True)}"')
 
             elif tag == "code" and attr == "class":
-
                 if re.fullmatch(r"language-[A-Za-z0-9_+.-]{1,64}", raw_value):
-
                     safe.append(f' class="{_html_escape(raw_value, quote=True)}"')
 
         return "".join(safe)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Emit an opening tag when allowlisted and not inside a skipped region.
 
-        """Emit an opening tag if it is allowlisted and not inside a skipped region.
-
-        ``script`` and ``style`` are not merely dropped -- they increment
-        :attr:`_skip_depth` so their entire subtree (including the matching end
-        tag) is swallowed.  Without that counter a payload such as
+        ``script`` and ``style`` are more than dropped: they increment
+        :attr:`_skip_depth` so their whole subtree (matching end tag included) is
+        swallowed. Without that counter a payload such as
         ``<script><b>x</b></script>`` would leak the inner ``<b>`` through.
 
         Void tags (``br``, ``hr``) are emitted with no attributes and never get a
@@ -478,27 +379,22 @@ class _MatrixHtmlSanitizer(HTMLParser):
             tag: Tag name as parsed (not necessarily lowercase yet).
             attrs: Parsed ``(name, value)`` pairs, filtered by
                 :meth:`_safe_attrs` before emission.
-
         """
 
         tag = tag.lower()
 
         if tag in {"script", "style"}:
-
             self._skip_depth += 1
 
             return
 
         if self._skip_depth:
-
             return
 
         if tag not in self._ALLOWED_TAGS:
-
             return
 
         if tag in self._VOID_TAGS:
-
             self._parts.append(f"<{tag}>")
 
             return
@@ -506,115 +402,93 @@ class _MatrixHtmlSanitizer(HTMLParser):
         self._parts.append(f"<{tag}{self._safe_attrs(tag, attrs)}>")
 
     def handle_endtag(self, tag: str) -> None:
+        """Emit a closing tag, or close a skipped region by decrementing it.
 
-        """Emit a closing tag, or decrement the skip counter on a skipped region.
-
-        A ``</script>`` or ``</style>`` that closes a region opened in
+        A ``</script>`` or ``</style>`` that ends a region opened in
         :meth:`handle_starttag` must only decrement :attr:`_skip_depth`; emitting
-        it would inject a stray tag the client cannot parse.  Anything inside a
+        it would inject a stray tag the client cannot parse. Anything inside a
         skip region, or a tag that was never emitted, is dropped silently so the
         output stays well-formed even for unbalanced input.
 
         Args:
             tag: Closing tag name as parsed.
-
         """
 
         tag = tag.lower()
 
         if tag in {"script", "style"} and self._skip_depth:
-
             self._skip_depth -= 1
 
             return
 
         if self._skip_depth or tag not in self._ALLOWED_TAGS or tag in self._VOID_TAGS:
-
             return
 
         self._parts.append(f"</{tag}>")
 
     def handle_data(self, data: str) -> None:
+        """Escape and accumulate a text node that sits outside any skipped region.
 
-        """Escape and accumulate a text node outside any skipped region.
-
-        Text is the one payload that cannot be structurally filtered by an
-        allowlist, so it is HTML-escaped wholesale.  A data node inside a
-        ``script``/``style`` subtree is dropped rather than escaped -- escaping it
-        would still leak visible text between tags the client was never meant to
-        see.
+        Text is the one payload an allowlist cannot filter structurally, so it is
+        HTML-escaped wholesale. A data node inside a ``script``/``style`` subtree
+        is dropped rather than escaped, because escaping would still leak visible
+        text between tags the client was never meant to see.
 
         Args:
             data: Raw text between tags, exactly as the parser split it.
-
         """
 
         if not self._skip_depth:
-
             self._parts.append(_html_escape(data))
 
     def handle_entityref(self, name: str) -> None:
-
         """Re-emit a named entity reference such as ``&amp;`` or ``&nbsp;``.
 
-        Because :meth:`__init__` sets ``convert_charrefs=False``, entity refs
-        arrive here instead of being folded into literal characters.  Re-emitting
-        the ``&name;`` form preserves the original meaning: folding ``&lt;`` into
-        ``<`` and then escaping would double-encode it to ``&amp;lt;``.
+        :meth:`__init__` sets ``convert_charrefs=False``, so entity refs arrive
+        here instead of being folded into literal characters. Re-emitting the
+        ``&name;`` form preserves the original meaning: folding ``&lt;`` into ``<``
+        and then escaping would double-encode it to ``&amp;lt;``.
 
         Args:
             name: Entity name without the surrounding ``&`` and ``;``.
-
         """
 
         if not self._skip_depth:
-
             self._parts.append(f"&{name};")
 
     def handle_charref(self, name: str) -> None:
-
         """Re-emit a numeric character reference such as ``&#60;`` or ``&#x3C;``.
 
-        Counterpart of :meth:`handle_entityref` for the numeric form.  The ``name``
-        argument is either decimal or ``x``-prefixed hex; both round-trip correctly
-        when re-emitted verbatim, so no base detection is needed here.
+        Counterpart of :meth:`handle_entityref` for the numeric form. ``name`` is
+        either decimal or ``x``-prefixed hex; both round-trip correctly when
+        re-emitted verbatim, so no base detection is needed here.
 
         Args:
             name: Numeric reference without the surrounding ``&`` and ``;``.
-
         """
 
         if not self._skip_depth:
-
             self._parts.append(f"&#{name};")
 
     def get_html(self) -> str:
-
         """Return the sanitized HTML accumulated by the parser callbacks.
 
         Every callback appends through ``_parts``, so the result is the
-
-        concatenation of the tags, text nodes, and entity references that
-
-        survived the allowlist.  The input must have been handed to :meth:`feed`
-
-        and :meth:`close` before calling this; :func:`_sanitize_matrix_html`
-
-        always does so.
+        concatenation of the tags, text nodes, and entity references that survived
+        the allowlist. The input must have been handed to :meth:`feed` and
+        :meth:`close` before calling this; :func:`_sanitize_matrix_html` always
+        does so.
 
         Returns:
             The joined fragment string, possibly empty for a fully stripped input.
-
         """
 
         return "".join(self._parts)
 
 
 @dataclass(frozen=True)
-
 class MatrixRoomIdentity:
-
-    """Resolved Matrix room identity for routing and prompt context."""
+    """Room identity resolved for routing decisions and prompt context."""
 
     room_id: str
 
@@ -640,38 +514,25 @@ class MatrixRoomIdentity:
 
 
 @dataclass
-
 class _MatrixApprovalPrompt:
-
-    """Tracks a pending Matrix reaction-based exec approval prompt."""
+    """State of one pending exec approval answered through Matrix reactions."""
 
     def __init__(
-
         self,
-
         session_key: str,
-
         chat_id: str,
-
         message_id: str,
-
         resolved: bool = False,
-
         requester_user_id: str | None = None,
-
         expires_at: float | None = None,
-
     ):
-
         """Record the request a reaction approval prompt is answering.
 
         Approval prompts live entirely in Matrix reaction state, so this dataclass
-
         is the join key between the message the bot posted, the session that asked
-        for approval, and the reactor who answered.  ``bot_reaction_events`` holds
-        the emoji-to-event-id map of the bot's own control reactions so they can be
-
-        redacted when the prompt resolves or expires.
+        for approval, and the reactor who answered. ``bot_reaction_events`` maps
+        each emoji the bot itself added to its reaction event id, so those control
+        reactions can be redacted when the prompt resolves or expires.
 
         Args:
             session_key: Session that requested the approval.
@@ -682,7 +543,6 @@ class _MatrixApprovalPrompt:
                 ``None`` when that metadata was unavailable.
             expires_at: Monotonic deadline, or ``None`` for a prompt that never
                 times out.
-
         """
 
         self.session_key = session_key
@@ -701,10 +561,8 @@ class _MatrixApprovalPrompt:
 
 
 @dataclass
-
 class _MatrixModelPickerPrompt:
-
-    """Tracks a pending Matrix reaction-based model picker prompt."""
+    """State of one pending model picker answered through Matrix reactions."""
 
     chat_id: str
 
@@ -726,10 +584,8 @@ class _MatrixModelPickerPrompt:
 
 
 @dataclass
-
 class _MatrixChoicePickerPrompt:
-
-    """Tracks a pending Matrix reaction-based choice picker (/reasoning, /fast)."""
+    """State of one pending choice picker prompt (for example /reasoning, /fast)."""
 
     chat_id: str
 
@@ -750,87 +606,86 @@ class _MatrixChoicePickerPrompt:
     bot_reaction_events: dict[str, str] = field(default_factory=dict)
 
 
-# Matrix message size limit. The spec allows large events (~65 KB), but very
-
-# large bodies can render poorly in some clients. The previous 4,000-char
-
-# default was overly conservative and split Markdown tables mid-row (#53026).
-
+# Outbound chunk size. Matrix permits very large events (~65 KB), but some
+# clients render oversized bodies poorly, so long messages are split here.
+# _resolve_max_message_length clamps any configured value into [500, ceiling],
+# keeping Markdown tables from being cut mid-row at small chunk sizes.
 DEFAULT_MAX_MESSAGE_LENGTH = 16000
 
 MATRIX_MAX_MESSAGE_LENGTH_CEILING = 65535
 
 
 def _resolve_max_message_length(config) -> int:
+    """Resolve the outbound chunk size.
 
-    """Resolve outbound chunk size from config, env, or plugin registry."""
+    Resolution order: ``config.extra["max_message_length"]``, then the
+    ``MATRIX_MAX_MESSAGE_LENGTH`` environment variable, then the ``max_message_length``
+    advertised by the ``matrix`` entry in the plugin registry, and finally
+    :data:`DEFAULT_MAX_MESSAGE_LENGTH`.
+
+    Args:
+        config: Platform configuration carrying an ``extra`` mapping.
+
+    Returns:
+        An integer chunk size clamped to ``[500, MATRIX_MAX_MESSAGE_LENGTH_CEILING]``.
+        A value that cannot be parsed as an integer falls back to the default.
+    """
 
     extra = getattr(config, "extra", {}) or {}
 
     raw = extra.get("max_message_length")
 
     if raw is None:
-
         raw = os.getenv("MATRIX_MAX_MESSAGE_LENGTH")
 
     if raw is None:
-
         try:
-
-            from encre.gateway.platform_registry import platform_registry
+            from encre.pluginapi.gateway import platform_registry
 
             entry = platform_registry.get("matrix")
 
             if entry and entry.max_message_length:
-
                 raw = entry.max_message_length
 
         except Exception:
-
             pass
 
     if raw is None:
-
         return DEFAULT_MAX_MESSAGE_LENGTH
 
     try:
-
         value = int(raw)
 
     except (TypeError, ValueError):
-
         return DEFAULT_MAX_MESSAGE_LENGTH
 
     return max(500, min(value, MATRIX_MAX_MESSAGE_LENGTH_CEILING))
 
 
-# Back-compat alias for callers/tests that import the module constant.
+# Module-level alias kept for callers and tests that read a constant name.
 
 MAX_MESSAGE_LENGTH = DEFAULT_MAX_MESSAGE_LENGTH
 
 
-# Store directory for E2EE keys and sync state.
+# E2EE key and sync-state store location. Going through get_data_dir() means
+# every configured profile owns its own Matrix store instead of sharing one.
 
-# Uses get_data_dir() so each profile gets its own Matrix store.
+from encre.pluginapi.system import get_data_dir
 
-from encre.config import get_data_dir
 
 def _get_encre_dir(*paths):
-
     """Join *paths* onto the per-profile Encre data directory.
 
-    Indirected through :func:`encre.config.get_data_dir` rather than using a
-    fixed path so each configured profile gets its own Matrix store and sync
-    state instead of sharing one on disk.
+    Routing through :func:`encre.config.get_data_dir` rather than a fixed path
+    is what lets each configured profile keep separate Matrix store and sync
+    state on disk.
 
     Args:
         paths: Path segments appended after the data directory.
 
     Returns:
-        A :class:`pathlib.Path` for the composed location.  The directory is
-
-        not created here; callers create it lazily when they first write.
-
+        A :class:`pathlib.Path` for the composed location. The directory is not
+        created here; callers create it lazily on first write.
     """
 
     from pathlib import Path
@@ -843,273 +698,211 @@ _STORE_DIR = _get_encre_dir("platforms/matrix/store", "matrix/store")
 _CRYPTO_DB_PATH = _STORE_DIR / "crypto.db"
 
 
-# Grace period: ignore messages older than this many seconds before startup.
+# Grace period in seconds: messages timestamped further before startup than this
+# are treated as initial-sync backfill and dropped.
 
 _STARTUP_GRACE_SECONDS = 5
 
 
-_OUTBOUND_MENTION_RE = re.compile(
+_OUTBOUND_MENTION_RE = re.compile(r"(?<![\w/])(@[0-9A-Za-z._=/-]+:[0-9A-Za-z.-]+(?::\d+)?)")
 
-    r"(?<![\w/])(@[0-9A-Za-z._=/-]+:[0-9A-Za-z.-]+(?::\d+)?)"
 
+_E2EE_INSTALL_HINT = "Install with: pip install 'mautrix[encryption]' asyncpg aiosqlite  (requires libolm C library)"
+
+
+_MATRIX_IMAGE_FILENAME_EXTS = frozenset(
+    {
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".gif",
+        ".webp",
+        ".bmp",
+        ".svg",
+        ".heic",
+        ".heif",
+        ".avif",
+    }
 )
-
-
-_E2EE_INSTALL_HINT = (
-
-    "Install with: pip install 'mautrix[encryption]' asyncpg aiosqlite  "
-
-    "(requires libolm C library)"
-
-)
-
-
-_MATRIX_IMAGE_FILENAME_EXTS = frozenset({
-
-    ".jpg",
-
-    ".jpeg",
-
-    ".png",
-
-    ".gif",
-
-    ".webp",
-
-    ".bmp",
-
-    ".svg",
-
-    ".heic",
-
-    ".heif",
-
-    ".avif",
-
-})
 
 
 _MATRIX_MODEL_PICKER_REACTIONS = (
-
     "1\ufe0f\u20e3",
-
     "2\ufe0f\u20e3",
-
     "3\ufe0f\u20e3",
-
     "4\ufe0f\u20e3",
-
     "5\ufe0f\u20e3",
-
     "6\ufe0f\u20e3",
-
     "7\ufe0f\u20e3",
-
     "8\ufe0f\u20e3",
-
     "9\ufe0f\u20e3",
-
     "\U0001f51f",
-
 )
 
 
-# Choice pickers (/reasoning, /fast) can need more than 10 slots
-
-# (8 effort levels + none + reset/show/hide = 12), so extend the keycap
-
-# set with lettered squares.
+# Choice pickers (/reasoning, /fast) can need more than ten slots (eight effort
+# levels + none + reset/show/hide = 12), so the keycap set is extended with
+# lettered squares.
 
 _MATRIX_CHOICE_PICKER_REACTIONS = _MATRIX_MODEL_PICKER_REACTIONS + (
-
     "\U0001f170\ufe0f",  # keycap A
-
     "\U0001f171\ufe0f",  # keycap B
-
 )
 
 
 _MATRIX_CAPABILITIES: Dict[str, str] = {
-
     "text": "yes",
-
     "threads": "yes",
-
     "reactions": "yes",
-
     "approvals": "yes",
-
     "model picker": "yes",
-
     "thinking panes": "yes",
-
     "images": "yes",
-
     "multiple images": "yes",
-
     "files": "yes",
-
     "voice/audio": "yes",
-
     "video": "yes",
-
     "E2EE": "off / optional / required",
-
     "diagnostics": "yes",
-
 }
 
 
 def get_matrix_capabilities() -> Dict[str, str]:
+    """Return a copy of the Matrix gateway capability matrix.
 
-    """Return Matrix gateway capabilities for docs and release checks."""
+    Consumed by docs generation and release checks to report which features the
+    Matrix connector exposes.
+
+    Returns:
+        A fresh dict of ``capability -> description`` pairs that callers are free
+        to mutate.
+    """
 
     return dict(_MATRIX_CAPABILITIES)
 
 
 def _looks_like_matrix_image_filename(text: str) -> bool:
+    """Return True when Matrix image body text is just the transport filename.
 
-    """Return True when Matrix image body text is probably just a transport filename.
+    Matrix ``m.image`` events populate ``content.body`` with the uploaded filename
+    when the user added no caption. Treating that filename as user-authored text
+    would confuse downstream vision enrichment.
 
-
-
-    Matrix ``m.image`` events commonly populate ``content.body`` with the uploaded
-
-    filename when the user did not add a caption. Treating that raw filename as
-
-    user-authored text confuses downstream vision enrichment.
-
+    Returns:
+        True only for a single path component carrying an image extension, either
+        recognised by :func:`mimetypes.guess_type` or listed in
+        ``_MATRIX_IMAGE_FILENAME_EXTS``. Multi-line text, directory-looking input,
+        and extensionless names return False.
     """
 
     candidate = str(text or "").strip()
 
     if not candidate or "\n" in candidate or candidate.endswith("/"):
-
         return False
 
     name = Path(candidate).name
 
     if not name or name != candidate:
-
         return False
 
     suffix = Path(name).suffix.lower()
 
     if not suffix:
-
         return False
 
     guessed_type, _ = mimetypes.guess_type(name)
 
     if guessed_type and guessed_type.startswith("image/"):
-
         return True
 
     return suffix in _MATRIX_IMAGE_FILENAME_EXTS
 
 
 def _matrix_event_timestamp_seconds(event: Any) -> float:
+    """Return a Matrix event timestamp in seconds, accepting ms or sec values.
 
-    """Return a Matrix event timestamp in seconds, accepting ms or sec values."""
+    Reads ``event.timestamp`` first and falls back to
+    ``event.server_timestamp``.
 
-    raw_ts = (
+    Args:
+        event: Matrix event carrying an integer timestamp.
 
-        getattr(event, "timestamp", None)
+    Returns:
+        The timestamp in seconds, or ``0.0`` when it is absent or unparsable.
+        Values above ``10_000_000_000`` are treated as milliseconds and scaled
+        down by a thousand.
+    """
 
-        or getattr(event, "server_timestamp", None)
-
-        or 0
-
-    )
+    raw_ts = getattr(event, "timestamp", None) or getattr(event, "server_timestamp", None) or 0
 
     if not raw_ts:
-
         return 0.0
 
     try:
-
         ts = float(raw_ts)
 
     except (TypeError, ValueError):
-
         return 0.0
 
-    # Matrix origin_server_ts is milliseconds. Some tests/fakes and SDK objects
-
-    # expose seconds; do not turn those into 1970-era timestamps.
+    # Matrix origin_server_ts is in milliseconds, but some test doubles and SDK
+    # objects expose seconds; leave those untouched so they do not become
+    # 1970-era timestamps.
 
     if ts > 10_000_000_000:
-
         return ts / 1000.0
 
     return ts
 
 
 def _create_matrix_session(proxy_url: str | None):
-
-    """Create an ``aiohttp.ClientSession`` whose proxy applies to *all* requests.
-
-
+    """Create an ``aiohttp.ClientSession`` whose proxy applies to every request.
 
     mautrix's ``HTTPAPI._send()`` calls ``session.request()`` without forwarding
+    per-request ``proxy=`` kwargs, so the proxy has to be attached at session
+    scope. HTTP(S) proxies use aiohttp's native ``proxy=`` parameter, which sets
+    a default for all requests; SOCKS proxies need ``aiohttp_socks.ProxyConnector``
+    instead (connector-level).
 
-    per-request ``proxy=`` kwargs.  For HTTP(S) proxies we use aiohttp's native
+    Args:
+        proxy_url: Resolved proxy URL, or ``None`` when no proxy is configured.
 
-    ``proxy=`` session parameter which sets a default for every request.  For SOCKS
-
-    we use ``aiohttp_socks.ProxyConnector`` (connector-level).
-
-    When no proxy is configured we enable ``trust_env`` so standard env vars
-
-    (``HTTP_PROXY`` / ``HTTPS_PROXY``) are honoured automatically.
-
+    Returns:
+        A ``ClientSession`` with :data:`trust_env` enabled when no proxy is set,
+        so ``HTTP_PROXY`` / ``HTTPS_PROXY`` are honoured automatically.
     """
 
     import aiohttp
 
     if not proxy_url:
-
         return aiohttp.ClientSession(trust_env=True)
 
     if proxy_url.split("://")[0].lower().startswith("socks"):
-
         from aiohttp_socks import ProxyConnector
 
         return aiohttp.ClientSession(
-
             connector=ProxyConnector.from_url(proxy_url, rdns=True),
-
         )
 
     return aiohttp.ClientSession(proxy=proxy_url)
 
 
 def _check_e2ee_deps() -> bool:
+    """Return True when the mautrix E2EE dependencies are importable.
 
-    """Return True if mautrix E2EE dependencies are available.
+    Four symbols are probed together: the python-olm binding
+    (``mautrix.crypto.OlmMachine``), the SQLite crypto store backend
+    (``mautrix.crypto.store.asyncpg.PgCryptoStore``, which also backs the sqlite
+    store in mautrix 0.21), and the two drivers used at connect time
+    (``asyncpg`` for the ``upgrade_table`` machinery and ``aiosqlite`` for the
+    ``sqlite:///`` URL passed to ``Database.create``). Missing any of them makes
+    encrypted rooms fail at connect time with an opaque
+    ``No module named 'asyncpg'``.
 
-
-
-    Verifies python-olm (via mautrix.crypto.OlmMachine), the SQLite crypto
-
-    store backend (mautrix.crypto.store.asyncpg.PgCryptoStore -- yes, the
-
-    PgCryptoStore class also drives the sqlite backend in mautrix 0.21),
-
-    and the database drivers actually used at connect time (``asyncpg`` for
-
-    the underlying upgrade_table machinery, ``aiosqlite`` for the
-
-    ``sqlite:///`` URL we pass to ``Database.create``).  Without all four,
-
-    encrypted rooms fail at connect time with a confusing
-
-    ``No module named 'asyncpg'`` (#31116).
-
+    Returns:
+        True when every dependency imports, False when any is missing.
     """
 
     try:
-
         from mautrix.crypto import OlmMachine  # noqa: F401
 
         from mautrix.crypto.store.asyncpg import PgCryptoStore  # noqa: F401
@@ -1121,79 +914,102 @@ def _check_e2ee_deps() -> bool:
         return True
 
     except (ImportError, AttributeError):
-
         return False
 
 
 def _normalize_e2ee_mode(value: Any) -> str:
+    """Normalise a raw E2EE setting to one of off/optional/required.
 
-    """Normalize Matrix E2EE mode to off/optional/required."""
+    Args:
+        value: Raw setting from config or environment, in any casing.
+
+    Returns:
+        ``"required"``, ``"optional"``, or ``"off"``; anything unrecognised
+        (including empty input) normalises to ``"off"``.
+    """
 
     raw = str(value or "").strip().lower()
 
     if raw in ("required", "require", "true", "1", "yes", "on"):
-
         return "required"
 
     if raw in ("optional", "prefer", "preferred"):
-
         return "optional"
 
     return "off"
 
 
 def _resolve_e2ee_mode(extra: Optional[Dict[str, Any]] = None) -> str:
+    """Resolve the E2EE mode, honouring the MATRIX_ENCRYPTION flag.
 
-    """Resolve E2EE mode with MATRIX_ENCRYPTION backwards compatibility."""
+    An explicit ``extra["e2ee_mode"]`` or ``MATRIX_E2EE_MODE`` wins and is
+    passed through :func:`_normalize_e2ee_mode`. Without one, the boolean
+    ``extra["encryption"]`` / ``MATRIX_ENCRYPTION`` flag maps to ``"required"``
+    when set and ``"off"`` otherwise.
+
+    Args:
+        extra: Platform configuration mapping, or ``None``.
+
+    Returns:
+        One of ``"off"``, ``"optional"``, ``"required"``.
+    """
 
     extra = extra or {}
 
     explicit = extra.get("e2ee_mode") or os.getenv("MATRIX_E2EE_MODE", "")
 
     if explicit:
-
         return _normalize_e2ee_mode(explicit)
 
     legacy_enabled = extra.get(
-
         "encryption",
-
         os.getenv("MATRIX_ENCRYPTION", "").lower() in ("true", "1", "yes"),
-
     )
 
     return "required" if legacy_enabled else "off"
 
 
 def _redact_matrix_value(value: Any) -> str:
+    """Return a safe, non-reversible placeholder for Matrix diagnostics.
 
-    """Return a safe, non-reversible preview for Matrix diagnostics."""
+    Anything non-empty collapses to ``"***"`` so tokens, keys, and device
+    identifiers never appear in logs; empty input stays empty.
+
+    Args:
+        value: Value to redact.
+
+    Returns:
+        ``"***"`` for non-blank input, ``""`` for blank input.
+    """
 
     text = str(value or "").strip()
 
     if not text:
-
         return ""
 
     return "***"
 
 
 def _write_matrix_recovery_key_output_file(recovery_key: str) -> Optional[Path]:
+    """Write a generated recovery key to an operator-chosen file.
 
-    """Write a generated Matrix recovery key to an operator-chosen file.
+    The target comes from ``MATRIX_RECOVERY_KEY_OUTPUT_FILE``. The file is
+    created exclusively with mode 0600 and is never overwritten, so a repeated
+    bootstrap cannot clobber an operator's stored key.
 
+    Args:
+        recovery_key: Key material to persist; never logged.
 
+    Returns:
+        The written path, or ``None`` when the target is not configured.
 
-    The file is created with mode 0600 and never overwritten. Returns the path
-
-    when written, otherwise None.
-
+    Raises:
+        FileExistsError: When the target file already exists.
     """
 
     output_file = os.getenv("MATRIX_RECOVERY_KEY_OUTPUT_FILE", "").strip()
 
     if not output_file:
-
         return None
 
     path = Path(output_file).expanduser()
@@ -1205,21 +1021,16 @@ def _write_matrix_recovery_key_output_file(recovery_key: str) -> Optional[Path]:
     fd = os.open(path, flags, 0o600)
 
     try:
-
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-
             fh.write(recovery_key)
 
             fh.write("\n")
 
     except Exception:
-
         try:
-
             os.close(fd)
 
         except OSError:
-
             pass
 
         raise
@@ -1228,121 +1039,96 @@ def _write_matrix_recovery_key_output_file(recovery_key: str) -> Optional[Path]:
 
 
 def _get_matrix_recovery_key_output_target() -> tuple[Optional[Path], str]:
+    """Return a usable recovery-key output path, or a reason it is unusable.
 
-    """Return a usable one-time recovery-key output path, or a redacted reason."""
+    Pre-validates ``MATRIX_RECOVERY_KEY_OUTPUT_FILE`` without writing anything.
+
+    Returns:
+        ``(path, "")`` when the target can be created, otherwise
+        ``(None, reason)`` where reason is ``"not_configured"``,
+        ``"exists"``, or ``"unusable: <error>"``.
+    """
 
     output_file = os.getenv("MATRIX_RECOVERY_KEY_OUTPUT_FILE", "").strip()
 
     if not output_file:
-
         return None, "not_configured"
 
     path = Path(output_file).expanduser()
 
     if path.exists():
-
         return None, "exists"
 
     try:
-
         path.parent.mkdir(parents=True, exist_ok=True)
 
     except Exception as exc:
-
         return None, f"unusable: {exc}"
 
     return path, ""
 
 
 def _handle_generated_matrix_recovery_key(mxid: str, recovery_key: str) -> None:
+    """Persist or report a freshly generated recovery key without logging it.
 
-    """Handle a freshly generated Matrix recovery key without logging it."""
+    The key is written only to the configured one-shot output file; it is never
+    emitted through the logger. Failures degrade to operator guidance messages.
+
+    Args:
+        mxid: Matrix user id whose cross-signing keys were bootstrapped.
+        recovery_key: Generated key material; never logged.
+    """
 
     try:
-
         output_path = _write_matrix_recovery_key_output_file(recovery_key)
 
     except FileExistsError:
-
         logger.warning(
-
             "Matrix: bootstrapped cross-signing for %s. Recovery key output file "
-
             "already exists; refusing to overwrite. Store the generated key "
-
             "securely and set MATRIX_RECOVERY_KEY for future restarts.",
-
             mxid,
-
         )
 
         return
 
     except Exception as exc:
-
         logger.warning(
-
             "Matrix: bootstrapped cross-signing for %s, but failed to write "
-
             "MATRIX_RECOVERY_KEY_OUTPUT_FILE: %s. Store the generated key "
-
             "securely and set MATRIX_RECOVERY_KEY for future restarts.",
-
             mxid,
-
             exc,
-
         )
 
         return
 
     if output_path:
-
         logger.warning(
-
             "Matrix: bootstrapped cross-signing for %s. A new recovery key was "
-
             "written to %s with mode 0600. Move it to your secret store and set "
-
             "MATRIX_RECOVERY_KEY for future restarts.",
-
             mxid,
-
             output_path,
-
         )
 
     else:
-
         logger.warning(
-
             "Matrix: bootstrapped cross-signing for %s. A new recovery key was "
-
             "generated but will not be logged. Set MATRIX_RECOVERY_KEY_OUTPUT_FILE "
-
             "to write it once with mode 0600, or configure MATRIX_RECOVERY_KEY "
-
             "from your Matrix client before future restarts.",
-
             mxid,
-
         )
 
     def _sanitize_matrix_html(html: str) -> str:
+        """Sanitize untrusted HTML down to the subset Matrix clients render.
 
-        """Sanitize untrusted HTML into the subset Matrix clients render.
-
-        Runs *html* through :class:`_MatrixHtmlSanitizer` and returns the
-
-        rebuilt document.  If the sanitizer itself raises -- which happens on
-
-        genuinely malformed markup that :class:`html.parser.HTMLParser` refuses
-
-        to walk -- the fallback is to HTML-escape the whole string, so a broken
-
-        payload degrades to literal visible text instead of reaching the room as
-
-        executable markup.
+        Runs *html* through :class:`_MatrixHtmlSanitizer` and returns the rebuilt
+        document. If the sanitizer itself raises -- which happens on markup that
+        :class:`html.parser.HTMLParser` refuses to walk -- the input is HTML-
+        escaped wholesale, so a broken payload degrades to visible literal text
+        rather than reaching the room as executable markup.
 
         Args:
             html: Raw HTML, typically the ``formatted_body`` of an inbound
@@ -1351,13 +1137,11 @@ def _handle_generated_matrix_recovery_key(mxid: str, recovery_key: str) -> None:
         Returns:
             Allowlisted HTML, or an escaped plain-text string when sanitizing
             fails outright.
-
         """
 
         sanitizer = _MatrixHtmlSanitizer()
 
     try:
-
         sanitizer.feed(html or "")
 
         sanitizer.close()
@@ -1365,86 +1149,85 @@ def _handle_generated_matrix_recovery_key(mxid: str, recovery_key: str) -> None:
         return sanitizer.get_html()
 
     except Exception:
-
         return _html_escape(html or "")
 
 
 def _redact_url_for_log(url: str) -> str:
+    """Strip the query string and fragment from a URL before logging it.
 
-    """Strip query/fragment from URLs before logging signed media links."""
+    Signed Matrix media links carry bearer-style tokens in their query string, so
+    only scheme, host, and path are safe to print. Input that carries neither a
+    scheme nor a host is handled by splitting on ``?`` and ``#`` directly.
+
+    Args:
+        url: URL to redact.
+
+    Returns:
+        The redacted URL, or ``"<url>"`` when it cannot be parsed at all.
+    """
 
     try:
-
         parts = urlsplit(str(url))
 
         if not parts.scheme and not parts.netloc:
-
             return str(url).split("?", 1)[0].split("#", 1)[0]
 
         return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
     except Exception:
-
         return "<url>"
 
 
 def _pre_sanitize_matrix_markdown(text: str) -> str:
+    """Strip dangerous raw HTML before Markdown conversion can escape it.
 
-    """Remove unsafe raw HTML before Markdown conversion can escape it."""
+    Three sweeps run in order: whole ``<script>``/``<style>`` elements are
+    deleted, inline ``on*`` event-handler attributes are removed, and
+    ``href``/``src`` attributes carrying ``javascript:``, ``data:``, or
+    ``vbscript:`` schemes are removed. Falsy input is returned unchanged.
+
+    Args:
+        text: Markdown that may embed raw HTML.
+
+    Returns:
+        The input with the unsafe constructs removed.
+    """
 
     result = re.sub(
-
         r"(?is)<\s*(script|style)\b[^>]*>.*?<\s*/\s*\1\s*>",
-
         "",
-
         text or "",
-
     )
 
     result = re.sub(
-
         r"""(?is)\s+on[a-z0-9_-]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""",
-
         "",
-
         result,
-
     )
 
     result = re.sub(
-
         r"""(?is)\s+(href|src)\s*=\s*("[^"]*(?:javascript|data|vbscript):[^"]*"|'[^']*(?:javascript|data|vbscript):[^']*'|[^\s>]*(?:javascript|data|vbscript):[^\s>]*)""",
-
         "",
-
         result,
-
     )
 
     return result
 
 
 def check_matrix_requirements() -> bool:
+    """Return True when the Matrix adapter has credentials and dependencies.
 
-    """Return True if the Matrix adapter can be used.
+    Returns False with a log message unless ``MATRIX_HOMESERVER`` is set and an
+    access token or a password is configured. Missing packages are then handled
+    through the ``platform.matrix`` feature group:
+    :func:`tools.lazy_deps.ensure_and_bind` installs the whole group (mautrix,
+    Markdown, aiosqlite, asyncpg, aiohttp-socks) and the nested ``_import``
+    callback rebinds the ``mautrix.types`` globals it returns. Requiring E2EE
+    while its dependencies are missing returns False; optional E2EE only warns.
 
-
-
-    Lazy-installs the full ``platform.matrix`` feature group via
-
-    ``tools.lazy_deps.ensure_and_bind`` whenever any of the declared
-
-    packages (mautrix, Markdown, aiosqlite, asyncpg, aiohttp-socks) is
-
-    missing -- not just mautrix itself.  Previously this short-circuited on
-
-    ``import mautrix``, which left the other four packages uninstalled
-
-    forever and broke E2EE connect with ``No module named 'asyncpg'``
-
-    (#31116).  Rebinds module-level type globals on success.
-
+    Returns:
+        True when the adapter may connect, False when configuration or
+        dependencies are insufficient.
     """
 
     token = os.getenv("MATRIX_ACCESS_TOKEN", "")
@@ -1454,33 +1237,26 @@ def check_matrix_requirements() -> bool:
     homeserver = os.getenv("MATRIX_HOMESERVER", "")
 
     if not token and not password:
-
         logger.debug("Matrix: neither MATRIX_ACCESS_TOKEN nor MATRIX_PASSWORD set")
 
         return False
 
     if not homeserver:
-
         logger.warning("Matrix: MATRIX_HOMESERVER not set")
 
         return False
 
-    # Check whether any package in the platform.matrix feature group is
-
-    # missing.  ``feature_missing`` is cheap (per-spec importlib.metadata
-
-    # lookups) and correctly handles ``mautrix[encryption]`` by stripping
-
-    # the extras marker before checking the bare package.
+    # See whether any package of the platform.matrix feature group is missing.
+    # ``feature_missing`` is cheap (per-spec importlib.metadata lookups) and
+    # handles ``mautrix[encryption]`` correctly by stripping the extras marker
+    # before checking the bare package.
 
     try:
-
         from tools.lazy_deps import feature_missing, ensure_and_bind
 
         missing = feature_missing("platform.matrix")
 
     except Exception as exc:  # pragma: no cover -- defensive
-
         logger.debug("Matrix: lazy_deps lookup failed: %s", exc)
 
         missing = ()
@@ -1490,78 +1266,55 @@ def check_matrix_requirements() -> bool:
     if missing or ensure_and_bind is None:
 
         def _import():
+            """Re-import the mautrix type aliases and return a rebind mapping.
 
-            """Re-import the mautrix type aliases and hand back a rebind mapping.
-
-            This is the ``ensure_and_bind`` callback.  Running the imports here,
-
-            rather than at module top, is what lets :func:`check_matrix_requirements`
-
-            trigger an install first and only then bind the symbols into module
-
-            globals; importing eagerly would permanently shadow the stubs defined
-
-            in the ``ImportError`` branch and break the "adapter unavailable" path.
+            This is the ``ensure_and_bind`` callback. Running the imports here,
+            rather than at module top, is what lets
+            :func:`check_matrix_requirements` trigger an install first and only
+            then bind the symbols into module globals; importing eagerly would
+            permanently shadow the names used by the "adapter unavailable" path.
 
             Returns:
                 A ``name -> class`` mapping of every ``mautrix.types`` symbol this
-
                 module uses, so the caller can ``globals().update`` them in one
-
-                step and keep the stub-free names live for the rest of the process.
-
+                step and keep them live for the rest of the process.
             """
 
             from mautrix.types import (
-
-                ContentURI, EventID, EventType, PaginationDirection,
-
-                PresenceState, RoomCreatePreset, RoomID, SyncToken,
-
-                TrustState, UserID,
-
+                ContentURI,
+                EventID,
+                EventType,
+                PaginationDirection,
+                PresenceState,
+                RoomCreatePreset,
+                RoomID,
+                SyncToken,
+                TrustState,
+                UserID,
             )
 
             return {
-
                 "ContentURI": ContentURI,
-
                 "EventID": EventID,
-
                 "EventType": EventType,
-
                 "PaginationDirection": PaginationDirection,
-
                 "PresenceState": PresenceState,
-
                 "RoomCreatePreset": RoomCreatePreset,
-
                 "RoomID": RoomID,
-
                 "SyncToken": SyncToken,
-
                 "TrustState": TrustState,
-
                 "UserID": UserID,
-
             }
 
         if ensure_and_bind is None:
-
             return False
 
         if not ensure_and_bind("platform.matrix", _import, globals(), prompt=False):
-
             logger.warning(
-
                 "Matrix: required packages not installed (%s). "
-
                 "Run: pip install 'mautrix[encryption]' asyncpg aiosqlite "
-
                 "Markdown aiohttp-socks",
-
                 ", ".join(missing) if missing else "platform.matrix",
-
             )
 
             return False
@@ -1569,68 +1322,43 @@ def check_matrix_requirements() -> bool:
     e2ee_mode = _resolve_e2ee_mode()
 
     if e2ee_mode == "required" and not _check_e2ee_deps():
-
         logger.error(
-
             "Matrix: E2EE is required but dependencies are missing. %s. "
-
             "Without this, encrypted rooms will not work. "
-
             "Set MATRIX_E2EE_MODE=off to disable E2EE.",
-
             _E2EE_INSTALL_HINT,
-
         )
 
         return False
 
     if e2ee_mode == "optional" and not _check_e2ee_deps():
-
         logger.warning(
-
             "Matrix: E2EE optional but dependencies are missing. %s",
-
             _E2EE_INSTALL_HINT,
-
         )
 
     return True
 
 
 class _CryptoStateStore:
+    """Adapter satisfying the mautrix crypto StateStore interface.
 
-    """Adapter that satisfies the mautrix crypto StateStore interface.
-
-
-
-    OlmMachine requires a StateStore with ``is_encrypted``,
-
-    ``get_encryption_info``, and ``find_shared_rooms``.  The basic
-
-    ``MemoryStateStore`` from ``mautrix.client`` doesn't implement these,
-
-    so we provide simple implementations that consult the client's room
-
-    state.
-
+    ``OlmMachine`` requires a StateStore exposing ``is_encrypted``,
+    ``get_encryption_info``, and ``find_shared_rooms``. The basic
+    ``MemoryStateStore`` from ``mautrix.client`` does not implement those, so
+    this wrapper provides them by consulting the client's room state instead.
     """
 
     def __init__(self, client_state_store: Any, joined_rooms: set):
-
         """Wrap the SDK's memory state store with the methods OlmMachine expects.
 
         Args:
-            client_state_store: The underlying ``mautrix`` state store.  Only
-
+            client_state_store: The underlying ``mautrix`` state store. Only
                 consulted for ``get_encryption_info`` when that method exists;
-
                 otherwise every method degrades to a safe default.
-            joined_rooms: Snapshot of room ids the bot has joined.  Held by
-
+            joined_rooms: Snapshot of the room ids the bot has joined. Held by
                 reference so ``find_shared_rooms`` stays current as sync adds
-
                 rooms during a live connection.
-
         """
 
         self._ss = client_state_store
@@ -1638,15 +1366,11 @@ class _CryptoStateStore:
         self._joined_rooms = joined_rooms
 
     async def is_encrypted(self, room_id: str) -> bool:
-
         """Report whether a room is an E2EE room.
 
         Delegates to :meth:`get_encryption_info` and treats a ``None`` result as
-
         "not encrypted", which is the value OlmMachine uses to decide whether to
-
-        encrypt an outgoing event.  Rooms with no encryption info are therefore
-
+        encrypt an outgoing event. Rooms with no encryption info are therefore
         treated as plaintext, matching Matrix behaviour for unencrypted rooms.
 
         Args:
@@ -1654,21 +1378,16 @@ class _CryptoStateStore:
 
         Returns:
             ``True`` when encryption state exists for the room, ``False`` otherwise.
-
         """
 
         return (await self.get_encryption_info(room_id)) is not None
 
     async def get_encryption_info(self, room_id: str):
-
         """Fetch encryption state for a room, tolerating a store without it.
 
         Not every ``mautrix`` build exposes ``get_encryption_info`` on its state
-
-        store.  When it is absent this returns ``None`` rather than raising, so
-
-        the adapter degrades to non-E2EE operation instead of crashing at crypto
-
+        store. When it is absent this returns ``None`` rather than raising, so the
+        adapter degrades to non-E2EE operation instead of crashing during crypto
         initialisation.
 
         Args:
@@ -1676,66 +1395,56 @@ class _CryptoStateStore:
 
         Returns:
             The store's encryption info, or ``None`` when unavailable.
-
         """
 
         if hasattr(self._ss, "get_encryption_info"):
-
             return await self._ss.get_encryption_info(room_id)
 
         return None
 
     async def find_shared_rooms(self, user_id: str) -> list:
-
         """Return every room the bot has joined, regardless of *user_id*.
 
         OlmMachine calls this to discover which rooms need group sessions for a
 
-        counterparty.  A full scan is O(n) per user and unnecessary precision
-        here would only reduce key distribution, so the whole join set is
-        returned.
+        counterparty. A full scan is O(n) per user and narrowing it would only
+        reduce key distribution, so the whole join set is returned.
 
         Args:
             user_id: Counterparty the SDK asked about; intentionally unused.
 
         Returns:
             A copy of the joined room ids as a list.
-
         """
 
-        # Return all joined rooms -- simple but correct for a single-user bot.
+        # All joined rooms are returned: exact per-user filtering is unnecessary
+        # for a single-account bot and would only withhold keys.
 
         return list(self._joined_rooms)
 
 
 class MatrixAdapter(BasePlatformAdapter):
-
-    """Gateway adapter for Matrix (any homeserver)."""
+    """Gateway adapter for Matrix, working against any homeserver."""
 
     supports_code_blocks = True  # Matrix renders fenced code blocks (HTML/markdown)
 
     splits_long_messages = True  # send() chunks via truncate_message(max_message_length)
 
-    # Matrix clients commonly reserve typed "/" for client-local commands;
-
-    # the adapter accepts "!command" as the alias that always reaches Encre
-
-    # (see _normalize_matrix_bang_command), so instruction text shows "!".
+    # Matrix clients reserve a typed "/" for client-local commands, so "!" is
+    # advertised as the command prefix: _normalize_matrix_bang_command rewrites
+    # "!command" into the "/command" form the gateway dispatcher handles.
 
     typed_command_prefix = "!"
 
-    # Class-level defaults so partially-constructed instances (tests build
-
-    # adapters via object.__new__ without __init__) keep working; __init__
-
-    # overrides both from _resolve_max_message_length().
+    # Class-level defaults keep partially-constructed instances usable (tests
+    # build adapters with object.__new__ and skip __init__); __init__ overrides
+    # both of them from _resolve_max_message_length().
 
     max_message_length = DEFAULT_MAX_MESSAGE_LENGTH
 
     _split_threshold = DEFAULT_MAX_MESSAGE_LENGTH - 100
 
     def __init__(self, config: PlatformConfig):
-
         """Build the Matrix adapter and resolve every runtime setting from config.
 
         The platform half of the Encre pipeline: ``GatewayRunner`` instantiates
@@ -1747,57 +1456,42 @@ class MatrixAdapter(BasePlatformAdapter):
         Configuration is layered on purpose -- ``config.extra`` first, then the
         ``MATRIX_*`` environment variables -- so a YAML ``matrix:`` block can
         override a machine-wide env var without either one being authoritative on
-        its own.  Connection fields are stored here but the ``mautrix`` client is
+        its own. Connection fields are stored here but the ``mautrix`` client is
         not opened until :meth:`connect`, keeping construction synchronous and
         side-effect free for tests.
 
         Args:
             config: Platform-scoped configuration carrying credentials plus an
                 ``extra`` dict of platform-specific overrides.
-
         """
 
         super().__init__(config, Platform.MATRIX)
 
         self.max_message_length = _resolve_max_message_length(config)
 
-        # Mirror other platform adapters for tests/tooling that read MAX_MESSAGE_LENGTH.
+        # Expose the resolved chunk size under the historical uppercase name too,
+        # for tooling that reads MAX_MESSAGE_LENGTH off an adapter instance.
 
         self.MAX_MESSAGE_LENGTH = self.max_message_length
 
-        # When a chunk is near the outbound limit, a continuation is almost certain.
+        # A chunk this close to the outbound limit is almost certainly split, so
+        # splitting starts here rather than at the hard ceiling.
 
         self._split_threshold = max(100, self.max_message_length - 100)
 
-        self._homeserver: str = (
-
-            config.extra.get("homeserver", "") or os.getenv("MATRIX_HOMESERVER", "")
-
-        ).rstrip("/")
+        self._homeserver: str = (config.extra.get("homeserver", "") or os.getenv("MATRIX_HOMESERVER", "")).rstrip("/")
 
         self._access_token: str = config.token or os.getenv("MATRIX_ACCESS_TOKEN", "")
 
-        self._user_id: str = config.extra.get("user_id", "") or os.getenv(
+        self._user_id: str = config.extra.get("user_id", "") or os.getenv("MATRIX_USER_ID", "")
 
-            "MATRIX_USER_ID", ""
-
-        )
-
-        self._password: str = config.extra.get("password", "") or os.getenv(
-
-            "MATRIX_PASSWORD", ""
-
-        )
+        self._password: str = config.extra.get("password", "") or os.getenv("MATRIX_PASSWORD", "")
 
         self._e2ee_mode: str = _resolve_e2ee_mode(config.extra)
 
         self._encryption: bool = self._e2ee_mode != "off"
 
-        self._device_id: str = config.extra.get("device_id", "") or os.getenv(
-
-            "MATRIX_DEVICE_ID", ""
-
-        )
+        self._device_id: str = config.extra.get("device_id", "") or os.getenv("MATRIX_DEVICE_ID", "")
 
         self._device_id_unverified: bool = False
 
@@ -1813,21 +1507,13 @@ class MatrixAdapter(BasePlatformAdapter):
 
         self._startup_ts: float = 0.0
 
-        # Clock-skew detection: count grace-check drops that happen well
-
-        # after startup (i.e. not initial-sync backfill).  If the host's
-
-        # system clock is set ahead of real time, the startup grace check
-
-        # `event_ts < startup_ts - 5` silently drops every live message.
-
-        # See #12614 -- the symptom is "bot joins rooms but never replies".
-
-        # Drops only count when their skew matches the first sampled drop
-
-        # (within 60s), so varied-age backfill from freshly-invited rooms
-
-        # doesn't trip the heuristic.
+        # Clock-skew detection. If the host's system clock runs ahead of real
+        # time, the startup grace check `event_ts < startup_ts - 5` silently
+        # drops every live message and the symptom is "bot joins rooms but never
+        # replies". Only drops that happen well after startup (i.e. not initial-
+        # sync backfill) are counted, and a drop only counts when its skew matches
+        # the first sampled one within 60s, so backfill from freshly-invited
+        # rooms -- which spans hours or days -- does not trip the heuristic.
 
         self._late_grace_drops: int = 0
 
@@ -1837,7 +1523,7 @@ class MatrixAdapter(BasePlatformAdapter):
 
         self._last_sync_ts: float = 0.0
 
-        # Cache: room_id -> bool (is DM)
+        # Cached DM status keyed by room id.
 
         self._dm_rooms: Dict[str, bool] = {}
 
@@ -1846,24 +1532,19 @@ class MatrixAdapter(BasePlatformAdapter):
         self._room_identity_cached_at: Dict[str, float] = {}
 
         try:
-
-            self._room_identity_ttl_seconds = float(
-
-                os.getenv("MATRIX_ROOM_IDENTITY_TTL_SECONDS", "60")
-
-            )
+            self._room_identity_ttl_seconds = float(os.getenv("MATRIX_ROOM_IDENTITY_TTL_SECONDS", "60"))
 
         except ValueError:
-
             self._room_identity_ttl_seconds = 60.0
 
         self._room_identity_cache_max = 256
 
-        # Set of room IDs we've joined
+        # Room ids the bot is currently joined to.
 
         self._joined_rooms: Set[str] = set()
 
-        # Event deduplication (bounded deque keeps newest entries)
+        # Event deduplication: the bounded deque keeps the newest ids while the
+        # set gives O(1) membership tests.
 
         from collections import deque
 
@@ -1871,15 +1552,12 @@ class MatrixAdapter(BasePlatformAdapter):
 
         self._processed_events_set: set = set()
 
-        # Buffer for undecrypted events pending key receipt.
-
-        # Each entry: (room_id, event, timestamp)
-
-        # Thread participation tracking (for require_mention bypass)
+        # Thread participation tracker: marks thread roots the bot takes part in
+        # so require_mention can be bypassed inside them.
 
         self._threads = ThreadParticipationTracker("matrix")
 
-        # Mention/thread gating -- parsed once from config.extra or env vars.
+        # Mention/thread gating flags, parsed once from config.extra or env vars.
 
         self._require_mention: bool = self._parse_require_mention(config)
 
@@ -1888,179 +1566,110 @@ class MatrixAdapter(BasePlatformAdapter):
         free_rooms_raw = config.extra.get("free_response_rooms")
 
         if free_rooms_raw is None:
-
             free_rooms_raw = os.getenv("MATRIX_FREE_RESPONSE_ROOMS", "")
 
         if isinstance(free_rooms_raw, list):
-
-            self._free_rooms: Set[str] = {
-
-                str(r).strip() for r in free_rooms_raw if str(r).strip()
-
-            }
+            self._free_rooms: Set[str] = {str(r).strip() for r in free_rooms_raw if str(r).strip()}
 
         else:
+            self._free_rooms: Set[str] = {r.strip() for r in str(free_rooms_raw).split(",") if r.strip()}
 
-            self._free_rooms: Set[str] = {
-
-                r.strip() for r in str(free_rooms_raw).split(",") if r.strip()
-
-            }
-
-        # If non-empty, bot ONLY responds in these rooms (whitelist); DMs exempt.
+        # When non-empty this is a room whitelist: the bot responds only in these
+        # rooms. DMs are exempt so personal chats keep working.
 
         allowed_rooms_raw = config.extra.get("allowed_rooms")
 
         if allowed_rooms_raw is None:
-
             allowed_rooms_raw = os.getenv("MATRIX_ALLOWED_ROOMS", "")
 
         if isinstance(allowed_rooms_raw, list):
-
-            self._allowed_rooms: Set[str] = {
-
-                str(r).strip() for r in allowed_rooms_raw if str(r).strip()
-
-            }
+            self._allowed_rooms: Set[str] = {str(r).strip() for r in allowed_rooms_raw if str(r).strip()}
 
         else:
+            self._allowed_rooms: Set[str] = {r.strip() for r in str(allowed_rooms_raw).split(",") if r.strip()}
 
-            self._allowed_rooms: Set[str] = {
-
-                r.strip() for r in str(allowed_rooms_raw).split(",") if r.strip()
-
-            }
-
-        self._allow_room_mentions: bool = os.getenv(
-
-            "MATRIX_ALLOW_ROOM_MENTIONS", "false"
-
-        ).lower() in ("true", "1", "yes")
+        self._allow_room_mentions: bool = os.getenv("MATRIX_ALLOW_ROOM_MENTIONS", "false").lower() in ("true", "1", "yes")
 
         self._auto_thread: bool = os.getenv("MATRIX_AUTO_THREAD", "true").lower() in (
-
             "true",
-
             "1",
-
             "yes",
-
         )
 
-        self._dm_auto_thread: bool = os.getenv(
+        self._dm_auto_thread: bool = os.getenv("MATRIX_DM_AUTO_THREAD", "false").lower() in {"true", "1", "yes"}
 
-            "MATRIX_DM_AUTO_THREAD", "false"
-
-        ).lower() in {"true", "1", "yes"}
-
-        self._dm_mention_threads: bool = os.getenv(
-
-            "MATRIX_DM_MENTION_THREADS", "false"
-
-        ).lower() in ("true", "1", "yes")
+        self._dm_mention_threads: bool = os.getenv("MATRIX_DM_MENTION_THREADS", "false").lower() in ("true", "1", "yes")
 
         raw_session_scope = os.getenv("MATRIX_SESSION_SCOPE", "auto").strip().lower()
 
-        self._matrix_session_scope = (
+        self._matrix_session_scope = raw_session_scope if raw_session_scope in {"auto", "room", "thread"} else "auto"
 
-            raw_session_scope if raw_session_scope in {"auto", "room", "thread"} else "auto"
+        self._process_notices: bool = os.getenv("MATRIX_PROCESS_NOTICES", "false").lower() in ("true", "1", "yes")
 
-        )
+        # Lifecycle reactions (eyes/checkmark/cross), toggled by MATRIX_REACTIONS.
 
-        self._process_notices: bool = os.getenv(
-
-            "MATRIX_PROCESS_NOTICES", "false"
-
-        ).lower() in ("true", "1", "yes")
-
-        # Reactions: configurable via MATRIX_REACTIONS (default: true).
-
-        self._reactions_enabled: bool = os.getenv(
-
-            "MATRIX_REACTIONS", "true"
-
-        ).lower() not in {"false", "0", "no"}
+        self._reactions_enabled: bool = os.getenv("MATRIX_REACTIONS", "true").lower() not in {"false", "0", "no"}
 
         self._pending_reactions: dict[tuple[str, str], str] = {}
 
-        # Delay before redacting reactions so Matrix homeservers have time to
-
-        # deliver the final message event without tripping "missing event"
-
-        # errors in some clients.  5s is empirically safe; not user-tunable --
-
-        # if that changes, add a config.yaml entry rather than an env var.
+        # Delay before redacting reactions: it lets homeservers deliver the final
+        # message event without tripping "missing event" errors in some clients.
+        # 5s is empirically safe. Deliberately not user-tunable -- if it ever
+        # needs tuning, add a config.yaml entry rather than an env var.
 
         self._reaction_redaction_delay_seconds = 5.0
 
         self._reaction_redaction_tasks: Set[asyncio.Task] = set()
 
-        # Proxy support -- resolve once at init, reuse for all HTTP traffic.
+        # Proxy: resolved once here and reused for every Matrix HTTP request.
 
         self._proxy_url: str | None = resolve_proxy_url(platform_env_var="MATRIX_PROXY")
 
         if self._proxy_url:
-
-            logger.info("Matrix: proxy configured �?%s", self._proxy_url)
+            logger.info("Matrix: proxy configured —%s", self._proxy_url)
 
         try:
-
             self._max_media_bytes = int(os.getenv("MATRIX_MAX_MEDIA_BYTES", str(100 * 1024 * 1024)))
 
         except ValueError:
-
             self._max_media_bytes = 100 * 1024 * 1024
 
-        # Text batching: merge rapid successive messages (Telegram-style).
+        # Text batching merges rapid successive messages into one turn
+        # (Telegram-style). Matrix clients split long messages around 4000 chars,
+        # so a second delay covers messages arriving as several chunks.
 
-        # Matrix clients split long messages around 4000 chars.
+        self._text_batch_delay_seconds = float(os.getenv("ENCRE_MATRIX_TEXT_BATCH_DELAY_SECONDS", "0.6"))
 
-        self._text_batch_delay_seconds = float(
-
-            os.getenv("ENCRE_MATRIX_TEXT_BATCH_DELAY_SECONDS", "0.6")
-
-        )
-
-        self._text_batch_split_delay_seconds = float(
-
-            os.getenv("ENCRE_MATRIX_TEXT_BATCH_SPLIT_DELAY_SECONDS", "2.0")
-
-        )
+        self._text_batch_split_delay_seconds = float(os.getenv("ENCRE_MATRIX_TEXT_BATCH_SPLIT_DELAY_SECONDS", "2.0"))
 
         self._pending_text_batches: Dict[str, MessageEvent] = {}
 
         self._pending_text_batch_tasks: Dict[str, asyncio.Task] = {}
 
-        # Matrix reaction-based dangerous command approvals.
+        # Reactions that drive the dangerous-command approval prompt, mapped to
+        # the approval scope they grant ("once" for this prompt only, "always"
+        # for repeated execution of the same command).
 
         self._approval_reaction_map = {
-            "\u2705": "once",            # �?approve this single prompt
-            "\U0001f501": "always",      # 🔁 repeat forever
-            "\U0001f502": "always",      # 🔂 repeat once-always
-            "\u267e\ufe0f": "always",    # ♾️ infinite approval
-            "\u267e": "always",          # �?            "\u274c": "deny",            # �?            "\U0001f6ab": "deny",        # 🚫
+            "\u2705": "once",  # — approve this single prompt
+            "\U0001f501": "always",  # 🔁 repeat forever
+            "\U0001f502": "always",  # 🔂 repeat once-always
+            "\u267e\ufe0f": "always",  # ♾️ infinite approval
+            "\u267e": "always",  # ♾️ infinite approval
+            "\u274c": "deny",  # ❌ deny
+            "\U0001f6ab": "deny",  # 🚫 deny
         }
 
         self._approval_prompts_by_event: Dict[str, _MatrixApprovalPrompt] = {}
 
         self._approval_prompt_by_session: Dict[str, str] = {}
 
-        self._approval_require_sender: bool = os.getenv(
-
-            "MATRIX_APPROVAL_REQUIRE_SENDER", "true"
-
-        ).lower() in ("true", "1", "yes")
+        self._approval_require_sender: bool = os.getenv("MATRIX_APPROVAL_REQUIRE_SENDER", "true").lower() in ("true", "1", "yes")
 
         try:
-
-            self._approval_timeout_seconds = int(
-
-                os.getenv("MATRIX_APPROVAL_TIMEOUT_SECONDS", "300")
-
-            )
+            self._approval_timeout_seconds = int(os.getenv("MATRIX_APPROVAL_TIMEOUT_SECONDS", "300"))
 
         except ValueError:
-
             self._approval_timeout_seconds = 300
 
         self._model_picker_prompts_by_event: Dict[str, _MatrixModelPickerPrompt] = {}
@@ -2069,11 +1678,7 @@ class MatrixAdapter(BasePlatformAdapter):
 
         allowed_users_raw = os.getenv("MATRIX_ALLOWED_USERS", "")
 
-        self._allowed_user_ids: Set[str] = {
-
-            u.strip() for u in allowed_users_raw.split(",") if u.strip()
-
-        }
+        self._allowed_user_ids: Set[str] = {u.strip() for u in allowed_users_raw.split(",") if u.strip()}
 
         self._allowed_room_ids: Set[str] = set(self._allowed_rooms)
 
@@ -2082,37 +1687,36 @@ class MatrixAdapter(BasePlatformAdapter):
         self._ignored_user_patterns: list[re.Pattern[str]] = []
 
         for pattern in (p.strip() for p in ignore_patterns_raw.split(",") if p.strip()):
-
             try:
-
                 self._ignored_user_patterns.append(re.compile(pattern))
 
             except re.error as exc:
-
                 logger.warning(
-
                     "Matrix: ignoring invalid MATRIX_IGNORE_USER_PATTERNS entry %r: %s",
-
                     pattern,
-
                     exc,
-
                 )
 
     def _is_duplicate_event(self, event_id) -> bool:
+        """Return True when this event id was already handled; track it otherwise.
 
-        """Return True if this event was already processed. Tracks the ID otherwise."""
+        A bounded deque keeps memory flat while the set gives O(1) membership
+        tests; when the deque is full the oldest id is evicted from both.
+
+        Args:
+            event_id: Event id to test and record.
+
+        Returns:
+            True when it was seen before, False the first time it is recorded.
+        """
 
         if not event_id:
-
             return False
 
         if event_id in self._processed_events_set:
-
             return True
 
         if len(self._processed_events) == self._processed_events.maxlen:
-
             evicted = self._processed_events[0]
 
             self._processed_events_set.discard(evicted)
@@ -2124,123 +1728,113 @@ class MatrixAdapter(BasePlatformAdapter):
         return False
 
     @staticmethod
-
     def _parse_require_mention(config) -> bool:
+        """Resolve the room require-mention flag from config or environment.
 
-        """Parse require_mention from config.extra or env var.
+        A YAML boolean passes through unchanged; string values are accepted in
+        their usual forms ("true", "false", "yes", "no", "on", "off", "1",
+        "0"), and anything else falls back to plain truthiness. When
+        ``config.extra`` carries no ``require_mention`` entry,
+        ``MATRIX_REQUIRE_MENTION`` is read instead, defaulting to ``true``.
 
+        Args:
+            config: Platform configuration carrying an ``extra`` mapping.
 
-
-        Handles both YAML booleans and string values (``\"true\"``, ``\"false\"``,
-
-        ``\"yes\"``, ``\"no\"``, ``\"on\"``, ``\"off\"``, ``\"1\"``, ``\"0\"``).
-
-        Falls back to ``MATRIX_REQUIRE_MENTION`` env var, default ``true``.
-
+        Returns:
+            True when an @mention is required in rooms.
         """
 
         configured = config.extra.get("require_mention")
 
         if configured is not None:
-
             if isinstance(configured, bool):
-
                 return configured
 
             if isinstance(configured, str):
-
                 return configured.lower() not in {"false", "0", "no", "off"}
 
             return bool(configured)
 
-        return os.getenv(
-
-            "MATRIX_REQUIRE_MENTION", "true"
-
-        ).lower() not in {"false", "0", "no", "off"}
+        return os.getenv("MATRIX_REQUIRE_MENTION", "true").lower() not in {"false", "0", "no", "off"}
 
     @staticmethod
-
     def _parse_thread_require_mention(config) -> bool:
+        """Resolve the thread require-mention flag from config or environment.
 
-        """Parse thread_require_mention from config.extra or env var.
+        Accepts the same string forms as :meth:`_parse_require_mention`, but is
+        off by default: ``MATRIX_THREAD_REQUIRE_MENTION`` falls back to
+        ``false``, so an @mention is only required inside a thread when the
+        operator explicitly turns the setting on.
 
+        Args:
+            config: Platform configuration carrying an ``extra`` mapping.
 
-
-        Handles both YAML booleans and string values (``\"true\"``, ``\"false\"``,
-
-        ``\"yes\"``, ``\"no\"``, ``\"on\"``, ``\"off\"``, ``\"1\"``, ``\"0\"``).
-
-        Falls back to ``MATRIX_THREAD_REQUIRE_MENTION`` env var, default ``false``.
-
-        Mirrors Discord adapter's parsing pattern.
-
+        Returns:
+            True when an @mention is required inside a thread.
         """
 
         configured = config.extra.get("thread_require_mention")
 
         if configured is not None:
-
             if isinstance(configured, bool):
-
                 return configured
 
             if isinstance(configured, str):
-
                 return configured.lower() not in {"false", "0", "no", "off"}
 
-            # int, float, etc. -- truthiness fallback
+            # Any other scalar (int, float, ...) falls back to plain truthiness.
 
             return bool(configured)
 
-        return os.getenv(
-
-            "MATRIX_THREAD_REQUIRE_MENTION", "false"
-
-        ).lower() in {"true", "1", "yes", "on"}
+        return os.getenv("MATRIX_THREAD_REQUIRE_MENTION", "false").lower() in {"true", "1", "yes", "on"}
 
     # ------------------------------------------------------------------
 
-    # E2EE helpers
+    # E2EE key verification helpers
 
     # ------------------------------------------------------------------
 
     @staticmethod
-
     def _extract_server_ed25519(device_keys_obj: Any) -> Optional[str]:
+        """Extract the ed25519 identity key from a DeviceKeys record.
 
-        """Extract the ed25519 identity key from a DeviceKeys object."""
+        Args:
+            device_keys_obj: Server-side device keys record exposing a ``keys``
+                mapping of key id to key value.
+
+        Returns:
+            The value stored under an ``ed25519:`` key id, or ``None`` when the
+            record carries no such key.
+        """
 
         for kid, kval in (getattr(device_keys_obj, "keys", {}) or {}).items():
-
             if str(kid).startswith("ed25519:"):
-
                 return str(kval)
 
         return None
 
-    async def _reverify_keys_after_upload(
+    async def _reverify_keys_after_upload(self, client: Any, local_ed25519: str) -> bool:
+        """Re-query the server after share_keys() and compare our ed25519 key.
 
-        self, client: Any, local_ed25519: str
+        Device identity keys are immutable, so a mismatch means this
+        installation is bound to a different device identity on the homeserver
+        and can never verify.
 
-    ) -> bool:
+        Args:
+            client: Connected mautrix client.
+            local_ed25519: This installation's local identity key.
 
-        """Re-query the server after share_keys() and verify our ed25519 key matches."""
+        Returns:
+            True when the server copy matches, or when there is no device id to
+            check against, False on a mismatch or a failed query.
+        """
 
         if not client.device_id or self._device_id_unverified:
-
-            logger.warning(
-
-                "Matrix: skipping post-upload key verification �?"
-
-                "device_id not yet established"
-
-            )
+            logger.warning("Matrix: skipping post-upload key verification —device_id not yet established")
 
             return True
 
         try:
-
             resp = await client.query_keys({client.mxid: [client.device_id]})
 
             dk = getattr(resp, "device_keys", {}) or {}
@@ -2250,27 +1844,19 @@ class MatrixAdapter(BasePlatformAdapter):
             dev = ud.get(str(client.device_id))
 
             if dev:
-
                 server_ed = self._extract_server_ed25519(dev)
 
                 if server_ed != local_ed25519:
-
                     logger.error(
-
                         "Matrix: device %s has immutable identity keys that "
-
                         "don't match this installation. Generate a new access "
-
                         "token with a fresh device.",
-
                         client.device_id,
-
                     )
 
                     return False
 
         except Exception as exc:
-
             logger.error("Matrix: post-upload key verification failed: %s", exc, exc_info=True)
 
             return False
@@ -2278,43 +1864,36 @@ class MatrixAdapter(BasePlatformAdapter):
         return True
 
     async def _verify_device_keys_on_server(self, client: Any, olm: Any) -> bool:
-
         """Verify our device keys are on the homeserver after loading crypto state.
 
+        Handles three situations: keys missing from the server (re-upload them),
+        keys that differ while the account is marked as shared (stale local
+        crypto state, refuse E2EE and point the operator at the store file), and
+        keys that differ while unshared (delete the stale server device, then
+        re-upload).
 
+        Args:
+            client: Connected mautrix client.
+            olm: Loaded OlmMachine.
 
-        Returns True if keys are valid or were successfully re-uploaded.
-
-        Returns False if verification fails (caller should refuse E2EE).
-
+        Returns:
+            True when the server keys are valid or were re-uploaded successfully,
+            False when verification fails and E2EE should be refused.
         """
 
         if not client.device_id or self._device_id_unverified:
-
-            logger.warning(
-
-                "Matrix: skipping device key verification �?"
-
-                "device_id not yet established"
-
-            )
+            logger.warning("Matrix: skipping device key verification —device_id not yet established")
 
             return True
 
         try:
-
             resp = await client.query_keys({client.mxid: [client.device_id]})
 
         except Exception as exc:
-
             logger.error(
-
-                "Matrix: cannot verify device keys on server: %s �?refusing E2EE",
-
+                "Matrix: cannot verify device keys on server: %s —refusing E2EE",
                 exc,
-
                 exc_info=True,
-
             )
 
             return False
@@ -2328,17 +1907,14 @@ class MatrixAdapter(BasePlatformAdapter):
         local_ed25519 = olm.account.identity_keys.get("ed25519")
 
         if not our_keys:
-
-            logger.warning("Matrix: device keys missing from server �?re-uploading")
+            logger.warning("Matrix: device keys missing from server —re-uploading")
 
             olm.account.shared = False
 
             try:
-
                 await olm.share_keys()
 
             except Exception as exc:
-
                 logger.error("Matrix: failed to re-upload device keys: %s", exc, exc_info=True)
 
                 return False
@@ -2348,73 +1924,40 @@ class MatrixAdapter(BasePlatformAdapter):
         server_ed25519 = self._extract_server_ed25519(our_keys)
 
         if server_ed25519 != local_ed25519:
-
             if olm.account.shared:
-
                 logger.error(
-
-                    "Matrix: server has different identity keys for device %s �?"
-
-                    "local crypto state is stale. Delete %s and restart.",
-
+                    "Matrix: server has different identity keys for device %s —local crypto state is stale. Delete %s and restart.",
                     client.device_id,
-
                     _CRYPTO_DB_PATH,
-
                 )
 
                 return False
 
             logger.warning(
-
-                "Matrix: server has stale keys for device %s �?attempting re-upload",
-
+                "Matrix: server has stale keys for device %s —attempting re-upload",
                 client.device_id,
-
             )
 
             try:
-
                 await client.api.request(
-
-                    client.api.Method.DELETE
-
-                    if hasattr(client.api, "Method")
-
-                    else "DELETE",
-
+                    client.api.Method.DELETE if hasattr(client.api, "Method") else "DELETE",
                     f"/_matrix/client/v3/devices/{client.device_id}",
-
                 )
 
-                logger.info(
-
-                    "Matrix: deleted stale device %s from server", client.device_id
-
-                )
+                logger.info("Matrix: deleted stale device %s from server", client.device_id)
 
             except Exception:
-
                 pass
 
             try:
-
                 await olm.share_keys()
 
             except Exception as exc:
-
                 logger.error(
-
-                    "Matrix: cannot upload device keys for %s: %s. "
-
-                    "Try generating a new access token to get a fresh device.",
-
+                    "Matrix: cannot upload device keys for %s: %s. Try generating a new access token to get a fresh device.",
                     client.device_id,
-
                     exc,
-
                     exc_info=True,
-
                 )
 
                 return False
@@ -2425,24 +1968,20 @@ class MatrixAdapter(BasePlatformAdapter):
 
     # ------------------------------------------------------------------
 
-    # Required overrides
+    # Required BasePlatformAdapter overrides
 
     # ------------------------------------------------------------------
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
-
-        """Connect to the Matrix homeserver and start syncing."""
+        """Authenticate, set up E2EE when configured, and start the sync loop."""
 
         self._device_id_unverified = False
 
         if self._client is not None:
-
             try:
-
                 await self.disconnect()
 
             except Exception as exc:
-
                 logger.warning("Matrix: error disconnecting before reconnect: %s", exc)
 
         from mautrix.api import HTTPAPI
@@ -2452,61 +1991,49 @@ class MatrixAdapter(BasePlatformAdapter):
         from mautrix.client.state_store import MemoryStateStore, MemorySyncStore
 
         if not self._homeserver:
-
             logger.error("Matrix: homeserver URL not configured")
 
             return False
 
-        # Ensure store dir exists for E2EE key persistence.
+        # Create the store directory so E2EE keys have somewhere to persist.
 
         _STORE_DIR.mkdir(parents=True, exist_ok=True)
 
-        # Create the HTTP API layer.
+        # Build the HTTP API layer on a session that carries the proxy for all requests.
 
         client_session = _create_matrix_session(self._proxy_url)
 
         api = HTTPAPI(
-
             base_url=self._homeserver,
-
             token=self._access_token or "",
-
             client_session=client_session,
-
         )
 
-        # Create the client.
+        # Build the client on in-memory state and sync stores; authentication
+        # happens a few lines below.
 
         state_store = MemoryStateStore()
 
         sync_store = MemorySyncStore()
 
         client = Client(
-
             mxid=UserID(self._user_id) if self._user_id else UserID(""),
-
             device_id=self._device_id or None,
-
             api=api,
-
             state_store=state_store,
-
             sync_store=sync_store,
-
         )
 
         self._client = client
 
-        # Authenticate.
+        # Authenticate with an access token, falling back to password login.
 
         if self._access_token:
-
             api.token = self._access_token
 
-            # Validate the token and learn user_id / device_id.
+            # Resolve the account and device identity from the token.
 
             try:
-
                 resp = await client.whoami()
 
                 resolved_user_id = getattr(resp, "user_id", "") or self._user_id
@@ -2514,95 +2041,57 @@ class MatrixAdapter(BasePlatformAdapter):
                 resolved_device_id = getattr(resp, "device_id", "")
 
                 if resolved_user_id:
-
                     self._user_id = str(resolved_user_id)
 
                     client.mxid = UserID(self._user_id)
 
-                # Prefer user-configured device_id for stable E2EE identity.
+                # A user-configured device id wins so the E2EE identity stays stable.
 
                 effective_device_id = self._device_id or resolved_device_id
 
                 if effective_device_id:
-
                     client.device_id = effective_device_id
 
                 if not client.device_id:
-
                     try:
-
                         dev_resp = await client.query_keys({client.mxid: []})
 
-                        all_devices = (
-
-                            (getattr(dev_resp, "device_keys", {}) or {})
-
-                            .get(str(client.mxid)) or {}
-
-                        )
+                        all_devices = (getattr(dev_resp, "device_keys", {}) or {}).get(str(client.mxid)) or {}
 
                         if len(all_devices) == 1:
-
                             client.device_id = next(iter(all_devices))
 
                         elif len(all_devices) == 0:
-
                             logger.warning(
-
-                                "Matrix: no devices found for %s �?"
-
-                                "key verification will be skipped",
-
+                                "Matrix: no devices found for %s —key verification will be skipped",
                                 client.mxid,
-
                             )
 
                     except Exception as exc:
-
-                        logger.warning(
-
-                            "Matrix: device list query failed: %s", exc
-
-                        )
+                        logger.warning("Matrix: device list query failed: %s", exc)
 
                 if not client.device_id:
-
                     logger.warning(
-
                         "Matrix: device_id could not be resolved for %s. "
-
                         "Set MATRIX_DEVICE_ID for full key verification. "
-
                         "E2EE will proceed without server-side device "
-
                         "key confirmation.",
-
                         client.mxid,
-
                     )
 
                     self._device_id_unverified = True
 
                 logger.info(
-
                     "Matrix: using access token for %s%s",
-
                     self._user_id or "(unknown user)",
-
                     f" (device {effective_device_id})" if effective_device_id else "",
-
                 )
 
             except Exception as exc:
-
                 logger.error(
-
-                    "Matrix: whoami failed �?check MATRIX_ACCESS_TOKEN and MATRIX_HOMESERVER: %s",
-
+                    "Matrix: whoami failed —check MATRIX_ACCESS_TOKEN and MATRIX_HOMESERVER: %s",
                     exc,
-
                     exc_info=True,
-
                 )
 
                 await api.session.close()
@@ -2610,77 +2099,50 @@ class MatrixAdapter(BasePlatformAdapter):
                 return False
 
         elif self._password and self._user_id:
-
             try:
-
                 resp = await client.login(
-
                     identifier=self._user_id,
-
                     password=self._password,
-
                     device_name="Encre Agent",
-
                     device_id=self._device_id or None,
-
                 )
 
                 if resp and hasattr(resp, "device_id"):
-
                     client.device_id = resp.device_id
 
                 logger.info("Matrix: logged in as %s", self._user_id)
 
             except Exception as exc:
-
-                logger.error("Matrix: login failed �?%s", exc)
+                logger.error("Matrix: login failed —%s", exc)
 
                 await api.session.close()
 
                 return False
 
         else:
-
-            logger.error(
-
-                "Matrix: need MATRIX_ACCESS_TOKEN or MATRIX_USER_ID + MATRIX_PASSWORD"
-
-            )
+            logger.error("Matrix: need MATRIX_ACCESS_TOKEN or MATRIX_USER_ID + MATRIX_PASSWORD")
 
             await api.session.close()
 
             return False
 
-        # Set up E2EE if requested.
+        # Bring up E2EE when configured; failures degrade by E2EE mode.
 
         if self._encryption:
-
             if not _check_e2ee_deps():
-
                 if self._e2ee_mode == "optional":
-
                     logger.warning(
-
-                        "Matrix: E2EE optional but dependencies are missing. "
-
-                        "Continuing without encrypted-room support. %s",
-
+                        "Matrix: E2EE optional but dependencies are missing. Continuing without encrypted-room support. %s",
                         _E2EE_INSTALL_HINT,
-
                     )
 
                     self._encryption = False
 
                 else:
-
                     logger.error(
-
                         "Matrix: E2EE is required but dependencies are missing. %s. "
-
-                        "Refusing to connect �?encrypted rooms would silently fail.",
-
+                        "Refusing to connect —encrypted rooms would silently fail.",
                         _E2EE_INSTALL_HINT,
-
                     )
 
                     await api.session.close()
@@ -2688,13 +2150,10 @@ class MatrixAdapter(BasePlatformAdapter):
                     return False
 
             if not self._encryption:
-
                 pass
 
             else:
-
                 try:
-
                     from mautrix.crypto import OlmMachine
 
                     from mautrix.crypto.store.asyncpg import PgCryptoStore
@@ -2704,33 +2163,20 @@ class MatrixAdapter(BasePlatformAdapter):
                     _STORE_DIR.mkdir(parents=True, exist_ok=True)
 
                 except Exception as exc:
-
                     if self._e2ee_mode == "optional":
-
                         logger.warning(
-
-                            "Matrix: failed to import optional E2EE client; "
-
-                            "continuing without encrypted-room support: %s. %s",
-
+                            "Matrix: failed to import optional E2EE client; continuing without encrypted-room support: %s. %s",
                             exc,
-
                             _E2EE_INSTALL_HINT,
-
                         )
 
                         self._encryption = False
 
                     else:
-
                         logger.error(
-
                             "Matrix: failed to import E2EE client: %s. %s",
-
                             exc,
-
                             _E2EE_INSTALL_HINT,
-
                         )
 
                         await api.session.close()
@@ -2738,29 +2184,20 @@ class MatrixAdapter(BasePlatformAdapter):
                         return False
 
             if self._encryption:
-
                 try:
-
-                    # Remove legacy pickle file from pre-SQLite era.
+                    # Drop the pickle-format crypto store, which the SQLite store
+                    # supersedes, so no two stores can disagree about the keys.
 
                     legacy_pickle = _STORE_DIR / "crypto_store.pickle"
 
                     if legacy_pickle.exists():
-
-                        logger.info(
-
-                            "Matrix: removing legacy crypto_store.pickle (migrated to SQLite)"
-
-                        )
+                        logger.info("Matrix: removing legacy crypto_store.pickle (migrated to SQLite)")
 
                         legacy_pickle.unlink()
 
                     crypto_db = Database.create(
-
                         f"sqlite:///{_CRYPTO_DB_PATH}",
-
                         upgrade_table=PgCryptoStore.upgrade_table,
-
                     )
 
                     await crypto_db.start()
@@ -2772,19 +2209,14 @@ class MatrixAdapter(BasePlatformAdapter):
                     _pickle_key = f"{_acct_id}:{self._device_id or 'default'}"
 
                     crypto_store = PgCryptoStore(
-
                         account_id=_acct_id,
-
                         pickle_key=_pickle_key,
-
                         db=crypto_db,
-
                     )
 
                     await crypto_store.open()
 
                     if client.device_id:
-
                         await crypto_store.put_device_id(client.device_id)
 
                     crypto_state = _CryptoStateStore(state_store, self._joined_rooms)
@@ -2798,7 +2230,6 @@ class MatrixAdapter(BasePlatformAdapter):
                     await olm.load()
 
                     if not await self._verify_device_keys_on_server(client, olm):
-
                         await crypto_db.stop()
 
                         await api.session.close()
@@ -2806,27 +2237,18 @@ class MatrixAdapter(BasePlatformAdapter):
                         return False
 
                     try:
-
                         await olm.share_keys()
 
                     except Exception as exc:
-
                         exc_str = str(exc)
 
                         if "already exists" in exc_str:
-
                             logger.error(
-
                                 "Matrix: device %s has stale one-time keys on the "
-
                                 "server signed with a previous identity key. "
-
                                 "Delete the device from the homeserver and restart, "
-
                                 "or generate a new access token to get a fresh device ID.",
-
                                 client.device_id,
-
                             )
 
                             await crypto_db.stop()
@@ -2840,145 +2262,91 @@ class MatrixAdapter(BasePlatformAdapter):
                     recovery_key = os.getenv("MATRIX_RECOVERY_KEY", "").strip()
 
                     if recovery_key:
-
                         try:
-
                             await olm.verify_with_recovery_key(recovery_key)
 
                             logger.info("Matrix: cross-signing verified via recovery key")
 
                         except Exception as exc:
-
                             logger.warning("Matrix: recovery key verification failed: %s", exc)
 
                     else:
-
                         try:
-
                             own_xsign = await olm.get_own_cross_signing_public_keys()
 
                         except Exception as exc:
-
                             own_xsign = None
 
                             logger.warning("Matrix: cross-signing key lookup failed: %s", exc)
 
                         if own_xsign is None:
-
                             _, output_error = _get_matrix_recovery_key_output_target()
 
                             if output_error == "not_configured":
-
                                 logger.warning(
-
                                     "Matrix: cross-signing keys are missing, but "
-
                                     "automatic bootstrap is skipped because "
-
                                     "MATRIX_RECOVERY_KEY_OUTPUT_FILE is not configured. "
-
                                     "Configure MATRIX_RECOVERY_KEY from your Matrix client "
-
                                     "or set MATRIX_RECOVERY_KEY_OUTPUT_FILE to write a new "
-
                                     "recovery key once with mode 0600."
-
                                 )
 
                             elif output_error == "exists":
-
                                 logger.warning(
-
                                     "Matrix: cross-signing keys are missing, but "
-
                                     "automatic bootstrap is skipped because "
-
                                     "MATRIX_RECOVERY_KEY_OUTPUT_FILE already exists and "
-
                                     "will not be overwritten."
-
                                 )
 
                             elif output_error:
-
                                 logger.warning(
-
                                     "Matrix: cross-signing keys are missing, but "
-
                                     "automatic bootstrap is skipped because "
-
                                     "MATRIX_RECOVERY_KEY_OUTPUT_FILE is not usable: %s",
-
                                     output_error,
-
                                 )
 
                             else:
-
                                 try:
-
                                     new_recovery_key = await olm.generate_recovery_key()
 
                                     _handle_generated_matrix_recovery_key(
-
                                         str(client.mxid),
-
                                         new_recovery_key,
-
                                     )
 
                                 except Exception as exc:
-
                                     logger.warning(
-
                                         "Matrix: cross-signing bootstrap failed "
-
-                                        "(non-fatal �?Element will show 'not verified by its owner'): %s",
-
+                                        "(non-fatal —Element will show 'not verified by its owner'): %s",
                                         exc,
-
                                     )
 
                     client.crypto = olm
 
                     logger.info(
-
                         "Matrix: E2EE enabled (store: %s%s)",
-
                         str(_CRYPTO_DB_PATH),
-
                         f", device_id={client.device_id}" if client.device_id else "",
-
                     )
 
                 except Exception as exc:
-
                     if self._e2ee_mode == "optional":
-
                         logger.warning(
-
-                            "Matrix: failed to create optional E2EE client; "
-
-                            "continuing without encrypted-room support: %s. %s",
-
+                            "Matrix: failed to create optional E2EE client; continuing without encrypted-room support: %s. %s",
                             exc,
-
                             _E2EE_INSTALL_HINT,
-
                         )
 
                         self._encryption = False
 
                     else:
-
                         logger.error(
-
                             "Matrix: failed to create E2EE client: %s. %s",
-
                             exc,
-
                             _E2EE_INSTALL_HINT,
-
                         )
 
                         await api.session.close()
@@ -2991,38 +2359,27 @@ class MatrixAdapter(BasePlatformAdapter):
 
         from mautrix.client.dispatcher import MembershipEventDispatcher
 
-        # Without this the INVITE handler below never fires.
+        # This dispatcher is what turns membership changes into the
+        # InternalEventType.INVITE events the handler below listens for.
 
         client.add_dispatcher(MembershipEventDispatcher)
 
         client.add_event_handler(
-
             EventType.ROOM_MESSAGE,
-
             self._on_room_message,
-
             wait_sync=True,
-
         )
 
         client.add_event_handler(
-
             EventType.REACTION,
-
             self._on_reaction,
-
             wait_sync=True,
-
         )
 
         client.add_event_handler(
-
             IntEvt.INVITE,
-
             self._on_invite,
-
             wait_sync=True,
-
         )
 
         # Initial sync to catch up, then start background sync.
@@ -3042,11 +2399,9 @@ class MatrixAdapter(BasePlatformAdapter):
         self._closing = False
 
         try:
-
             sync_data = await client.sync(timeout=10000, full_state=True)
 
             if isinstance(sync_data, dict):
-
                 self._last_sync_ts = time.time()
 
                 rooms_join = sync_data.get("rooms", {}).get("join", {})
@@ -3059,25 +2414,21 @@ class MatrixAdapter(BasePlatformAdapter):
 
                 self._room_identity_cached_at.clear()
 
-                # Store the next_batch token so incremental syncs start
+                # Refresh the next_batch token so incremental syncs continue
 
                 # from where the initial sync left off.
 
                 nb = sync_data.get("next_batch")
 
                 if nb:
-
                     await client.sync_store.put_next_batch(nb)
 
                 logger.info(
-
                     "Matrix: initial sync complete, joined %d rooms",
-
                     len(self._joined_rooms),
-
                 )
 
-                # Build DM room cache from m.direct account data.
+                # Build the DM room cache from m.direct account data.
 
                 await self._refresh_dm_cache()
 
@@ -3086,39 +2437,29 @@ class MatrixAdapter(BasePlatformAdapter):
                 # receives to-device key shares queued while we were offline.
 
                 try:
-
                     await self._dispatch_sync(sync_data)
 
                 except Exception as exc:
-
                     logger.warning("Matrix: initial sync event dispatch error: %s", exc)
 
                 self._schedule_pending_invite_joins(sync_data)
 
             else:
-
                 logger.warning(
-
                     "Matrix: initial sync returned unexpected type %s",
-
                     type(sync_data).__name__,
-
                 )
 
         except Exception as exc:
-
             logger.warning("Matrix: initial sync error: %s", exc)
 
         # Share keys after initial sync if E2EE is enabled.
 
         if self._encryption and getattr(client, "crypto", None):
-
             try:
-
                 await client.crypto.share_keys()
 
             except Exception as exc:
-
                 logger.warning("Matrix: initial key share failed: %s", exc)
 
         # Start the sync loop.
@@ -3130,33 +2471,32 @@ class MatrixAdapter(BasePlatformAdapter):
         return True
 
     async def disconnect(self) -> None:
+        """Stop syncing, cancel pending work, and tear down the client.
 
-        """Disconnect from Matrix."""
+        Order matters: cancel the sync task, cancel and gather pending invite
+        joins, cancel and gather pending reaction redactions, close the SQLite
+        crypto store, then close the HTTP session. Each step tolerates its own
+        failures so a partial failure cannot leave resources open.
+        """
 
         self._closing = True
 
         if self._sync_task and not self._sync_task.done():
-
             self._sync_task.cancel()
 
             try:
-
                 await self._sync_task
 
             except (asyncio.CancelledError, Exception):
-
                 pass
 
         invite_join_tasks = list(self._invite_join_tasks.values())
 
         for task in invite_join_tasks:
-
             if not task.done():
-
                 task.cancel()
 
         if invite_join_tasks:
-
             await asyncio.gather(*invite_join_tasks, return_exceptions=True)
 
         self._invite_join_tasks.clear()
@@ -3164,37 +2504,28 @@ class MatrixAdapter(BasePlatformAdapter):
         redaction_tasks = list(self._reaction_redaction_tasks)
 
         for task in redaction_tasks:
-
             if not task.done():
-
                 task.cancel()
 
         if redaction_tasks:
-
             await asyncio.gather(*redaction_tasks, return_exceptions=True)
 
         self._reaction_redaction_tasks.clear()
 
-        # Close the SQLite crypto store database.
+        # Close the database that backs the E2EE crypto store.
 
         if hasattr(self, "_crypto_db") and self._crypto_db:
-
             try:
-
                 await self._crypto_db.stop()
 
             except Exception as exc:
-
                 logger.debug("Matrix: could not close crypto DB on disconnect: %s", exc)
 
         if self._client:
-
             try:
-
                 await self._client.api.session.close()
 
             except Exception:
-
                 pass
 
             self._client = None
@@ -3202,23 +2533,31 @@ class MatrixAdapter(BasePlatformAdapter):
         logger.info("Matrix: disconnected")
 
     async def send(
-
         self,
-
         chat_id: str,
-
         content: str,
-
         reply_to: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
+        """Send a text message to a Matrix room, chunked if necessary.
 
-        """Send a message to a Matrix room."""
+        The content is formatted, split into :attr:`max_message_length` chunks,
+        and sent one event at a time. When E2EE is active a failed send is
+        retried once after forcing a key share, which recovers most
+        "unable to encrypt" failures without user intervention.
+
+        Args:
+            chat_id: Room id to send into.
+            content: Plain-text content; empty content returns success as a no-op.
+            reply_to: Optional event id to reply to.
+            metadata: Optional extra event metadata.
+
+        Returns:
+            A :class:`SendResult` with the last event id on success, or the error
+            text on failure.
+        """
 
         if not content:
-
             return SendResult(success=True)
 
         formatted = self.format_message(content)
@@ -3228,27 +2567,18 @@ class MatrixAdapter(BasePlatformAdapter):
         last_event_id = None
 
         for i, chunk in enumerate(chunks):
-
             msg_content = self._build_text_message_content(chunk)
 
             self._apply_relation_metadata(msg_content, reply_to=reply_to, metadata=metadata)
 
             try:
-
                 event_id = await asyncio.wait_for(
-
                     self._client.send_message_event(
-
                         RoomID(chat_id),
-
                         EventType.ROOM_MESSAGE,
-
                         msg_content,
-
                     ),
-
                     timeout=45,
-
                 )
 
                 last_event_id = str(event_id)
@@ -3256,55 +2586,36 @@ class MatrixAdapter(BasePlatformAdapter):
                 logger.info("Matrix: sent event %s to %s", last_event_id, chat_id)
 
             except Exception as exc:
-
-                # On E2EE errors, retry after sharing keys.
+                # With encryption on, retry the chunk once after re-sharing keys.
 
                 if self._encryption and getattr(self._client, "crypto", None):
-
                     try:
-
                         await self._client.crypto.share_keys()
 
                         event_id = await asyncio.wait_for(
-
                             self._client.send_message_event(
-
                                 RoomID(chat_id),
-
                                 EventType.ROOM_MESSAGE,
-
                                 msg_content,
-
                             ),
-
                             timeout=45,
-
                         )
 
                         last_event_id = str(event_id)
 
                         logger.info(
-
                             "Matrix: sent event %s to %s (after key share)",
-
                             last_event_id,
-
                             chat_id,
-
                         )
 
                         continue
 
                     except Exception as retry_exc:
-
                         logger.error(
-
                             "Matrix: failed to send to %s after retry: %s",
-
                             chat_id,
-
                             retry_exc,
-
                         )
 
                         return SendResult(success=False, error=str(retry_exc))
@@ -3316,8 +2627,14 @@ class MatrixAdapter(BasePlatformAdapter):
         return SendResult(success=True, message_id=last_event_id)
 
     async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
+        """Return the room's display name and whether it is a DM or a group.
 
-        """Return room name and type (dm/group)."""
+        Args:
+            chat_id: Room id to look up.
+
+        Returns:
+            A dict with ``name`` and ``type`` (``"dm"`` or ``"group"``).
+        """
 
         identity = await self._resolve_room_identity(chat_id)
 
@@ -3326,8 +2643,15 @@ class MatrixAdapter(BasePlatformAdapter):
         return {"name": identity.display_name, "type": chat_type}
 
     def get_diagnostics(self) -> Dict[str, Any]:
+        """Return a redacted readiness and status report for the Matrix adapter.
 
-        """Return redacted Matrix readiness/status diagnostics."""
+        Credentials appear only as presence flags and ``"***"`` previews, so the
+        result is safe to display in the desktop UI or ship to diagnostics.
+
+        Returns:
+            A nested dict covering authentication, sync, E2EE, access policy, and
+            media settings.
+        """
 
         now = time.time()
 
@@ -3338,273 +2662,222 @@ class MatrixAdapter(BasePlatformAdapter):
         device_id = self._device_id or getattr(self._client, "device_id", "") or ""
 
         return {
-
             "platform": "matrix",
-
             "homeserver": self._homeserver,
-
             "auth": {
-
                 "access_token_present": token_present,
-
                 "password_present": bool(self._password),
-
                 "token_preview": "***" if token_present else "",
-
                 "user_id": user_id,
-
                 "device_id_present": bool(device_id),
-
                 "device_id_preview": _redact_matrix_value(device_id),
-
             },
-
             "sync": {
-
                 "connected": self._client is not None,
-
                 "joined_room_count": len(self._joined_rooms),
-
-                "last_sync_age_seconds": (
-
-                    max(0.0, now - self._last_sync_ts) if self._last_sync_ts else None
-
-                ),
-
+                "last_sync_age_seconds": (max(0.0, now - self._last_sync_ts) if self._last_sync_ts else None),
             },
-
             "e2ee": {
-
                 "mode": self._e2ee_mode,
-
                 "enabled": bool(self._encryption),
-
                 "deps_available": _check_e2ee_deps(),
-
                 "crypto_store_path": str(_CRYPTO_DB_PATH),
-
                 "recovery_key_configured": bool(os.getenv("MATRIX_RECOVERY_KEY", "").strip()),
-
             },
-
             "policy": {
-
                 "allowed_user_count": len(self._allowed_user_ids),
-
                 "allowed_room_count": len(self._allowed_room_ids),
-
                 "ignored_user_pattern_count": len(self._ignored_user_patterns),
-
                 "require_mention": self._require_mention,
-
                 "free_response_room_count": len(self._free_rooms),
-
                 "allow_room_mentions": self._allow_room_mentions,
-
                 "process_notices": self._process_notices,
-
-                "allow_public_rooms": os.getenv("MATRIX_ALLOW_PUBLIC_ROOMS", "").lower()
-
-                in ("true", "1", "yes"),
-
+                "allow_public_rooms": os.getenv("MATRIX_ALLOW_PUBLIC_ROOMS", "").lower() in ("true", "1", "yes"),
             },
-
             "media": {
-
                 "max_media_bytes": self._max_media_bytes,
-
             },
-
         }
 
     # ------------------------------------------------------------------
 
-    # Optional overrides
+    # Optional BasePlatformAdapter overrides
 
     # ------------------------------------------------------------------
 
-    async def send_typing(
+    async def send_typing(self, chat_id: str, metadata: Optional[Dict[str, Any]] = None) -> None:
+        """Mark the bot as typing in a room for 30 seconds.
 
-        self, chat_id: str, metadata: Optional[Dict[str, Any]] = None
+        Failures are swallowed: a typing indicator is cosmetic.
 
-    ) -> None:
-
-        """Send a typing indicator."""
+        Args:
+            chat_id: Room to signal in.
+            metadata: Accepted for interface compatibility; unused here.
+        """
 
         if self._client:
-
             try:
-
                 await self._client.set_typing(RoomID(chat_id), timeout=30000)
 
             except Exception:
-
                 pass
 
     async def stop_typing(self, chat_id: str) -> None:
+        """Clear the typing indicator for a room.
 
-        """Clear the typing indicator."""
+        Failures are swallowed: a typing indicator is cosmetic.
+
+        Args:
+            chat_id: Room to stop typing in.
+        """
 
         if self._client:
-
             try:
-
                 await self._client.set_typing(RoomID(chat_id), timeout=0)
 
             except Exception:
-
                 pass
 
-    async def edit_message(
+    async def edit_message(self, chat_id: str, message_id: str, content: str, *, finalize: bool = False) -> SendResult:
+        """Edit an existing message using an ``m.replace`` relation.
 
-        self, chat_id: str, message_id: str, content: str, *, finalize: bool = False
+        The replacement body and formatted body are prefixed with ``"* "`` so
+        Matrix clients render them as an edit marker, and the new content's
+        mentions and HTML format are carried over into the replacement event.
 
-    ) -> SendResult:
+        Args:
+            chat_id: Room containing the message.
+            message_id: Event id of the message being replaced.
+            content: New content.
+            finalize: Accepted for interface compatibility; unused here.
 
-        """Edit an existing message (via m.replace)."""
+        Returns:
+            A :class:`SendResult` for the edit event.
+        """
 
         formatted = self.format_message(content)
 
         new_content = self._build_text_message_content(formatted)
 
         msg_content: Dict[str, Any] = {
-
             "msgtype": "m.text",
-
             "body": f"* {formatted}",
-
             "m.new_content": new_content,
-
         }
 
         if "m.mentions" in new_content:
-
             msg_content["m.mentions"] = new_content["m.mentions"]
 
         if "formatted_body" in new_content:
-
             msg_content["format"] = "org.matrix.custom.html"
 
-            msg_content["formatted_body"] = f'* {new_content["formatted_body"]}'
+            msg_content["formatted_body"] = f"* {new_content['formatted_body']}"
 
         msg_content["m.relates_to"] = {
-
             "rel_type": "m.replace",
-
             "event_id": message_id,
-
         }
 
         try:
-
             event_id = await self._client.send_message_event(
-
                 RoomID(chat_id),
-
                 EventType.ROOM_MESSAGE,
-
                 msg_content,
-
             )
 
             return SendResult(success=True, message_id=str(event_id))
 
         except Exception as exc:
-
             return SendResult(success=False, error=str(exc))
 
     async def send_image(
-
         self,
-
         chat_id: str,
-
         image_url: str,
-
         caption: Optional[str] = None,
-
         reply_to: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
+        """Download an image URL, upload it to Matrix, and send it as m.image.
 
-        """Download an image URL and upload it to Matrix."""
+        Unsafe URLs are refused and handed to the base implementation instead of
+        being downloaded. A download failure falls back to sending the caption
+        with an explanation, never echoing the source URL because it may carry
+        private tokens.
+
+        Args:
+            chat_id: Destination room.
+            image_url: HTTP(S) URL of the image.
+            caption: Optional caption text.
+            reply_to: Optional event id to reply to.
+            metadata: Optional extra event metadata.
+
+        Returns:
+            A :class:`SendResult` for the uploaded message.
+        """
 
         from tools.url_safety import is_safe_url
 
         if not is_safe_url(image_url):
-
             logger.warning("Matrix: blocked unsafe image URL (SSRF protection)")
 
-            return await super().send_image(
-
-                chat_id, image_url, caption, reply_to, metadata=metadata
-
-            )
+            return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
 
         try:
-
             data, ct, fname = await self._download_external_media_with_cap(image_url)
 
         except Exception as exc:
-
             logger.warning(
-
                 "Matrix: failed to download image %s: %s",
-
                 _redact_url_for_log(image_url),
-
                 exc,
-
             )
 
             fallback = (
-
-                "I couldn't download and upload the image to Matrix. "
-
-                "The source URL was not shown because it may contain private tokens."
-
+                "I couldn't download and upload the image to Matrix. The source URL was not shown because it may contain private tokens."
             )
 
             if caption:
-
                 fallback = f"{caption}\n{fallback}"
 
             return await self.send(
-
                 chat_id,
-
                 fallback,
-
                 reply_to,
-
             )
 
-        return await self._upload_and_send(
-
-            chat_id, data, fname, ct, "m.image", caption, reply_to, metadata
-
-        )
+        return await self._upload_and_send(chat_id, data, fname, ct, "m.image", caption, reply_to, metadata)
 
     async def _download_external_media_with_cap(self, url: str) -> tuple[bytes, str, str]:
+        """Download external media with redirect and size protections.
 
-        """Download external media while enforcing redirect safety and size caps."""
+        Every redirect hop is re-validated against the SSRF policy, because a
+        public URL can bounce the connection at a loopback or metadata endpoint,
+        and the body is capped both by the advertised ``Content-Length`` and by
+        the bytes actually received.
+
+        Args:
+            url: Media URL to download.
+
+        Returns:
+            A ``(bytes, mime_type, filename)`` tuple.
+
+        Raises:
+            ValueError: When the URL or a redirect is unsafe, the payload is not
+                an image, or it exceeds the size cap.
+        """
 
         from tools.url_safety import is_safe_url
 
         if not is_safe_url(url):
-
             raise ValueError("blocked unsafe media URL")
 
         def _check_content_length(headers: Any) -> None:
-
             """Reject a media response that declares more bytes than the cap allows.
 
-            Reading the ``Content-Length`` header before downloading is what stops
-            the adapter from streaming a huge attachment to disk before failing.
-            Headers with a missing or unparsable length are skipped rather than
-            raised, because the streaming accumulator
+            Checking ``Content-Length`` before downloading stops a huge attachment
+            from being streamed into memory first. A missing or unparsable length
+            is skipped rather than raised, because the streaming accumulator
             (:func:`_append_chunk`) enforces the same cap byte by byte regardless.
 
             Args:
@@ -3612,46 +2885,34 @@ class MatrixAdapter(BasePlatformAdapter):
 
             Raises:
                 ValueError: When the declared size exceeds ``_max_media_bytes``.
-
             """
 
             raw = None
 
             try:
-
                 raw = headers.get("Content-Length") or headers.get("content-length")
 
             except Exception:
-
                 raw = None
 
             if raw is None:
-
                 return
 
             try:
-
                 size = int(raw)
 
             except (TypeError, ValueError):
-
                 return
 
             if size > self._max_media_bytes:
-
-                raise ValueError(
-
-                    f"media exceeds Matrix limit ({size} > {self._max_media_bytes} bytes)"
-
-                )
+                raise ValueError(f"media exceeds Matrix limit ({size} > {self._max_media_bytes} bytes)")
 
         def _check_image_content_type(content_type: str) -> str:
-
             """Validate and normalise the media MIME type.
 
             Matrix image events must carry an ``image/*`` MIME type, so a payload
-            claiming a different type is refused rather than uploaded and then
-            rejected by the homeserver with an opaque 400.  Parameters such as
+            claiming a different type is refused here rather than uploaded and
+            rejected by the homeserver with an opaque 400. Parameters such as
             ``; charset=utf-8`` are stripped so the stored type stays canonical.
 
             Args:
@@ -3662,25 +2923,22 @@ class MatrixAdapter(BasePlatformAdapter):
 
             Raises:
                 ValueError: When the type is not an image type.
-
             """
 
             content_type = str(content_type or "").split(";", 1)[0].strip().lower()
 
             if not content_type.startswith("image/"):
-
                 raise ValueError("external media is not an image")
 
             return content_type
 
         def _append_chunk(parts: list[bytes], total: int, chunk: bytes) -> int:
-
             """Append one streamed chunk while enforcing the media size cap.
 
-            :func:`_check_content_length` only guards the case where the server
-            advertises a length, so this is the authoritative bound: it counts
-            bytes as they arrive and raises the instant the total crosses the cap,
-            which keeps a lying or chunked-length response from exhausting memory.
+            :func:`_check_content_length` only guards responses that advertise a
+            length, so this is the authoritative bound: it counts bytes as they
+            arrive and raises the instant the total crosses the cap, which keeps
+            a lying or chunked-length response from exhausting memory.
 
             Args:
                 parts: Accumulator list this chunk is appended to.
@@ -3692,18 +2950,12 @@ class MatrixAdapter(BasePlatformAdapter):
 
             Raises:
                 ValueError: When appending *chunk* would exceed the cap.
-
             """
 
             total += len(chunk)
 
             if total > self._max_media_bytes:
-
-                raise ValueError(
-
-                    f"media exceeds Matrix limit (> {self._max_media_bytes} bytes)"
-
-                )
+                raise ValueError(f"media exceeds Matrix limit (> {self._max_media_bytes} bytes)")
 
             parts.append(chunk)
 
@@ -3712,25 +2964,27 @@ class MatrixAdapter(BasePlatformAdapter):
         fname = url.rsplit("/", 1)[-1].split("?")[0] or "image.png"
 
         def _safe_redirect_target(current_url: str, location: str) -> str:
-
             """Resolve a redirect Location and re-validate it against SSRF policy.
 
-
-
-            A public-looking URL can 302-redirect the gateway toward loopback,
-
+            A public-looking URL can redirect the gateway toward loopback,
             private-network, or cloud-metadata endpoints. Validating only the
-
             final URL is insufficient because the connection to the unsafe hop
+            has already been made, so every hop is checked before it is followed.
 
-            has already been made. Re-check every hop before following it.
+            Args:
+                current_url: URL that produced the redirect.
+                location: Raw ``Location`` header value.
 
+            Returns:
+                The absolute redirect target.
+
+            Raises:
+                ValueError: When the resolved target is not a safe URL.
             """
 
             next_url = urljoin(current_url, location)
 
             if not is_safe_url(next_url):
-
                 raise ValueError("blocked unsafe redirect URL")
 
             return next_url
@@ -3740,102 +2994,89 @@ class MatrixAdapter(BasePlatformAdapter):
         _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(self._proxy_url)
 
         async with _aiohttp.ClientSession(**_sess_kw) as http:
+            fetch_url = url
 
-                fetch_url = url
+            for _ in range(20):
+                async with http.get(
+                    fetch_url,
+                    timeout=_aiohttp.ClientTimeout(total=30),
+                    allow_redirects=False,
+                    **_req_kw,
+                ) as resp:
+                    if resp.status in {301, 302, 303, 307, 308}:
+                        location = resp.headers.get("Location")
 
-                for _ in range(20):
+                        if not location:
+                            raise ValueError("redirect missing Location")
 
-                    async with http.get(
+                        fetch_url = _safe_redirect_target(fetch_url, location)
 
-                        fetch_url,
+                        continue
 
-                        timeout=_aiohttp.ClientTimeout(total=30),
+                    resp.raise_for_status()
 
-                        allow_redirects=False,
+                    _check_content_length(resp.headers)
 
-                        **_req_kw,
+                    parts: list[bytes] = []
 
-                    ) as resp:
+                    total = 0
 
-                        if resp.status in {301, 302, 303, 307, 308}:
+                    async for chunk in resp.content.iter_chunked(65536):
+                        total = _append_chunk(parts, total, bytes(chunk))
 
-                            location = resp.headers.get("Location")
+                    ct = _check_image_content_type(
+                        getattr(resp, "content_type", None) or resp.headers.get("content-type", "application/octet-stream")
+                    )
 
-                            if not location:
+                    return b"".join(parts), ct, fname
 
-                                raise ValueError("redirect missing Location")
+            raise ValueError("too many redirects")
 
-                            fetch_url = _safe_redirect_target(fetch_url, location)
-
-                            continue
-
-                        resp.raise_for_status()
-
-                        _check_content_length(resp.headers)
-
-                        parts: list[bytes] = []
-
-                        total = 0
-
-                        async for chunk in resp.content.iter_chunked(65536):
-
-                            total = _append_chunk(parts, total, bytes(chunk))
-
-                        ct = _check_image_content_type(
-
-                            getattr(resp, "content_type", None)
-
-                            or resp.headers.get("content-type", "application/octet-stream")
-
-                        )
-
-                        return b"".join(parts), ct, fname
-
-                raise ValueError("too many redirects")
-
-        
     async def send_image_file(
-
         self,
-
         chat_id: str,
-
         image_path: str,
-
         caption: Optional[str] = None,
-
         reply_to: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
+        """Upload a local image file to Matrix.
 
-        """Upload a local image file to Matrix."""
+        Args:
+            chat_id: Destination room.
+            image_path: Host-local path of the image.
+            caption: Optional caption text.
+            reply_to: Optional event id to reply to.
+            metadata: Optional extra event metadata.
 
-        return await self._send_local_file(
+        Returns:
+            A :class:`SendResult` for the uploaded message.
+        """
 
-            chat_id, image_path, "m.image", caption, reply_to, metadata=metadata
-
-        )
+        return await self._send_local_file(chat_id, image_path, "m.image", caption, reply_to, metadata=metadata)
 
     async def send_multiple_images(
-
         self,
-
         chat_id: str,
-
         images: list[tuple[str, str]],
-
         metadata: Optional[Dict[str, Any]] = None,
-
         human_delay: float = 0.0,
-
     ) -> None:
+        """Send several images as one ordered logical batch.
 
-        """Send multiple Matrix images as one ordered logical batch."""
+        Each image is uploaded independently, so one failure is logged and the
+        remaining uploads still proceed. When more than one image is sent the
+        caption is suffixed with ``(idx/total)`` to make the order visible in
+        the room.
+
+        Args:
+            chat_id: Destination room.
+            images: ``(url_or_file_path, alt_text)`` pairs in display order.
+            metadata: Optional extra event metadata shared by all uploads.
+            human_delay: Seconds to sleep between uploads; zero disables pacing.
+        """
 
         if not images:
-
             return
 
         from urllib.parse import unquote as _unquote
@@ -3843,159 +3084,147 @@ class MatrixAdapter(BasePlatformAdapter):
         total = len(images)
 
         for idx, (image_url, alt_text) in enumerate(images, start=1):
-
             if human_delay > 0 and idx > 1:
-
                 await asyncio.sleep(human_delay)
 
             caption = alt_text or None
 
             if total > 1 and caption:
-
                 caption = f"{caption} ({idx}/{total})"
 
             if image_url.startswith("file://"):
-
                 result = await self.send_image_file(
-
                     chat_id=chat_id,
-
                     image_path=_unquote(image_url[7:]),
-
                     caption=caption,
-
                     metadata=metadata,
-
                 )
 
             else:
-
                 result = await self.send_image(
-
                     chat_id=chat_id,
-
                     image_url=image_url,
-
                     caption=caption,
-
                     metadata=metadata,
-
                 )
 
             if not result.success:
-
                 logger.warning("Matrix: failed to send image %d/%d: %s", idx, total, result.error)
 
     async def send_document(
-
         self,
-
         chat_id: str,
-
         file_path: str,
-
         caption: Optional[str] = None,
-
         file_name: Optional[str] = None,
-
         reply_to: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
+        """Upload a local file as a Matrix document.
 
-        """Upload a local file as a document."""
+        Args:
+            chat_id: Destination room.
+            file_path: Host-local path of the file.
+            caption: Optional caption text.
+            file_name: Optional display name; defaults to the file's basename.
+            reply_to: Optional event id to reply to.
+            metadata: Optional extra event metadata.
 
-        return await self._send_local_file(
+        Returns:
+            A :class:`SendResult` for the uploaded message.
+        """
 
-            chat_id, file_path, "m.file", caption, reply_to, file_name, metadata
-
-        )
+        return await self._send_local_file(chat_id, file_path, "m.file", caption, reply_to, file_name, metadata)
 
     async def send_voice(
-
         self,
-
         chat_id: str,
-
         audio_path: str,
-
         caption: Optional[str] = None,
-
         reply_to: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
+        """Upload an audio file as a voice message (MSC3245 native voice).
 
-        """Upload an audio file as a voice message (MSC3245 native voice)."""
+        The MSC3245 flag makes Matrix clients offer a native voice player
+        instead of a generic audio attachment.
+
+        Args:
+            chat_id: Destination room.
+            audio_path: Host-local path of the audio file.
+            caption: Optional caption text.
+            reply_to: Optional event id to reply to.
+            metadata: Optional extra event metadata.
+
+        Returns:
+            A :class:`SendResult` for the uploaded message.
+        """
 
         return await self._send_local_file(
-
             chat_id,
-
             audio_path,
-
             "m.audio",
-
             caption,
-
             reply_to,
-
             metadata=metadata,
-
             is_voice=True,
-
         )
 
     async def send_video(
-
         self,
-
         chat_id: str,
-
         video_path: str,
-
         caption: Optional[str] = None,
-
         reply_to: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
+        """Upload a local video file as an m.video message.
 
-        """Upload a video file."""
+        Args:
+            chat_id: Destination room.
+            video_path: Host-local path of the video file.
+            caption: Optional caption text.
+            reply_to: Optional event id to reply to.
+            metadata: Optional extra event metadata.
 
-        return await self._send_local_file(
+        Returns:
+            A :class:`SendResult` for the uploaded message.
+        """
 
-            chat_id, video_path, "m.video", caption, reply_to, metadata=metadata
-
-        )
+        return await self._send_local_file(chat_id, video_path, "m.video", caption, reply_to, metadata=metadata)
 
     async def send_exec_approval(
-
         self,
-
         chat_id: str,
-
         command: str,
-
         session_key: str,
-
         description: str = "dangerous command",
-
         metadata: Optional[dict] = None,
-
         allow_permanent: bool = True,
-
         smart_denied: bool = False,
-
     ) -> SendResult:
+        """Post a reaction-based approval prompt for a dangerous command.
 
-        """Send a reaction-based exec approval prompt for Matrix."""
+        The body advertises ``!approve`` / ``!deny`` text commands as well as
+        reactions, and the bot adds its own control reactions (checkmark for once,
+        clockwise arrows for always) so the user can answer with a single click.
+        The resulting event id is stored per event and indexed per session,
+        replacing any prompt that session already had open.
+
+        Args:
+            chat_id: Room to post the prompt in.
+            command: Command awaiting approval; truncated in the posted body.
+            session_key: Session that requested approval.
+            description: Reason text shown alongside the command.
+            metadata: Extra metadata; ``requester_user_id`` gates later replies.
+            allow_permanent: Whether the "always" reactions are offered.
+            smart_denied: Whether a deny is scoped to this operation only.
+
+        Returns:
+            A :class:`SendResult` for the prompt message.
+        """
 
         if not self._client:
-
             return SendResult(success=False, error="Not connected")
 
         requester_user_id = str((metadata or {}).get("requester_user_id") or "") or None
@@ -4005,59 +3234,40 @@ class MatrixAdapter(BasePlatformAdapter):
         scope_choices = ""
 
         if smart_denied:
-
             scope_choices = "Smart DENY: owner override applies to this one operation only.\n"
 
         else:
-
             scope_choices = "Reply `!approve session` to approve this pattern for the session, "
 
             if allow_permanent:
-
                 scope_choices += "`!approve always` to approve permanently, "
 
         text = (
-
-            "鈿狅�?**Dangerous command requires approval**\n"
-
+            "⚠️**Dangerous command requires approval**\n"
             f"```\n{cmd_preview}\n```\n"
-
             f"Reason: {description}\n\n"
-
             f"{scope_choices}Reply `!approve` to execute once, or `!deny` to cancel.\n\n"
-
             "You can also click the reaction to approve:\n"
-
-            "�?= approve\n"
-
-            "�?= deny"
-
+            "✅ = approve\n"
+            "❌ = deny"
         )
 
         result = await self.send(chat_id, text, metadata=metadata)
 
         if not result.success or not result.message_id:
-
             return result
 
         prompt = _MatrixApprovalPrompt(
-
             session_key=session_key,
-
             chat_id=chat_id,
-
             message_id=result.message_id,
-
             requester_user_id=requester_user_id,
-
             expires_at=time.monotonic() + max(self._approval_timeout_seconds, 0),
-
         )
 
         old_event = self._approval_prompt_by_session.get(session_key)
 
         if old_event:
-
             self._approval_prompts_by_event.pop(old_event, None)
 
         self._approval_prompts_by_event[result.message_id] = prompt
@@ -4067,53 +3277,54 @@ class MatrixAdapter(BasePlatformAdapter):
         reactions = ("\u2705", "\u274c") if smart_denied or not allow_permanent else ("\u2705", "\U0001f501", "\u274c")
 
         for emoji in reactions:
-
             try:
-
                 reaction_result = await self._send_reaction(chat_id, result.message_id, emoji)
 
-                # Save the bot's reaction event_id for later cleanup
+                # Record the bot's own reaction event id so it can be redacted later.
 
                 if reaction_result:
-
                     prompt.bot_reaction_events[emoji] = str(reaction_result)
 
             except Exception as exc:
-
                 logger.debug("Matrix: failed to add approval reaction %s: %s", emoji, exc)
 
         return result
 
     async def send_model_picker(
-
         self,
-
         chat_id: str,
-
         providers: list,
-
         current_model: str,
-
         current_provider: str,
-
         session_key: str,
-
         on_model_selected,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
+        """Post a reaction-based model picker for the session.
 
-        """Send a Matrix reaction-based model picker."""
+        Models from every provider are flattened into one ordered choice list,
+        capped at the number of available keycap reactions. When no model is
+        available the picker degrades to a plain text message instead.
+
+        Args:
+            chat_id: Room to post the picker in.
+            providers: Provider dicts with ``slug``, ``name``, and ``models``.
+            current_model: Currently selected model id.
+            current_provider: Currently selected provider slug.
+            session_key: Session the selection applies to.
+            on_model_selected: Callback fired with the chosen model and provider.
+            metadata: Extra metadata; ``requester_user_id`` gates later replies.
+
+        Returns:
+            A :class:`SendResult` for the picker message.
+        """
 
         if not self._client:
-
             return SendResult(success=False, error="Not connected")
 
         flat_choices: list[tuple[str, str, str, str]] = []
 
         for provider in providers or []:
-
             provider_slug = str(provider.get("slug") or "")
 
             provider_name = str(provider.get("name") or provider_slug)
@@ -4121,143 +3332,110 @@ class MatrixAdapter(BasePlatformAdapter):
             models = provider.get("models") or []
 
             for model_id in models:
-
                 if len(flat_choices) >= len(_MATRIX_MODEL_PICKER_REACTIONS):
-
                     break
 
-                flat_choices.append((
-
-                    _MATRIX_MODEL_PICKER_REACTIONS[len(flat_choices)],
-
-                    str(model_id),
-
-                    provider_slug,
-
-                    provider_name,
-
-                ))
+                flat_choices.append(
+                    (
+                        _MATRIX_MODEL_PICKER_REACTIONS[len(flat_choices)],
+                        str(model_id),
+                        provider_slug,
+                        provider_name,
+                    )
+                )
 
             if len(flat_choices) >= len(_MATRIX_MODEL_PICKER_REACTIONS):
-
                 break
 
         if not flat_choices:
-
             return await self.send(
-
                 chat_id,
-
                 "No authenticated models are available for this session.",
-
                 metadata=metadata,
-
             )
 
         try:
-
-            from encre.providers import get_label
+            from encre.pluginapi.system import get_label
 
             provider_label = get_label(current_provider)
 
         except Exception:
-
             provider_label = current_provider
 
         lines = [
-
-            "�?**Model Configuration**",
-
+            "—**Model Configuration**",
             f"Current model: `{current_model or 'unknown'}`",
-
             f"Provider: {provider_label or 'unknown'}",
-
             "",
-
             "React to choose a model:",
-
         ]
 
         choices: dict[str, tuple[str, str]] = {}
 
         for emoji, model_id, provider_slug, provider_name in flat_choices:
-
             choices[emoji] = (model_id, provider_slug)
 
-            lines.append(f"{emoji} `{model_id}` �?{provider_name}")
+            lines.append(f"{emoji} `{model_id}` —{provider_name}")
 
         result = await self.send(chat_id, "\n".join(lines), metadata=metadata)
 
         if not result.success or not result.message_id:
-
             return result
 
         prompt = _MatrixModelPickerPrompt(
-
             chat_id=chat_id,
-
             message_id=result.message_id,
-
             session_key=session_key,
-
             choices=choices,
-
             on_model_selected=on_model_selected,
-
             requester_user_id=str((metadata or {}).get("requester_user_id") or "") or None,
-
             expires_at=time.monotonic() + max(self._approval_timeout_seconds, 0),
-
         )
 
         self._model_picker_prompts_by_event[result.message_id] = prompt
 
         for emoji in choices:
-
             try:
-
                 reaction_event_id = await self._send_reaction(chat_id, result.message_id, emoji)
 
                 if reaction_event_id:
-
                     prompt.bot_reaction_events[emoji] = str(reaction_event_id)
 
             except Exception as exc:
-
                 logger.debug("Matrix: failed to add model picker reaction %s: %s", emoji, exc)
 
         return result
 
     async def send_choice_picker(
-
         self,
-
         chat_id: str,
-
         title: str,
-
         choices: list,
-
         session_key: str,
-
         on_choice_selected,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
+        """Post a reaction-based single-level choice picker.
 
-        """Send a Matrix reaction-based choice picker (/reasoning, /fast).
+        Generic companion to :meth:`send_model_picker` for pickers such as
+        /reasoning and /fast. Each choice dict carries ``value``, ``label``, and
+        an optional ``is_current`` flag that appends "current" to the label.
+        Choices beyond the available reaction slots are dropped silently.
 
+        Args:
+            chat_id: Room to post the picker in.
+            title: Picker heading line.
+            choices: Choice dicts with ``value``, ``label``, and ``is_current``.
+            session_key: Session the selection applies to.
+            on_choice_selected: Callback fired with the chosen value.
+            metadata: Extra metadata; ``requester_user_id`` gates later replies.
 
-
-        Generic single-level companion to ``send_model_picker``. Each choice
-
-        dict: ``{"value": str, "label": str, "is_current": bool}``.
-
+        Returns:
+            A :class:`SendResult` for the picker message, or a failure result when
+            no choice can be rendered.
         """
 
         if not self._client:
-
             return SendResult(success=False, error="Not connected")
 
         emoji_choices: dict[str, str] = {}
@@ -4265,9 +3443,7 @@ class MatrixAdapter(BasePlatformAdapter):
         lines = [title, ""]
 
         for i, choice in enumerate(choices):
-
             if i >= len(_MATRIX_CHOICE_PICKER_REACTIONS):
-
                 break
 
             emoji = _MATRIX_CHOICE_PICKER_REACTIONS[i]
@@ -4277,15 +3453,13 @@ class MatrixAdapter(BasePlatformAdapter):
             label = str(choice.get("label") or value)
 
             if choice.get("is_current"):
-
-                label = f"{label} �?current"
+                label = f"{label} —current"
 
             emoji_choices[emoji] = value
 
             lines.append(f"{emoji} {label}")
 
         if not emoji_choices:
-
             return SendResult(success=False, error="No choices")
 
         lines.append("")
@@ -4295,50 +3469,46 @@ class MatrixAdapter(BasePlatformAdapter):
         result = await self.send(chat_id, "\n".join(lines), metadata=metadata)
 
         if not result.success or not result.message_id:
-
             return result
 
         prompt = _MatrixChoicePickerPrompt(
-
             chat_id=chat_id,
-
             message_id=result.message_id,
-
             session_key=session_key,
-
             choices=emoji_choices,
-
             on_choice_selected=on_choice_selected,
-
             requester_user_id=str((metadata or {}).get("requester_user_id") or "") or None,
-
             expires_at=time.monotonic() + max(self._approval_timeout_seconds, 0),
-
         )
 
         self._choice_picker_prompts_by_event[result.message_id] = prompt
 
         for emoji in emoji_choices:
-
             try:
-
                 reaction_event_id = await self._send_reaction(chat_id, result.message_id, emoji)
 
                 if reaction_event_id:
-
                     prompt.bot_reaction_events[emoji] = str(reaction_event_id)
 
             except Exception as exc:
-
                 logger.debug("Matrix: failed to add choice picker reaction %s: %s", emoji, exc)
 
         return result
 
     def format_message(self, content: str) -> str:
+        """Pass content through unchanged; Matrix renders Markdown natively.
 
-        """Pass-through -- Matrix supports standard Markdown natively."""
+        Image Markdown is stripped because media is uploaded as a separate event
+        rather than embedded in the message body.
 
-        # Strip image markdown; media is uploaded separately.
+        Args:
+            content: Outbound message text.
+
+        Returns:
+            The text with image links reduced to their bare URLs.
+        """
+
+        # Image Markdown is dropped: the media itself travels as its own event.
 
         content = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", r"\2", content)
 
@@ -4346,44 +3516,48 @@ class MatrixAdapter(BasePlatformAdapter):
 
     # ------------------------------------------------------------------
 
-    # File helpers
+    # File upload helpers
 
     # ------------------------------------------------------------------
 
     async def _upload_and_send(
-
         self,
-
         room_id: str,
-
         data: bytes,
-
         filename: str,
-
         content_type: str,
-
         msgtype: str,
-
         caption: Optional[str] = None,
-
         reply_to: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
         is_voice: bool = False,
-
     ) -> SendResult:
+        """Upload bytes to the homeserver and send them as a media message.
 
-        """Upload bytes to Matrix and send as a media message."""
+        When E2EE is on and the destination room is encrypted, the payload is
+        encrypted with the room's group session before upload and sent inside a
+        ``file`` block rather than as a plain ``url``. Voice messages get the
+        MSC3245 native-voice flag.
+
+        Args:
+            room_id: Room to upload into.
+            data: Raw payload bytes.
+            filename: Name shown in the room.
+            content_type: MIME type of the payload.
+            msgtype: Matrix message type (``m.image``, ``m.file``, ...).
+            caption: Optional caption; the body falls back to *filename*.
+            reply_to: Optional event id to reply to.
+            metadata: Optional extra event metadata.
+            is_voice: Whether to mark the message as MSC3245 native voice.
+
+        Returns:
+            A :class:`SendResult` for the media event.
+        """
 
         if len(data) > self._max_media_bytes:
-
             return SendResult(
-
                 success=False,
-
                 error=f"Media file exceeds Matrix limit ({len(data)} > {self._max_media_bytes} bytes)",
-
             )
 
         upload_data = data
@@ -4391,75 +3565,53 @@ class MatrixAdapter(BasePlatformAdapter):
         encrypted_file = None
 
         if self._encryption and getattr(self._client, "crypto", None):
-
             state_store = getattr(self._client, "state_store", None)
 
             if state_store:
-
                 try:
-
                     room_encrypted = bool(await state_store.is_encrypted(RoomID(room_id)))
 
                 except Exception:
-
                     room_encrypted = False
 
                 if room_encrypted:
-
                     try:
-
                         from mautrix.crypto.attachments import encrypt_attachment
 
                         upload_data, encrypted_file = encrypt_attachment(data)
 
                     except Exception as exc:
-
                         logger.error("Matrix: attachment encryption failed: %s", exc)
 
                         return SendResult(success=False, error=str(exc))
 
-        # Upload to homeserver.
+        # Upload the (possibly encrypted) payload to the homeserver.
 
         try:
-
             mxc_url = await self._client.upload_media(
-
                 upload_data,
-
                 mime_type=content_type,
-
                 filename=filename,
-
                 size=len(upload_data),
-
             )
 
         except Exception as exc:
-
             logger.error("Matrix: upload failed: %s", exc)
 
             return SendResult(success=False, error=str(exc))
 
-        # Build media message content.
+        # Assemble the media event content.
 
         msg_content: Dict[str, Any] = {
-
             "msgtype": msgtype,
-
             "body": caption or filename,
-
             "info": {
-
                 "mimetype": content_type,
-
                 "size": len(data),
-
             },
-
         }
 
         if encrypted_file is not None:
-
             file_payload = encrypted_file.serialize()
 
             file_payload["url"] = str(mxc_url)
@@ -4467,94 +3619,83 @@ class MatrixAdapter(BasePlatformAdapter):
             msg_content["file"] = file_payload
 
         else:
-
             msg_content["url"] = str(mxc_url)
 
-        # Add MSC3245 voice flag for native voice messages.
+        # Native voice flag so clients offer a voice player (MSC3245).
 
         if is_voice:
-
             msg_content["org.matrix.msc3245.voice"] = {}
 
         self._apply_relation_metadata(msg_content, reply_to=reply_to, metadata=metadata)
 
         try:
-
             event_id = await self._client.send_message_event(
-
                 RoomID(room_id),
-
                 EventType.ROOM_MESSAGE,
-
                 msg_content,
-
             )
 
             return SendResult(success=True, message_id=str(event_id))
 
         except Exception as exc:
-
             return SendResult(success=False, error=str(exc))
 
     async def _send_local_file(
-
         self,
-
         room_id: str,
-
         file_path: str,
-
         msgtype: str,
-
         caption: Optional[str] = None,
-
         reply_to: Optional[str] = None,
-
         file_name: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
         is_voice: bool = False,
-
     ) -> SendResult:
+        """Read a local file and upload it to Matrix.
 
-        """Read a local file and upload it."""
+        Args:
+            room_id: Room to upload into.
+            file_path: Host-local path of the file.
+            msgtype: Matrix message type for the upload.
+            caption: Optional caption text.
+            reply_to: Optional event id to reply to.
+            file_name: Optional display name; defaults to the basename.
+            metadata: Optional extra event metadata.
+            is_voice: Whether to mark the message as MSC3245 native voice.
+
+        Returns:
+            A :class:`SendResult`, or a fallback text message result when the
+            file is missing (the local path is never echoed into the room).
+
+        Raises:
+            Nothing; oversized files return a failed :class:`SendResult`.
+        """
 
         p = Path(file_path).expanduser()
 
         if not p.exists():
-
-            # file_path is a host-local path; never echo it into chat.
+            # A host-local path is never echoed into the room, only logged.
 
             logger.warning(
-
                 "[%s] upload fallback: media file not found for %s",
-
-                self.name, file_path,
-
+                self.name,
+                file_path,
             )
 
-            text = f"{caption}\n鈿狅�?Couldn't deliver the attachment." if caption \
-                else "鈿狅�?Couldn't deliver the attachment."
+            text = f"{caption}\n⚠️Couldn't deliver the attachment." if caption else "⚠️Couldn't deliver the attachment."
 
             return await self.send(room_id, text, reply_to)
 
         try:
-
             file_size = p.stat().st_size
 
         except OSError:
-
             file_size = 0
 
         if file_size > self._max_media_bytes:
-
             return SendResult(
-
                 success=False,
-
                 error=f"Media file exceeds Matrix limit ({file_size} > {self._max_media_bytes} bytes)",
-
             )
 
         fname = file_name or p.name
@@ -4563,646 +3704,496 @@ class MatrixAdapter(BasePlatformAdapter):
 
         data = p.read_bytes()
 
-        return await self._upload_and_send(
-
-            room_id, data, fname, ct, msgtype, caption, reply_to, metadata, is_voice
-
-        )
+        return await self._upload_and_send(room_id, data, fname, ct, msgtype, caption, reply_to, metadata, is_voice)
 
     # ------------------------------------------------------------------
 
-    # Sync loop
+    # Homeserver sync loop
 
     # ------------------------------------------------------------------
 
     async def _sync_loop(self) -> None:
+        """Continuously poll the homeserver and dispatch each sync response.
 
-        """Continuously sync with the homeserver."""
+        Resumes from the ``next_batch`` token persisted by the initial sync. A
+        hard 45-second timeout wraps the 30-second long poll so a hung TCP
+        connection cannot stall the loop, and permanent authentication errors
+        stop the loop instead of retrying forever.
+        """
 
         client = self._client
 
-        # Resume from the token stored during the initial sync.
+        # Resume from the token persisted by the initial sync.
 
         next_batch = await client.sync_store.get_next_batch()
 
         while not self._closing:
-
             try:
-
-                # Wrap in asyncio.wait_for to guard against TCP-level hangs
-
-                # that the Matrix long-poll timeout cannot catch. Long-poll
-
-                # is 30s, so 45s gives 15s slack for network drain.
+                # asyncio.wait_for guards against TCP-level hangs that the
+                # Matrix long-poll timeout cannot catch. The long poll is 30s,
+                # so 45s leaves 15s of slack for the network to drain.
 
                 sync_data = await asyncio.wait_for(
-
                     client.sync(
-
                         since=next_batch,
-
                         timeout=30000,
-
                     ),
-
                     timeout=45.0,
-
                 )
 
-                # nio returns SyncError objects (not exceptions) for auth
-
-                # failures like M_UNKNOWN_TOKEN.  Detect and stop immediately.
+                # Sync failures such as M_UNKNOWN_TOKEN come back as error text
+                # inside the response rather than as exceptions, so they must be
+                # detected here and end the loop instead of retrying.
 
                 _sync_msg = getattr(sync_data, "message", None)
 
                 if _sync_msg and isinstance(_sync_msg, str):
-
                     _lower = _sync_msg.lower()
 
                     if "m_unknown_token" in _lower or "unknown_token" in _lower:
-
                         logger.error(
-
-                            "Matrix: permanent auth error from sync: %s �?stopping",
-
+                            "Matrix: permanent auth error from sync: %s —stopping",
                             _sync_msg,
-
                         )
 
                         return
 
                 if isinstance(sync_data, dict):
-
                     self._last_sync_ts = time.time()
 
-                    # Update joined rooms from sync response.
+                    # Record which rooms the bot is in, and drop the room
+                    # identity cache since membership changed.
 
                     rooms_join = sync_data.get("rooms", {}).get("join", {})
 
                     if rooms_join:
-
                         self._joined_rooms.update(rooms_join.keys())
 
                         self._room_identities.clear()
 
                         self._room_identity_cached_at.clear()
 
-                    # Advance the sync token so the next request is
-
-                    # incremental instead of a full initial sync.
+                    # Advance the sync token so the next request is incremental
+                    # rather than another full initial sync.
 
                     nb = sync_data.get("next_batch")
 
                     if nb:
-
                         next_batch = nb
 
                         await client.sync_store.put_next_batch(nb)
 
-                    # Dispatch events to registered handlers so that
-
+                    # Dispatch this response to the registered handlers so
                     # _on_room_message / _on_reaction / _on_invite fire.
 
                     try:
-
                         await self._dispatch_sync(sync_data)
 
                     except Exception as exc:
-
                         logger.warning("Matrix: sync event dispatch error: %s", exc)
 
                     self._schedule_pending_invite_joins(sync_data)
 
-                    # Let freshly scheduled invite joins start before the next
-
-                    # sync iteration without waiting for slow or stuck joins.
+                    # Yield once so the invite joins scheduled above can start
+                    # before the next poll, without waiting on a slow join.
 
                     await asyncio.sleep(0)
 
             except asyncio.CancelledError:
-
                 return
 
             except Exception as exc:
-
                 if self._closing:
-
                     return
 
-                # Detect permanent auth/permission failures.
+                # Treat authentication and permission errors as fatal.
 
                 err_str = str(exc).lower()
 
-                if (
-
-                    "401" in err_str
-
-                    or "403" in err_str
-
-                    or "unauthorized" in err_str
-
-                    or "forbidden" in err_str
-
-                ):
-
-                    logger.error(
-
-                        "Matrix: permanent auth error: %s �?stopping sync", exc
-
-                    )
+                if "401" in err_str or "403" in err_str or "unauthorized" in err_str or "forbidden" in err_str:
+                    logger.error("Matrix: permanent auth error: %s —stopping sync", exc)
 
                     return
 
-                logger.warning("Matrix: sync error: %s �?retrying in 5s", exc)
+                logger.warning("Matrix: sync error: %s —retrying in 5s", exc)
 
                 await asyncio.sleep(5)
 
     # ------------------------------------------------------------------
 
-    # Event callbacks
+    # Inbound event callbacks
 
     # ------------------------------------------------------------------
 
     async def _dispatch_sync(self, sync_data: Dict[str, Any]) -> None:
+        """Feed a sync response through the mautrix event machinery.
 
-        """Dispatch a sync response through the mautrix event machinery."""
+        ``client.handle_sync`` returns either a list of awaitables or an
+        awaitable that yields one; each is awaited so the registered handlers
+        actually run.
+
+        Args:
+            sync_data: Raw sync response from the homeserver.
+        """
 
         client = self._client
 
         if not client or not hasattr(client, "handle_sync"):
-
             return
 
         tasks = client.handle_sync(sync_data)
 
         if inspect.isawaitable(tasks):
-
             tasks = await tasks
 
         if tasks:
-
-            # return_exceptions=True so one failing event handler doesn't abort
-
-            # the whole gather and silently drop the SIBLING events in the same
-
-            # sync response (a bare gather re-raises the first exception, leaving
-
-            # the rest of the batch unprocessed). Mirrors the invite/redaction
-
-            # gathers above. Surface each failure instead of swallowing it.
+            # return_exceptions=True keeps one failing handler from aborting the
+            # whole gather and silently dropping the sibling events in the same
+            # response; a bare gather re-raises the first exception and leaves the
+            # rest of the batch unprocessed. Each failure is logged instead of
+            # swallowed.
 
             results = await asyncio.gather(*tasks, return_exceptions=True)
 
             for result in results:
-
                 if isinstance(result, Exception):
-
                     logger.warning(
-
                         "Matrix: event handler failed during sync dispatch: %s",
-
                         result,
-
                     )
 
     def _is_self_sender(self, sender: str) -> bool:
+        """Return True when *sender* refers to the bot's own account.
 
-        """Return True if the sender refers to the bot's own account.
+        Comparison is case-insensitive after trimming whitespace because some
+        homeservers normalise the localpart case differently at different API
+        surfaces; a case-sensitive equality check has been observed letting the
+        bot's own account slip through and feed an echo loop.
 
+        When ``self._user_id`` is still empty (whoami has not resolved, or login
+        failed) we cannot prove a sender is *not* us, so this returns True
+        defensively: dropping our own events is always preferable to a reply
+        loop.
 
+        Args:
+            sender: Sender user id of the inbound event.
 
-        Matrix user IDs are byte-compared after trimming whitespace and
-
-        lowercasing -- some homeservers normalize the localpart case
-
-        differently at different API surfaces, and the reply-loop tail
-
-        of the "hall of mirrors" bug (#15763) has been observed with the
-
-        bot's own account bypassing a case-sensitive equality check.
-
-
-
-        When ``self._user_id`` is empty (whoami hasn't resolved yet, or
-
-        login failed), we cannot prove a sender is NOT us, so we return
-
-        True defensively -- an unidentified bot dropping its own events
-
-        is always preferable to falling into an echo loop.
-
+        Returns:
+            True when the sender is, or cannot be proved not to be, us.
         """
 
         own = (self._user_id or "").strip().lower()
 
         if not own:
-
             return True
 
         return sender.strip().lower() == own
 
     @staticmethod
-
     def _is_system_or_bridge_sender(sender: str) -> bool:
+        """Return True when the sender is a system, bridge, or appservice identity.
 
-        """Return True if the sender looks like a system / bridge / appservice
+        Appservice namespaces on Matrix conventionally prefix bot and puppet user
+        IDs with an underscore (``@_telegram_12345:server``,
+        ``@_discord_999:server``, ``@_slack_...:server``); server-notices bots and
+        bridge controllers on many homeservers use the same convention.
 
-        identity rather than a real user.
-
-
-
-        Appservice namespaces on Matrix conventionally prefix bot / puppet
-
-        user IDs with an underscore (e.g. ``@_telegram_12345:server``,
-
-        ``@_discord_999:server``, ``@_slack_...:server``).  Server-notices
-
-        bots and bridge-controller bots on many homeservers use the same
-
-        pattern.
-
-
-
-        We treat these as system identities for pairing purposes: they
-
-        should never be offered a pairing code, because an operator
-
-        approving the code would hand the bridge itself permanent
-
-        authorization -- and every outbound message relayed by the bridge
-
-        would then loop back into the agent as an "authorized user
-
-        message", which is the root of issue #15763.
-
-
+        Such identities must never be offered a pairing code: an operator
+        approving one would hand the bridge permanent authorization, and every
+        message it then relays would loop back into the agent as an "authorized
+        user message".
 
         Matches:
 
-            ``@_something:server``   -- appservice namespace convention
+            ``@_something:server``   appservice namespace convention
+            ``@:server``            malformed / empty localpart
+            ``:server``             malformed, no leading ``@``
 
-            ``@:server``             -- malformed / empty localpart
+        Args:
+            sender: Sender user id to classify.
 
-            ``:server``              -- malformed, no leading ``@``
-
+        Returns:
+            True when the identity is a system/bridge identity or is malformed.
         """
 
         s = (sender or "").strip()
 
         if not s:
-
             return True
 
-        # Localpart is everything between leading '@' and ':'
+        # Isolate the localpart: what sits between a leading '@' and the ':'
 
         if s.startswith("@"):
-
             s = s[1:]
 
         if ":" in s:
-
             localpart, _, _ = s.partition(":")
 
         else:
-
             localpart = s
 
         if not localpart:
-
             return True
 
         return localpart.startswith("_")
 
     def _matches_ignored_user_pattern(self, sender: str) -> bool:
+        """Return True when *sender* matches a configured ignore pattern.
 
-        """Return True when sender matches configured Matrix ignore patterns."""
+        Args:
+            sender: Sender user id to test.
+
+        Returns:
+            True when any compiled ``MATRIX_IGNORE_USER_PATTERNS`` regex matches.
+        """
 
         return any(pattern.search(sender or "") for pattern in self._ignored_user_patterns)
 
     def _is_allowed_matrix_room(self, room_id: str) -> bool:
+        """Return True when the room allowlist permits *room_id*.
 
-        """Return True when MATRIX_ALLOWED_ROOMS permits the room."""
+        An empty allowlist permits every room.
+
+        Args:
+            room_id: Room id to test.
+
+        Returns:
+            True when the allowlist is empty or lists the room.
+        """
 
         return not self._allowed_room_ids or room_id in self._allowed_room_ids
 
     async def _is_allowed_matrix_room_event(self, room_id: str) -> bool:
+        """Return True when a room event may proceed past the intake filters.
 
-        """Return True when a room event may proceed past intake filters.
+        The room allowlist constrains shared rooms only: DMs are exempt, so
+        personal chats still work while operators use the allowlist for project
+        rooms. A room that is neither allowlisted nor resolvable as a DM is
+        rejected.
 
+        Args:
+            room_id: Room the event arrived in.
 
-
-        MATRIX_ALLOWED_ROOMS constrains shared rooms. Matrix DMs are exempt so
-
-        personal chats still work when operators use a room allowlist for
-
-        project rooms.
-
+        Returns:
+            True when the event may continue.
         """
 
         if self._is_allowed_matrix_room(room_id):
-
             return True
 
         try:
-
             return await self._is_dm_room(room_id)
 
         except Exception as exc:
-
             logger.debug(
-
                 "Matrix: could not resolve room identity for allowlist check in %s: %s",
-
                 room_id,
-
                 exc,
-
             )
 
             return False
 
     async def _on_room_message(self, event: Any) -> None:
+        """Handle an inbound room message event (text or media).
 
-        """Handle incoming room message events (text, media)."""
+        Applies, in order: self-sender filtering, system/bridge sender filtering,
+        configured user ignore patterns, the room allowlist, event-id
+        deduplication, and the startup grace window, then dispatches on msgtype.
+
+        Args:
+            event: Matrix room message event delivered by the sync loop.
+        """
 
         room_id = str(getattr(event, "room_id", ""))
 
         sender = str(getattr(event, "sender", ""))
 
-        # Diagnostic: confirm the callback is firing at all when DEBUG is on.
-
-        # Helps users troubleshoot silent inbound issues like #5819, #7914, #12614.
+        # Confirm at DEBUG level that inbound events reach the handler at all;
+        # the first check when the bot appears to be silent.
 
         logger.debug(
-
-            "Matrix: callback fired �?event %s from %s in %s",
-
+            "Matrix: callback fired —event %s from %s in %s",
             getattr(event, "event_id", "?"),
-
             sender,
-
             room_id,
-
         )
 
-        # Ignore own messages (case-insensitive; also drops when our own
-
-        # user_id hasn't been resolved yet -- see _is_self_sender docstring
-
-        # and issue #15763).
+        # Drop our own messages; the test is case-insensitive and also fires
+        # while our own user_id is still unresolved (see _is_self_sender).
 
         if self._is_self_sender(sender):
-
             return
 
-        # Ignore appservice / bridge / system identities so they never
-
-        # trigger the pairing flow.  Once a bridge user is paired, every
-
-        # outbound message it relays would loop back as an authorized
-
-        # user message (the "hall of mirrors" in #15763).
+        # Never let appservice, bridge, or system identities trigger pairing;
+        # once such a user is paired, every message it relays would loop back as
+        # an authorized user message.
 
         if self._is_system_or_bridge_sender(sender):
-
             logger.debug(
-
                 "Matrix: ignoring system/bridge sender %s in %s",
-
                 sender,
-
                 room_id,
-
             )
 
             return
 
         if self._matches_ignored_user_pattern(sender):
-
             logger.debug(
-
                 "Matrix: ignoring sender %s in %s due to configured ignore pattern",
-
                 sender,
-
                 room_id,
-
             )
 
             return
 
         if not await self._is_allowed_matrix_room_event(room_id):
-
             logger.info(
-
                 "Matrix: ignoring message from unauthorized room %s",
-
                 room_id,
-
             )
 
             return
 
-        # Deduplicate by event ID.
+        # Drop events already handled, keyed by event id.
 
         event_id = str(getattr(event, "event_id", ""))
 
         if self._is_duplicate_event(event_id):
-
             return
 
-        # Startup grace: ignore old messages from initial sync.
+        # Discard messages older than the startup grace window, which filters
+        # the historical backlog replayed by the initial sync.
 
         event_ts = _matrix_event_timestamp_seconds(event)
 
         if event_ts and event_ts < self._startup_ts - _STARTUP_GRACE_SECONDS:
-
-            # If we are well past startup but events are still being dropped
-
-            # by the grace check, the host clock is probably set ahead of
-
-            # real time -- every live event then looks "older than startup".
-
-            # Warn once so users can fix NTP instead of chasing a ghost.
-
-            # See #12614 (Schnurzel700, April 2026).
-
+            # Drops that happen well after startup are the signature of a host
+            # clock set ahead of real time: every live event then looks "older
+            # than startup". Warn once so the operator can fix NTP rather than
+            # chasing a silent bot.
             #
+            # Backfill (legitimately old events from a freshly joined room) is
+            # excluded by requiring both that we are more than 30s past startup
+            # (the initial-sync replay window has closed) and that the skew is
+            # *consistent* across consecutive drops. A constant offset is the
+            # fingerprint of clock skew; a freshly invited room can deliver events
+            # spanning hours or days, and those varying skews reset the counter.
 
-            # Filter out backfill (events legitimately old) by requiring:
-
-            #  - we are >30s past startup (initial-sync replay window closed)
-
-            #  - the skew is *consistent* across consecutive drops, which is
-
-            #    the signature of a constant clock offset rather than a
-
-            #    variable-age room history.  Backfill from a freshly invited
-
-            #    room can deliver events spanning hours/days -- those skews
-
-            #    will be all over the place and reset the counter.
-
-            if not self._clock_skew_warned and (
-
-                time.time() - self._startup_ts > 30
-
-            ):
-
+            if not self._clock_skew_warned and (time.time() - self._startup_ts > 30):
                 skew = self._startup_ts - event_ts
 
-                # Sanity bound: malformed events with negative or absurd
-
-                # timestamps shouldn't count.
+                # Malformed events with negative or absurdly large skews are
+                # ignored so they cannot trip the heuristic.
 
                 if 5 < skew < 86400:
-
                     if self._late_grace_drops == 0:
-
                         self._late_grace_skew = skew
 
                         self._late_grace_drops = 1
 
                     elif abs(skew - self._late_grace_skew) < 60:
-
-                        # Consistent offset -> likely real clock skew.
+                        # A steady offset matching the first sample points to real clock skew.
 
                         self._late_grace_drops += 1
 
                     else:
-
-                        # Varied skew -> likely backfill, restart sampling.
+                        # Varying offset is characteristic of backfill; restart sampling.
 
                         self._late_grace_skew = skew
 
                         self._late_grace_drops = 1
 
                     if self._late_grace_drops >= 3:
-
                         logger.warning(
-
                             "Matrix: dropped %d consecutive live events as "
-
                             "'too old' more than 30s after startup (skew "
-
-                            "�?%.0fs). The host system clock is likely set "
-
+                            "—%.0fs). The host system clock is likely set "
                             "ahead of real time, which causes the startup "
-
                             "grace filter to silently discard every incoming "
-
                             "message. Run `timedatectl set-ntp true` (or "
-
                             "sync NTP) and restart the bot.",
-
                             self._late_grace_drops,
-
                             skew,
-
                         )
 
                         self._clock_skew_warned = True
 
             return
 
-        # Extract content from the event.
+        # Pull the event body out of the content payload.
 
         content = getattr(event, "content", None)
 
         if content is None:
-
             return
 
-        # Get msgtype -- either from content object or raw dict.
+        # Read the msgtype from the content object or from a raw dict.
 
         if hasattr(content, "msgtype"):
-
             msgtype = str(content.msgtype)
 
         elif isinstance(content, dict):
-
             msgtype = content.get("msgtype", "")
 
         else:
-
             msgtype = ""
 
-        # Determine source content dict for relation/thread extraction.
+        # Normalise content into a dict for relation and thread extraction.
 
         if isinstance(content, dict):
-
             source_content = content
 
         elif hasattr(content, "serialize"):
-
             source_content = content.serialize()
 
         else:
-
             source_content = {}
 
         relates_to = source_content.get("m.relates_to", {})
 
-        # Skip edits (m.replace relation).
+        # Ignore message edits, which arrive as m.replace relations.
 
         if relates_to.get("rel_type") == "m.replace":
-
             return
 
-        # Ignore m.notice to prevent bot-to-bot loops (m.notice is the
-
-        # conventional msgtype for bot responses in the Matrix ecosystem).
+        # m.notice is the conventional msgtype for bot replies, so processing
+        # it would create a bot-to-bot loop; it is skipped unless explicitly enabled.
 
         if msgtype == "m.notice" and not self._process_notices:
-
             return
 
-        # Dispatch by msgtype.
+        # Route to the media or text handler based on msgtype.
 
         media_msgtypes = ("m.image", "m.audio", "m.video", "m.file")
 
         if msgtype in media_msgtypes:
-
-            await self._handle_media_message(
-
-                room_id, sender, event_id, event_ts, source_content, relates_to, msgtype
-
-            )
+            await self._handle_media_message(room_id, sender, event_id, event_ts, source_content, relates_to, msgtype)
 
         elif msgtype in ("m.text", "m.notice"):
-
-            await self._handle_text_message(
-
-                room_id, sender, event_id, event_ts, source_content, relates_to
-
-            )
+            await self._handle_text_message(room_id, sender, event_id, event_ts, source_content, relates_to)
 
     async def _resolve_message_context(
-
         self,
-
         room_id: str,
-
         sender: str,
-
         event_id: str,
-
         body: str,
-
         source_content: dict,
-
         relates_to: dict,
-
     ) -> Optional[tuple]:
+        """Apply shared mention/thread/DM gating for text and media handlers.
 
-        """Shared mention/thread/DM gating for text and media handlers.
+        Args:
+            room_id: Room the message arrived in.
+            sender: Sender user id.
+            event_id: Event id of the inbound message.
+            body: Message body text.
+            source_content: Content dict used for relation and mention extraction.
+            relates_to: The ``m.relates_to`` relation, if any.
 
-
-
-        Returns (body, is_dm, chat_type, thread_id, display_name, source)
-
-        or None if the message should be dropped (mention gating).
-
+        Returns:
+            ``(body, is_dm, chat_type, thread_id, display_name, source)``, or
+            ``None`` when the message is dropped by mention gating.
         """
 
         identity = await self._resolve_room_identity(room_id)
@@ -5214,45 +4205,31 @@ class MatrixAdapter(BasePlatformAdapter):
         thread_id = None
 
         if relates_to.get("rel_type") == "m.thread":
-
             thread_id = relates_to.get("event_id")
 
         formatted_body = source_content.get("formatted_body")
 
-        # m.mentions.user_ids (MSC3952 / Matrix v1.7) -- authoritative mention signal.
+        # m.mentions.user_ids (MSC3952 / Matrix v1.7) is the authoritative
+        # mention signal, so it is read before falling back to text patterns.
 
         mentions_block = source_content.get("m.mentions") or {}
 
-        mention_user_ids = (
-
-            mentions_block.get("user_ids") if isinstance(mentions_block, dict) else None
-
-        )
+        mention_user_ids = mentions_block.get("user_ids") if isinstance(mentions_block, dict) else None
 
         is_mentioned = self._is_bot_mentioned(body, formatted_body, mention_user_ids)
 
-        # Require-mention gating.
+        # Enforce the require-mention policy for non-DM rooms.
 
         if not is_dm:
-
-            # allowed_rooms check (whitelist -- must pass before other gating).
-
-            # When set, messages from rooms NOT in this whitelist are silently
-
-            # ignored, even if @mentioned.  DMs are already excluded above.
+            # The room whitelist is checked first, before any other gating, so
+            # a message from a room outside it is dropped even when @mentioned.
+            # DMs never reach this branch.
 
             if self._allowed_rooms and room_id not in self._allowed_rooms:
-
                 logger.debug(
-
-                    "Matrix: ignoring message %s in %s �?room not in "
-
-                    "MATRIX_ALLOWED_ROOMS whitelist",
-
+                    "Matrix: ignoring message %s in %s —room not in MATRIX_ALLOWED_ROOMS whitelist",
                     event_id,
-
                     room_id,
-
                 )
 
                 return None
@@ -5264,91 +4241,61 @@ class MatrixAdapter(BasePlatformAdapter):
             is_command = body.startswith("/")
 
             if self._require_mention and not is_free_room and not in_bot_thread:
-
                 if not is_mentioned and not is_command:
-
                     logger.debug(
-
-                        "Matrix: ignoring message %s in %s �?no @mention "
-
-                        "(set MATRIX_REQUIRE_MENTION=false to disable)",
-
+                        "Matrix: ignoring message %s in %s —no @mention (set MATRIX_REQUIRE_MENTION=false to disable)",
                         event_id,
-
                         room_id,
-
                     )
 
                     return None
 
-            # Thread-level @mention gating: even in a bot-participated thread,
+            # Thread-level @mention gating. Threads the bot has already joined
+            # would otherwise keep triggering replies, and in a shared room with
+            # several agents that becomes a reply loop, so a mention is required
+            # inside the thread when thread_require_mention is enabled.
 
-            # require @mention when thread_require_mention is enabled.
-
-            # Prevents infinite reply loops in multi-agent shared rooms
-
-            # where multiple bots all participate in the same thread.
-
-            elif (self._thread_require_mention and in_bot_thread
-
-                  and not is_free_room):
-
+            elif self._thread_require_mention and in_bot_thread and not is_free_room:
                 if not is_mentioned:
-
                     logger.debug(
-
-                        "Matrix: ignoring message %s in thread %s �?"
-
-                        "no @mention (thread_require_mention=true)",
-
+                        "Matrix: ignoring message %s in thread %s —no @mention (thread_require_mention=true)",
                         event_id,
-
                         thread_id,
-
                     )
 
                     return None
 
-        # DM mention-thread.
+        # In a DM, an @mention starts a new thread root.
 
         if is_dm and not thread_id and self._dm_mention_threads and is_mentioned:
-
             thread_id = event_id
 
             self._threads.mark(thread_id)
 
-        # Strip mention from body (only when mention-gating is active).
+        # Remove the @mention from the body, but only while mention gating is active.
 
         if is_mentioned and self._require_mention:
-
             body = self._strip_mention(body)
 
-        # Auto-thread/session-scope policy. Real Matrix thread roots are
-
-        # preserved above; synthetic thread roots are policy-driven.
+        # Synthetic thread roots come from policy; genuine Matrix thread roots
+        # were already resolved above and are preserved.
 
         if not thread_id:
-
             if is_dm:
-
                 if self._dm_auto_thread:
-
                     thread_id = event_id
 
                     self._threads.mark(thread_id)
 
             elif self._matrix_session_scope == "room":
-
                 thread_id = None
 
             elif self._matrix_session_scope == "thread":
-
                 thread_id = event_id
 
                 self._threads.mark(thread_id)
 
             elif self._auto_thread:
-
                 thread_id = event_id
 
                 self._threads.mark(thread_id)
@@ -5356,31 +4303,19 @@ class MatrixAdapter(BasePlatformAdapter):
         display_name = await self._get_display_name(room_id, sender)
 
         source = self.build_source(
-
             chat_id=room_id,
-
             chat_name=identity.display_name,
-
             chat_type=chat_type,
-
             user_id=sender,
-
             user_name=display_name,
-
             thread_id=thread_id,
-
             chat_topic=identity.room_topic,
-
             guild_id=identity.server_name,
-
             parent_chat_id=room_id if thread_id else None,
-
             message_id=event_id,
-
         )
 
         if thread_id:
-
             self._threads.mark(thread_id)
 
         self._background_read_receipt(room_id, event_id)
@@ -5388,69 +4323,62 @@ class MatrixAdapter(BasePlatformAdapter):
         return body, is_dm, chat_type, thread_id, display_name, source
 
     async def _handle_text_message(
-
         self,
-
         room_id: str,
-
         sender: str,
-
         event_id: str,
-
         event_ts: float,
-
         source_content: dict,
-
         relates_to: dict,
-
     ) -> None:
+        """Process an inbound text message event.
 
-        """Process a text message event."""
+        Normalises ``!command`` text, applies mention and thread gating, strips
+        the reply fallback, and either batches the event for delivery or handles
+        it immediately.
+
+        Args:
+            room_id: Room the message arrived in.
+            sender: Sender user id.
+            event_id: Event id of the inbound message.
+            event_ts: Event timestamp in seconds, used for batching.
+            source_content: Content dict of the event.
+            relates_to: The ``m.relates_to`` relation, if any.
+        """
 
         body = source_content.get("body", "") or ""
 
         if not body:
-
             return
 
         body = _normalize_matrix_bang_command(body)
 
         ctx = await self._resolve_message_context(
-
             room_id,
-
             sender,
-
             event_id,
-
             body,
-
             source_content,
-
             relates_to,
-
         )
 
         if ctx is None:
-
             return
 
         body, is_dm, chat_type, thread_id, display_name, source = ctx
 
-        # Reply-to detection.
+        # Detect a reply-to relation.
 
         reply_to = None
 
         in_reply_to = relates_to.get("m.in_reply_to", {})
 
         if in_reply_to:
-
             reply_to = in_reply_to.get("event_id")
 
-        # Strip reply fallback from body.
+        # Remove the quoted-reply fallback lines from the body.
 
         if reply_to and body.startswith("> "):
-
             lines = body.split("\n")
 
             stripped = []
@@ -5458,15 +4386,11 @@ class MatrixAdapter(BasePlatformAdapter):
             past_fallback = False
 
             for line in lines:
-
                 if not past_fallback:
-
                     if line.startswith("> ") or line == ">":
-
                         continue
 
                     if line == "":
-
                         past_fallback = True
 
                         continue
@@ -5477,96 +4401,83 @@ class MatrixAdapter(BasePlatformAdapter):
 
             body = "\n".join(stripped) if stripped else body
 
-        # Re-run bang normalization after reply-fallback stripping so a quoted
-
-        # reply whose actual content is a bang command (e.g. ``> quoted\n\n!model``)
-
-        # is treated as a command, matching how ``/command`` is recognized below.
+        # Run bang normalisation again after reply-fallback stripping so that a
+        # quoted reply whose real content is a bang command (for example
+        # ``> quoted\n\n!model``) is still recognised as a command, just like a
+        # leading ``/command`` would be.
 
         body = _normalize_matrix_bang_command(body)
 
         msg_type = MessageType.TEXT
 
         if body.startswith("/"):
-
             msg_type = MessageType.COMMAND
 
         msg_event = MessageEvent(
-
             text=body,
-
             message_type=msg_type,
-
             source=source,
-
             raw_message=source_content,
-
             message_id=event_id,
-
             reply_to_message_id=reply_to,
-
         )
 
         if msg_type == MessageType.TEXT and self._text_batch_delay_seconds > 0:
-
             self._enqueue_text_event(msg_event)
 
         else:
-
             await self.handle_message(msg_event)
 
     async def _handle_media_message(
-
         self,
-
         room_id: str,
-
         sender: str,
-
         event_id: str,
-
         event_ts: float,
-
         source_content: dict,
-
         relates_to: dict,
-
         msgtype: str,
-
     ) -> None:
+        """Process an inbound media message event (image, audio, video, file).
 
-        """Process a media message event (image, audio, video, file)."""
+        Rejects non-MXC URLs and oversized payloads, resolves the HTTP URL,
+        caches the media locally when downstream tools need a real file path,
+        and hands the result to :meth:`_resolve_message_context`.
+
+        Args:
+            room_id: Room the message arrived in.
+            sender: Sender user id.
+            event_id: Event id of the inbound message.
+            event_ts: Event timestamp in seconds.
+            source_content: Content dict of the event.
+            relates_to: The ``m.relates_to`` relation, if any.
+            msgtype: Matrix message type (``m.image``, ``m.audio``, ...).
+        """
 
         body = source_content.get("body", "") or ""
 
         url = source_content.get("url", "")
 
         if url and not str(url).startswith("mxc://"):
-
             logger.warning(
-
                 "[Matrix] Rejecting inbound media %s with non-MXC URL",
-
                 event_id,
-
             )
 
             return
 
-        # Convert mxc:// to HTTP URL for downstream processing.
+        # Convert an mxc:// URI to the HTTP media URL for downstream processing.
 
         http_url = ""
 
         if url and url.startswith("mxc://"):
-
             http_url = self._mxc_to_http(url)
 
-        # Extract MIME type from content info.
+        # Read the MIME type and size from the content info block.
 
         content_info = source_content.get("info", {})
 
         if not isinstance(content_info, dict):
-
             content_info = {}
 
         event_mimetype = content_info.get("mimetype", "")
@@ -5574,58 +4485,40 @@ class MatrixAdapter(BasePlatformAdapter):
         event_size = content_info.get("size")
 
         try:
-
             event_size_int = int(event_size) if event_size is not None else 0
 
         except (TypeError, ValueError):
-
             event_size_int = 0
 
         if event_size_int and event_size_int > self._max_media_bytes:
-
             logger.warning(
-
                 "[Matrix] Rejecting oversized inbound media %s (%d > %d bytes)",
-
                 event_id,
-
                 event_size_int,
-
                 self._max_media_bytes,
-
             )
 
             return
 
-        # For encrypted media, the URL may be in file.url.
+        # Encrypted media carry their download URL under file.url instead.
 
         file_content = source_content.get("file", {})
 
         if not url and isinstance(file_content, dict):
-
             url = file_content.get("url", "") or ""
 
             if url and not str(url).startswith("mxc://"):
-
                 logger.warning(
-
                     "[Matrix] Rejecting inbound encrypted media %s with non-MXC URL",
-
                     event_id,
-
                 )
 
                 return
 
             if url and url.startswith("mxc://"):
-
                 http_url = self._mxc_to_http(url)
 
-        is_encrypted_media = bool(
-
-            file_content and isinstance(file_content, dict) and file_content.get("url")
-
-        )
+        is_encrypted_media = bool(file_content and isinstance(file_content, dict) and file_content.get("url"))
 
         media_type = "application/octet-stream"
 
@@ -5634,145 +4527,88 @@ class MatrixAdapter(BasePlatformAdapter):
         is_voice_message = False
 
         if msgtype == "m.image":
-
             msg_type = MessageType.PHOTO
 
             media_type = event_mimetype or "image/png"
 
         elif msgtype == "m.audio":
-
             if source_content.get("org.matrix.msc3245.voice") is not None:
-
                 is_voice_message = True
 
                 msg_type = MessageType.VOICE
 
             else:
-
                 msg_type = MessageType.AUDIO
 
             media_type = event_mimetype or "audio/ogg"
 
         elif msgtype == "m.video":
-
             msg_type = MessageType.VIDEO
 
             media_type = event_mimetype or "video/mp4"
 
         elif event_mimetype:
-
             media_type = event_mimetype
 
-        # Cache media locally when downstream tools need a real file path.
+        # Cache the media locally when downstream tools need a real file path.
 
         cached_path = None
 
-        should_cache_locally = msg_type in {
-
-            MessageType.PHOTO, MessageType.AUDIO, MessageType.VIDEO, MessageType.DOCUMENT,
-
-        } or is_voice_message or is_encrypted_media
+        should_cache_locally = (
+            msg_type
+            in {
+                MessageType.PHOTO,
+                MessageType.AUDIO,
+                MessageType.VIDEO,
+                MessageType.DOCUMENT,
+            }
+            or is_voice_message
+            or is_encrypted_media
+        )
 
         if should_cache_locally and url:
-
             try:
-
                 file_bytes = await self._client.download_media(ContentURI(url))
 
                 if file_bytes is not None:
-
                     if is_encrypted_media:
-
                         from mautrix.crypto.attachments import decrypt_attachment
 
-                        hashes_value = (
+                        hashes_value = file_content.get("hashes") if isinstance(file_content, dict) else None
 
-                            file_content.get("hashes")
+                        hash_value = hashes_value.get("sha256") if isinstance(hashes_value, dict) else None
 
-                            if isinstance(file_content, dict)
-
-                            else None
-
-                        )
-
-                        hash_value = (
-
-                            hashes_value.get("sha256")
-
-                            if isinstance(hashes_value, dict)
-
-                            else None
-
-                        )
-
-                        key_value = (
-
-                            file_content.get("key")
-
-                            if isinstance(file_content, dict)
-
-                            else None
-
-                        )
+                        key_value = file_content.get("key") if isinstance(file_content, dict) else None
 
                         if isinstance(key_value, dict):
-
                             key_value = key_value.get("k")
 
-                        iv_value = (
-
-                            file_content.get("iv")
-
-                            if isinstance(file_content, dict)
-
-                            else None
-
-                        )
+                        iv_value = file_content.get("iv") if isinstance(file_content, dict) else None
 
                         if key_value and hash_value and iv_value:
-
-                            file_bytes = decrypt_attachment(
-
-                                file_bytes, key_value, hash_value, iv_value
-
-                            )
+                            file_bytes = decrypt_attachment(file_bytes, key_value, hash_value, iv_value)
 
                         else:
-
                             logger.warning(
-
                                 "[Matrix] Encrypted media event missing decryption metadata for %s",
-
                                 event_id,
-
                             )
 
                             file_bytes = None
 
                     if file_bytes is not None:
-
-                        from encre.gateway.platforms.base import (
-
+                        from encre.pluginapi.gateway import (
                             cache_audio_from_bytes,
-
                             cache_document_from_bytes,
-
                             cache_image_from_bytes,
-
                         )
 
                         if msg_type == MessageType.PHOTO:
-
                             ext_map = {
-
                                 "image/jpeg": ".jpg",
-
                                 "image/png": ".png",
-
                                 "image/gif": ".gif",
-
                                 "image/webp": ".webp",
-
                             }
 
                             ext = ext_map.get(media_type, ".jpg")
@@ -5782,112 +4618,63 @@ class MatrixAdapter(BasePlatformAdapter):
                             logger.info("[Matrix] Cached user image at %s", cached_path)
 
                         elif msg_type in {MessageType.AUDIO, MessageType.VOICE}:
-
-                            ext = (
-
-                                Path(
-
-                                    body
-
-                                    or (
-
-                                        "voice.ogg" if is_voice_message else "audio.ogg"
-
-                                    )
-
-                                ).suffix
-
-                                or ".ogg"
-
-                            )
+                            ext = Path(body or ("voice.ogg" if is_voice_message else "audio.ogg")).suffix or ".ogg"
 
                             cached_path = cache_audio_from_bytes(file_bytes, ext=ext)
 
                         else:
+                            filename = body or ("video.mp4" if msg_type == MessageType.VIDEO else "document")
 
-                            filename = body or (
-
-                                "video.mp4"
-
-                                if msg_type == MessageType.VIDEO
-
-                                else "document"
-
-                            )
-
-                            cached_path = cache_document_from_bytes(
-
-                                file_bytes, filename
-
-                            )
+                            cached_path = cache_document_from_bytes(file_bytes, filename)
 
             except Exception as e:
-
                 logger.warning("[Matrix] Failed to cache media: %s", e)
 
         ctx = await self._resolve_message_context(
-
             room_id,
-
             sender,
-
             event_id,
-
             body,
-
             source_content,
-
             relates_to,
-
         )
 
         if ctx is None:
-
             return
 
         body, is_dm, chat_type, thread_id, display_name, source = ctx
 
         if msgtype == "m.image" and _looks_like_matrix_image_filename(body):
-
             body = ""
 
         allow_http_fallback = bool(http_url) and not is_encrypted_media
 
-        media_urls = (
-
-            [cached_path]
-
-            if cached_path
-
-            else ([http_url] if allow_http_fallback else None)
-
-        )
+        media_urls = [cached_path] if cached_path else ([http_url] if allow_http_fallback else None)
 
         media_types = [media_type] if media_urls else None
 
         msg_event = MessageEvent(
-
             text=body,
-
             message_type=msg_type,
-
             source=source,
-
             raw_message=source_content,
-
             message_id=event_id,
-
             media_urls=media_urls,
-
             media_types=media_types,
-
         )
 
         await self.handle_message(msg_event)
 
     async def _on_invite(self, event: Any) -> None:
+        """Auto-join rooms on invitation, recording DM rooms in m.direct.
 
-        """Auto-join rooms when invited, recording DM rooms in m.direct."""
+        Only joins when the inviter is an authorized user; otherwise the invite
+        is rejected, because an unauthorized inviter could otherwise pull the
+        bot into arbitrary federated rooms and expose its presence.
+
+        Args:
+            event: Membership event carrying the invitation.
+        """
 
         room_id = str(getattr(event, "room_id", ""))
 
@@ -5897,84 +4684,61 @@ class MatrixAdapter(BasePlatformAdapter):
 
         inviter = str(getattr(event, "sender", ""))
 
-        # Only auto-join when the inviter is authorized. Without this, any
-
-        # federated Matrix user could invite the bot into arbitrary rooms,
-
-        # exposing its presence and metadata. Mirrors the allow-list gate
-
-        # used on the message/reaction paths.
+        # Require an authorized inviter. Without this gate any federated Matrix
+        # user could invite the bot into arbitrary rooms, exposing its presence
+        # and metadata; this mirrors the allow-list used on the message and
+        # reaction paths.
 
         allow_all = os.getenv("GATEWAY_ALLOW_ALL_USERS", "").lower() in {
-
             "true",
-
             "1",
-
             "yes",
-
         }
 
-        if not allow_all and not (
-
-            self._allowed_user_ids and inviter in self._allowed_user_ids
-
-        ):
-
+        if not allow_all and not (self._allowed_user_ids and inviter in self._allowed_user_ids):
             logger.warning(
-
                 "Matrix: rejecting invite to %s from unauthorized user %s",
-
                 room_id,
-
                 inviter,
-
             )
 
             return
 
         logger.info(
-
-            "Matrix: invited to %s �?joining (is_direct=%s)",
-
+            "Matrix: invited to %s —joining (is_direct=%s)",
             room_id,
-
             is_direct,
-
         )
 
-        # When the invite declares this as a DM, record it in m.direct after
-
-        # the (non-blocking) join completes so that _resolve_room_identity
-
-        # treats it correctly even when the bot account has no prior DM
-
-        # history. The join itself stays off the sync path.
+        # When the invite declares a DM, record it in m.direct once the join
+        # completes. The join itself runs off the sync path so the sync loop is
+        # never blocked, and _resolve_room_identity then classifies the room
+        # correctly even when this account has no prior DM history.
 
         self._schedule_invite_join(
-
             room_id,
-
             is_direct=is_direct and bool(inviter),
-
             inviter=inviter,
-
         )
 
     async def _join_room_by_id(self, room_id: str) -> bool:
+        """Join a room by id and refresh local caches on success.
 
-        """Join a room by ID and refresh local caches on success."""
+        Args:
+            room_id: Room to join.
+
+        Returns:
+            True when the room is joined, False when it is empty or the join
+            fails.
+        """
 
         if not room_id:
-
             return False
 
         if room_id in self._joined_rooms:
-
             return True
 
         try:
-
             await self._client.join_room(RoomID(room_id))
 
             self._joined_rooms.add(room_id)
@@ -5990,127 +4754,107 @@ class MatrixAdapter(BasePlatformAdapter):
             return True
 
         except Exception as exc:
-
             logger.warning("Matrix: error joining %s: %s", room_id, exc)
 
-            # Abandoned rooms (no current members) surface as "no servers
-
-            # in the room have been provided" or "room not found". The
-
-            # pending invite keeps retrying every startup unless we
-
-            # explicitly leave it. The match is narrow enough that
-
-            # transient failures still leave the invite untouched for the
-
-            # next try.
+            # An abandoned room with no current members surfaces as "no servers
+            # in the room have been provided" or "room not found". Leave it so
+            # the pending invite stops retrying on every startup. The match is
+            # deliberately narrow so transient failures leave the invite intact
+            # for the next attempt.
 
             msg = str(exc).lower()
 
             if ("no servers" in msg) or ("room not found" in msg):
-
                 try:
-
                     await self._client.leave_room(RoomID(room_id))
 
                     logger.info("Matrix: declined dead invite to %s", room_id)
 
                 except Exception:
-
                     pass
 
             return False
 
     def _schedule_invite_join(
-
         self,
-
         room_id: str,
-
         *,
-
         is_direct: bool = False,
-
         inviter: str = "",
-
     ) -> None:
+        """Schedule an invite join without blocking sync or gateway readiness.
 
-        """Schedule an invite join without blocking sync or gateway readiness."""
+        Jumps are dispatched as background tasks, one per room, so a slow homeserver
+        never stalls the sync loop.
+
+        Args:
+            room_id: Room being invited.
+            is_direct: Whether the invite declared a DM.
+            inviter: User id of the inviter.
+        """
 
         if not room_id or room_id in self._joined_rooms:
-
             return
 
         existing = self._invite_join_tasks.get(room_id)
 
         if existing and not existing.done():
-
             return
 
         async def _join_invite() -> None:
-
             """Join an invited room in the background and record its DM signal.
 
             Called from :meth:`_schedule_invite_join`, which deliberately does not
-
             await this coroutine: an unresponsive homeserver must not stall the sync
-
             loop or delay gateway readiness just because one invite is slow to join.
 
             On success with ``is_direct`` the invite's ``m.direct`` relationship is
-
             persisted immediately, so the DM flag survives a restart even on a fresh
-
             bot account that has not yet seen the room in a normal sync.
 
-            Note: never raises.  ``asyncio.TimeoutError`` is swallowed with a
+            Note: never raises. ``asyncio.TimeoutError`` is swallowed with a
             warning, and the ``finally`` clause always clears the task entry so a
             second invite for the same room can be scheduled again.
 
             """
 
             try:
+                joined = await asyncio.wait_for(self._join_room_by_id(room_id), timeout=45.0)
 
-                joined = await asyncio.wait_for(
-
-                    self._join_room_by_id(room_id), timeout=45.0
-
-                )
-
-                # Persist the DM signal from the invite once the join lands,
+                # Persist the DM signal from the invite as soon as the join lands,
 
                 # so m.direct is authoritative even on a fresh bot account.
 
                 if joined and is_direct and inviter:
-
                     await self._record_dm_room(room_id, inviter)
 
             except asyncio.TimeoutError:
-
                 logger.warning("Matrix: timed out joining invite %s", room_id)
 
             finally:
-
                 self._invite_join_tasks.pop(room_id, None)
 
         self._invite_join_tasks[room_id] = asyncio.create_task(_join_invite())
 
     def _schedule_pending_invite_joins(self, sync_data: Dict[str, Any]) -> None:
+        """Join rooms still present in rooms.invite after sync processing.
 
-        """Join rooms still present in rooms.invite after sync processing."""
+        Reconciles invites that did not go through the membership dispatcher, for
+        example because the dispatcher had not registered them yet.
+
+        Args:
+            sync_data: Raw sync response.
+        """
 
         rooms = sync_data.get("rooms", {}) if isinstance(sync_data, dict) else {}
 
         invites = rooms.get("invite", {})
 
         if not isinstance(invites, dict):
-
             return
 
         for room_id in invites:
-
             if room_id in self._joined_rooms:
-
                 continue
 
             logger.info("Matrix: reconciling pending invite for %s", room_id)
@@ -6124,51 +4868,38 @@ class MatrixAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     async def _send_reaction(
-
         self,
-
         room_id: str,
-
         event_id: str,
-
         emoji: str,
-
     ) -> Optional[str]:
-
         """Send an emoji reaction to a message in a room.
 
-        Returns the reaction event_id on success, None on failure.
+        Args:
+            room_id: Room containing the target message.
+            event_id: Event to annotate.
+            emoji: Reaction key, for example ``"\U0001f44d"``.
 
+        Returns:
+            The reaction event id on success, or ``None`` on failure.
         """
 
         if not self._client:
-
             return None
 
         content = {
-
             "m.relates_to": {
-
                 "rel_type": "m.annotation",
-
                 "event_id": event_id,
-
                 "key": emoji,
-
             }
-
         }
 
         try:
-
             resp_event_id = await self._client.send_message_event(
-
                 RoomID(room_id),
-
                 EventType.REACTION,
-
                 content,
-
             )
 
             logger.debug("Matrix: sent reaction %s to %s", emoji, event_id)
@@ -6176,47 +4907,48 @@ class MatrixAdapter(BasePlatformAdapter):
             return str(resp_event_id)
 
         except Exception as exc:
-
             logger.debug("Matrix: reaction send error: %s", exc)
 
             return None
 
     async def _redact_reaction(
-
         self,
-
         room_id: str,
-
         reaction_event_id: str,
-
         reason: str = "",
-
     ) -> bool:
+        """Remove a reaction by redacting its event.
 
-        """Remove a reaction by redacting its event."""
+        Args:
+            room_id: Room the reaction lives in.
+            reaction_event_id: Event id of the reaction to redact.
+            reason: Optional redaction reason.
+
+        Returns:
+            True when the redaction succeeded.
+        """
 
         return await self.redact_message(room_id, reaction_event_id, reason)
 
     def _schedule_reaction_redaction(
-
         self,
-
         room_id: str,
-
         reaction_event_id: str,
-
         reason: str = "",
-
     ) -> None:
+        """Redact a reaction after a short delay so message delivery settles.
 
-        """Redact a reaction after a short delay so message delivery settles."""
+        Args:
+            room_id: Room the reaction lives in.
+            reaction_event_id: Event id of the reaction to redact.
+            reason: Optional redaction reason.
+        """
 
         async def _redact_later() -> None:
-
             """Redact the bot's processing reaction once message delivery settles.
 
             Lifecycle reactions such as the "eyes" indicator are added the moment
-            processing starts.  Redacting them synchronously would race the
+            processing starts. Redacting them synchronously would race the
             homeserver's own event propagation and surface "missing event" errors in
             some clients, so the redaction sleeps for
             ``_reaction_redaction_delay_seconds`` first.
@@ -6228,33 +4960,20 @@ class MatrixAdapter(BasePlatformAdapter):
             """
 
             try:
-
                 if self._reaction_redaction_delay_seconds:
-
                     await asyncio.sleep(self._reaction_redaction_delay_seconds)
 
                 if not await self._redact_reaction(room_id, reaction_event_id, reason):
-
-                    logger.debug(
-
-                        "Matrix: failed to redact reaction %s", reaction_event_id
-
-                    )
+                    logger.debug("Matrix: failed to redact reaction %s", reaction_event_id)
 
             except asyncio.CancelledError:
-
                 raise
 
             except Exception as exc:
-
                 logger.debug(
-
                     "Matrix: delayed reaction redaction failed for %s: %s",
-
                     reaction_event_id,
-
                     exc,
-
                 )
 
         task = asyncio.create_task(_redact_later())
@@ -6264,11 +4983,15 @@ class MatrixAdapter(BasePlatformAdapter):
         task.add_done_callback(self._reaction_redaction_tasks.discard)
 
     async def on_processing_start(self, event: MessageEvent) -> None:
+        """Add an eyes reaction when the agent starts processing a message.
 
-        """Add eyes reaction when the agent starts processing a message."""
+        A no-op when reactions are disabled via ``MATRIX_REACTIONS``.
+
+        Args:
+            event: The inbound message that triggered processing.
+        """
 
         if not self._reactions_enabled:
-
             return
 
         msg_id = event.message_id
@@ -6276,27 +4999,26 @@ class MatrixAdapter(BasePlatformAdapter):
         room_id = event.source.chat_id
 
         if msg_id and room_id:
-
             reaction_event_id = await self._send_reaction(room_id, msg_id, "\U0001f440")
 
             if reaction_event_id:
-
                 self._pending_reactions[(room_id, msg_id)] = reaction_event_id
 
     async def on_processing_complete(
-
         self,
-
         event: MessageEvent,
-
         outcome: ProcessingOutcome,
-
     ) -> None:
+        """Replace the eyes reaction with a checkmark (success) or cross (failure).
 
-        """Replace eyes with checkmark (success) or cross (failure)."""
+        A no-op when reactions are disabled or when the outcome is a cancellation.
+
+        Args:
+            event: The message whose processing finished.
+            outcome: Result of the processing run.
+        """
 
         if not self._reactions_enabled:
-
             return
 
         msg_id = event.message_id
@@ -6304,53 +5026,47 @@ class MatrixAdapter(BasePlatformAdapter):
         room_id = event.source.chat_id
 
         if not msg_id or not room_id:
-
             return
 
         if outcome == ProcessingOutcome.CANCELLED:
-
             return
 
         reaction_key = (room_id, msg_id)
 
         if reaction_key in self._pending_reactions:
-
             eyes_event_id = self._pending_reactions.pop(reaction_key)
 
             self._schedule_reaction_redaction(
-
                 room_id,
-
                 eyes_event_id,
-
                 "processing complete",
-
             )
 
         await self._send_reaction(
-
             room_id,
-
             msg_id,
-
             "\u2705" if outcome == ProcessingOutcome.SUCCESS else "\u274c",
-
         )
 
     async def _on_reaction(self, event: Any) -> None:
+        """Handle an inbound reaction event and route it to the matching prompt.
 
-        """Handle incoming reaction events."""
+        Reactions are filtered for self-senders and duplicates, then matched
+        against pending approval, model picker, and choice picker prompts in that
+        order.
+
+        Args:
+            event: Matrix reaction event delivered by the sync loop.
+        """
 
         sender = str(getattr(event, "sender", ""))
 
         if self._is_self_sender(sender):
-
             return
 
         event_id = str(getattr(event, "event_id", ""))
 
         if self._is_duplicate_event(event_id):
-
             return
 
         room_id = str(getattr(event, "room_id", ""))
@@ -6358,95 +5074,63 @@ class MatrixAdapter(BasePlatformAdapter):
         content = getattr(event, "content", None)
 
         if content:
-
-            relates_to = (
-
-                content.get("m.relates_to", {})
-
-                if isinstance(content, dict)
-
-                else getattr(content, "relates_to", {})
-
-            )
+            relates_to = content.get("m.relates_to", {}) if isinstance(content, dict) else getattr(content, "relates_to", {})
 
             reacts_to = ""
 
             key = ""
 
             if isinstance(relates_to, dict):
-
                 reacts_to = relates_to.get("event_id", "")
 
                 key = relates_to.get("key", "")
 
             elif hasattr(relates_to, "event_id"):
-
                 reacts_to = str(getattr(relates_to, "event_id", ""))
 
                 key = str(getattr(relates_to, "key", ""))
 
             logger.info(
-
                 "Matrix: reaction %s from %s on %s in %s",
-
                 key,
-
                 sender,
-
                 reacts_to,
-
                 room_id,
-
             )
 
-            # Check if this reaction resolves a pending approval prompt.
+            # Check whether this reaction answers an open approval prompt.
 
             prompt = self._approval_prompts_by_event.get(reacts_to)
 
             if prompt and not prompt.resolved:
-
                 if room_id != prompt.chat_id:
-
                     return
 
                 if self._matrix_prompt_expired(prompt):
-
                     await self._expire_matrix_approval_prompt(room_id, reacts_to, prompt)
 
                     return
 
-                if not await self._validate_matrix_prompt_reactor(
-
-                    room_id, reacts_to, sender, prompt, "approval"
-
-                ):
-
+                if not await self._validate_matrix_prompt_reactor(room_id, reacts_to, sender, prompt, "approval"):
                     return
 
                 choice = self._approval_reaction_map.get(key)
 
                 if not choice:
-
                     await self._send_invalid_reaction_feedback(
-
                         room_id,
-
                         reacts_to,
-
                         "That reaction is not valid for this approval prompt.",
-
                     )
 
                     return
 
                 try:
-
                     from tools.approval import resolve_gateway_approval
 
                     count = resolve_gateway_approval(prompt.session_key, choice)
 
                     if count:
-
                         prompt.resolved = True
 
                         self._approval_prompts_by_event.pop(reacts_to, None)
@@ -6454,21 +5138,18 @@ class MatrixAdapter(BasePlatformAdapter):
                         self._approval_prompt_by_session.pop(prompt.session_key, None)
 
                         logger.info(
-
-                            "Matrix reaction resolved %d approval(s) for session %s "
-
-                            "(choice=%s, user=%s)",
-
-                            count, prompt.session_key, choice, sender,
-
+                            "Matrix reaction resolved %d approval(s) for session %s (choice=%s, user=%s)",
+                            count,
+                            prompt.session_key,
+                            choice,
+                            sender,
                         )
 
-                        # Redact bot's seed reactions, leaving only the user's
+                        # Remove the bot's own seed reactions, leaving only the user's.
 
                         await self._redact_bot_approval_reactions(room_id, prompt)
 
                 except Exception as exc:
-
                     logger.error("Failed to resolve gateway approval from Matrix reaction: %s", exc)
 
                 return
@@ -6476,37 +5157,24 @@ class MatrixAdapter(BasePlatformAdapter):
             model_prompt = self._model_picker_prompts_by_event.get(reacts_to)
 
             if model_prompt and not model_prompt.resolved:
-
                 if room_id != model_prompt.chat_id:
-
                     return
 
                 if self._matrix_prompt_expired(model_prompt):
-
                     await self._expire_matrix_model_picker_prompt(room_id, reacts_to, model_prompt)
 
                     return
 
-                if not await self._validate_matrix_prompt_reactor(
-
-                    room_id, reacts_to, sender, model_prompt, "model picker"
-
-                ):
-
+                if not await self._validate_matrix_prompt_reactor(room_id, reacts_to, sender, model_prompt, "model picker"):
                     return
 
                 selection = model_prompt.choices.get(key)
 
                 if not selection:
-
                     await self._send_invalid_reaction_feedback(
-
                         room_id,
-
                         reacts_to,
-
                         "That reaction is not one of the available model choices.",
-
                     )
 
                     return
@@ -6518,31 +5186,20 @@ class MatrixAdapter(BasePlatformAdapter):
                 model_id, provider_slug = selection
 
                 try:
-
-                    confirmation = await model_prompt.on_model_selected(
-
-                        room_id, model_id, provider_slug
-
-                    )
+                    confirmation = await model_prompt.on_model_selected(room_id, model_id, provider_slug)
 
                     await self._redact_bot_model_picker_reactions(room_id, model_prompt)
 
                     if confirmation:
-
                         await self.send(room_id, confirmation, reply_to=reacts_to)
 
                 except Exception as exc:
-
                     logger.error("Failed to switch model from Matrix reaction: %s", exc)
 
                     await self.send(
-
                         room_id,
-
                         f"Failed to switch model: {exc}",
-
                         reply_to=reacts_to,
-
                     )
 
                 return
@@ -6550,37 +5207,24 @@ class MatrixAdapter(BasePlatformAdapter):
             choice_prompt = self._choice_picker_prompts_by_event.get(reacts_to)
 
             if choice_prompt and not choice_prompt.resolved:
-
                 if room_id != choice_prompt.chat_id:
-
                     return
 
                 if self._matrix_prompt_expired(choice_prompt):
-
                     self._choice_picker_prompts_by_event.pop(reacts_to, None)
 
                     return
 
-                if not await self._validate_matrix_prompt_reactor(
-
-                    room_id, reacts_to, sender, choice_prompt, "choice picker"
-
-                ):
-
+                if not await self._validate_matrix_prompt_reactor(room_id, reacts_to, sender, choice_prompt, "choice picker"):
                     return
 
                 value = choice_prompt.choices.get(key)
 
                 if value is None:
-
                     await self._send_invalid_reaction_feedback(
-
                         room_id,
-
                         reacts_to,
-
                         "That reaction is not one of the available choices.",
-
                     )
 
                     return
@@ -6590,31 +5234,23 @@ class MatrixAdapter(BasePlatformAdapter):
                 self._choice_picker_prompts_by_event.pop(reacts_to, None)
 
                 try:
-
                     confirmation = await choice_prompt.on_choice_selected(room_id, value)
 
                     if confirmation:
-
                         await self.send(room_id, confirmation, reply_to=reacts_to)
 
                 except Exception as exc:
-
                     logger.error("Failed to apply choice from Matrix reaction: %s", exc)
 
                     await self.send(
-
                         room_id,
-
                         f"Failed to apply selection: {exc}",
-
                         reply_to=reacts_to,
-
                     )
 
                 return
 
     def _matrix_prompt_expired(self, prompt: Any) -> bool:
-
         """Report whether a reaction prompt has passed its deadline.
 
         Both prompt dataclasses store ``expires_at`` as a monotonic timestamp, so
@@ -6636,21 +5272,13 @@ class MatrixAdapter(BasePlatformAdapter):
         return expires_at is not None and time.monotonic() > float(expires_at)
 
     async def _validate_matrix_prompt_reactor(
-
         self,
-
         room_id: str,
-
         target_event_id: str,
-
         sender: str,
-
         prompt: Any,
-
         prompt_label: str,
-
     ) -> bool:
-
         """Decide whether a reaction may drive a pending approval or picker prompt.
 
         Reaction controls grant real authority -- approving a dangerous command, or
@@ -6677,37 +5305,23 @@ class MatrixAdapter(BasePlatformAdapter):
         """
 
         allow_all = os.getenv("GATEWAY_ALLOW_ALL_USERS", "").lower() in {
-
             "true",
-
             "1",
-
             "yes",
-
         }
 
-        if not allow_all and not (
-
-            self._allowed_user_ids and sender in self._allowed_user_ids
-
-        ):
-
+        if not allow_all and not (self._allowed_user_ids and sender in self._allowed_user_ids):
             logger.info(
-
                 "Matrix: ignoring %s reaction from unauthorized user %s on %s",
-
-                prompt_label, sender, target_event_id,
-
+                prompt_label,
+                sender,
+                target_event_id,
             )
 
             await self._send_invalid_reaction_feedback(
-
                 room_id,
-
                 target_event_id,
-
                 "Only an authorized Matrix user can use these controls.",
-
             )
 
             return False
@@ -6717,23 +5331,17 @@ class MatrixAdapter(BasePlatformAdapter):
         approval_require_sender = getattr(self, "_approval_require_sender", True)
 
         if approval_require_sender and requester and sender != requester:
-
             logger.info(
-
                 "Matrix: ignoring %s reaction from %s; requester is %s",
-
-                prompt_label, sender, requester,
-
+                prompt_label,
+                sender,
+                requester,
             )
 
             await self._send_invalid_reaction_feedback(
-
                 room_id,
-
                 target_event_id,
-
                 "Only the user who requested this action can use these controls.",
-
             )
 
             return False
@@ -6741,17 +5349,11 @@ class MatrixAdapter(BasePlatformAdapter):
         return True
 
     async def _send_invalid_reaction_feedback(
-
         self,
-
         room_id: str,
-
         target_event_id: str,
-
         text: str,
-
     ) -> None:
-
         """Reply to an invalid reaction explaining why it had no effect.
 
         Reactions are silent by design, so an unauthorized or expired control would
@@ -6768,25 +5370,17 @@ class MatrixAdapter(BasePlatformAdapter):
         """
 
         try:
-
             await self.send(room_id, text, reply_to=target_event_id)
 
         except Exception as exc:
-
             logger.debug("Matrix: failed to send invalid reaction feedback: %s", exc)
 
     async def _expire_matrix_approval_prompt(
-
         self,
-
         room_id: str,
-
         target_event_id: str,
-
         prompt: "_MatrixApprovalPrompt",
-
     ) -> None:
-
         """Close an approval prompt that reached its deadline.
 
         Marks the prompt resolved, removes it from both the per-event and
@@ -6812,27 +5406,17 @@ class MatrixAdapter(BasePlatformAdapter):
         await self._redact_bot_approval_reactions(room_id, prompt)
 
         await self._send_invalid_reaction_feedback(
-
             room_id,
-
             target_event_id,
-
             "This approval prompt has expired. Run the command again if you still want to approve it.",
-
         )
 
     async def _expire_matrix_model_picker_prompt(
-
         self,
-
         room_id: str,
-
         target_event_id: str,
-
         prompt: "_MatrixModelPickerPrompt",
-
     ) -> None:
-
         """Close a model-picker prompt that reached its deadline.
 
         Structurally the same teardown as
@@ -6854,92 +5438,73 @@ class MatrixAdapter(BasePlatformAdapter):
         await self._redact_bot_model_picker_reactions(room_id, prompt)
 
         await self._send_invalid_reaction_feedback(
-
             room_id,
-
             target_event_id,
-
             "This model picker has expired. Run `/model` again to choose a model.",
-
         )
 
     async def _redact_bot_approval_reactions(
-
         self,
-
         room_id: str,
-
         prompt: "_MatrixApprovalPrompt",
-
     ) -> None:
-
         """Redact the bot's seeded approval reactions, leaving only the user's reaction."""
 
         for emoji, evt_id in prompt.bot_reaction_events.items():
-
             self._schedule_reaction_redaction(room_id, evt_id, "approval resolved")
 
             logger.debug("Matrix: scheduled bot reaction redaction %s (%s)", emoji, evt_id)
 
     async def _redact_bot_model_picker_reactions(
-
         self,
-
         room_id: str,
-
         prompt: "_MatrixModelPickerPrompt",
-
     ) -> None:
-
         """Redact the bot's seeded model picker reactions."""
 
         for emoji, evt_id in prompt.bot_reaction_events.items():
-
             try:
-
                 await self.redact_message(room_id, evt_id, "model picker resolved")
 
                 logger.debug("Matrix: redacted model picker reaction %s (%s)", emoji, evt_id)
 
             except Exception as exc:
-
                 logger.debug("Matrix: failed to redact model picker reaction %s: %s", emoji, exc)
 
     # ------------------------------------------------------------------
 
-    # Text message aggregation (handles Matrix client-side splits)
+    # Text aggregation (handles Matrix client-side message splits)
 
     # ------------------------------------------------------------------
 
     def _text_batch_key(self, event: MessageEvent) -> str:
+        """Return the session-scoped key used to group text messages for batching.
 
-        """Session-scoped key for text message batching."""
+        Args:
+            event: Message to key.
 
-        from encre.gateway.session import build_session_key
+        Returns:
+            A session key string shared by all messages in the same conversation.
+        """
+
+        from encre.pluginapi.gateway import build_session_key
 
         return build_session_key(
-
             event.source,
-
-            group_sessions_per_user=self.config.extra.get(
-
-                "group_sessions_per_user", True
-
-            ),
-
-            thread_sessions_per_user=self.config.extra.get(
-
-                "thread_sessions_per_user", False
-
-            ),
-
+            group_sessions_per_user=self.config.extra.get("group_sessions_per_user", True),
+            thread_sessions_per_user=self.config.extra.get("thread_sessions_per_user", False),
             profile=event.source.profile,
-
         )
 
     def _enqueue_text_event(self, event: MessageEvent) -> None:
+        """Buffer a text event and restart its flush timer.
 
-        """Buffer a text event and reset the flush timer."""
+        Chunks for the same session key are concatenated; a new chunk cancels the
+        pending flush so the quiet period is measured from the latest arrival.
+
+        Args:
+            event: Message to buffer.
+        """
 
         key = self._text_batch_key(event)
 
@@ -6948,25 +5513,17 @@ class MatrixAdapter(BasePlatformAdapter):
         chunk_len = len(event.text or "")
 
         if existing is None:
-
             event._last_chunk_len = chunk_len  # type: ignore[attr-defined]
 
             self._pending_text_batches[key] = event
 
         else:
-
             if event.text:
-
-                existing.text = (
-
-                    f"{existing.text}\n{event.text}" if existing.text else event.text
-
-                )
+                existing.text = f"{existing.text}\n{event.text}" if existing.text else event.text
 
             existing._last_chunk_len = chunk_len  # type: ignore[attr-defined]
 
             if event.media_urls:
-
                 existing.media_urls.extend(event.media_urls)
 
                 existing.media_types.extend(event.media_types)
@@ -6974,33 +5531,31 @@ class MatrixAdapter(BasePlatformAdapter):
         prior_task = self._pending_text_batch_tasks.get(key)
 
         if prior_task and not prior_task.done():
-
             prior_task.cancel()
 
-        self._pending_text_batch_tasks[key] = asyncio.create_task(
-
-            self._flush_text_batch(key)
-
-        )
+        self._pending_text_batch_tasks[key] = asyncio.create_task(self._flush_text_batch(key))
 
     async def _flush_text_batch(self, key: str) -> None:
+        """Wait out the quiet period and then dispatch the aggregated text.
 
-        """Wait for the quiet period then dispatch the aggregated text."""
+        A longer delay is used when the last chunk is near the split threshold,
+        because Matrix clients split long messages and a continuation is likely.
+
+        Args:
+            key: Session key of the batch to flush.
+        """
 
         current_task = asyncio.current_task()
 
         try:
-
             pending = self._pending_text_batches.get(key)
 
             last_len = getattr(pending, "_last_chunk_len", 0) if pending else 0
 
             if last_len >= self._split_threshold:
-
                 delay = self._text_batch_split_delay_seconds
 
             else:
-
                 delay = self._text_batch_delay_seconds
 
             await asyncio.sleep(delay)
@@ -7008,25 +5563,18 @@ class MatrixAdapter(BasePlatformAdapter):
             event = self._pending_text_batches.pop(key, None)
 
             if not event:
-
                 return
 
             logger.info(
-
                 "[Matrix] Flushing text batch %s (%d chars)",
-
                 key,
-
                 len(event.text or ""),
-
             )
 
             await self.handle_message(event)
 
         finally:
-
             if self._pending_text_batch_tasks.get(key) is current_task:
-
                 self._pending_text_batch_tasks.pop(key, None)
 
     # ------------------------------------------------------------------
@@ -7036,11 +5584,14 @@ class MatrixAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     def _background_read_receipt(self, room_id: str, event_id: str) -> None:
+        """Fire and forget a read receipt, logging any delivery failure.
 
-        """Fire-and-forget read receipt with error logging."""
+        Args:
+            room_id: Room to mark as read.
+            event_id: Event that was read.
+        """
 
         async def _send() -> None:
-
             """Deliver the read receipt without surfacing delivery failures.
 
             Read receipts are a fire-and-forget courtesy: a homeserver that rejects
@@ -7050,51 +5601,49 @@ class MatrixAdapter(BasePlatformAdapter):
             """
 
             try:
-
                 await self.send_read_receipt(room_id, event_id)
 
             except Exception as exc:  # pragma: no cover -- defensive
-
                 logger.debug("Matrix: background read receipt failed: %s", exc)
 
         asyncio.ensure_future(_send())
 
     async def send_read_receipt(self, room_id: str, event_id: str) -> bool:
+        """Send a read receipt (m.read) for an event.
 
-        """Send a read receipt (m.read) for an event."""
+        Falls back through the read-marker APIs exposed by each mautrix build, since
+        the method name differs between versions.
+
+        Args:
+            room_id: Room to mark.
+            event_id: Event that was read.
+
+        Returns:
+            True when the receipt was sent.
+        """
 
         if not self._client:
-
             return False
 
         try:
-
             room = RoomID(room_id)
 
             event = EventID(event_id)
 
             if hasattr(self._client, "set_fully_read_marker"):
-
                 await self._client.set_fully_read_marker(room, event, event)
 
             elif hasattr(self._client, "send_receipt"):
-
                 await self._client.send_receipt(room, event)
 
             elif hasattr(self._client, "set_read_markers"):
-
                 await self._client.set_read_markers(
-
                     room,
-
                     fully_read_event=event,
-
                     read_receipt=event,
-
                 )
 
             else:
-
                 logger.debug("Matrix: client has no read receipt method")
 
                 return False
@@ -7104,7 +5653,6 @@ class MatrixAdapter(BasePlatformAdapter):
             return True
 
         except Exception as exc:
-
             logger.debug("Matrix: read receipt failed: %s", exc)
 
             return False
@@ -7116,33 +5664,30 @@ class MatrixAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     async def redact_message(
-
         self,
-
         room_id: str,
-
         event_id: str,
-
         reason: str = "",
-
     ) -> bool:
+        """Redact (delete) a message or event from a room.
 
-        """Redact (delete) a message or event from a room."""
+        Args:
+            room_id: Room containing the event.
+            event_id: Event to redact.
+            reason: Optional reason stored with the redaction.
+
+        Returns:
+            True when the redaction succeeded.
+        """
 
         if not self._client:
-
             return False
 
         try:
-
             await self._client.redact(
-
                 RoomID(room_id),
-
                 EventID(event_id),
-
                 reason=reason or None,
-
             )
 
             logger.info("Matrix: redacted %s in %s", event_id, room_id)
@@ -7150,7 +5695,6 @@ class MatrixAdapter(BasePlatformAdapter):
             return True
 
         except Exception as exc:
-
             logger.warning("Matrix: redact error: %s", exc)
 
             return False
@@ -7162,67 +5706,58 @@ class MatrixAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     async def create_room(
-
         self,
-
         name: str = "",
-
         topic: str = "",
-
         invite: Optional[list] = None,
-
         is_direct: bool = False,
-
         preset: str = "private_chat",
-
     ) -> Optional[str]:
+        """Create a new Matrix room.
 
-        """Create a new Matrix room."""
+        Public rooms are refused unless ``MATRIX_ALLOW_PUBLIC_ROOMS=true`` is set,
+        because a public room on a federated homeserver is visible to the whole
+        network by default.
+
+        Args:
+            name: Room name, or empty for an unnamed room.
+            topic: Room topic.
+            invite: User ids to invite on creation.
+            is_direct: Whether the room is a direct (one-to-one) room.
+            preset: Room preset: ``private_chat``, ``public_chat``, or
+                ``trusted_private_chat``.
+
+        Returns:
+            The new room id, or ``None`` on failure or a refused public preset.
+        """
 
         if not self._client:
-
             return None
 
         if preset == "public_chat" and os.getenv("MATRIX_ALLOW_PUBLIC_ROOMS", "").lower() not in (
-
             "true",
-
             "1",
-
             "yes",
-
         ):
-
             logger.warning("Matrix: refusing to create public room without MATRIX_ALLOW_PUBLIC_ROOMS=true")
 
             return None
 
         try:
-
             preset_enum = {
-
                 "private_chat": RoomCreatePreset.PRIVATE,
-
                 "public_chat": RoomCreatePreset.PUBLIC,
-
                 "trusted_private_chat": RoomCreatePreset.TRUSTED_PRIVATE,
-
             }.get(preset, RoomCreatePreset.PRIVATE)
 
             invitees = [UserID(u) for u in (invite or [])]
 
             room_id = await self._client.create_room(
-
                 name=name or None,
-
                 topic=topic or None,
-
                 invitees=invitees,
-
                 is_direct=is_direct,
-
                 preset=preset_enum,
-
             )
 
             room_id_str = str(room_id)
@@ -7234,21 +5769,25 @@ class MatrixAdapter(BasePlatformAdapter):
             return room_id_str
 
         except Exception as exc:
-
             logger.warning("Matrix: create_room error: %s", exc)
 
             return None
 
     async def invite_user(self, room_id: str, user_id: str) -> bool:
+        """Invite a user to a room.
 
-        """Invite a user to a room."""
+        Args:
+            room_id: Room to invite into.
+            user_id: User id to invite.
+
+        Returns:
+            True when the invitation was sent.
+        """
 
         if not self._client:
-
             return False
 
         try:
-
             await self._client.invite_user(RoomID(room_id), UserID(user_id))
 
             logger.info("Matrix: invited %s to %s", user_id, room_id)
@@ -7256,65 +5795,52 @@ class MatrixAdapter(BasePlatformAdapter):
             return True
 
         except Exception as exc:
-
             logger.warning("Matrix: invite error: %s", exc)
 
             return False
 
     async def fetch_history(
-
         self,
-
         room_id: str,
-
         limit: int = 20,
-
         from_token: str = "",
-
     ) -> list[dict[str, Any]]:
+        """Fetch recent Matrix room history using the live client.
 
-        """Fetch recent Matrix room history using the live client."""
+        Args:
+            room_id: Room to read.
+            limit: Maximum number of events, clamped to 1..100.
+            from_token: Pagination token to continue from.
+
+        Returns:
+            A list of event dicts, newest first.
+        """
 
         if not self._client:
-
             return []
 
         limit = max(1, min(int(limit or 20), 100))
 
         try:
-
             direction = getattr(PaginationDirection, "BACKWARD", "b")
 
             if hasattr(self._client, "messages"):
-
                 response = await self._client.messages(
-
                     RoomID(room_id),
-
                     from_token=SyncToken(from_token) if from_token else None,
-
                     direction=direction,
-
                     limit=limit,
-
                 )
 
             elif hasattr(self._client, "get_messages"):
-
                 response = await self._client.get_messages(
-
                     RoomID(room_id),
-
                     start=SyncToken(from_token) if from_token else None,
-
                     direction=direction,
-
                     limit=limit,
-
                 )
 
             else:
-
                 logger.debug("Matrix: client has no messages/get_messages method")
 
                 return []
@@ -7322,19 +5848,16 @@ class MatrixAdapter(BasePlatformAdapter):
             chunk = getattr(response, "chunk", None)
 
             if chunk is None and isinstance(response, dict):
-
                 chunk = response.get("chunk")
 
             return [self._serialize_history_event(evt) for evt in (chunk or [])]
 
         except Exception as exc:
-
             logger.warning("Matrix: fetch history error: %s", exc)
 
             return []
 
     def _serialize_history_event(self, event: Any) -> dict[str, Any]:
-
         """Flatten one history event into a small plain dict for the caller.
 
         The homeserver history endpoint can hand back typed mautrix objects or raw
@@ -7362,37 +5885,17 @@ class MatrixAdapter(BasePlatformAdapter):
         content = getattr(event, "content", None)
 
         if content is None and isinstance(event, dict):
-
             content = event.get("content", {})
 
         if not isinstance(content, dict):
-
             content = dict(content) if hasattr(content, "items") else {}
 
         return {
-
-            "event_id": str(
-
-                getattr(event, "event_id", "")
-
-                or (event.get("event_id", "") if isinstance(event, dict) else "")
-
-            ),
-
-            "sender": str(
-
-                getattr(event, "sender", "")
-
-                or (event.get("sender", "") if isinstance(event, dict) else "")
-
-            ),
-
+            "event_id": str(getattr(event, "event_id", "") or (event.get("event_id", "") if isinstance(event, dict) else "")),
+            "sender": str(getattr(event, "sender", "") or (event.get("sender", "") if isinstance(event, dict) else "")),
             "timestamp": _matrix_event_timestamp_seconds(event),
-
             "msgtype": str(content.get("msgtype", "")),
-
             "body": str(content.get("body", "")),
-
         }
 
     # ------------------------------------------------------------------
@@ -7404,37 +5907,34 @@ class MatrixAdapter(BasePlatformAdapter):
     _VALID_PRESENCE_STATES = frozenset(("online", "offline", "unavailable"))
 
     async def set_presence(self, state: str = "online", status_msg: str = "") -> bool:
+        """Set the bot's presence status.
 
-        """Set the bot's presence status."""
+        Args:
+            state: One of ``online``, ``offline``, ``unavailable``.
+            status_msg: Optional status text shown to other users.
+
+        Returns:
+            True when the presence update was accepted.
+        """
 
         if not self._client:
-
             return False
 
         if state not in self._VALID_PRESENCE_STATES:
-
             logger.warning("Matrix: invalid presence state %r", state)
 
             return False
 
         try:
-
             presence_map = {
-
                 "online": PresenceState.ONLINE,
-
                 "offline": PresenceState.OFFLINE,
-
                 "unavailable": PresenceState.UNAVAILABLE,
-
             }
 
             await self._client.set_presence(
-
                 presence=presence_map[state],
-
                 status=status_msg or None,
-
             )
 
             logger.debug("Matrix: presence set to %s", state)
@@ -7442,7 +5942,6 @@ class MatrixAdapter(BasePlatformAdapter):
             return True
 
         except Exception as exc:
-
             logger.debug("Matrix: set_presence failed: %s", exc)
 
             return False
@@ -7454,41 +5953,37 @@ class MatrixAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     async def _send_simple_message(
-
         self,
-
         chat_id: str,
-
         text: str,
-
         msgtype: str,
-
     ) -> SendResult:
+        """Send a simple message (emote, notice) with optional HTML formatting.
 
-        """Send a simple message (emote, notice) with optional HTML formatting."""
+        Args:
+            chat_id: Room to send into.
+            text: Message body.
+            msgtype: Matrix message type, for example ``m.emote``.
+
+        Returns:
+            A :class:`SendResult`; failure when there is no client or no text.
+        """
 
         if not self._client or not text:
-
             return SendResult(success=False, error="No client or empty text")
 
         msg_content = self._build_text_message_content(text, msgtype=msgtype)
 
         try:
-
             event_id = await self._client.send_message_event(
-
                 RoomID(chat_id),
-
                 EventType.ROOM_MESSAGE,
-
                 msg_content,
-
             )
 
             return SendResult(success=True, message_id=str(event_id))
 
         except Exception as exc:
-
             return SendResult(success=False, error=str(exc))
 
     # ------------------------------------------------------------------
@@ -7498,47 +5993,45 @@ class MatrixAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     @staticmethod
-
     def _state_event_value(event: Any, key: str) -> Optional[str]:
+        """Extract a value from a Matrix state event object or dict.
 
-        """Extract a simple value from a Matrix state event object or dict."""
+        Args:
+            event: State event, either an SDK object or a raw dict.
+            key: Field name to look up.
+
+        Returns:
+            The value as a string, or ``None`` when it is not present.
+        """
 
         if event is None:
-
             return None
 
         value = getattr(event, key, None)
 
         if value:
-
             return str(value)
 
         if isinstance(event, dict):
-
             if event.get(key):
-
                 return str(event[key])
 
             content = event.get("content")
 
             if isinstance(content, dict) and content.get(key):
-
                 return str(content[key])
 
         content = getattr(event, "content", None)
 
         if isinstance(content, dict) and content.get(key):
-
             return str(content[key])
 
         if content is not None and getattr(content, key, None):
-
             return str(getattr(content, key))
 
         return None
 
     async def _get_room_member_count(self, room_id: str) -> Optional[int]:
-
         """Resolve how many members are in a room, cache first and API second.
 
         The member count feeds room display strings and prompt context, so it is
@@ -7557,24 +6050,16 @@ class MatrixAdapter(BasePlatformAdapter):
 
         # Tier 1: state_store (fast, cache-backed).
 
-        state_store = (
-
-            getattr(self._client, "state_store", None) if self._client else None
-
-        )
+        state_store = getattr(self._client, "state_store", None) if self._client else None
 
         if state_store:
-
             try:
-
                 members = await state_store.get_members(room_id)
 
                 if members is not None:
-
                     return len(members)
 
             except Exception:
-
                 pass
 
         # Tier 2: API fallback (direct server query) when the cache is empty.
@@ -7582,23 +6067,18 @@ class MatrixAdapter(BasePlatformAdapter):
         client = getattr(self, "_client", None)
 
         if client is not None and hasattr(client, "joined_members"):
-
             try:
-
                 resp = await client.joined_members(room_id)
 
                 if getattr(resp, "members", None) is not None:
-
                     return len(resp.members)
 
             except Exception:
-
                 pass
 
         return None
 
     async def _get_room_name(self, room_id: str) -> Optional[str]:
-
         """Read the room's ``m.room.name`` state event.
 
         The stored name is the human label used in room identity resolution, so an
@@ -7614,21 +6094,15 @@ class MatrixAdapter(BasePlatformAdapter):
         """
 
         if not self._client or not hasattr(self._client, "get_state_event"):
-
             return None
 
         try:
-
             event = await self._client.get_state_event(
-
                 RoomID(room_id),
-
                 "m.room.name",
-
             )
 
         except Exception:
-
             return None
 
         value = self._state_event_value(event, "name")
@@ -7636,7 +6110,6 @@ class MatrixAdapter(BasePlatformAdapter):
         return value.strip() if value and value.strip() else None
 
     async def _get_room_canonical_alias(self, room_id: str) -> Optional[str]:
-
         """Read the room's ``m.room.canonical_alias`` state event.
 
         The canonical alias is the public ``#name:server`` form Matrix clients show,
@@ -7652,21 +6125,15 @@ class MatrixAdapter(BasePlatformAdapter):
         """
 
         if not self._client or not hasattr(self._client, "get_state_event"):
-
             return None
 
         try:
-
             event = await self._client.get_state_event(
-
                 RoomID(room_id),
-
                 "m.room.canonical_alias",
-
             )
 
         except Exception:
-
             return None
 
         value = self._state_event_value(event, "alias")
@@ -7674,7 +6141,6 @@ class MatrixAdapter(BasePlatformAdapter):
         return value.strip() if value and value.strip() else None
 
     async def _get_room_topic(self, room_id: str) -> Optional[str]:
-
         """Read the room's ``m.room.topic`` state event.
 
         Stored on :class:`MatrixRoomIdentity` and handed to
@@ -7691,21 +6157,15 @@ class MatrixAdapter(BasePlatformAdapter):
         """
 
         if not self._client or not hasattr(self._client, "get_state_event"):
-
             return None
 
         try:
-
             event = await self._client.get_state_event(
-
                 RoomID(room_id),
-
                 "m.room.topic",
-
             )
 
         except Exception:
-
             return None
 
         value = self._state_event_value(event, "topic")
@@ -7713,9 +6173,7 @@ class MatrixAdapter(BasePlatformAdapter):
         return value.strip() if value and value.strip() else None
 
     @staticmethod
-
     def _room_server_name(room_id: str) -> Optional[str]:
-
         """Extract the server part of a room id.
 
         Matrix room ids are ``!opaque:server``; the server name identifies the
@@ -7732,7 +6190,6 @@ class MatrixAdapter(BasePlatformAdapter):
         """
 
         if ":" not in room_id:
-
             return None
 
         server = room_id.rsplit(":", 1)[-1].strip()
@@ -7740,7 +6197,6 @@ class MatrixAdapter(BasePlatformAdapter):
         return server or None
 
     def _cache_room_identity(self, room_id: str, identity: MatrixRoomIdentity) -> None:
-
         """Store a resolved identity, evicting the oldest entry at capacity.
 
         Room identity resolution costs several state-event reads, most of which are
@@ -7757,19 +6213,13 @@ class MatrixAdapter(BasePlatformAdapter):
         """
 
         if len(self._room_identities) >= self._room_identity_cache_max:
-
             oldest = min(
-
                 self._room_identity_cached_at,
-
                 key=self._room_identity_cached_at.get,
-
                 default=None,
-
             )
 
             if oldest:
-
                 self._room_identities.pop(oldest, None)
 
                 self._room_identity_cached_at.pop(oldest, None)
@@ -7779,41 +6229,31 @@ class MatrixAdapter(BasePlatformAdapter):
         self._room_identity_cached_at[room_id] = time.monotonic()
 
     async def _resolve_room_identity(
-
         self,
-
         room_id: str,
-
         *,
-
         force_refresh: bool = False,
-
     ) -> MatrixRoomIdentity:
-
         """Resolve Matrix room identity without member-count DM heuristics.
 
-
-
         Matrix ``m.direct`` account data is the authoritative DM signal, but
+        explicitly named rooms win over stale or conflicting DM account data.
 
-        explicitly named rooms win over stale/conflicting DM account data.
+        Args:
+            room_id: Room to resolve.
+            force_refresh: Bypass the cache and re-read state events.
 
+        Returns:
+            A :class:`MatrixRoomIdentity` describing the room.
         """
 
         cached = self._room_identities.get(room_id)
 
         cached_at = self._room_identity_cached_at.get(room_id, 0.0)
 
-        cache_fresh = (
-
-            self._room_identity_ttl_seconds <= 0
-
-            or time.monotonic() - cached_at <= self._room_identity_ttl_seconds
-
-        )
+        cache_fresh = self._room_identity_ttl_seconds <= 0 or time.monotonic() - cached_at <= self._room_identity_ttl_seconds
 
         if cached is not None and cache_fresh and not force_refresh:
-
             return cached
 
         room_name = await self._get_room_name(room_id)
@@ -7828,66 +6268,36 @@ class MatrixAdapter(BasePlatformAdapter):
 
         is_direct = bool(self._dm_rooms.get(room_id, False))
 
-        # member_count is the primary DM signal: <=2 members means this is
+        # Member count is the primary DM signal: two or fewer members means this
+        # is necessarily a 1:1 conversation (or a self-DM), regardless of
+        # m.direct or room name. Most Matrix clients auto-name DM rooms (for
+        # example "Alice & Bot"), so a check that required the absence of an
+        # explicit name misclassified virtually all client-created DMs as rooms.
+        # Falls back to the m.direct + name heuristic when the count is
+        # unavailable, for example when both the state_store and the API query
+        # fail. A room that has grown to three or more members but still appears
+        # in stale m.direct data is correctly classified as a room.
 
-        # necessarily a 1:1 conversation (or self-DM), regardless of m.direct
+        is_likely_dm = (member_count is not None and member_count <= 2) or (is_direct and not has_explicit_name)
 
-        # or room name. Most Matrix clients auto-name DM rooms (e.g.
-
-        # "Alice & Bot"), so the old `not has_explicit_name` check
-
-        # misclassified virtually all client-created DMs as rooms. Falls back
-
-        # to the m.direct + name heuristic when the count is unavailable (e.g.
-
-        # state_store and API query both fail). A room that grew to 3+ members
-
-        # but is still in stale m.direct is correctly classified as a room.
-
-        is_likely_dm = (member_count is not None and member_count <= 2) or (
-
-            is_direct and not has_explicit_name
-
-        )
-
-        conflict = bool(
-
-            is_direct
-
-            and has_explicit_name
-
-            and (member_count is None or member_count > 2)
-
-        )
+        conflict = bool(is_direct and has_explicit_name and (member_count is None or member_count > 2))
 
         chat_type = "dm" if is_likely_dm else "room"
 
         display_name = room_name or canonical_alias or room_id
 
         identity = MatrixRoomIdentity(
-
             room_id=room_id,
-
             room_name=room_name,
-
             room_topic=room_topic,
-
             canonical_alias=canonical_alias,
-
             server_name=self._room_server_name(room_id),
-
             joined_member_count=member_count,
-
             is_direct_account_data=is_direct,
-
             display_name=display_name,
-
             has_explicit_name=has_explicit_name,
-
             chat_type=chat_type,
-
             conflict=conflict,
-
         )
 
         self._cache_room_identity(room_id, identity)
@@ -7895,47 +6305,49 @@ class MatrixAdapter(BasePlatformAdapter):
         return identity
 
     async def _is_dm_room(self, room_id: str) -> bool:
+        """Check if a room is a DM.
 
-        """Check if a room is a DM."""
+        Args:
+            room_id: Room to test.
+
+        Returns:
+            True when the resolved identity classifies the room as a DM.
+        """
 
         return (await self._resolve_room_identity(room_id)).chat_type == "dm"
 
     async def _refresh_dm_cache(self) -> None:
+        """Refresh the DM room cache from m.direct account data.
 
-        """Refresh the DM room cache from m.direct account data."""
+        Reads the ``m.direct`` account data entry and rebuilds
+        ``self._dm_rooms`` for every joined room, then invalidates the cached
+        room identities so the next resolution picks up the new signal.
+        """
 
         if not self._client:
-
             return
 
         dm_data: Optional[Dict] = None
 
         try:
-
             resp = await self._client.get_account_data("m.direct")
 
             if hasattr(resp, "content"):
-
                 dm_data = resp.content
 
             elif isinstance(resp, dict):
-
                 dm_data = resp
 
         except Exception as exc:
-
             logger.debug("Matrix: get_account_data('m.direct') failed: %s", exc)
 
         if dm_data is None:
-
             return
 
         dm_room_ids: Set[str] = set()
 
         for user_id, rooms in dm_data.items():
-
             if isinstance(rooms, list):
-
                 dm_room_ids.update(str(r) for r in rooms if isinstance(r, str))
 
         self._dm_rooms = {rid: (rid in dm_room_ids) for rid in self._joined_rooms}
@@ -7945,72 +6357,55 @@ class MatrixAdapter(BasePlatformAdapter):
         self._room_identity_cached_at.clear()
 
     async def _record_dm_room(self, room_id: str, inviter: str) -> None:
-
         """Persist a room as DM in m.direct account data after an invite.
 
-
-
         When the bot account has never been used for DMs, ``m.direct`` is
-
-        absent (404).  This method fetches the current mapping (if any),
-
+        absent (404). This method fetches the current mapping (if any),
         appends *room_id* under the *inviter*'s entry, and writes it back
-
         so that subsequent ``_refresh_dm_cache`` calls treat the room as a
-
         DM without requiring manual ``m.direct`` setup.
 
+        Args:
+            room_id: Room to record as a DM.
+            inviter: User id of the inviter, used as the mapping key.
         """
 
         if not self._client:
-
             return
 
         dm_data: Dict[str, list] = {}
 
         try:
-
             resp = await self._client.get_account_data("m.direct")
 
             if hasattr(resp, "content") and isinstance(resp.content, dict):
-
                 dm_data = resp.content
 
             elif isinstance(resp, dict):
-
                 dm_data = resp
 
         except Exception:
-
             pass  # m.direct doesn't exist yet -- start fresh
 
         rooms_for_user = dm_data.get(inviter, [])
 
         if not isinstance(rooms_for_user, list):
-
             rooms_for_user = []
 
         if room_id not in rooms_for_user:
-
             rooms_for_user.append(room_id)
 
             dm_data[inviter] = rooms_for_user
 
             try:
-
                 await self._client.set_account_data("m.direct", dm_data)
 
-                logger.info(
-
-                    "Matrix: recorded %s as DM room (inviter=%s)", room_id, inviter
-
-                )
+                logger.info("Matrix: recorded %s as DM room (inviter=%s)", room_id, inviter)
 
             except Exception as exc:
-
                 logger.warning("Matrix: failed to update m.direct: %s", exc)
 
-        # Update local cache so _resolve_room_identity sees it immediately.
+        # Update the local cache so _resolve_room_identity sees it immediately.
 
         self._dm_rooms[room_id] = True
 
@@ -8025,7 +6420,6 @@ class MatrixAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     def _build_text_message_content(self, text: str, msgtype: str = "m.text") -> Dict[str, Any]:
-
         """Build Matrix text content with HTML and outbound mention metadata."""
 
         msg_content: Dict[str, Any] = {"msgtype": msgtype, "body": text}
@@ -8035,11 +6429,9 @@ class MatrixAdapter(BasePlatformAdapter):
         room_mentioned = self._allow_room_mentions and self._has_outbound_room_mention(text)
 
         if mention_user_ids:
-
             msg_content["m.mentions"] = {"user_ids": mention_user_ids}
 
         if room_mentioned:
-
             msg_content.setdefault("m.mentions", {})["room"] = True
 
         html_source = self._inject_outbound_mention_links(text)
@@ -8047,7 +6439,6 @@ class MatrixAdapter(BasePlatformAdapter):
         html = self._markdown_to_html(html_source)
 
         if html and html != text:
-
             msg_content["format"] = "org.matrix.custom.html"
 
             msg_content["formatted_body"] = html
@@ -8055,29 +6446,27 @@ class MatrixAdapter(BasePlatformAdapter):
         return msg_content
 
     def _apply_relation_metadata(
-
         self,
-
         msg_content: Dict[str, Any],
-
         *,
-
         reply_to: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> None:
+        """Apply Matrix reply and thread relation metadata to an outbound payload.
 
-        """Apply Matrix reply/thread relation metadata to an outbound payload."""
+        Args:
+            msg_content: Content dict to mutate in place.
+            reply_to: Optional event id to reply to.
+            metadata: Optional metadata; a ``thread_id`` entry makes the
+                message part of a thread.
+        """
 
         thread_id = str((metadata or {}).get("thread_id") or "")
 
         if reply_to:
-
             msg_content["m.relates_to"] = {"m.in_reply_to": {"event_id": reply_to}}
 
         if thread_id:
-
             relates_to = msg_content.get("m.relates_to", {})
 
             relates_to["rel_type"] = "m.thread"
@@ -8086,25 +6475,26 @@ class MatrixAdapter(BasePlatformAdapter):
 
             relates_to["is_falling_back"] = True
 
-            # Matrix clients that do not render threads still use reply
-
-            # fallback. If no explicit reply target is available, fall back
-
-            # to the thread root.
+            # Matrix clients that do not render threads still use the reply
+            # fallback, so when no explicit reply target is available the
+            # thread root is used instead.
 
             relates_to.setdefault(
-
                 "m.in_reply_to",
-
                 {"event_id": reply_to or thread_id},
-
             )
 
             msg_content["m.relates_to"] = relates_to
 
     def _extract_outbound_mentions(self, text: str) -> list[str]:
+        """Return unique Matrix user IDs mentioned in outbound text.
 
-        """Return unique Matrix user IDs mentioned in outbound text."""
+        Args:
+            text: Outbound message text.
+
+        Returns:
+            The mentioned user ids in order of first appearance.
+        """
 
         protected, _ = self._protect_outbound_mention_regions(text)
 
@@ -8113,11 +6503,9 @@ class MatrixAdapter(BasePlatformAdapter):
         mentions: list[str] = []
 
         for match in _OUTBOUND_MENTION_RE.finditer(protected):
-
             user_id = match.group(1)
 
             if user_id not in seen:
-
                 seen.add(user_id)
 
                 mentions.append(user_id)
@@ -8125,45 +6513,62 @@ class MatrixAdapter(BasePlatformAdapter):
         return mentions
 
     def _has_outbound_room_mention(self, text: str) -> bool:
+        """Return True when outbound text mentions the room itself.
 
-        """Return True when outbound text contains @room outside protected spans."""
+        Args:
+            text: Outbound message text.
+
+        Returns:
+            True when ``@room`` appears outside protected code or link spans.
+        """
 
         protected, _ = self._protect_outbound_mention_regions(text)
 
         return bool(re.search(r"(?<![\w/])@room(?![\w:.-])", protected))
 
     def _inject_outbound_mention_links(self, text: str) -> str:
+        """Wrap outbound Matrix mentions in markdown links outside code spans.
 
-        """Wrap outbound Matrix mentions in markdown links outside code spans."""
+        Args:
+            text: Outbound message text.
+
+        Returns:
+            The text with mentions rewritten as ``matrix.to`` links.
+        """
 
         if not text:
-
             return text
 
         protected, placeholders = self._protect_outbound_mention_regions(text)
 
         linked = _OUTBOUND_MENTION_RE.sub(
-
             lambda match: f"[{match.group(1)}](https://matrix.to/#/{match.group(1)})",
-
             protected,
-
         )
 
         for idx, original in enumerate(placeholders):
-
             linked = linked.replace(f"\x00MENTION_PROTECTED{idx}\x00", original)
 
         return linked
 
     def _protect_outbound_mention_regions(self, text: str) -> tuple[str, list[str]]:
+        """Hide markdown regions where outbound mentions must stay literal.
 
-        """Protect markdown regions where outbound mentions should stay literal."""
+        Fenced code blocks, inline code spans, and links would be corrupted by
+        mention rewriting, so they are replaced with numbered placeholders that
+        survive every later regex pass and are restored verbatim on the way out.
+
+        Args:
+            text: Outbound message text.
+
+        Returns:
+            ``(protected_text, placeholders)`` where *placeholders* restores
+            each hidden fragment by index.
+        """
 
         placeholders: list[str] = []
 
         def _protect(fragment: str) -> str:
-
             """Swap one literal markdown fragment for a numbered placeholder.
 
             The caller rewrites user mentions to clickable ``@user`` mentions, but
@@ -8187,191 +6592,157 @@ class MatrixAdapter(BasePlatformAdapter):
             return f"\x00MENTION_PROTECTED{idx}\x00"
 
         protected = re.sub(
-
             r"```[\s\S]*?```",
-
             lambda match: _protect(match.group(0)),
-
             text or "",
-
         )
 
         protected = re.sub(
-
             r"`[^`\n]+`",
-
             lambda match: _protect(match.group(0)),
-
             protected,
-
         )
 
         protected = re.sub(
-
             r"\[[^\]]+\]\([^)]+\)",
-
             lambda match: _protect(match.group(0)),
-
             protected,
-
         )
 
         return protected, placeholders
 
     def _is_bot_mentioned(
-
         self,
-
         body: str,
-
         formatted_body: Optional[str] = None,
-
         mention_user_ids: Optional[list] = None,
-
     ) -> bool:
-
         """Return True if the bot is mentioned in the message.
 
-
-
         Per MSC3952, ``m.mentions.user_ids`` is the authoritative mention
-
-        signal in the Matrix spec.  When the sender's client populates that
-
-        field with the bot's user-id, we trust it -- even when the visible
-
+        signal in the Matrix spec. When the sender's client populates that
+        field with the bot's user-id, it is trusted even when the visible
         body text does not contain an explicit ``@bot`` string (some clients
-
         only render mention "pills" in ``formatted_body`` or use display
-
         names).
 
+        Args:
+            body: Plain-text message body.
+            formatted_body: Optional HTML body, checked for a ``matrix.to`` link.
+            mention_user_ids: Optional ``m.mentions.user_ids`` list.
+
+        Returns:
+            True when the bot's user id or localpart is mentioned.
         """
 
-        # m.mentions.user_ids -- authoritative per MSC3952 / Matrix v1.7.
+        # m.mentions.user_ids is authoritative per MSC3952 / Matrix v1.7.
 
         if mention_user_ids and self._user_id and self._user_id in mention_user_ids:
-
             return True
 
         if not body and not formatted_body:
-
             return False
 
         if self._user_id and self._user_id in body:
-
             return True
 
         if self._user_id and ":" in self._user_id:
-
             localpart = self._user_id.split(":")[0].lstrip("@")
 
-            if localpart and re.search(
-
-                r"\b" + re.escape(localpart) + r"\b", body, re.IGNORECASE
-
-            ):
-
+            if localpart and re.search(r"\b" + re.escape(localpart) + r"\b", body, re.IGNORECASE):
                 return True
 
         if formatted_body and self._user_id:
-
             if f"matrix.to/#/{self._user_id}" in formatted_body:
-
                 return True
 
         return False
 
     def _strip_mention(self, body: str) -> str:
+        """Remove explicit bot mentions from the message body.
 
-        """Remove explicit bot mentions from message body.
+        Only explicit mention tokens (``@user:server`` or ``@localpart``) are
+        stripped. Bare words matching the bot localpart are left alone,
+        otherwise normal phrases like "Encre Agent" would become "Agent".
 
+        Args:
+            body: Message body to clean.
 
-
-        Important: only strip explicit mention tokens (``@user:server`` or
-
-        ``@localpart``). Do NOT strip bare words matching the bot localpart,
-
-        otherwise normal phrases like "Encre Agent" become "Agent".
-
+        Returns:
+            The body with mention tokens removed and spacing normalised.
         """
 
         if not body:
-
             return ""
 
-        # Strip explicit full MXID mentions.
+        # Replace the full MXID mention.
 
         if self._user_id:
-
             body = body.replace(self._user_id, "")
 
-        # Strip explicit @localpart mentions only (not bare localpart words).
+        # Replace ``@localpart`` mentions, but not bare localpart words.
 
         if self._user_id and ":" in self._user_id:
-
             localpart = self._user_id.split(":")[0].lstrip("@")
 
             if localpart:
-
                 body = re.sub(
-
-                    r'(?<![\w])@' + re.escape(localpart) + r'\b',
-
-                    '',
-
+                    r"(?<![\w])@" + re.escape(localpart) + r"\b",
+                    "",
                     body,
-
                     flags=re.IGNORECASE,
-
                 )
 
-        # Normalize spacing after mention removal.
+        # Tighten the whitespace left behind by mention removal.
 
-        body = re.sub(r'[ \t]{2,}', ' ', body)
+        body = re.sub(r"[ \t]{2,}", " ", body)
 
-        body = re.sub(r'\s+([,.;:!?])', r'\1', body)
+        body = re.sub(r"\s+([,.;:!?])", r"\1", body)
 
         return body.strip()
 
     async def _get_display_name(self, room_id: str, user_id: str) -> str:
+        """Get a user's display name in a room, falling back to the user id.
 
-        """Get a user's display name in a room, falling back to user_id."""
+        Args:
+            room_id: Room whose member state is consulted.
+            user_id: User id to resolve.
 
-        state_store = (
+        Returns:
+            The display name, or the bare localpart / user id as a fallback.
+        """
 
-            getattr(self._client, "state_store", None) if self._client else None
-
-        )
+        state_store = getattr(self._client, "state_store", None) if self._client else None
 
         if state_store:
-
             try:
-
                 member = await state_store.get_member(room_id, user_id)
 
                 if member and getattr(member, "displayname", None):
-
                     return member.displayname
 
             except Exception:
-
                 pass
 
-        # Strip the @...:server format to just the localpart.
+        # Fall back to the localpart of the user id.
 
         if user_id.startswith("@") and ":" in user_id:
-
             return user_id[1:].split(":")[0]
 
         return user_id
 
     def _mxc_to_http(self, mxc_url: str) -> str:
+        """Convert an mxc:// URI to an HTTP download URL.
 
-        """Convert mxc://server/media_id to an HTTP download URL."""
+        Args:
+            mxc_url: Media URI, for example ``mxc://server/media_id``.
+
+        Returns:
+            The homeserver download endpoint, or the input unchanged when it is
+            not an mxc URI.
+        """
 
         if not mxc_url.startswith("mxc://"):
-
             return mxc_url
 
         parts = mxc_url[6:]  # strip mxc://
@@ -8379,33 +6750,29 @@ class MatrixAdapter(BasePlatformAdapter):
         return f"{self._homeserver}/_matrix/client/v1/media/download/{parts}"
 
     def _markdown_to_html(self, text: str) -> str:
-
         """Convert Markdown to Matrix-compatible HTML (org.matrix.custom.html).
 
+        Uses the ``markdown`` library (a core dependency) when available, with
+        the ``html_block`` preprocessor deregistered so raw HTML in the source
+        cannot survive conversion. Falls back to a comprehensive regex converter
+        that handles fenced code blocks, inline code, headers, bold, italic,
+        strikethrough, links, blockquotes, lists, and horizontal rules --
+        everything the Matrix HTML spec allows.
 
+        Args:
+            text: Markdown source.
 
-        Uses the ``markdown`` library (a core dependency) when available.
-
-        Falls back to a comprehensive regex converter that handles fenced
-
-        code blocks, inline code, headers, bold, italic, strikethrough,
-
-        links, blockquotes, lists, and horizontal rules -- everything the
-
-        Matrix HTML spec allows.
-
+        Returns:
+            Sanitised HTML suitable for ``formatted_body``.
         """
 
         text = _pre_sanitize_matrix_markdown(text)
 
         md = _md.Markdown(
-
             extensions=["fenced_code", "tables", "nl2br", "sane_lists"],
-
         )
 
         if "html_block" in md.preprocessors:
-
             md.preprocessors.deregister("html_block")
 
         html = md.convert(text)
@@ -8413,7 +6780,6 @@ class MatrixAdapter(BasePlatformAdapter):
         md.reset()
 
         if html.count("<p>") == 1:
-
             html = html.replace("<p>", "").replace("</p>", "")
 
         return _sanitize_matrix_html(html)
@@ -8422,36 +6788,45 @@ class MatrixAdapter(BasePlatformAdapter):
 
     # ------------------------------------------------------------------
 
-    # Regex-based Markdown -> HTML (no extra dependencies)
+    # Regex-based Markdown to HTML (no extra dependencies)
 
     # ------------------------------------------------------------------
 
     @staticmethod
-
     def _sanitize_link_url(url: str) -> str:
+        """Sanitize a URL for use in an href attribute.
 
-        """Sanitize a URL for use in an href attribute."""
+        Args:
+            url: URL to sanitize.
+
+        Returns:
+            The safe URL with quotes escaped, or an empty string for a
+            dangerous scheme.
+        """
 
         stripped = url.strip()
 
         scheme = stripped.split(":", 1)[0].lower().strip() if ":" in stripped else ""
 
         if scheme in {"javascript", "data", "vbscript"}:
-
             return ""
 
         return stripped.replace('"', "&quot;")
 
     @staticmethod
-
     def _markdown_to_html_fallback(text: str) -> str:
+        """Regex Markdown-to-HTML conversion used when the markdown library is absent.
 
-        """Comprehensive regex Markdown-to-HTML for Matrix."""
+        Args:
+            text: Markdown source.
+
+        Returns:
+            Sanitised HTML covering the constructs the Matrix HTML spec allows.
+        """
 
         placeholders: list = []
 
         def _protect_html(html_fragment: str) -> str:
-
             """Swap an HTML fragment for a numbered placeholder token.
 
             The fallback converter turns markdown into HTML one syntax at a time,
@@ -8477,74 +6852,48 @@ class MatrixAdapter(BasePlatformAdapter):
         # Fenced code blocks: ```lang\n...\n```
 
         result = re.sub(
-
             r"```(\w*)\n(.*?)```",
-
             lambda m: _protect_html(
-
-                f'<pre><code class="language-{_html_escape(m.group(1))}">'
-
-                f"{_html_escape(m.group(2))}</code></pre>"
-
+                f'<pre><code class="language-{_html_escape(m.group(1))}">{_html_escape(m.group(2))}</code></pre>'
                 if m.group(1)
-
                 else f"<pre><code>{_html_escape(m.group(2))}</code></pre>"
-
             ),
-
             text,
-
             flags=re.DOTALL,
-
         )
 
         # Inline code: `code`
 
         result = re.sub(
-
             r"`([^`\n]+)`",
-
             lambda m: _protect_html(f"<code>{_html_escape(m.group(1))}</code>"),
-
             result,
-
         )
 
         # Extract and protect markdown links before escaping.
 
         result = re.sub(
-
             r"\[([^\]]+)\]\(([^)]+)\)",
-
             lambda m: _protect_html(
-
                 '<a href="{}">{}</a>'.format(
-
                     MatrixAdapter._sanitize_link_url(m.group(2)),
-
                     _html_escape(m.group(1)),
-
                 )
-
             ),
-
             result,
-
         )
 
-        # HTML-escape remaining text.
+        # HTML-escape any text that was not protected above.
 
         parts = re.split(r"(\x00PROTECTED\d+\x00)", result)
 
         for idx, part in enumerate(parts):
-
             if not part.startswith("\x00PROTECTED"):
-
                 parts[idx] = _html_escape(part)
 
         result = "".join(parts)
 
-        # Block-level transforms (line-oriented).
+        # Block-level transforms, applied line by line.
 
         lines = result.split("\n")
 
@@ -8553,25 +6902,22 @@ class MatrixAdapter(BasePlatformAdapter):
         i = 0
 
         while i < len(lines):
-
             line = lines[i]
 
-            # Horizontal rule
+            # Horizontal rule.
 
             if re.match(r"^[\s]*([-*_])\s*\1\s*\1[\s\-*_]*$", line):
-
                 out_lines.append("<hr>")
 
                 i += 1
 
                 continue
 
-            # Headers
+            # Heading.
 
             hdr = re.match(r"^(#{1,6})\s+(.+)$", line)
 
             if hdr:
-
                 level = len(hdr.group(1))
 
                 out_lines.append(f"<h{level}>{hdr.group(2).strip()}</h{level}>")
@@ -8580,46 +6926,23 @@ class MatrixAdapter(BasePlatformAdapter):
 
                 continue
 
-            # Blockquote
+            # Blockquote.
 
-            if (
-
-                line.startswith("&gt; ")
-
-                or line == "&gt;"
-
-                or line.startswith("> ")
-
-                or line == ">"
-
-            ):
-
+            if line.startswith("&gt; ") or line == "&gt;" or line.startswith("> ") or line == ">":
                 bq_lines = []
 
                 while i < len(lines) and (
-
-                    lines[i].startswith("&gt; ")
-
-                    or lines[i] == "&gt;"
-
-                    or lines[i].startswith("> ")
-
-                    or lines[i] == ">"
-
+                    lines[i].startswith("&gt; ") or lines[i] == "&gt;" or lines[i].startswith("> ") or lines[i] == ">"
                 ):
-
                     ln = lines[i]
 
                     if ln.startswith("&gt; "):
-
                         bq_lines.append(ln[5:])
 
                     elif ln.startswith("> "):
-
                         bq_lines.append(ln[2:])
 
                     else:
-
                         bq_lines.append("")
 
                     i += 1
@@ -8628,16 +6951,14 @@ class MatrixAdapter(BasePlatformAdapter):
 
                 continue
 
-            # Unordered list
+            # Unordered list.
 
             ul_match = re.match(r"^[\s]*[-*+]\s+(.+)$", line)
 
             if ul_match:
-
                 items = []
 
                 while i < len(lines) and re.match(r"^[\s]*[-*+]\s+(.+)$", lines[i]):
-
                     items.append(re.match(r"^[\s]*[-*+]\s+(.+)$", lines[i]).group(1))
 
                     i += 1
@@ -8648,16 +6969,14 @@ class MatrixAdapter(BasePlatformAdapter):
 
                 continue
 
-            # Ordered list
+            # Ordered list.
 
             ol_match = re.match(r"^[\s]*\d+[.)]\s+(.+)$", line)
 
             if ol_match:
-
                 items = []
 
                 while i < len(lines) and re.match(r"^[\s]*\d+[.)]\s+(.+)$", lines[i]):
-
                     items.append(re.match(r"^[\s]*\d+[.)]\s+(.+)$", lines[i]).group(1))
 
                     i += 1
@@ -8676,38 +6995,25 @@ class MatrixAdapter(BasePlatformAdapter):
 
         # Inline transforms.
 
-        result = re.sub(
-
-            r"\*\*(.+?)\*\*", r"<strong>\1</strong>", result, flags=re.DOTALL
-
-        )
+        result = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", result, flags=re.DOTALL)
 
         result = re.sub(r"__(.+?)__", r"<strong>\1</strong>", result, flags=re.DOTALL)
 
         result = re.sub(r"\*(.+?)\*", r"<em>\1</em>", result, flags=re.DOTALL)
 
-        result = re.sub(
-
-            r"(?<!\w)_(.+?)_(?!\w)", r"<em>\1</em>", result, flags=re.DOTALL
-
-        )
+        result = re.sub(r"(?<!\w)_(.+?)_(?!\w)", r"<em>\1</em>", result, flags=re.DOTALL)
 
         result = re.sub(r"~~(.+?)~~", r"<del>\1</del>", result, flags=re.DOTALL)
 
         result = re.sub(r"\n", "<br>\n", result)
 
-        result = re.sub(
-
-            r"<br>\n(</?(?:pre|blockquote|h[1-6]|ul|ol|li|hr))", r"\n\1", result
-
-        )
+        result = re.sub(r"<br>\n(</?(?:pre|blockquote|h[1-6]|ul|ol|li|hr))", r"\n\1", result)
 
         result = re.sub(r"(</(?:pre|blockquote|h[1-6]|ul|ol|li)>)<br>", r"\1", result)
 
-        # Restore protected regions.
+        # Restore the protected fragments.
 
         for idx, original in enumerate(placeholders):
-
             result = result.replace(f"\x00PROTECTED{idx}\x00", original)
 
         return result
@@ -8716,58 +7022,44 @@ class MatrixAdapter(BasePlatformAdapter):
 # --------------------------------------------------------------------------
 
 # Plugin migration glue (#41112 / #3823)
-
 #
-
-# Added when the Matrix adapter moved from gateway/platforms/matrix.py into
-
-# this bundled plugin. Mirrors the Discord (#24356) / Slack migrations: a
-
+# Added when the Matrix adapter moved out of gateway/platforms/matrix.py into
+# this bundled plugin, mirroring the Discord (#24356) and Slack migrations: a
 # register(ctx) entry point plus hook implementations that replace the
-
 # per-platform core touchpoints (the Platform.MATRIX elif in gateway/run.py,
-
-# the matrix_cfg YAML->env block in gateway/config.py, the _setup_matrix wizard
-
-# + _PLATFORMS["matrix"] static dict in encre/{setup,gateway}.py, and the
-
-# _send_matrix dispatch in tools/send_message_tool.py).  Matrix uses the
-
+# the matrix_cfg YAML-to-env block in gateway/config.py, the _setup_matrix
+# wizard and _PLATFORMS["matrix"] static dict in encre/{setup,gateway}.py, and
+# the _send_matrix dispatch in tools/send_message_tool.py). Matrix uses the
 # generic token/api_key connected check, so no is_connected override is needed.
-
 # --------------------------------------------------------------------------
 
 
 async def _standalone_send(
-
     pconfig,
-
     chat_id,
-
     message,
-
     *,
-
     thread_id=None,
-
     media_files=None,
-
     force_document=False,
-
 ):
-
     """Out-of-process Matrix delivery via the Client-Server API.
 
-
-
     Implements the standalone_sender_fn contract so deliver=matrix cron jobs
+    succeed when cron runs separately from the encre.gateway. Converts markdown
+    to HTML for rich rendering, falling back to plain text when the markdown
+    library is absent.
 
-    succeed when cron runs separately from the encre.gateway. Converts markdown to
+    Args:
+        pconfig: Platform configuration carrying ``token`` and ``extra``.
+        chat_id: Room id to deliver into.
+        message: Message body.
+        thread_id: Optional thread root to reply into.
+        media_files: Optional media attachments.
+        force_document: Whether to send media as a generic document.
 
-    HTML for rich rendering, falling back to plain text when the markdown
-
-    library is absent. Replaces the legacy _send_matrix helper.
-
+    Returns:
+        A dict with ``success`` and ``message_id``, or ``error``.
     """
 
     extra = getattr(pconfig, "extra", {}) or {}
@@ -8777,13 +7069,11 @@ async def _standalone_send(
     import aiohttp
 
     try:
-
         homeserver = (extra.get("homeserver") or os.getenv("MATRIX_HOMESERVER", "")).rstrip("/")
 
         token = token or os.getenv("MATRIX_ACCESS_TOKEN", "")
 
         if not homeserver or not token:
-
             return {"error": "Matrix not configured (MATRIX_HOMESERVER, MATRIX_ACCESS_TOKEN required)"}
 
         txn_id = f"encre_{int(time.time() * 1000)}_{os.urandom(4).hex()}"
@@ -8807,11 +7097,8 @@ async def _standalone_send(
         payload["formatted_body"] = html
 
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
-
             async with session.put(url, headers=headers, json=payload) as resp:
-
                 if resp.status not in {200, 201}:
-
                     body = await resp.text()
 
                     return {"error": f"Matrix API error ({resp.status}): {body}"}
@@ -8821,36 +7108,29 @@ async def _standalone_send(
         return {"success": True, "platform": "matrix", "chat_id": chat_id, "message_id": data.get("event_id")}
 
     except Exception as e:
-
         return {"error": f"Matrix send failed: {e}"}
 
 
 def interactive_setup() -> None:
+    """Configure Matrix credentials interactively.
 
-    """Configure Matrix credentials. Replaces encre/setup.py::_setup_matrix
-
-    and the static _PLATFORMS["matrix"] dict. CLI helpers are lazy-imported."""
+    Lazy-imports the CLI helpers so the adapter module stays importable without
+    them.
+    """
 
     import shutil
 
     import sys as _sys
 
-    from encre.config import get_env_value, save_env_value
+    from encre.pluginapi.system import get_env_value, save_env_value
 
-    from encre.setup import (
-
+    from encre.pluginapi.system import (
         prompt,
-
         prompt_yes_no,
-
         print_header,
-
         print_info,
-
         print_success,
-
         print_warning,
-
     )
 
     print_header("Matrix")
@@ -8858,11 +7138,9 @@ def interactive_setup() -> None:
     existing = get_env_value("MATRIX_ACCESS_TOKEN") or get_env_value("MATRIX_PASSWORD")
 
     if existing:
-
         print_info("Matrix: already configured")
 
         if not prompt_yes_no("Reconfigure Matrix?", False):
-
             return
 
     print_info("Works with any Matrix homeserver (Synapse, Conduit, Dendrite, or matrix.org).")
@@ -8874,7 +7152,6 @@ def interactive_setup() -> None:
     homeserver = prompt("Homeserver URL (e.g. https://matrix.example.org)")
 
     if homeserver:
-
         save_env_value("MATRIX_HOMESERVER", homeserver.rstrip("/"))
 
     print_info("Auth: provide an access token (recommended), or user ID + password.")
@@ -8882,89 +7159,70 @@ def interactive_setup() -> None:
     token = prompt("Access token (leave empty for password login)", password=True)
 
     if token:
-
         save_env_value("MATRIX_ACCESS_TOKEN", token)
 
-        user_id = prompt("User ID (@bot:server �?optional, will be auto-detected)")
+        user_id = prompt("User ID (@bot:server —optional, will be auto-detected)")
 
         if user_id:
-
             save_env_value("MATRIX_USER_ID", user_id)
 
         print_success("Matrix access token saved")
 
     else:
-
         user_id = prompt("User ID (@bot:server)")
 
         if user_id:
-
             save_env_value("MATRIX_USER_ID", user_id)
 
         password = prompt("Password", password=True)
 
         if password:
-
             save_env_value("MATRIX_PASSWORD", password)
 
             print_success("Matrix credentials saved")
 
     if token or get_env_value("MATRIX_PASSWORD"):
-
         want_e2ee = prompt_yes_no("Enable end-to-end encryption (E2EE)?", False)
 
         if want_e2ee:
-
             save_env_value("MATRIX_ENCRYPTION", "true")
 
             print_success("E2EE enabled")
 
         matrix_pkg = "mautrix[encryption]" if want_e2ee else "mautrix"
 
-
         from tools.lazy_deps import ensure as _lazy_ensure, feature_missing
 
         _missing_before = feature_missing("platform.matrix")
 
         if _missing_before:
-
             print_info(f"Installing {matrix_pkg} (+ {len(_missing_before)} runtime deps)...")
 
             try:
-
                 _lazy_ensure("platform.matrix", prompt=False)
 
                 print_success(f"{matrix_pkg} installed")
 
             except Exception as exc:
-
-                print_warning(
-
-                    "Install failed �?run manually: pip install "
-
-                    "'mautrix[encryption]' asyncpg aiosqlite Markdown aiohttp-socks"
-
-                )
+                print_warning("Install failed —run manually: pip install 'mautrix[encryption]' asyncpg aiosqlite Markdown aiohttp-socks")
 
                 print_info(f"  Error: {exc}")
 
-        print_info("馃敀 Security: Restrict who can use your bot")
+        print_info("🔒 Security: Restrict who can use your bot")
 
         print_info("   Matrix user IDs look like @username:server")
 
         allowed_users = prompt("Allowed user IDs (comma-separated, leave empty for open access)")
 
         if allowed_users:
-
             save_env_value("MATRIX_ALLOWED_USERS", allowed_users.replace(" ", ""))
 
             print_success("Matrix allowlist configured")
 
         else:
+            print_info("⚠️ No allowlist set - anyone who can message the bot can use it!")
 
-            print_info("鈿狅�? No allowlist set - anyone who can message the bot can use it!")
-
-        print_info("馃摤 Home Room: where Encre delivers cron job results and notifications.")
+        print_info("📬 Home Room: where Encre delivers cron job results and notifications.")
 
         print_info("   Room IDs look like !abc123:server (shown in Element room settings)")
 
@@ -8973,34 +7231,31 @@ def interactive_setup() -> None:
         home_room = prompt("Home room ID (leave empty to set later with /set-home)")
 
         if home_room:
-
             save_env_value("MATRIX_HOME_ROOM", home_room)
 
 
 def _apply_yaml_config(yaml_cfg: dict, matrix_cfg: dict) -> dict | None:
-
     """Translate config.yaml matrix: keys into MATRIX_* env vars.
 
+    Implements the apply_yaml_config_fn contract (#24849). Environment
+    variables take precedence over YAML values, and the function returns None
+    because everything flows through env.
 
+    Args:
+        yaml_cfg: Top-level parsed YAML configuration.
+        matrix_cfg: The ``matrix:`` sub-mapping.
 
-    Implements the apply_yaml_config_fn contract (#24849). Mirrors the legacy
-
-    matrix_cfg block from gateway/config.py::load_gateway_config(). Env vars
-
-    take precedence over YAML. Returns None -- everything flows through env.
-
+    Returns:
+        Always ``None``.
     """
 
     if "require_mention" in matrix_cfg and not os.getenv("MATRIX_REQUIRE_MENTION"):
-
         os.environ["MATRIX_REQUIRE_MENTION"] = str(matrix_cfg["require_mention"]).lower()
 
     au = matrix_cfg.get("allowed_users")
 
     if au is not None and not os.getenv("MATRIX_ALLOWED_USERS"):
-
         if isinstance(au, list):
-
             au = ",".join(str(v) for v in au)
 
         os.environ["MATRIX_ALLOWED_USERS"] = str(au)
@@ -9008,9 +7263,7 @@ def _apply_yaml_config(yaml_cfg: dict, matrix_cfg: dict) -> dict | None:
     frc = matrix_cfg.get("free_response_rooms")
 
     if frc is not None and not os.getenv("MATRIX_FREE_RESPONSE_ROOMS"):
-
         if isinstance(frc, list):
-
             frc = ",".join(str(v) for v in frc)
 
         os.environ["MATRIX_FREE_RESPONSE_ROOMS"] = str(frc)
@@ -9018,9 +7271,7 @@ def _apply_yaml_config(yaml_cfg: dict, matrix_cfg: dict) -> dict | None:
     ar = matrix_cfg.get("allowed_rooms")
 
     if ar is not None and not os.getenv("MATRIX_ALLOWED_ROOMS"):
-
         if isinstance(ar, list):
-
             ar = ",".join(str(v) for v in ar)
 
         os.environ["MATRIX_ALLOWED_ROOMS"] = str(ar)
@@ -9028,87 +7279,72 @@ def _apply_yaml_config(yaml_cfg: dict, matrix_cfg: dict) -> dict | None:
     ignore_patterns = matrix_cfg.get("ignore_user_patterns")
 
     if ignore_patterns is not None and not os.getenv("MATRIX_IGNORE_USER_PATTERNS"):
-
         if isinstance(ignore_patterns, list):
-
             ignore_patterns = ",".join(str(v) for v in ignore_patterns)
 
         os.environ["MATRIX_IGNORE_USER_PATTERNS"] = str(ignore_patterns)
 
     if "process_notices" in matrix_cfg and not os.getenv("MATRIX_PROCESS_NOTICES"):
-
         os.environ["MATRIX_PROCESS_NOTICES"] = str(matrix_cfg["process_notices"]).lower()
 
     if "session_scope" in matrix_cfg and not os.getenv("MATRIX_SESSION_SCOPE"):
-
         os.environ["MATRIX_SESSION_SCOPE"] = str(matrix_cfg["session_scope"]).lower()
 
     if "auto_thread" in matrix_cfg and not os.getenv("MATRIX_AUTO_THREAD"):
-
         os.environ["MATRIX_AUTO_THREAD"] = str(matrix_cfg["auto_thread"]).lower()
 
     if "dm_mention_threads" in matrix_cfg and not os.getenv("MATRIX_DM_MENTION_THREADS"):
-
         os.environ["MATRIX_DM_MENTION_THREADS"] = str(matrix_cfg["dm_mention_threads"]).lower()
 
     if "max_message_length" in matrix_cfg and not os.getenv("MATRIX_MAX_MESSAGE_LENGTH"):
-
         os.environ["MATRIX_MAX_MESSAGE_LENGTH"] = str(matrix_cfg["max_message_length"])
 
     return None
 
 
 def _is_connected(config) -> bool:
+    """Matrix is connected when a homeserver plus an access token or password
+    are configured. Values are read via encre.gateway.get_env_value so setup
+    status callers that patch it observe the same value, and PlatformConfig
+    extras (homeserver) are honoured too. As a plugin, Matrix needs an explicit
+    is_connected so _platform_status and get_connected_platforms reflect real
+    configuration rather than mere SDK presence. #41112.
 
-    """Matrix is connected when a homeserver + access token (or password) are
+    Args:
+        config: Platform configuration.
 
-    configured. Read via encre.gateway.get_env_value so setup-status
-
-    callers that patch get_env_value observe the same value, and PlatformConfig
-
-    extras (homeserver) are honored too. As a built-in, Matrix used the generic
-
-    token check; as a plugin it needs an explicit is_connected so
-
-    _platform_status / get_connected_platforms reflect real configuration
-
-    rather than mere SDK presence. #41112.
-
+    Returns:
+        True when a homeserver and a credential are both present.
     """
 
     extra = getattr(config, "extra", {}) or {}
 
-    import encre.gateway as gateway_mod
+    from encre.pluginapi.system import get_env_value
 
-    homeserver = extra.get("homeserver") or gateway_mod.get_env_value("MATRIX_HOMESERVER") or ""
+    homeserver = extra.get("homeserver") or get_env_value("MATRIX_HOMESERVER") or ""
 
-    token = (
-
-        getattr(config, "token", None)
-
-        or gateway_mod.get_env_value("MATRIX_ACCESS_TOKEN")
-
-        or gateway_mod.get_env_value("MATRIX_PASSWORD")
-
-        or ""
-
-    )
+    token = getattr(config, "token", None) or get_env_value("MATRIX_ACCESS_TOKEN") or get_env_value("MATRIX_PASSWORD") or ""
 
     return bool(str(homeserver).strip() and str(token).strip())
 
 
 def _build_adapter(config):
+    """Construct a MatrixAdapter from a PlatformConfig.
 
-    """Factory wrapper that constructs MatrixAdapter from a PlatformConfig."""
+    Args:
+        config: Platform configuration.
+
+    Returns:
+        The new adapter instance.
+    """
 
     return MatrixAdapter(config)
 
 
 # -- Registration (plugin bridge) --
-# The in-module ``platform_registry.register(PlatformEntry(...))`` call moved
-# to the ea-connector-matrix plugin: ``ea_connector_matrix.plugin`` bridges a
-# ``GatewayAdapterSpec`` through ``context.gateway_adapters.register`` at
-# plugin activation time.
+# Registration happens in the ea-connector-matrix plugin:
+# ``ea_connector_matrix.plugin`` bridges a ``GatewayAdapterSpec`` through
+# ``context.gateway_adapters.register`` at plugin activation time.
 
 
 def _check_requirements():
@@ -9135,4 +7371,3 @@ def _check_requirements():
         ``check_fn`` is invoked on every registry scan.
     """
     return True
-

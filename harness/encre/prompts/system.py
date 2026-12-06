@@ -29,19 +29,14 @@ gates:
 * ``condition`` -- a list of *domain intents* (``coding`` / ``research`` /
   ``data``) that gate inclusion, i.e. which subject matter the block is about.
 * ``registers`` -- the *response registers* (``chat`` / ``answer`` / ``work``)
-  in which the section is in force, i.e. what shape the reply takes.  This is
-  **activation metadata, not an emission filter**: every register-scoped
-  section is emitted into the prompt on every build, because the system prompt
-  is the session's cache-stable prefix -- switching sections in and out per
-  turn would rewrite it and void the provider's prompt cache.  What the
-  register does instead is decide, per turn, which of those sections the model
-  is told to obey: the loop appends a short ``Live Register`` context block
-  (see :func:`inactive_section_titles`) naming the active register and the
-  sections that are inert right now.
+  in which the section is in force.  Register-scoped sections are NOT emitted
+  into the prefix: the loop injects only the active register body as a per-turn
+  context block (see :func:`register_block_text`), so the static prefix stays
+  small and cacheable while the turn's shape can change freely.
 
-:class:`EncrePromptBuilder` collects core blocks, the register sections, mode-specific
-blocks, slash-command blocks and a specialty block, filters them by the active
-intents, sorts by priority, and concatenates them.  The result is deliberately
+:class:`EncrePromptBuilder` collects core blocks, mode-specific blocks,
+slash-command blocks and a specialty block, filters them by the active intents,
+sorts by priority, and concatenates them.  The result is deliberately
 independent of the current turn's response register so the prefix stays
 cacheable across a whole session.
 
@@ -65,7 +60,6 @@ _PERMISSION_MODES = frozenset(
         "bypass",
         "dont_ask",
         "accept_edits",
-        "plan",
         "spec",
         "auto",
         "default",
@@ -77,65 +71,33 @@ _PERMISSION_MODES = frozenset(
 #: mis-classified turn still delivers rather than chats.
 REGISTER_ORDER: tuple[str, ...] = ("chat", "answer", "work")
 
-#: One-line label per register, rendered into the per-turn live declaration.
+#: One-line label per register (diagnostics / trailer annotations).
 REGISTER_TITLES: dict[str, str] = {
     "chat": "CHAT — the conversation itself is the deliverable",
     "answer": "ANSWER — explain or report, grounded, nothing to produce",
     "work": "WORK — produce the finished result the user asked for",
 }
 
-# Model-name substrings mapped to their family prompt file.  The first match
-# (in insertion order) wins, so order matters: put more specific patterns
-# before more general ones.  Unknown models fall back to ``default`` (an empty
-# block), so no model ever receives guidance meant for a different family.
-#
-# IMPORTANT: the prompt *content* never names the model — only this selection
-# logic uses the model name.  This keeps the identity-protection rule in
-# identity.prompt ("never mention any model/provider name") intact: the model
-# receives behavioural guidance without learning which family it belongs to.
-_MODEL_FAMILY_PATTERNS: list[tuple[str, str]] = [
-    # OpenAI / xAI family (codex is more specific than gpt)
-    ("codex", "gpt"),
-    ("gpt", "gpt"),
-    ("grok", "gpt"),
-    # Google family
-    ("gemini", "gemini"),
-    ("gemma", "gemini"),
-    # Anthropic family
-    ("claude", "claude"),
-    ("anthropic", "claude"),
-    # Chinese proprietary models
-    ("glm", "glm"),
-    ("qwen", "qwen"),
-    ("deepseek", "deepseek"),
-    ("kimi", "kimi"),
-    ("hunyuan", "hunyuan"),
-    ("hy3", "hunyuan"),
-    ("minimax", "minimax"),
-    ("doubao", "doubao"),
-    # Open-weight models
-    ("llama", "llama"),
-    ("mistral", "mistral"),
-    ("mixtral", "mistral"),
-    ("mimo", "mimo"),
-    # Other providers
-    ("nova", "nova"),
-    ("phi", "phi"),
-    ("virtuoso", "arcee"),
-    ("maestro", "arcee"),
-    ("caller", "arcee"),
-]
 
-# Harmonization clause prepended to every non-empty model-family block.  The
-# family files carry compensation only; this states what they may never do.
-_MODEL_FAMILY_HARMONIZATION = (
-    "## Operational Guidance Boundaries\n"
-    "The notes in this section adjust *how* you apply the rules you are already "
-    "given, for this family's known tendencies. They never add a stopping rule, "
-    "never change when you ask the user, and never relax or tighten the live "
-    "response register. Where a note here appears to say more than the rules "
-    "currently around it, follow the rules currently around it."
-)
+def register_block_text(register: str) -> str:
+    """Body of the register section that governs a turn, or ``""``.
+
+    Only this one section is injected (as a context block), replacing the old
+    always-emitted three-section set.  An unknown label falls back to ``work``,
+    matching the classifier's fail-closed rule.
+
+    Args:
+        register: ``chat``, ``answer`` or ``work``.
+
+    Returns:
+        The register section text, without frontmatter.
+    """
+    resolved = register if register in REGISTER_ORDER else "work"
+    try:
+        _meta, body = _loader.load_full(f"register_{resolved}", category="blocks")
+    except Exception:
+        return ""
+    return body.strip()
 
 # ── Block definitions ──────────────────────────────────────────────
 
@@ -151,10 +113,8 @@ class PromptBlock:
         condition: Intents that must be present for inclusion; ``None`` means
             always include.
 
-    Register scoping is NOT a field here: every register section is always
-    emitted (see :func:`_register_blocks`), and which ones are in force this
-    turn is declared per turn from the ``registers:`` frontmatter -- see
-    :func:`register_activation_map`.
+    ``registers`` frontmatter is metadata for the tester and for
+    :func:`register_block_text`; blocks are not filtered by it.
     """
 
     priority: int
@@ -208,73 +168,10 @@ def _mandatory_constraints_block() -> PromptBlock:
     the gates qualify the autonomy-enhancing guidance in the delivery and
     execution blocks before that guidance is even read.  It carries no
     pause/continue policy: how long an unattended chain runs is decided by the
-    checkpoint gate in :mod:`encre.loop_stability`, which says so when it
+    checkpoint gate in :mod:`encre.loop.stability`, which says so when it
     applies.
     """
     return _block_from_file("mandatory_constraints")
-
-
-def _register_policy_block() -> PromptBlock:
-    """Always-on declaration of the three response registers.
-
-    The single place where the register vocabulary lives.  It also explains the
-    architecture the model has to work inside: every register section is
-    present in this prompt at all times (so the cached prefix never changes
-    mid-session), and the ``Live Register`` declaration in the context updates
-    states which one governs this turn.
-    """
-    return _block_from_file("register_policy")
-
-
-def _register_blocks() -> list[PromptBlock]:
-    """All three register sections, always emitted into the frozen prefix.
-
-    Emission is deliberately NOT conditioned on the current register: the
-    system prompt is the cache-stable prefix, so it is built once per session
-    and stays byte-identical while the turn's register changes.  Which of these
-    sections is actually in force is declared per turn -- see
-    :func:`register_activation_map` and the ``Live Register`` context block the
-    loop injects.
-    """
-    return [_block_from_file(f"register_{name}") for name in REGISTER_ORDER]
-
-
-def register_activation_map() -> dict[str, list[str]]:
-    """Map section title -> the registers in which that section is in force.
-
-    Read straight from the ``registers:`` frontmatter of every block file, so
-    the activation table cannot drift from the sections it describes: adding a
-    ``registers:`` key to a block is the only edit needed to make the live
-    register declaration mention it.
-    """
-    import os
-    import re
-
-    heading_re = re.compile(r"^##[ \t]+(.+?)[ \t]*$", re.M)
-    blocks_dir = os.path.join(_loader.root, "blocks")
-    out: dict[str, list[str]] = {}
-    for filename in sorted(os.listdir(blocks_dir)):
-        if not filename.endswith(".prompt"):
-            continue
-        meta, body = _loader.load_full(filename[: -len(".prompt")], category="blocks")
-        registers = meta.get("registers")
-        if not registers:
-            continue
-        match = heading_re.search(body)
-        title = (match.group(1) if match else filename).split("—")[0].split("--")[0].strip()
-        out[title] = [str(register) for register in registers]
-    return out
-
-
-def inactive_section_titles(register: str) -> list[str]:
-    """Titles of the register-scoped sections that are inert in *register*.
-
-    Powers the per-turn ``Live Register`` declaration: naming what is switched
-    off is what stops a work-shaped section bleeding into a greeting, without
-    having to remove it from the cached prefix.
-    """
-    resolved = register if register in REGISTER_ORDER else "work"
-    return sorted(title for title, registers in register_activation_map().items() if resolved not in registers)
 
 
 def _task_completion_block() -> PromptBlock:
@@ -309,36 +206,6 @@ def _post_execution_validation_block() -> PromptBlock:
     no artefact to read back.
     """
     return _block_from_file("post_execution_validation")
-
-
-def _model_family_block(model: str = "") -> PromptBlock:
-    """Model-family-specific operational guidance.
-
-    Matches the model name against known families (GPT, Gemini, GLM, Qwen,
-    DeepSeek, Claude) and injects the matching ``models/<family>.prompt``
-    block.  Unknown models get an empty ``default`` block — no model ever
-    receives guidance meant for a different family.
-
-    Every family file carries *only* family-specific compensation.  The
-    harmonization clause below is prepended in code -- one place, for all
-    families -- because the per-file copies of it used to contradict each
-    other (one family's file said "act, don't ask", another's said "ask
-    rather than guess", both at the same layer as the Clarification Gate).
-
-    Placed at priority 90 (after all core guidance, before the specialty
-    block) so it acts as a modifier on top of the universal rules rather
-    than replacing them.
-    """
-    model_lower = (model or "").lower()
-    family = "default"
-    for pattern, fam in _MODEL_FAMILY_PATTERNS:
-        if pattern in model_lower:
-            family = fam
-            break
-    content = _loader.load(family, category="models").strip()
-    if content:
-        content = f"{_MODEL_FAMILY_HARMONIZATION}\n\n{content}"
-    return PromptBlock(priority=90, name="model_family", condition=None, content=content)
 
 
 def _apply_model_profile(blocks: dict[str, PromptBlock], profile: Any) -> None:
@@ -377,44 +244,13 @@ def _apply_model_profile(blocks: dict[str, PromptBlock], profile: Any) -> None:
         )
 
 
-def _tool_catalog_block(tools: list[dict[str, Any]] | None = None) -> PromptBlock:
-    """Dynamic "Available Tools" catalog rendered from the live tool payload.
-
-    The loop passes the exact tool list sent to the model (openai ``tools``
-    format), so this block can never drift from what the model can actually
-    call.  With register-as-activation every listed tool is active; there is
-    no deferred zone.  Returns an empty-content block when no tools are
-    provided (e.g. sub-agents built without a tool surface) so the block
-    vanishes instead of printing a stale list.
-
-    Emitted at priority 3 -- deliberately BEFORE ``tool_usage`` (3.5), which
-    refers to "the Available Tools list above".  In force in every register:
-    knowing what exists is harmless in conversation, and a chat turn still
-    needs to be able to check a fact instead of guessing it.
-    """
-    lines: list[str] = []
-    for tool in tools or []:
-        fn = tool.get("function") if isinstance(tool, dict) else None
-        name = (fn or tool or {}).get("name", "") if isinstance(tool, dict) else ""
-        desc = (fn or tool or {}).get("description", "") if isinstance(tool, dict) else ""
-        if not name:
-            continue
-        desc = " ".join(str(desc).split())
-        if len(desc) > 160:
-            desc = desc[:157] + "..."
-        lines.append(f"- `{name}` — {desc}" if desc else f"- `{name}`")
-    if not lines:
-        return PromptBlock(priority=3, name="tool_catalog", content="")
-    content = _loader.load_with_context("tool_instructions", tools_list="\n".join(lines))
-    return PromptBlock(priority=3, name="tool_catalog", content=content)
-
-
 def _tool_usage_block(tools: list[dict[str, Any]] | None = None) -> PromptBlock:
     """Tool-usage guidance block (how to choose and combine tools).
 
-    The static guidance deliberately avoids naming plugin tools: which tools
-    exist is the job of the dynamic ``tool_catalog`` block rendered from the
-    live payload.
+    The guidance is static and deliberately avoids listing tools: which tools
+    exist is already visible to the model through the request's native tool
+    payload (names + JSON schemas).  Duplicating that list as prompt text
+    doubled the tool cost on every request for zero information gain.
     """
     del tools  # guidance is static; the catalog block carries the live list
     return _block_from_file("tool_usage")
@@ -432,17 +268,52 @@ def _permission_block(mode: PermissionMode) -> PromptBlock:
 
 
 def _language_block(lang_pref: str, app_lang: str) -> PromptBlock | None:
-    """Language block forcing the response language (``zh``/``en``), or None."""
+    """Language block forcing the response language.
+
+    ``lang_pref`` is the user's explicit reply-language setting; ``auto``
+    resolves to the application language (``app_lang``).  Any code with a
+    ``prompts/language/<code>.prompt`` file is supported -- the renderer
+    offers the same list, so the picker and the prompt files stay in sync.
+    Returns None when the resolved code has no language file (so an unknown
+    code never breaks the build).
+    """
     resolved = lang_pref if lang_pref != "auto" else app_lang
-    if resolved not in ("zh", "en"):
+    if not resolved:
         return None
-    content = _loader.load(resolved, category="language")
+    try:
+        content = _loader.load(resolved, category="language")
+    except FileNotFoundError:
+        return None
     return PromptBlock(priority=25, name="language", condition=None, content=content)
+
+
+def _sub_agent_language_block(sub_lang: str, app_lang: str) -> str:
+    """Language directive for a sub-agent, or "" when it stays English.
+
+    The sub-agent has its OWN reply-language setting (default ``en`` -- the
+    historical English-only behaviour).  ``auto`` follows the main agent's
+    preference; the block is omitted entirely for English, because the
+    sub-agent enforcement prompt already mandates English in that case.
+    The block is appended AFTER the enforcement prefix, so it supersedes the
+    English-only section for every non-English choice.
+    """
+    resolved = sub_lang if sub_lang != "auto" else app_lang
+    if not resolved or resolved == "en":
+        return ""
+    try:
+        return _loader.load(resolved, category="language")
+    except FileNotFoundError:
+        return ""
 
 
 def _output_format_block() -> PromptBlock:
     """Output-formatting block (inverted pyramid, diff format, no emojis)."""
     return _block_from_file("output_format")
+
+
+def _references_block() -> PromptBlock:
+    """Reference-tag block: wrap files, dirs, images and URLs in ``<ref />``."""
+    return _block_from_file("references")
 
 
 def _safety_block() -> PromptBlock:
@@ -531,9 +402,9 @@ def _iwork_block(workspace_root: str, workspace_name: str, project_summary: str 
     return _block_from_file("workspace_mode").with_context(ctx)
 
 
-def _plan_mode_block() -> PromptBlock:
-    """Plan-mode block: instruct the model to plan, not execute."""
-    return _block_from_file("plan_mode", category="modes")
+def _goal_mode_block() -> PromptBlock:
+    """Goal-mode block: instruct the model to drive one goal to done."""
+    return _block_from_file("goal_mode", category="modes")
 
 
 def _spec_mode_block() -> PromptBlock:
@@ -616,23 +487,6 @@ def _render_command_line(cmd: dict[str, Any]) -> str:
         cmd_name=name,
         title=title,
         description_suffix=desc_suffix,
-    )
-
-
-def skills_block(skill_summary: str = "") -> PromptBlock | None:
-    """Dynamic skill catalogue: what skills are available and when to use them.
-
-    Replaces the hard-coded skill lists previously baked into mode/specialty
-    prompt blocks.  ``skill_summary`` is pre-rendered by the caller (the loop,
-    from the live skill registry) so this module stays free of a registry
-    dependency.  Returns ``None`` when no summary is provided.
-    """
-    if not skill_summary or not skill_summary.strip():
-        return None
-    return _block_from_file("skills_header").with_context(
-        dict(
-            skill_summary=skill_summary.strip(),
-        )
     )
 
 
@@ -764,27 +618,25 @@ class EncrePromptBuilder:
         workspace_name: str = "",
         project_summary: str = "",
         language_preference: str = "auto",
-        app_language: str = "zh",
+        app_language: str = "en",
         session_id: str = "",
         slash_command_mode: str = "",
         slash_commands: list[dict[str, Any]] | None = None,
-        skill_summary: str = "",
         active_command: dict[str, Any] | None = None,
-        model: str = "",
         model_profile: Any = None,
         include_specialty: bool = True,
+        agent_mode: str = "",
     ) -> str:
         """Assemble the full system prompt from the active blocks.
 
-        Collects core, register, mode, slash-command, skill-catalogue and
-        specialty blocks, filters them by the active intents, sorts by
-        priority, concatenates, and appends the prompt-cache boundary marker.
+        Collects core, mode, slash-command and specialty blocks, filters them
+        by the active intents, sorts by priority, concatenates, and appends the
+        prompt-cache boundary marker.
 
-        The output carries the sections of ALL three response registers and is
-        therefore identical whatever this turn's register turns out to be --
-        that is what keeps the session prefix byte-stable and the provider
-        prompt cache alive.  Which sections apply is declared per turn by the
-        ``Live Register`` context block the loop appends after the boundary.
+        The output is register-free: the loop injects only the register that
+        governs the current turn as a per-turn context block, so the prefix is
+        identical whatever the turn's shape turns out to be and stays byte-
+        stable across chat / answer / work transitions.
 
         ``model_profile`` (a resolved
         :class:`~encre.backends.model_profiles.ModelProfile`) optionally
@@ -796,36 +648,40 @@ class EncrePromptBuilder:
         # Collect blocks
         blocks: dict[str, PromptBlock] = dict(self._blocks)
 
-        # Mode header -- iWork takes priority over normal.  In general mode the
-        # Environment section names the session files directory too, derived by
-        # the same helper, so the two sections can never disagree about where
-        # output belongs.
-        if workspace_root:
-            mode_block = _iwork_block(workspace_root, workspace_name or workspace_root, project_summary)
-        else:
+        # Mode header -- mutually exclusive by capability profile, never by
+        # workspace presence.  GENERAL mode never sees workspace scaffolding
+        # even when a workspace is attached (dev sessions launched via
+        # ``npm start`` always carry one): its file surface is the session
+        # files directory, so workspace identity, tree and project summary
+        # must not leak into the prompt.  WORKSPACE / AUTOMATION modes never
+        # see the general-mode block: their file surface is the workspace,
+        # and a "no project workspace" section would contradict the mode
+        # header directly above it.  One mode block per prompt, always.
+        if agent_mode == "general":
+            workspace_root = ""
+            workspace_name = ""
+        if agent_mode == "general" or not workspace_root:
             mode_block = _normal_mode_block(session_id)
+            blocks.pop("iwork", None)
+        else:
+            mode_block = _iwork_block(workspace_root, workspace_name or workspace_root, project_summary)
+            blocks.pop("mode", None)
         blocks[mode_block.name] = mode_block
-
-        # Register layer: the shared vocabulary plus all three register
-        # sections.  Emitting all of them (rather than the live one) is the
-        # cache decision; ``registers:`` frontmatter then tells the per-turn
-        # declaration which sections are in force right now.
-        blocks["register_policy"] = _register_policy_block()
-        for register_block in _register_blocks():
-            blocks[register_block.name] = register_block
 
         # Always-add core blocks (if not overridden).  Sorted by priority at
         # build time; the order below is the intended emission order:
-        # identity -> register vocabulary -> the three register sections ->
-        # binding gates -> memory governance -> delivery standard -> tool
-        # catalog (what exists) -> tool usage (which to use) -> execution
-        # discipline (how) -> verification (prove it).
+        # identity -> binding gates -> memory governance -> delivery standard ->
+        # tool usage (which to use) -> execution discipline (how) -> verification
+        # (prove it).  NOTE: no tool catalog block -- the tool surface is
+        # already delivered natively via the request's tool payload; baking a
+        # text copy into the prefix doubled the cost with zero information.
+        # Register sections are not here either: only the live one is injected,
+        # as a per-turn context block by the loop.
         defaults = [
             _identity_block(),  # 0
             _mandatory_constraints_block(),  # 0.5
             _memory_discipline_block(),  # 0.6
             _task_completion_block(),  # 1
-            _tool_catalog_block(tools),  # 3
             _tool_usage_block(tools),  # 3.5
             _tool_execution_block(),  # 4
             _post_execution_validation_block(),  # 4.5
@@ -836,7 +692,7 @@ class EncrePromptBuilder:
             _permission_block(mode),
             _language_block(language_preference, app_language),
             _output_format_block(),
-            _model_family_block(model),
+            _references_block(),
         ]
         for block in defaults:
             if block is not None and block.name not in blocks:
@@ -844,8 +700,8 @@ class EncrePromptBuilder:
 
         # Slash command mode blocks -- inject detailed instructions when active.
         # The slash command mode is independent of the permission mode.
-        if slash_command_mode == "plan" and "plan_mode" not in blocks:
-            blocks["plan_mode"] = _plan_mode_block()
+        if slash_command_mode == "goal" and "goal_mode" not in blocks:
+            blocks["goal_mode"] = _goal_mode_block()
         elif slash_command_mode == "spec" and "spec_mode" not in blocks:
             blocks["spec_mode"] = _spec_mode_block()
 
@@ -865,12 +721,6 @@ class EncrePromptBuilder:
                 active_command.get("name", ""),
                 active_command.get("prompt", ""),
             )
-
-        # Dynamic skill catalogue (replaces hard-coded skill lists in mode prompts).
-        if "skills" not in blocks:
-            catalogue_block = skills_block(skill_summary)
-            if catalogue_block is not None:
-                blocks["skills"] = catalogue_block
 
         # Domain specialty.  ``include_specialty=False`` means the caller supplies
         # it per turn as a context block -- which the loop does: the specialty
@@ -938,15 +788,14 @@ class EncrePromptBuilder:
         workspace_name: str = "",
         project_summary: str = "",
         language_preference: str = "auto",
-        app_language: str = "zh",
+        app_language: str = "en",
         session_id: str = "",
         slash_command_mode: str = "",
         slash_commands: list[dict[str, Any]] | None = None,
-        skill_summary: str = "",
         active_command: dict[str, Any] | None = None,
-        model: str = "",
         model_profile: Any = None,
         include_specialty: bool = True,
+        agent_mode: str = "",
     ) -> tuple[str, dict[str, Any]]:
         """Build the system prompt and return it with a restrictions metadata dict.
 
@@ -967,16 +816,15 @@ class EncrePromptBuilder:
             session_id=session_id,
             slash_command_mode=slash_command_mode,
             slash_commands=slash_commands,
-            skill_summary=skill_summary,
             active_command=active_command,
-            model=model,
             model_profile=model_profile,
             include_specialty=include_specialty,
+            agent_mode=agent_mode,
         )
 
         # Determine which tools are restricted based on the active mode.
         restricted_tools: list[str] = []
-        if slash_command_mode == "plan" or slash_command_mode == "spec":
+        if slash_command_mode == "spec":
             restricted_tools = ["file_write", "file_edit", "write_file", "writeFile", "apply_patch", "bash"]
 
         # Bypass mode lifts safety re-ask prompts, but secrets/blast-radius

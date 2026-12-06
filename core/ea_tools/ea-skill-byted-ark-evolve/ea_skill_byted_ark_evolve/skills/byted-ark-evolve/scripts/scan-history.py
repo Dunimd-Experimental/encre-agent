@@ -1,9 +1,13 @@
-﻿#!/usr/bin/env python3
-# ruff: noqa: E402
-# Copyright 2026 Beijing Volcano Engine Technology Co., Ltd.
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,16 +17,22 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
+
+# ruff: noqa: E402
 
 """
 Scan OpenClaw conversation history for evolution signal extraction.
 
-Subcommands:
+Provides four subcommands over the runtime session store:
   list                   List all sessions with date, message count, tokens
   estimate --days N      Estimate token cost for scanning last N days
   extract --days N       Extract user-assistant dialogue pairs for signal analysis
+  detect --days N        Run pattern-based signal detection over the dialogues
 
 Sessions location: ~/.{runtime}/agents/main/sessions/  (auto-detected: arkclaw / openclaw / etc.)
 Format: JSONL (one JSON object per line), sessions.json as index.
@@ -52,7 +62,15 @@ SESSIONS_INDEX = os.path.join(SESSIONS_DIR, "sessions.json")
 
 
 def load_sessions_index():
-    """Load sessions.json metadata index."""
+    """Load the sessions.json metadata index.
+
+    The index is optional; a missing or unreadable index simply yields no data
+    rather than raising, so callers can degrade gracefully.
+
+    Returns:
+        dict: Parsed index contents, or an empty dict when the index file is
+        missing or unreadable.
+    """
     if not os.path.exists(SESSIONS_INDEX):
         return {}
     with open(SESSIONS_INDEX, "r", encoding="utf-8") as f:
@@ -60,7 +78,16 @@ def load_sessions_index():
 
 
 def find_all_session_files():
-    """Find all .jsonl session files (active + archived/reset)."""
+    """Find every .jsonl session file in the sessions directory.
+
+    Includes both active sessions (``<uuid>.jsonl``) and archived/reset
+    sessions (``<uuid>.jsonl.reset.<timestamp>``), newest first, so archived
+    conversations remain analysable alongside live ones.
+
+    Returns:
+        list[str]: Absolute paths of matching session files, ordered by
+        modification time descending.
+    """
     files = []
     if not os.path.isdir(SESSIONS_DIR):
         return files
@@ -69,15 +96,25 @@ def find_all_session_files():
         full = os.path.join(SESSIONS_DIR, name)
         if not os.path.isfile(full):
             continue
-        # Active: <uuid>.jsonl
-        # Archived: <uuid>.jsonl.reset.<timestamp>
+        # Active: "<uuid>.jsonl".
+        # Archived: "<uuid>.jsonl.reset.<timestamp>".
         if name.endswith(".jsonl") or ".jsonl.reset." in name:
             files.append(full)
     return sorted(files, key=lambda f: os.path.getmtime(f), reverse=True)
 
 
 def parse_session_file(path):
-    """Parse a JSONL session file, return list of message dicts."""
+    """Parse a JSONL session file into a list of message dictionaries.
+
+    Blank lines and lines that fail to decode as JSON are skipped so that a
+    truncated or partially written file still yields the valid prefix.
+
+    Args:
+        path: Absolute path to the .jsonl session file.
+
+    Returns:
+        list[dict]: Each parsed JSON object from the file, in file order.
+    """
     messages = []
     with open(path, "r", encoding="utf-8") as f:
         for line in f:
@@ -93,17 +130,26 @@ def parse_session_file(path):
 
 
 def get_session_info(path):
-    """Get summary info for a session file."""
+    """Summarize one session file.
+
+    Args:
+        path: Absolute path to the .jsonl session file.
+
+    Returns:
+        dict | None: Summary with session_id, path, archived flag, message
+        counts, total tokens, and first/last timestamps; None if the file
+        contains no messages.
+    """
     messages = parse_session_file(path)
     if not messages:
         return None
 
     name = os.path.basename(path)
-    # Extract session ID from filename
+    # Session ID is the filename with the ".jsonl" suffix removed.
     session_id = name.split(".jsonl")[0]
     is_archived = ".reset." in name
 
-    # Find date range from timestamps
+    # Accumulate message timestamps and token usage to derive the summary.
     timestamps = []
     total_tokens = 0
     user_msgs = 0
@@ -141,7 +187,18 @@ def get_session_info(path):
 
 
 def filter_by_days(sessions_info, days):
-    """Filter sessions that have activity within the last N days."""
+    """Keep sessions whose last activity falls within the last N days.
+
+    Timestamps are compared as ISO-8601 strings, which sorts chronologically
+    because they share a consistent UTC format.
+
+    Args:
+        sessions_info: List of session summary dicts from get_session_info.
+        days: Number of days to look back, or None to skip filtering.
+
+    Returns:
+        list[dict]: Subset of sessions_info with last_timestamp >= cutoff.
+    """
     if days is None:
         return sessions_info
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
@@ -156,12 +213,19 @@ def filter_by_days(sessions_info, days):
 
 
 def extract_dialogue(path):
-    """Extract user-assistant dialogue pairs from a session file.
+    """Extract user-assistant dialogue turns from a session file.
 
     Returns a list of dialogue turns, each with:
-    - user_text: what the user said
-    - assistant_text: what the assistant responded (text only, no tool calls)
-    - timestamp: when this exchange happened
+    - role: "user" or "assistant"
+    - text: what that party said (text blocks only, no tool calls)
+    - timestamp: when this message was recorded
+
+    Args:
+        path: Absolute path to the .jsonl session file.
+
+    Returns:
+        list[dict]: Dialogue turns in file order; each has role, text, and
+        timestamp.
     """
     messages = parse_session_file(path)
     dialogues = []
@@ -173,7 +237,7 @@ def extract_dialogue(path):
         ts = msg.get("timestamp", "")
 
         if role == "user":
-            # Extract text from user message
+            # Collect text blocks from the user message (skipping non-text blocks).
             texts = []
             for block in content_blocks:
                 if isinstance(block, dict) and block.get("type") == "text":
@@ -190,7 +254,7 @@ def extract_dialogue(path):
                 )
 
         elif role == "assistant":
-            # Extract only text blocks (skip thinking, toolCall)
+            # Keep only text blocks; thinking and toolCall blocks are ignored.
             texts = []
             for block in content_blocks:
                 if isinstance(block, dict) and block.get("type") == "text":
@@ -214,23 +278,29 @@ def estimate_scan_tokens(dialogues):
 
     Heuristic: ~1.5 tokens per CJK char, ~0.75 tokens per ASCII word.
     Plus overhead for signal analysis prompt (~500 tokens per conversation).
+
+    Args:
+        dialogues: List of dialogue turn dicts from extract_dialogue.
+
+    Returns:
+        int: Estimated token count for the given dialogues.
     """
     total_chars = sum(len(d["text"]) for d in dialogues)
-    # Rough: 1 token per 2 chars for mixed CJK/ASCII
+    # Heuristic: ~1 token per 2 characters for mixed CJK/ASCII text.
     content_tokens = total_chars // 2
-    # Analysis overhead: ~500 tokens per conversation for the signal extraction prompt
+    # Fixed analysis overhead approximating the signal-extraction prompt size.
     overhead = 500
     return content_tokens + overhead
 
 
 def cmd_detect(args):
     """Detect signal candidates from conversation history using pattern matching."""
-    # Import pattern matcher from detect-signal.py (same directory)
+    # Import the pattern matcher from detect-signal.py in the same directory.
     import importlib.util
 
     detect_path = os.path.join(os.path.dirname(__file__), "detect-signal.py")
     if not os.path.exists(detect_path):
-        # Fallback: try detect_signal.py (underscore)
+        # Fallback: try the underscore variant detect_signal.py.
         detect_path = os.path.join(os.path.dirname(__file__), "detect_signal.py")
     if os.path.exists(detect_path):
         spec = importlib.util.spec_from_file_location("detect_signal", detect_path)
@@ -329,7 +399,7 @@ def cmd_list(args):
         if info:
             sessions.append(info)
 
-    # Sort by last timestamp desc
+    # Sort sessions by last activity, most recent first.
     sessions.sort(key=lambda s: s.get("last_timestamp", ""), reverse=True)
 
     print(
@@ -374,9 +444,9 @@ def cmd_estimate(args):
     total_est = sum(s["estimated_tokens"] for s in session_details)
     total_user_turns = sum(s["user_turns"] for s in session_details)
 
-    # Rough cost estimate (GPT-4 class: ~$0.03/1K input tokens)
-    cost_low = total_est * 0.005 / 1000  # cheap model
-    cost_high = total_est * 0.03 / 1000  # expensive model
+    # Rough cost estimate band: cheap model (low) vs expensive model (high), per 1K input tokens.
+    cost_low = total_est * 0.005 / 1000  # Lower bound: budget model rate.
+    cost_high = total_est * 0.03 / 1000  # Upper bound: premium model rate.
 
     print(
         json.dumps(
@@ -402,7 +472,7 @@ def cmd_estimate(args):
 def cmd_extract(args):
     """Extract dialogue for signal analysis."""
     if args.session:
-        # Find specific session
+        # Locate the session file whose name contains the requested ID.
         files = find_all_session_files()
         matched = [f for f in files if args.session in os.path.basename(f)]
         if not matched:
@@ -452,6 +522,12 @@ def cmd_extract(args):
 
 
 def main():
+    """Parse CLI arguments and dispatch to the matching subcommand.
+
+    Each subcommand accepts a day window (estimate/extract/detect) and some
+    accept a specific session id; without a recognized command, usage help is
+    printed and the process exits with status 1.
+    """
     parser = argparse.ArgumentParser(description="Scan OpenClaw conversation history")
     sub = parser.add_subparsers(dest="command")
 

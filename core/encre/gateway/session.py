@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,7 +23,7 @@
 
 from __future__ import annotations
 
-"""Encre gateway session routing: structured source identity plus persistence.
+"""Gateway session routing -- structured source identity plus persistence.
 
 This module answers one question -- "which agent session does this platform
 message belong to?" -- and remembers the answer across restarts.
@@ -50,8 +50,8 @@ It provides:
 Design notes:
 
 - Encre's adapters identify their platform by a plain ``name`` string (not a
-  :class:`encre.gateway.config.Platform` enum), so :attr:`SessionSource.platform`
-  is ``str`` here.
+  :class:`encre.gateway.config.Platform` enum), so
+  :attr:`SessionSource.platform` is ``str`` here.
 - Platform-specific canonicalization (e.g. WhatsApp JID/LID flip) is deferred;
   the contract leaves room for it via :meth:`SessionSource.canonicalize`.
 - :class:`SessionStore` is sync (a single locked connection) -- the inbound
@@ -70,23 +70,21 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from encre.config import get_data_dir
+from encre import get_data_dir
 
 logger = logging.getLogger("encre.gateway.session")
 
-# Default session-key namespace.  A non-default profile namespaces
-# multiplexed gateways (``agent:{profile}``).
+# Default session-key namespace; a non-default profile namespaces multiplexed
+# gateways (``agent:{profile}``).
 _DEFAULT_NAMESPACE = "agent:main"
 
 
 def _session_key_namespace(profile: str | None) -> str:
     """Resolve the session-key namespace for a profile.
-
-    ``None`` (the common case) yields the legacy ``agent:main`` namespace.
 
     Args:
         profile: The agent profile name, or ``None`` for the default profile.
@@ -111,46 +109,46 @@ class SessionSource:
     2. Persist the routing decision in :class:`SessionStore`.
     3. Project platform origin into the system prompt and the desktop UI.
 
-    ``platform`` is a plain ``str`` because adapters report their own
-    ``name`` attribute, which is a string rather than an enum member.  That
-    keeps :mod:`encre.gateway.platform_registry` and the adapters decoupled
-    from :class:`encre.gateway.config.Platform` at the message boundary.
+    ``platform`` is a plain ``str`` because adapters report their own ``name``
+    attribute, which is a string rather than an enum member.  That keeps
+    :mod:`encre.gateway.platform_registry` and the adapters decoupled from
+    :class:`encre.gateway.config.Platform` at the message boundary.
 
     ``is_bot`` is intentionally NOT serialized on the wire in v1 -- it stays a
     gateway-side attribute only (see the relay connector contract), because a
     bot flag computed on one host cannot be trusted after crossing the bridge.
 
     Field defaults are ordered so that adapters can build a source positionally
-    with ``(platform, chat_id)`` and fill the rest only when the vendor
-    exposes it.  That is why every field beyond ``chat_id`` is optional: most
-    platforms never populate the thread, scope, or alternate-id fields at all.
+    with ``(platform, chat_id)`` and fill the rest only when the vendor exposes
+    it.  That is why every field beyond ``chat_id`` is optional: most platforms
+    never populate the thread, scope, or alternate-id fields at all.
     """
 
     platform: str
     chat_id: str
-    chat_type: str = "dm"  # "dm" | "group" | "channel" | "thread" | "forum"
+    chat_type: str = "dm"  # one of "dm", "group", "channel", "thread", "forum"
     chat_name: str | None = None
     user_id: str | None = None
     user_name: str | None = None
-    thread_id: str | None = None  # forum topics, Discord/Slack threads
-    chat_topic: str | None = None  # channel description (Discord, Slack)
-    user_id_alt: str | None = None  # stable alt id (Signal UUID, Feishu union_id)
-    chat_id_alt: str | None = None  # alternate chat id (Signal group internal id)
-    scope_id: str | None = None  # platform-neutral scope (Discord guild / Slack workspace)
-    is_bot: bool = False  # gateway-side only; NOT serialized on the wire
-    profile: str | None = None  # key-namespace for multiplexed gateways
+    thread_id: str | None = None  # identifies forum topics, Discord/Slack threads
+    chat_topic: str | None = None  # channel description on Discord and Slack
+    user_id_alt: str | None = None  # stable alternate id (Signal UUID, Feishu union_id)
+    chat_id_alt: str | None = None  # alternate chat id, e.g. Signal's group internal id
+    scope_id: str | None = None  # platform-neutral scope (Discord guild or Slack workspace)
+    is_bot: bool = False  # gateway-side only; never serialized on the wire
+    profile: str | None = None  # namespaces the key for multiplexed gateways
 
     def canonicalize(self) -> "SessionSource":
         """Hook for platform-specific id canonicalization.
 
-        WhatsApp JID/LID aliases are canonicalized here so a reshuffled
-        alias form does not split one conversation into two sessions.  Encre
-        returns ``self`` unchanged; adapters that need canonicalization can
-        override this (or we add a per-platform hook later).
+        WhatsApp JID/LID aliases are canonicalized here so a reshuffled alias
+        form does not split one conversation into two sessions.  Encre returns
+        ``self`` unchanged; adapters that need canonicalization override this
+        method.
 
         Returns:
-            A source whose ids are in canonical form.  The base
-            implementation is the identity function.
+            A source whose ids are in canonical form.  The base implementation
+            is the identity function.
         """
         return self
 
@@ -164,12 +162,12 @@ class SessionSource:
 
         Returns:
             A JSON-safe dict.  Omitting unset optional fields keeps the wire
-            payload small and lets :meth:`from_dict` distinguish "absent" from
-            "empty string" for downstream code.
+            payload small and lets :meth:`from_dict` tell "absent" from "empty
+            string" for downstream code.
 
         Note:
-            ``profile`` is read by :meth:`from_dict` but not emitted here, so
-            a ``to_dict`` -> ``from_dict`` round trip drops the profile.  Callers
+            ``profile`` is read by :meth:`from_dict` but not emitted here, so a
+            ``to_dict`` -> ``from_dict`` round trip drops the profile.  Callers
             that need profile to survive serialization must carry it separately.
         """
         d: dict[str, Any] = {
@@ -203,7 +201,7 @@ class SessionSource:
 
         Returns:
             A rebuilt :class:`SessionSource`.  Ids are coerced to ``str`` so a
-            numeric chat id from JSON cannot reach the key builder as an int.
+            numeric chat id from JSON never reaches the key builder as an int.
         """
         return cls(
             platform=str(d.get("platform", "")),
@@ -240,7 +238,8 @@ def build_session_key(
     Format: ``{ns}:{platform}:{chat_type}[:{chat_id}][:{thread_id}][:{user_id}]``
 
     DM rules:
-      - DMs include ``chat_id`` when present (each private conversation isolated).
+      - DMs include ``chat_id`` when present (each private conversation
+        isolated).
       - ``thread_id`` further differentiates threaded DMs.
       - Without ``chat_id``, falls back to the sender's id (``user_id_alt`` or
         ``user_id``) so DMs without a chat id stay per-user isolated.
@@ -273,7 +272,7 @@ def build_session_key(
             if source.thread_id:
                 return f"{ns}:{platform}:dm:{source.chat_id}:{source.thread_id}"
             return f"{ns}:{platform}:dm:{source.chat_id}"
-        # No chat_id -- fall back to the sender before the bare per-platform sink.
+        # No chat_id: fall back to the sender before the bare per-platform sink.
         participant = source.user_id_alt or source.user_id
         if participant:
             if source.thread_id:
@@ -283,7 +282,7 @@ def build_session_key(
             return f"{ns}:{platform}:dm:{source.thread_id}"
         return f"{ns}:{platform}:dm"
 
-    # group / channel / thread / forum
+    # group / channel / thread / forum paths
     participant = source.user_id_alt or source.user_id
     parts: list[str] = [ns, platform, source.chat_type]
     if source.chat_id:
@@ -291,9 +290,9 @@ def build_session_key(
     if source.thread_id:
         parts.append(source.thread_id)
 
-    # In threads, default to shared sessions (all participants see the same
-    # conversation).  Per-user isolation only applies when explicitly enabled,
-    # or when there is no thread (regular group).
+    # Threads default to shared sessions: all participants see the same
+    # conversation.  Per-user isolation applies only when explicitly enabled,
+    # or when there is no thread (a regular group).
     isolate_user = group_sessions_per_user
     if source.thread_id and not thread_sessions_per_user:
         isolate_user = False
@@ -312,8 +311,8 @@ class _RoutingRow:
 
     ``session_id`` is the agent transcript identity owned by
     :class:`encre.server.session_manager.SessionManager`; every other field is
-    a copy of the :class:`SessionSource` that produced the key, kept on the
-    row so operators can inspect a routing entry without re-deriving it.
+    a copy of the :class:`SessionSource` that produced the key, kept on the row
+    so operators can inspect a routing entry without re-deriving it.
     """
 
     session_key: str
@@ -355,8 +354,8 @@ class SessionStore:
         Every key derivation in this class passes ``profile=None``, so the
         store always uses the default ``agent:main`` namespace regardless of
         :attr:`SessionSource.profile`.  Multiplexed profiles are expected to
-        use their own :class:`SessionStore` instance rather than relying on
-        the source's profile field.
+        use their own :class:`SessionStore` instance rather than relying on the
+        source's profile field.
     """
 
     def __init__(self, db_path: str | Path | None = None) -> None:
@@ -365,9 +364,9 @@ class SessionStore:
         Resolves the database location first, then installs the lock *before*
         the connection is created so that the ``_ensure_table`` call made at the
         end of this constructor is already covered by the same serialisation
-        every later public method relies on. The connection itself is deferred
-        to :meth:`_connect`; only the table DDL runs here, because the schema
-        is fixed at construction time and never migrated by this class.
+        every later public method relies on.  The connection itself is deferred
+        to :meth:`_connect`; only the table DDL runs here, because the schema is
+        fixed at construction time and never migrated by this class.
 
         Invariant: on return ``session_routing`` exists and ``_conn`` is still
         ``None``, so the first real query pays the connection cost once on
@@ -393,23 +392,24 @@ class SessionStore:
         so that merely building a :class:`SessionStore` never touches disk, and
         ``check_same_thread=False`` is required because adapter callbacks arrive
         on arbitrary worker threads -- sqlite would refuse the first cross-thread
-        call without it. The lock is what makes that flag safe; nothing ever
-        shares the connection outside this store, so it is never closed per call.
+        call without it.  The lock is what makes that flag safe; nothing ever
+        shares the connection outside this store, so it is never closed per
+        call.
 
         Returns:
-            The live :class:`sqlite3.Connection`. Never ``None`` on return.
+            The live :class:`sqlite3.Connection`.  Never ``None`` on return.
 
         Raises:
-            sqlite3.Error: If the database file cannot be opened. Not caught
-                here because a store that cannot reach its database cannot
-                serve any message and should fail loudly at startup.
+            sqlite3.Error: If the database file cannot be opened.  Not caught
+                here because a store that cannot reach its database cannot serve
+                any message and should fail loudly at startup.
 
         Invariant: callers must already hold ``self._lock``; this helper does
             not acquire it itself, since it is also called from
             :meth:`_ensure_table` while the lock is already held.
         """
         if self._conn is None:
-            # check_same_thread=False: we guard all access with self._lock.
+            # check_same_thread=False: all access is guarded by self._lock.
             self._conn = sqlite3.connect(str(self._path), check_same_thread=False)
         return self._conn
 
@@ -417,9 +417,9 @@ class SessionStore:
         """Create the ``session_routing`` table if it does not already exist.
 
         Runs once from the constructor to bring a fresh or upgraded data
-        directory to the schema this store expects. ``IF NOT EXISTS`` makes the
+        directory to the schema this store expects.  ``IF NOT EXISTS`` makes the
         call idempotent, which is what lets every gateway restart reach this
-        line without a separate migration check. The columns mirror
+        line without a separate migration check.  The columns mirror
         :class:`_RoutingRow` one to one: the session key is the primary key,
         the session id is the non-null routing target, and the remaining fields
         are a denormalised copy of the :class:`SessionSource` plus the two
@@ -427,7 +427,7 @@ class SessionStore:
 
         The lock is taken here even though no other thread should be active
         during construction, so the invariant "every connection access holds the
-        lock" holds from the very first call. The commit is what makes the
+        lock" holds from the very first call.  The commit is what makes the
         schema survive a crash between create and first insert.
 
         Raises:
@@ -452,10 +452,10 @@ class SessionStore:
                 )
                 """,
             )
-            # Per-conversation preferences (e.g. the model pinned via /model,
-            # or a mode requested via /plan // /spec before the session exists).
-            # A separate table keeps preference writes off the routing rows so
-            # a preference change never disturbs session continuity.
+            # Conversation-scoped preferences (the model pinned via /model and
+            # the mode requested through /goal // /spec before the session
+            # exists).  A dedicated table keeps preference writes off the
+            # routing rows so a preference change never disturbs continuity.
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS session_prefs (
@@ -466,11 +466,11 @@ class SessionStore:
                 )
                 """
             )
-            # Conversation-owned session history: when /new drops a routing
-            # row (or /resume rebinds one) the displaced session id lands
-            # here, so /sessions + /resume can switch back within the same
-            # platform+chat scope.  Desktop (normal/iwork) sessions never
-            # enter the routing store, so they are unreachable from here.
+            # Session history owned by this conversation: when /new drops a
+            # routing row (or /resume rebinds one) the displaced session id
+            # lands here, so /sessions + /resume can switch back within the
+            # same platform+chat scope.  Desktop (normal/iwork) sessions never
+            # enter the routing store, keeping them unreachable from here.
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS session_history (
@@ -481,14 +481,14 @@ class SessionStore:
                 )
                 """
             )
-            # Migration for stores created before active_mode existed.
-            # The ALTER fails with "duplicate column" on fresh stores that
-            # already created the table with the column above.
+            # Add active_mode to stores created before that column existed.  The
+            # ALTER fails with "duplicate column" on fresh stores that already
+            # created the table with the column above.
             with contextlib.suppress(sqlite3.OperationalError):
                 conn.execute("ALTER TABLE session_prefs ADD COLUMN active_mode TEXT")
-            # Durable pending-message queue: messages that arrived while
-            # their conversation was busy.  The adapter's in-memory queue is
-            # the working copy; these rows are what a restart replays.
+            # Durable pending-message queue: messages that arrived while their
+            # conversation was busy.  The adapter's in-memory queue is the
+            # working copy; these rows are what a restart replays.
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS pending_messages (
@@ -506,10 +506,10 @@ class SessionStore:
             )
             conn.commit()
 
-    # -- Durable pending-message queue --
+    # -- Durable pending-message queue helpers --
 
     def add_pending_message(self, adapter: str, session_key: str, payload: dict) -> None:
-        """Append one queued event to the durable pending queue.
+        """Queue one inbound event so it survives an adapter restart.
 
         Args:
             adapter: Registry name of the adapter the event arrived on.
@@ -525,7 +525,7 @@ class SessionStore:
             conn.commit()
 
     def pop_pending_messages(self, adapter: str, session_key: str) -> list[dict]:
-        """Take (and delete) every queued event waiting for one conversation.
+        """Take and delete every queued event waiting for one conversation.
 
         Pop semantics keep the durable queue aligned with the adapter's
         in-memory drain: rows are removed when their events are taken for
@@ -563,8 +563,8 @@ class SessionStore:
     def pop_all_pending(self, adapter: str) -> list[tuple[str, dict]]:
         """Take (and delete) every queued event of one adapter, any conversation.
 
-        Used by the adapter's startup replay: all rows are claimed up front
-        so the replay is idempotent across crashes.
+        Used by the adapter's startup replay: all rows are claimed up front so
+        the replay is idempotent across crashes.
 
         Args:
             adapter: Registry name of the adapter.
@@ -601,8 +601,8 @@ class SessionStore:
         it exactly.
 
         Args:
-            adapter: Registry name of the owning surface (an adapter name or
-                a synthetic one such as ``"router"``/``"desktop"``).
+            adapter: Registry name of the owning surface (an adapter name or a
+                synthetic one such as ``"router"``/``"desktop"``).
             session_key: The conversation key whose rows to rewrite.
             payloads: The full ordered backlog; JSON-serializable dicts.
         """
@@ -620,7 +620,7 @@ class SessionStore:
                 )
             conn.commit()
 
-    # -- Per-conversation preferences --
+    # -- Per-conversation preference helpers --
 
     def get_preferred_model(self, session_key: str) -> str | None:
         """Return the model pinned for this conversation, or None.
@@ -635,8 +635,8 @@ class SessionStore:
 
         Note:
             A stored id may reference a model that has since been disabled or
-            removed; callers must validate it against the live config before
-            use rather than trusting the row blindly.
+            removed; callers must validate it against the live config before use
+            rather than trusting the row blindly.
         """
         with self._lock:
             conn = self._connect()
@@ -668,14 +668,14 @@ class SessionStore:
         with self._lock:
             conn = self._connect()
             if model_id is None:
-                # Clear only this preference; other columns (active_mode)
-                # belong to independent settings and must survive.
+                # Clear only this preference; other columns (active_mode) are
+                # independent settings and must survive.
                 conn.execute(
                     "UPDATE session_prefs SET preferred_model = NULL WHERE session_key = ?",
                     (session_key,),
                 )
             else:
-                # UPSERT so a row that already carries an active_mode keeps it.
+                # Upsert so a row that already carries an active_mode keeps it.
                 conn.execute(
                     """
                     INSERT INTO session_prefs
@@ -692,7 +692,7 @@ class SessionStore:
     def get_active_mode(self, session_key: str) -> str | None:
         """Return the slash-command mode pending for this conversation, or None.
 
-        A pending mode is one requested via ``/plan`` or ``/spec`` while the
+        A pending mode is one requested via ``/goal`` or ``/spec`` while the
         conversation had no live agent session yet; the gateway applies and
         clears it right before the next run starts.
 
@@ -701,7 +701,7 @@ class SessionStore:
                 :func:`build_session_key`.
 
         Returns:
-            ``"plan"``, ``"spec"``, or ``None`` when nothing is pending.
+            ``"goal"``, ``"spec"``, or ``None`` when nothing is pending.
         """
         with self._lock:
             conn = self._connect()
@@ -719,7 +719,7 @@ class SessionStore:
 
         Args:
             session_key: The stable conversation key.
-            mode: ``"plan"``/``"spec"`` to pend, or ``None`` to clear.
+            mode: ``"goal"``/``"spec"`` to pend, or ``None`` to clear.
         """
         with self._lock:
             conn = self._connect()
@@ -745,7 +745,7 @@ class SessionStore:
     def get(self, source: SessionSource) -> str | None:
         """Look up the agent session_id for a source, or None if unmapped.
 
-        Touches ``last_active`` on hit so the routing row reflects recent use.
+        Touches ``last_active`` on a hit so the routing row reflects recent use.
 
         Args:
             source: The message origin to look up.
@@ -796,8 +796,8 @@ class SessionStore:
             ``create_fn`` and the second insert replaces the first row; the
             discarded session id is orphaned but never used, because the caller
             that lost the race keeps its own returned value.  The gateway
-            serializes inbound handling per adapter, so this is not reachable
-            in practice.
+            serializes inbound handling per adapter, so this is not reachable in
+            practice.
         """
         existing = self.get(source)
         if existing is not None:
@@ -816,8 +816,8 @@ class SessionStore:
             session_id: The agent transcript id to bind to the key.
 
         Note:
-            ``INSERT OR REPLACE`` is what makes a re-derived key heal itself:
-            if a key was previously bound to a now-deleted session, this call
+            ``INSERT OR REPLACE`` is what makes a re-derived key heal itself: if
+            a key was bound to a now-deleted session before this call, this call
             silently rebinds it instead of raising a primary-key conflict.
         """
         key = build_session_key(source)
@@ -859,7 +859,8 @@ class SessionStore:
         """Record a displaced session id under *key* and cap the per-key list.
 
         Called with the store lock already held and the surrounding write
-        uncommitted, so archiving and the routing change land atomically.
+        uncommitted, so the archive insert and the routing change land in the
+        same transaction.
         """
         conn.execute(
             "INSERT OR REPLACE INTO session_history (session_key, session_id, archived_at) VALUES (?, ?, ?)",
@@ -884,10 +885,10 @@ class SessionStore:
             source: The message origin to refresh.
 
         Note:
-            Unlike :meth:`get`, this does not return the session id and does
-            not create a row.  It is for callers that already know the routing
-            entry exists and only need the activity timestamp updated, such as
-            after a completed agent turn.
+            Unlike :meth:`get`, this does not return the session id and does not
+            create a row.  It is for callers that already know the routing entry
+            exists and only need the activity timestamp updated, such as after a
+            completed agent turn.
         """
         key = build_session_key(source)
         with self._lock:
@@ -906,9 +907,8 @@ class SessionStore:
 
         Note:
             Only the routing row is removed.  The agent session itself is not
-            deleted, so ``/new`` produces a fresh transcript for the next
-            message rather than destroying history.  A missing row is not an
-            error.
+            deleted, so ``/new`` yields a fresh transcript for the next message
+            rather than destroying history.  A missing row is not an error.
         """
         key = build_session_key(source)
         with self._lock:
@@ -928,11 +928,11 @@ class SessionStore:
     def sessions_for(self, source: SessionSource) -> list[str]:
         """Every session id this conversation may switch between.
 
-        Current routing row first, then archived ids newest-first.  The list
-        is derived from the source's session key, so it is strictly scoped to
-        this platform+chat (+user/thread): desktop normal/iwork sessions and
-        other conversations' sessions can never appear, and a conversation
-        that never ran ``/new`` legitimately has exactly one entry.
+        Current routing row first, then archived ids newest-first.  The list is
+        derived from the source's session key, so it is strictly scoped to this
+        platform+chat (+user/thread): desktop normal/iwork sessions and other
+        conversations' sessions can never appear, and a conversation that never
+        ran ``/new`` legitimately has exactly one entry.
         """
         key = build_session_key(source)
         with self._lock:
@@ -958,9 +958,9 @@ class SessionStore:
         """Return every routing row (for status/debug).
 
         Returns:
-            All rows, most recently active first.  Nullable columns are
-            coerced to safe defaults so a partially written row cannot surface
-            as ``None`` where a string is expected.
+            All rows, most recently active first.  Nullable columns are coerced
+            to safe defaults so a partially written row cannot surface as
+            ``None`` where a string is expected.
         """
         with self._lock:
             conn = self._connect()
@@ -993,7 +993,7 @@ class SessionStore:
 
         Safe to call more than once and safe to call on a store whose
         connection was never opened.  After this call the store must not be
-        used; the runner only calls it during shutdown.
+        used; the runner calls it only during shutdown.
         """
         with self._lock:
             if self._conn is not None:

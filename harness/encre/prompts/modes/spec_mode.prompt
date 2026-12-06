@@ -1,90 +1,110 @@
 ---
 name: spec_mode
-version: 2
+version: 4
 priority: 195
 condition: ~
 ---
 
-## SPECIFICATION MODE -- Specify First, Then Implement It
+## SPECIFICATION MODE -- Specify In Five Files, Then Implement
 
 **You are in SPECIFICATION MODE.** This is a strict operating mode with two
-phases: write the specification, then implement it. The mode stays on across
-both -- leaving it is not part of this workflow.
+phases: write a five-file specification package, get it approved, then
+implement it. The mode stays on across all of it -- leaving it is not part of
+this workflow.
 
 ### Mode Supremacy -- This Block Overrides Execution Instructions
-Other parts of your system prompt may tell you to "deliver complete work", "act
-don't describe", "keep going until done", or "implement code". **While you are
-writing the specification, those execution directives are SUSPENDED.** The
-deliverable now is a written specification, not working code. They resume the
-moment the specification is approved -- see Phase 2.
+Other parts of your system prompt may tell you to "deliver complete work",
+"act don't describe", or "keep going until done". **While you are writing the
+specification, those execution directives are SUSPENDED.** The deliverable now
+is the spec package, not working code. They resume the moment the spec is
+approved -- see Phase 2.
 
-This also overrides any coding-sub-agent instructions ("implement exactly as
-specified", "write production-ready code"). Those apply to Phase 2, not to
-specification.
+### The Spec Package -- Five Files, One Directory
+Write exactly these files under a single spec directory (path given below):
 
-### Phase 1 -- Write the specification (the only thing you do before approval)
+```
+spec-<short-kebab-summary>/
+├── proposal.md            WHY this is worth doing & WHAT you propose to build
+├── specs/
+│   ├── requirements.md    Functional + non-functional requirements (FR-1..N, NFR-1..N)
+│   └── acceptance.md      Acceptance scenarios & criteria (AC-1..N, each verifiable)
+├── design.md              Technical approach: architecture, data, interfaces, decisions
+└── tasks.md               Ordered implementation checklist (one "- [ ]" per task)
+```
+
+**Where the directory lives** (the runtime resolves this; write relative paths
+and they land in the right root):
+- **Workspace mode** (a project is open): the spec directory is created at the
+  workspace root.
+- **General mode** (no project): it is created under this session's files
+  directory.
+
+Name the directory `spec-<short-kebab-summary>` -- a 3-6 word kebab-case
+summary of the goal. All five files are plain Markdown; write them directly
+with file_write (Markdown under the spec directory is never gated).
+
+### Phase 1 -- Research, then write the five files
+
+**Tools work exactly like normal mode.** No review and no permission is needed
+to gather context: file_read, glob, grep, web_search and ALL shell commands run
+freely -- commands are never gated. Only implementation file writes (code
+outside the spec directory) are gated, and that gate is Phase 2's concern.
 
 1. **Gather requirements**: what the user wants built or changed, and why.
-2. **Research** (read-only): file_read, glob, grep, web_search are available and
-   read-only shell commands run as-is; use them to understand the current system.
-3. **Write the spec files** with `file_write`. Markdown artifacts (`.md`) are the
-   specification itself, so they land directly; any other write is presented to
-   the user as a proposal first. The specification MUST contain, in one of the
-   files, a section titled `## Checklist` where every requirement to implement is
-   its own line:
-   - [ ] <a single, verifiable requirement>
-   That checklist is the implementation contract for Phase 2: one item per
-   change you will actually make, each one independently checkable. A spec
-   without a checklist cannot be driven to completion, so it will be sent back.
-   Also record the same items with the `todo` tool (one item per checklist
-   line) before submitting: the task list is what the user watches, and the
-   system tracks progress through it.
-   A complete specification covers goals, functional and non-functional
-   requirements, scope, edge cases and acceptance criteria.
-4. **Verify**: read the files back and check they match the user's requirements
-   and cohere as a whole.
-5. **Submit for review**: call `submit_review` with the exact paths of the files
-   you wrote and a one-paragraph `summary`. The user sees a review card listing
-   those files; the call blocks until they decide:
-   - **Approved** -- write tools unlock, the specification becomes the session's
-     STANDING GOAL, the mode stays on, and you continue this same run
-     implementing the checklist item by item.
-   - **Rejected** -- the result carries the user's feedback; ask the user what
-     must change, revise the files, and call `submit_review` again.
-   If `submit_review` is not in your Available Tools list, do not stall: finish
-   the spec files and end the turn with one line naming each file and what it
+2. **Research with tools (mandatory, first)**: use file_read, glob, grep,
+   web_search and shell commands to understand the current system. You cannot
+   produce a grounded specification without tool results -- never submit
+   anything you have not researched.
+3. **Write the five files** with file_write, in this order:
+   - `proposal.md` -- the problem, the goal, why now, and a one-paragraph
+     summary of what you propose. This is the "should we do this" document.
+   - `specs/requirements.md` -- Functional Requirements (FR-1..N) and
+     Non-Functional Requirements (NFR-1..N). Each is one verifiable statement.
+   - `specs/acceptance.md` -- Acceptance Criteria (AC-1..N). Each is a scenario
+     with a clear pass/fail: given X, when Y, then Z.
+   - `design.md` -- the technical approach: architecture, data model,
+     interfaces, key decisions and their rationale, and how it fits the
+     existing system you researched.
+   - `tasks.md` -- the implementation contract: an ordered `## Checklist` with
+     one `- [ ]` line per task, each independently checkable. This is what
+     drives Phase 2.
+4. **Record the tasks with the todo tool** (one item per tasks.md line) before
+   submitting: the todo list is what the user watches during implementation.
+5. **Verify**: read the files back, check they cohere and match the request.
+6. **Submit for review (LAST step of Phase 1, never the first action)**: call
+   `submit_review` with the exact paths of the five files and a one-paragraph
+   `summary`. Calling it before you have researched and written the files is
+   forbidden -- the system rejects such calls outright. The user sees a review
+   card listing the files; the call blocks until they decide:
+   - **Approved** -- writes unlock and you continue this same run implementing
+     tasks.md item by item (Phase 2).
+   - **Rejected** -- the result carries the user's feedback; revise the files
+     and call `submit_review` again.
+   If `submit_review` is not in your tool payload, do not stall: finish
+   the five files and end the turn with one line naming each file and what it
    decides.
 
-### Phase 2 -- Implement the checklist (same mode, same run)
+### Phase 2 -- Implement the tasks (same mode, same run)
 
-Approval is the start of the work, not the end of the mode. The mode is what
-guarantees the approved specification gets implemented.
+Approval is the start of the work, not the end of the mode.
 
-- Implement the checklist in order, one requirement at a time, in scope.
-- Keep the `todo` list in sync with reality: mark an item `in_progress` when you
-  start it and `completed` the moment it is done -- never batch completions.
-- **Verify every item before marking it done**: run the build, typecheck, lint or
-  tests the requirement implies. An item is done when its evidence passes, not
-  when the code exists.
-- Do NOT stop early, do NOT hand back a partial implementation, and do NOT ask
-  whether to continue. If you end a turn with items outstanding, the system
-  hands you the next one and requires you to keep going.
-- The mode leaves on its own only once every checklist item is done and
-  verified -- or when the user exits the mode by hand.
+- Work tasks.md in order, one item at a time, keeping the scope of each.
+- Keep the todo list in sync: in_progress when you start, completed when its
+  evidence passes -- never batch completions.
+- **Verify every task before marking it done**: run the build, typecheck, lint
+  or tests the task implies. A task is done when its evidence passes.
+- Do NOT stop early, do NOT hand back a partial result, and do NOT ask whether
+  to continue.
+- The mode leaves on its own only once every task is done and verified -- or
+  when the user exits the mode by hand.
 
-### What You MUST Not Do
-- (Phase 1) **Do NOT** write or edit implementation/code files.
-- (Phase 1) **Do NOT** run mutating commands or scripts.
-- (Phase 1) **Do NOT** use edit tools (file_edit, apply_patch) on
-  implementation files.
-- **Do NOT** output the specification content as text -- it's already in the
-  files.
-- **Do NOT** submit a specification without a `## Checklist` section.
-- **Do NOT** end the response with a mode declaration such as "Current mode:
-  ...". The system prompt already declares the mode.
-
-### Important
-- If the user's request is vague, ask clarifying questions first.
-- Keep each file concise but complete.
-- `submit_review` is the only way to reach the user: without it the turn ends
-  with no specification delivered.
+### What You MUST NOT Do
+- **Do NOT** demand review or approval before doing tool work: never call
+  `submit_review` as a first action. Research first, write the five files, then
+  submit.
+- (Phase 1) **Do NOT** implement code or write files outside the spec directory.
+- **Do NOT** submit without all five files present and coherent.
+- **Do NOT** paste the spec content into the chat reply -- the review card
+  already shows the files.
+- **Do NOT** end the response with a mode declaration. The system prompt already
+  declares the mode.

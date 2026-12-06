@@ -1,24 +1,23 @@
-# ea-connector-dingtalk
+# DingTalk
 
-System-default DingTalk connector plugin for Encre Agent.
+Connects Encre Agent to a DingTalk custom bot to send work notifications and group messages, and to receive messages in real time.
 
-Bridges a DingTalk organization robot (Stream Mode) into the Encre Agent
-gateway as a first-class platform adapter. The `dingtalk-stream` SDK owns
-the long-lived WebSocket that pushes chatbot callbacks; replies go to the
-per-conversation session webhook (markdown), optionally rendered as AI
-Cards through the Alibaba Cloud OpenAPI SDK. Ships as a plugin so the
-connector lifecycle (registration, start/stop, teardown) follows the
-plugin system instead of being compiled into the core gateway.
+## What it does
+
+A DingTalk platform adapter using **Stream Mode**: it uses the `dingtalk-stream` SDK (≥0.20) for real-time message reception without webhooks.
+
+- Responses are sent via DingTalk's session webhook in markdown format.
+- Supports text, images, audio, video, rich text, files, and group @mentions.
+- Inbound messages are mapped to the shared message model; outbound replies are delivered through the session webhook.
+
+## How to use
+
+Enable the DingTalk connector in the gateway config and provide the app client ID and secret. The Stream Mode connection then delivers inbound messages and the adapter replies through the session webhook.
 
 ## Configuration
 
-Required environment variables (or per-adapter settings):
+Required environment variables: `DINGTALK_CLIENT_ID`, `DINGTALK_CLIENT_SECRET`. Optional dependency group `all`: `dingtalk-stream>=0.20`, `alibabacloud-dingtalk>=1.0`, `alibabacloud-tea-openapi>=0.4`, `alibabacloud-tea-util>=0.3`, `httpx>=0.27`.
 
-- `DINGTALK_CLIENT_ID` — DingTalk application key
-- `DINGTALK_CLIENT_SECRET` — DingTalk application secret
+## Requirements
 
-Optional extras: `DINGTALK_REQUIRE_MENTION`, `DINGTALK_MENTION_PATTERNS`,
-`DINGTALK_FREE_RESPONSE_CHATS`, `DINGTALK_ALLOWED_CHATS`,
-`DINGTALK_ALLOWED_USERS` (staff/sender id allowlist, `*` = any).
-
-Reference: https://open.dingtalk.com/document/orgapp/create-and-configure-a-robot
+Bundled with Encre Agent; install with `pip install "dingtalk-stream>=0.20" httpx`.

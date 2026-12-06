@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,9 +23,9 @@
 
 from __future__ import annotations
 
-"""Canonical normalisation of access-control id lists.
+"""Normalise allowlist values into a canonical set of string ids.
 
-Gateway adapters receive the same logical allowlist -- a set of platform user
+Adapters receive the same logical access-control list -- a set of platform user
 ids, chat ids, or role ids -- through config in several shapes.  A
 ``config.yaml`` fragment may carry it as a comma-separated string, a JSON string
 the frontend round-tripped, a YAML list, a scalar, or a mapping keyed by id.
@@ -33,9 +33,9 @@ Every gate (slash-command authorisation, exec-approval admin lists, per-channel
 allowlists) must agree on what that value means, otherwise a user can be
 authorised in one code path and denied in another for the same config.
 
-This module is the single place that collapses those shapes.  It is
-deliberately dependency-free and side-effect-free so it can be imported from
-adapter import time without pulling in the gateway runtime.
+This module is the single place that collapses those shapes.  It is deliberately
+dependency-free and side-effect-free so it can be imported at adapter import
+time without pulling in the gateway runtime.
 """
 
 import re
@@ -47,13 +47,12 @@ __all__ = [
     "is_id_allowed",
 ]
 
-# A stored list may be written with commas, semicolons, or whitespace.
+# Split a stored id list on commas, semicolons, or any run of whitespace.
 _ID_SPLIT_RE = re.compile(r"[,\s;]+")
 
-# Guard against a malformed config that nests containers deeply (or points at
-# an unbounded iterator) wedging adapter startup.  Well-formed lists are tiny;
-# anything near these caps is a configuration error, so we stop rather than
-# expand.
+# Caps that stop a pathological config (deeply nested containers or an
+# unbounded iterator) from wedging adapter startup.  Well-formed lists are
+# tiny, so hitting either cap means a configuration error: stop expanding.
 _MAX_DEPTH = 4
 _MAX_IDS = 100_000
 
@@ -61,7 +60,7 @@ _MAX_IDS = 100_000
 def _coerce_id_list(value: Any) -> set[str]:
     """Normalise any stored access list to a set of non-empty string ids.
 
-    The accepted shapes cover every producer in the codebase:
+    Accepted shapes cover every producer in the codebase:
 
     - ``None`` / empty string -> empty set (a disabled allowlist).
     - A string -> split on commas, semicolons, and whitespace.  This absorbs
@@ -95,12 +94,19 @@ def _coerce_id_list(value: Any) -> set[str]:
 
 
 def _collect_ids(value: Any, out: set[str], depth: int) -> None:
-    """Recursive worker for :func:`_coerce_id_list` sharing one output set."""
+    """Recursive worker that accumulates coerced ids into *out*.
+
+    Args:
+        value: The value to coerce at this nesting level.
+        out: The shared result set written into.
+        depth: Current recursion depth; compared against :data:`_MAX_DEPTH`.
+    """
     if value is None or len(out) >= _MAX_IDS:
         return
     if depth > _MAX_DEPTH:
-        # Too deeply nested to be a real allowlist; coerce the leaf verbatim so
-        # a pathological value is still represented instead of silently lost.
+        # Past the depth cap this is not a real allowlist; coerce the leaf
+        # verbatim so a pathological value is still represented instead of
+        # silently lost.
         text = str(value).strip()
         if text:
             out.add(text)
@@ -122,7 +128,7 @@ def _collect_ids(value: Any, out: set[str], depth: int) -> None:
             pass
         return
 
-    # ``bool`` is a subclass of ``int`` -- exclude it before the int branch.
+    # ``bool`` subclasses ``int``, so it must be excluded before the int branch.
     if isinstance(value, bool):
         return
 
@@ -156,9 +162,9 @@ def _collect_ids(value: Any, out: set[str], depth: int) -> None:
 def coerce_id_list(value: Any) -> set[str]:
     """Public alias for :func:`_coerce_id_list` for new call sites.
 
-    The underscored name is kept because it is the historical import used by
-    adapters; this alias exists so new code does not have to import a private
-    symbol.
+    The underscored name is retained because existing adapters import it
+    directly; this alias lets new code call the same logic without referencing a
+    private symbol.
     """
     return _coerce_id_list(value)
 
@@ -168,8 +174,9 @@ def is_id_allowed(candidate: Any, allowed: Any) -> bool:
 
     ``allowed`` may be any shape :func:`_coerce_id_list` accepts; an already
     built ``set``/``frozenset`` is used directly to avoid re-normalising on
-    every message.  Comparison is done on the stripped string form so ``123``
-    from YAML matches ``"123"`` from an API payload.
+    every message.  The comparison is done on the stripped string form, so the
+    integer ``123`` from YAML matches the ``"123"`` that arrives from an API
+    payload.
 
     Args:
         candidate: The id to test (user id, chat id, role id, ...).

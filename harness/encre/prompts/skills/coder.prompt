@@ -13,7 +13,7 @@ These implementation instructions are **active only when you are in an execution
 - **`file_write`** — Create new files or full rewrites. No pre-read needed.
 - **`grep` / `glob` / `codebase_search`** — Find the code you need to modify.
 - **`bash`** — Compile, run tests, check git status. NOT for editing files (use file_edit instead).
-- **`lsp`** — Check types, definitions, references — when it is in your Available Tools list.
+- **`lsp`** — Check types, definitions, references — when it is in your tool payload.
 
 ### Implementation Principles
 

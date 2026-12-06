@@ -1,25 +1,26 @@
-# ea-skill-images
+# Images
 
-EA (Encre Agent) system-default skill package.
+Processes image files: inspect metadata, OCR text, convert formats, and understand image content.
 
-| Field | Value |
-| --- | --- |
-| Skill | `images` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A set of image-processing operations built on the relevant tooling:
 
-```
-ea-skill-images/
-  pyproject.toml
-  ea_skill_images/
-    __init__.py
-    plugin.py
-    skills/
-      images/   # SKILL.md + references/assets
-```
+- **Inspect** — read dimensions, format, mode, and other metadata.
+- **OCR** — extract text from images (scans, screenshots, photos of text).
+- **Convert** — change format (e.g. PNG↔JPEG↔WebP).
+- **Understand content** — visually describe what the image shows.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+The skill documents when to use it (and when not to), the processing workflow, tool selection, best practices, common pitfalls, and pairing with other tools.
+
+## How to use
+
+Identify the operation needed, then run the corresponding tool with the image path. Follow the workflow for multi-step jobs and verify the result.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; requires Pillow (and an OCR engine such as pytesseract) for the text/image operations.

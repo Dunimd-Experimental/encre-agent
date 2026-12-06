@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -58,13 +58,11 @@ class EncreBasePrompt(ABC):
         workspace_name: str = "",
         project_summary: str = "",
         language_preference: str = "auto",
-        app_language: str = "zh",
+        app_language: str = "en",
         session_id: str = "",
         slash_command_mode: str = "",
         slash_commands: list[dict[str, Any]] | None = None,
-        skill_summary: str = "",
         active_command: dict[str, Any] | None = None,
-        model: str = "",
         model_profile: Any = None,
         include_specialty: bool = True,
     ) -> str: ...
@@ -83,13 +81,11 @@ class EncreBasePrompt(ABC):
         workspace_name: str = "",
         project_summary: str = "",
         language_preference: str = "auto",
-        app_language: str = "zh",
+        app_language: str = "en",
         session_id: str = "",
         slash_command_mode: str = "",
         slash_commands: list[dict[str, Any]] | None = None,
-        skill_summary: str = "",
         active_command: dict[str, Any] | None = None,
-        model: str = "",
         model_profile: Any = None,
         include_specialty: bool = True,
     ) -> tuple[str, dict[str, Any]]: ...
@@ -120,15 +116,14 @@ class EncrePromptTemplate(EncreBasePrompt):
         workspace_name: str = "",
         project_summary: str = "",
         language_preference: str = "auto",
-        app_language: str = "zh",
+        app_language: str = "en",
         session_id: str = "",
         slash_command_mode: str = "",
         slash_commands: list[dict[str, Any]] | None = None,
-        skill_summary: str = "",
         active_command: dict[str, Any] | None = None,
-        model: str = "",
         model_profile: Any = None,
         include_specialty: bool = True,
+        agent_mode: str = "",
     ) -> str:
         """Build the system prompt from session context.
 
@@ -150,11 +145,10 @@ class EncrePromptTemplate(EncreBasePrompt):
             session_id=session_id,
             slash_command_mode=slash_command_mode,
             slash_commands=slash_commands,
-            skill_summary=skill_summary,
             active_command=active_command,
-            model=model,
             model_profile=model_profile,
             include_specialty=include_specialty,
+            agent_mode=agent_mode,
         )
 
     def build_tool_instructions(self, tool_names: list[str]) -> str:
@@ -197,21 +191,20 @@ class EncrePromptTemplate(EncreBasePrompt):
         workspace_name: str = "",
         project_summary: str = "",
         language_preference: str = "auto",
-        app_language: str = "zh",
+        app_language: str = "en",
         session_id: str = "",
         slash_command_mode: str = "",
         slash_commands: list[dict[str, Any]] | None = None,
-        skill_summary: str = "",
         active_command: dict[str, Any] | None = None,
-        model: str = "",
         model_profile: Any = None,
         include_specialty: bool = True,
+        agent_mode: str = "",
     ) -> tuple[str, dict[str, Any]]:
         """Build the system prompt with active restrictions metadata.
 
         Returns ``(prompt, restrictions)`` where ``restrictions`` is a dict
         describing which constraints the caller should enforce at the code
-        level (e.g., restricted tools in plan/spec mode, safety level).
+        level (e.g., restricted tools in goal/spec mode, safety level).
         """
         return self._builder.build_with_restrictions(
             mode=mode,
@@ -227,9 +220,8 @@ class EncrePromptTemplate(EncreBasePrompt):
             session_id=session_id,
             slash_command_mode=slash_command_mode,
             slash_commands=slash_commands,
-            skill_summary=skill_summary,
             active_command=active_command,
-            model=model,
             model_profile=model_profile,
             include_specialty=include_specialty,
+            agent_mode=agent_mode,
         )

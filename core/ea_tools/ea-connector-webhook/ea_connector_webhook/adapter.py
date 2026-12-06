@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,29 +25,28 @@ from __future__ import annotations
 
 """Generic webhook platform adapter: an inbound HTTP edge for the agent.
 
-Where every other adapter in :mod:`encre.gateway.platforms` wraps a vendor
-SDK, this one is the vendor. It stands up an aiohttp HTTP server, accepts
-POSTs from any external system that can speak HTTP (GitHub, GitLab, JIRA,
-Stripe, Supabase, monitoring stacks, other Encre instances), and turns each
-accepted event into one agent run. Nothing outside the gateway talks to the
-Encre Agent Core; this adapter is how a purely programmatic caller gets reasoning
-without an IM account.
+Every other adapter wraps a vendor SDK; this one is the vendor itself. It runs
+an aiohttp HTTP server, accepts POSTs from any external system that speaks
+HTTP (GitHub, GitLab, JIRA, Stripe, Supabase, monitoring stacks, other Encre
+instances), and turns each accepted event into one agent run. Nothing outside
+the gateway talks to the Encre Agent Core, so this adapter is how a purely
+programmatic caller obtains reasoning without an IM account.
 
 Layer and collaborators:
 
-* Owned by :class:`encre.gateway.run.GatewayRunner`, which drives
-  :meth:`WebhookAdapter.connect` / :meth:`WebhookAdapter.disconnect` and
-  injects ``self.gateway_runner`` for cross-platform delivery.
-* Policy is delegated to :class:`encre.gateway.platforms.webhook_filters
-  .WebhookRouteProcessor` (declarative filters plus optional route scripts),
-  keeping the request handler focused on transport and auth.
-* Outbound results are normalised into
-  :class:`encre.gateway.platforms.base.SendResult`; inbound events into
-  :class:`encre.gateway.platforms.base.MessageEvent` and dispatched via
-  :meth:`BasePlatformAdapter.handle_message`.
+* The runner owns the lifecycle: ``encre.gateway.run.GatewayRunner`` calls
+  ``WebhookAdapter.connect`` / ``WebhookAdapter.disconnect`` and injects
+  ``self.gateway_runner`` so replies can cross to other platforms.
+* Policy is delegated to
+  ``ea_connector_webhook.webhook_filters.WebhookRouteProcessor`` (declarative
+  filters plus optional route scripts), keeping the request handler focused on
+  transport and auth.
+* Outbound results are normalised into ``encre.pluginapi.gateway.SendResult``;
+  inbound events into ``encre.pluginapi.gateway.MessageEvent`` and dispatched
+  via ``BasePlatformAdapter.handle_message``.
 
-Request pipeline, in the order the code enforces it (see
-:meth:`WebhookAdapter._handle_webhook`):
+Request pipeline, in the order the handler enforces it (see
+``WebhookAdapter._handle_webhook``):
 
   1. hot-reload dynamic subscriptions, resolve the route, resolve any
      ``/p/<profile>/`` multiplexing prefix;
@@ -57,10 +56,10 @@ Request pipeline, in the order the code enforces it (see
   4. per-route rate limiting, payload parsing, event-type allow-list,
      declarative filters, optional route script;
   5. prompt rendering, delivery-id extraction and idempotency de-duplication;
-  6. either immediate ``deliver_only`` push, or a background agent run whose
-     reply is routed later by :meth:`WebhookAdapter.send`.
+  6. either an immediate ``deliver_only`` push, or a background agent run
+     whose reply is routed later by ``WebhookAdapter.send``.
 
-Configuration lives in ``config.yaml`` under ``platforms.webhook.extra``.
+Configuration is read from ``config.yaml`` under ``platforms.webhook.extra``.
 ``secret``, ``port``, ``host``, ``rate_limit``, ``max_body_bytes`` and
 ``script_timeout_seconds`` are adapter-wide; ``routes`` maps a route name to
 its policy. Each route defines:
@@ -69,36 +68,35 @@ its policy. Each route defines:
   - secret: HMAC secret for signature validation (REQUIRED)
   - prompt: template string formatted with the webhook payload
   - skills: optional list of skills to load for the agent
-  - filters: declarative predicate tree, evaluated by
-    :class:`WebhookRouteProcessor`
+  - filters: declarative predicate tree, evaluated by ``WebhookRouteProcessor``
   - script: optional transform/drop script under ``<data_dir>/scripts``
   - deliver: where to send the response (github_comment, telegram, etc.)
   - deliver_extra: additional delivery config (repo, pr_number, chat_id)
-  - deliver_only: if true, skip the agent — the rendered prompt IS the
-    message that gets delivered.  Use for external push notifications
-    (Supabase, monitoring alerts, inter-agent pings) where zero LLM cost
-    and sub-second delivery matter more than agent reasoning.
+  - deliver_only: when true, skip the agent -- the rendered prompt IS the
+    message that gets delivered. Use for external push notifications
+    (Supabase, monitoring alerts, inter-agent pings) where zero LLM cost and
+    sub-second delivery matter more than agent reasoning.
 
 Security posture:
 
   - HMAC secret is required per route (validated at startup)
   - Rate limiting per route (fixed-window, configurable)
-  - Idempotency cache prevents duplicate agent runs on webhook retries
-  - Body size limits checked before reading payload
-  - Generic HMAC supports a V2 signature (X-Webhook-Signature-V2) that
-    binds a timestamp into the signed data for replay protection; the
-    legacy body-only V1 (X-Webhook-Signature) is deprecated but still
-    accepted with a warning, since it has no replay protection
-  - Set secret to "INSECURE_NO_AUTH" to skip validation (testing only),
-    which is additionally refused on a non-loopback bind
+  - Idempotency cache stops duplicate agent runs on webhook retries
+  - Body size limits checked before the payload is read
+  - Generic HMAC supports a V2 signature (X-Webhook-Signature-V2) that binds a
+    timestamp into the signed data for replay protection; the body-only V1
+    (X-Webhook-Signature) is still accepted with a warning, since it has no
+    replay protection
+  - Set secret to "INSECURE_NO_AUTH" to skip validation (testing only), which
+    is additionally refused on a non-loopback bind
 
 Public API:
-    * :class:`WebhookAdapter` -- registered as the ``webhook`` platform
-    * :func:`check_webhook_requirements` -- dependency probe consumed by
-      :mod:`encre.gateway.platform_registry`
-    * :func:`_is_loopback_host` -- bind-safety predicate used by both the
-      startup rail and the dynamic-route loader
-    * :func:`_hmac_str_equal` -- constant-time string compare for headers
+    * ``WebhookAdapter`` -- registered as the ``webhook`` platform
+    * ``check_webhook_requirements`` -- dependency probe used by
+      ``encre.gateway.platform_registry``
+    * ``_is_loopback_host`` -- bind-safety predicate used by both the startup
+      rail and the dynamic-route loader
+    * ``_hmac_str_equal`` -- constant-time string compare for headers
 """
 
 import asyncio
@@ -116,10 +114,11 @@ from collections import deque
 from typing import Any, Deque, Dict, List, Optional
 
 from aiohttp import web
+
 AIOHTTP_AVAILABLE = True
 
-from encre.gateway.config import Platform, PlatformConfig
-from encre.gateway.platforms.base import (
+from encre.pluginapi import Platform, PlatformConfig
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
     MessageEvent,
     MessageType,
@@ -132,62 +131,86 @@ from .webhook_filters import (
 
 logger = logging.getLogger(__name__)
 
-#: Sentinel returned by _resolve_request_profile when a /p/<profile>/ prefix
-#: names a profile this gateway does not serve (→ 404). Distinct from None
-#: (no prefix / multiplexing off → handle as the default profile).
+#: Sentinel returned by ``_resolve_request_profile`` when a ``/p/<profile>/``
+#: prefix refers to a profile this gateway does not serve (404). Distinct from
+#: ``None``, which means "no prefix, or multiplexing is off, so the request is
+#: handled against the default profile".
 _PROFILE_REJECTED = object()
 
-#: Platform names known to have a gateway adapter, used to decide whether a
-#: ``deliver`` value is a cross-platform target rather than a custom string.
-#: Plugin-registered platforms are discovered separately at delivery time.
+#: Built-in gateway platform names. When a ``deliver`` value is in this set it
+#: is treated as a cross-platform target rather than a custom string;
+#: plugin-registered platforms are discovered separately at delivery time.
 _BUILTIN_DELIVER_PLATFORMS = {
-    "telegram", "discord", "slack", "signal", "sms", "whatsapp",
-    "matrix", "mattermost", "homeassistant", "email", "dingtalk",
-    "feishu", "wecom", "wecom_callback", "weixin", "bluebubbles",
+    "telegram",
+    "discord",
+    "slack",
+    "signal",
+    "sms",
+    "whatsapp",
+    "matrix",
+    "mattermost",
+    "homeassistant",
+    "email",
+    "dingtalk",
+    "feishu",
+    "wecom",
+    "wecom_callback",
+    "weixin",
+    "bluebubbles",
     "qqbot",
 }
 
 #: Default bind host. ``None`` tells aiohttp/asyncio's ``create_server`` to bind
-#: BOTH address families (IPv4 + IPv6) — the portable dual-stack default.
+#: BOTH address families (IPv4 + IPv6), the portable dual-stack choice.
 #:
-#: Why not "0.0.0.0" (the old default) or "::"?
-#:   - "0.0.0.0" binds IPv4 ONLY. On IPv6-only private networks — notably Fly.io
-#:     6PN, where an agent's ``<app>.internal`` name resolves to an ``fdaa:…``
-#:     IPv6 address — an IPv4-only listener is unreachable. That is exactly why
-#:     hosted-agent webhook routes were publicly unreachable: the edge router
-#:     reverse-proxies to ``<app>.internal:8644`` over 6PN (IPv6) but the adapter
-#:     was listening on 0.0.0.0 (v4 only) → connection refused.
-#:   - "::" is NOT a safe fix: on hosts where the kernel sets IPV6_V6ONLY=1
-#:     (verified on Fly machines), binding "::" yields an IPv6-ONLY socket, which
-#:     then breaks the IPv4 loopback health check (``curl 127.0.0.1:8644/health``)
-#:     and the AF_INET port-conflict probe in connect().
-#:   - ``None`` asks the event loop to create a listening socket per resolved
-#:     family, so both 127.0.0.1 (v4) and the 6PN fdaa (v6) are served regardless
-#:     of the bindv6only sysctl. Users can still pin a specific host via
-#:     ``platforms.webhook.extra.host``.
+#: Why not "0.0.0.0" or "::"?
+#:   - "0.0.0.0" binds IPv4 ONLY. On IPv6-only private networks -- notably
+#:     Fly.io 6PN, where an agent's ``<app>.internal`` name resolves to an
+#:     ``fdaa:...`` IPv6 address -- an IPv4-only listener is unreachable. An
+#:     edge router reverse-proxying to ``<app>.internal:8644`` over 6PN (IPv6)
+#:     therefore cannot reach an adapter listening on 0.0.0.0 (v4 only), so the
+#:     connection is refused.
+#:   - "::" is not a safe fix: on hosts where the kernel sets IPV6_V6ONLY=1
+#:     (verified on Fly machines), binding "::" produces an IPv6-ONLY socket,
+#:     which then breaks the IPv4 loopback health check
+#:     (``curl 127.0.0.1:8644/health``) and the AF_INET port-conflict probe in
+#:     connect().
+#:   - ``None`` has the event loop create one listening socket per resolved
+#:     family, so both 127.0.0.1 (v4) and the 6PN fdaa (v6) are served
+#:     regardless of the bindv6only sysctl. Users can still pin a specific host
+#:     via ``platforms.webhook.extra.host``.
 DEFAULT_HOST = None
 DEFAULT_PORT = 8644
 _INSECURE_NO_AUTH = "INSECURE_NO_AUTH"
 _DYNAMIC_ROUTES_FILENAME = "webhook_subscriptions.json"
 _RATE_WINDOW_SECONDS = 60.0
-#: Hostnames/IP literals that only serve connections originating on the same
-#: machine. Anything else is treated as a public bind for safety-rail purposes.
-_LOOPBACK_HOSTS = frozenset({
-    "127.0.0.1",
-    "localhost",
-    "::1",
-    "ip6-localhost",
-    "ip6-loopback",
-})
+#: Loopback hostnames/IP literals that only answer connections from the same
+#: machine. Anything outside this set is treated as a public bind for
+#: safety-rail purposes, so the loopback test is a strict membership check.
+_LOOPBACK_HOSTS = frozenset(
+    {
+        "127.0.0.1",
+        "localhost",
+        "::1",
+        "ip6-localhost",
+        "ip6-loopback",
+    }
+)
 
 
 def _is_loopback_host(host: Optional[str]) -> bool:
-    """True when `host` binds only to the local machine.
+    """Return whether a bind host is restricted to the local machine.
 
-    Covers IPv4 loopback, the standard `localhost` alias, IPv6 loopback in
-    both bracketed and bare form, and the common Debian-style aliases. Any
-    falsy value (empty string, None) is conservatively treated as non-loopback
+    Covers IPv4 loopback, the conventional ``localhost`` alias, IPv6 loopback
+    in both bracketed and bare form, and the common Debian-style aliases. Any
+    falsy value (empty string, None) is treated conservatively as non-loopback
     because an unset host usually means the platform-default public bind.
+
+    Args:
+        host: Bind host string, or ``None`` when unset.
+
+    Returns:
+        ``True`` when the host is a known loopback name or literal.
     """
     if not host:
         return False
@@ -195,15 +218,22 @@ def _is_loopback_host(host: Optional[str]) -> bool:
 
 
 def _hmac_str_equal(provided: str, expected: str) -> bool:
-    """Timing-safe equality for two ``str`` values, tolerant of non-ASCII input.
+    """Constant-time string comparison that also handles non-ASCII input.
 
-    ``hmac.compare_digest`` raises ``TypeError`` when given a ``str`` that
-    contains non-ASCII characters. The ``provided`` value here is an
-    attacker-controlled signature/token header on a public, unauthenticated
-    webhook endpoint, so a single non-ASCII byte would otherwise raise out of
-    the request handler and return a 500 instead of rejecting the request.
+    ``hmac.compare_digest`` raises ``TypeError`` for a ``str`` containing
+    non-ASCII characters. The ``provided`` value here is an attacker-controlled
+    signature/token header on a public, unauthenticated webhook endpoint, so
+    one non-ASCII byte would otherwise raise out of the request handler and
+    return a 500 instead of rejecting the request.
     Comparing as UTF-8 bytes keeps the constant-time guarantee while making a
     hostile header fail closed with a clean rejection.
+
+    Args:
+        provided: Signature or token value from the request header.
+        expected: Value computed locally from the route secret.
+
+    Returns:
+        ``True`` when the two values are equal.
     """
     return hmac.compare_digest(provided.encode(), expected.encode())
 
@@ -212,19 +242,18 @@ def check_webhook_requirements() -> bool:
     """Report whether aiohttp is importable enough to run this adapter.
 
     The registry calls this before offering the platform in the UI or the
-    headless CLI, so a false result here hides the whole platform rather
-    than failing at connect time. aiohttp is the only hard dependency:
-    the HTTP edge cannot be served without it, while everything else in
-    this module is stdlib.
+    headless CLI, so a false result hides the whole platform instead of failing
+    at connect time. aiohttp is the only hard dependency: the HTTP edge cannot
+    be served without it, and everything else in this module is stdlib.
 
     Returns:
-        ``True`` when :data:`AIOHTTP_AVAILABLE` is set, i.e. the top-level
+        ``True`` when ``AIOHTTP_AVAILABLE`` is set, i.e. the top-level
         ``from aiohttp import web`` import at module load succeeded.
 
     Note:
-        This is a compile-time fact, not a runtime health check. A
-        partially broken aiohttp installation can still report available
-        and only surface its error during :meth:`WebhookAdapter.connect`.
+        This is a compile-time fact, not a runtime health check. A partially
+        broken aiohttp installation can still report available and surface its
+        error only during ``WebhookAdapter.connect``.
     """
     return AIOHTTP_AVAILABLE
 
@@ -233,111 +262,108 @@ class WebhookAdapter(BasePlatformAdapter):
     """HTTP webhook receiver that turns signed POSTs into agent runs.
 
     Purpose. Every adapter in this package adapts a chat product; this one
-    adapts "anything with an outbound HTTP webhook". The adapter is both
-    an inbound edge (it owns the aiohttp listener and every inbound
-    security decision) and an outbound dispatcher (it decides where the
-    agent's answer goes, possibly to a *different* platform than the one
-    the event came from).
+    adapts "anything that can emit an outbound HTTP webhook". The adapter is
+    both an inbound edge (it owns the aiohttp listener and every inbound
+    security decision) and an outbound dispatcher (it decides where the agent's
+    answer goes, possibly to a *different* platform than the one the event came
+    from).
 
-    Lifecycle. Constructed from a :class:`PlatformConfig`, driven by
-    :class:`encre.gateway.run.GatewayRunner` which injects
-    ``gateway_runner`` once it has built the other adapters. :meth:`connect`
-    validates routes, reloads dynamic subscriptions, binds the listener and
-    starts serving; :meth:`disconnect` tears the runner down. There is no
-    reconnect loop of its own -- the runner retries :meth:`connect`.
+    Lifecycle. Constructed from a ``PlatformConfig``, driven by
+    ``encre.gateway.run.GatewayRunner``, which injects ``gateway_runner`` once
+    it has built the other adapters. ``connect`` validates routes, reloads
+    dynamic subscriptions, binds the listener and starts serving;
+    ``disconnect`` tears the runner down. There is no reconnect loop of its
+    own -- the runner retries ``connect``.
 
     Session model. Each accepted event becomes its own session keyed as
-    ``webhook:{route}:{delivery_id}``. That is deliberate: two events on
-    the same route are independent work items and must not queue behind
-    each other, and a per-delivery session is terminal by construction so
-    :meth:`on_processing_complete` can close it as soon as the run ends.
+    ``webhook:{route}:{delivery_id}``. This is deliberate: two events on the
+    same route are independent work items and must not queue behind each
+    other, and a per-delivery session is terminal by construction so
+    ``on_processing_complete`` can close it as soon as the run ends.
 
     Invariants maintained across the instance:
 
-    * :attr:`_routes` always equals dynamic routes overridden by static
-      routes. Static routes win so an operator's ``config.yaml`` cannot be
-      shadowed by something an agent wrote to disk.
-    * :attr:`_delivery_info`, :attr:`_delivery_info_created` and
-      :attr:`_delivery_info_order` stay consistent: a key present in one is
-      present in the other two, and every entry is younger than
-      :attr:`_idempotency_ttl` after :meth:`_prune_delivery_info` runs.
-    * Entries in :attr:`_delivery_info` are *read*, never popped, by
-      :meth:`send`. They are removed only by TTL.
+    * ``_routes`` always equals static routes overlaid on dynamic routes.
+      Static routes win so an operator's ``config.yaml`` cannot be shadowed by
+      something an agent wrote to disk.
+    * ``_delivery_info``, ``_delivery_info_created`` and
+      ``_delivery_info_order`` stay consistent: a key present in one is present
+      in the other two, and every entry is younger than ``_idempotency_ttl``
+      after ``_prune_delivery_info`` runs.
+    * Entries in ``_delivery_info`` are *read*, never popped, by ``send``. They
+      are removed only by TTL.
     * Signature validation and rate limiting run before any parsing, and
-      idempotency runs after them, so a replayed duplicate never reaches
-      the agent.
+      idempotency runs after them, so a replayed duplicate never reaches the
+      agent.
 
-    Thread and async safety. All state is touched only from the gateway
-    event loop; no lock is held. The one blocking call (a route script via
-    :func:`subprocess.run`) is pushed onto a worker thread.
+    Thread and async safety. All state is touched only from the gateway event
+    loop, with no lock held. The one blocking call (a route script via
+    ``subprocess.run``) is pushed onto a worker thread.
 
     Attributes:
-        gateway_runner: Set by :class:`encre.gateway.run.GatewayRunner`
-            after construction. ``None`` until then, and every use site
-            guards for it, so a standalone adapter degrades to local-only
+        gateway_runner: Set by ``encre.gateway.run.GatewayRunner`` after
+            construction. ``None`` until then, and every use site guards
+            against it, so a standalone adapter degrades to local-only
             delivery instead of raising.
         _host: Bind address; ``None`` means "both address families".
         _port: Bind port.
-        _global_secret: Adapter-wide HMAC secret, the fallback when a
-            route defines none.
+        _global_secret: Adapter-wide HMAC secret, the fallback when a route
+            defines none.
         _static_routes: Routes from ``config.yaml``, never mutated.
-        _dynamic_routes: Routes from
-            ``<data_dir>/webhook_subscriptions.json``, refreshed by mtime.
+        _dynamic_routes: Routes from ``<data_dir>/webhook_subscriptions.json``,
+            refreshed by mtime.
         _routes: Effective merged view, rebuilt on every reload.
-        _dynamic_routes_mtime: mtime of the last accepted subscriptions
-            file; a fresh load is skipped when the value has not moved.
-        _runner: The aiohttp :class:`~aiohttp.web.AppRunner`, ``None`` when
-            not listening.
-        _v1_signature_warned: Route names already warned about legacy
-            body-only signatures.
+        _dynamic_routes_mtime: mtime of the last accepted subscriptions file; a
+            fresh load is skipped when the value has not moved.
+        _runner: The aiohttp ``aiohttp.web.AppRunner``, ``None`` when not
+            listening.
+        _v1_signature_warned: Route names already warned about the body-only V1
+            signature scheme.
         _delivery_info / _delivery_info_created / _delivery_info_order:
-            Pending reply routing, creation timestamps, and an insertion
-            order that lets pruning walk oldest-first.
+            Pending reply routing, creation timestamps, and an insertion order
+            that lets pruning walk oldest-first.
         _seen_deliveries: Delivery id to first-seen timestamp.
         _idempotency_ttl: Seconds a delivery id suppresses a duplicate.
-        _seen_deliveries_next_prune_at: When the next lazy prune may run.
-        _rate_counts: Route name to a deque of timestamps in the current
-            fixed window.
+        _seen_deliveries_next_prune_at: Earliest time the next lazy prune may
+            run.
+        _rate_counts: Route name to a deque of timestamps in the current fixed
+            window.
         _rate_limit: Max events per route per window.
         _max_body_bytes: Request body cap enforced twice.
         _script_timeout_seconds: Per-script wall-clock cap, forwarded to
-            :class:`WebhookRouteProcessor`.
+            ``WebhookRouteProcessor``.
         _route_processor: The shared filter/script evaluator.
     """
 
-    # No human is present to answer a "session restored — what next?" prompt:
-    # webhook runs are event-triggered.  The startup auto-resume turn must
-    # instruct the model to FINISH the interrupted work instead of emitting an
-    # interactive acknowledgement that abandons the task (#57056).
+    # No human is present to answer a "session restored, what next?" prompt,
+    # because webhook runs are event-triggered. The startup auto-resume turn
+    # must instruct the model to FINISH the interrupted work instead of
+    # emitting an interactive acknowledgement that abandons the task.
     interactive_resume: bool = False
 
     def __init__(self, config: PlatformConfig):
         """Build the adapter from its ``platforms.webhook`` config block.
 
-        Construction performs no I/O and binds nothing. Every default is
-        taken from the module constants here rather than re-declared later,
-        so the documented defaults and the effective defaults cannot drift.
+        Construction performs no I/O and binds nothing. Every default comes
+        from the module constants here rather than being re-declared later, so
+        the documented defaults and the effective defaults cannot drift.
 
         Args:
             config: The ``webhook`` entry of the platform config. Only
                 ``config.extra`` is meaningful; the recognised keys are
-                ``host``, ``port``, ``secret``, ``routes``,
-                ``rate_limit``, ``max_body_bytes`` and
-                ``script_timeout_seconds``.
-
-        Returns:
-            Nothing.
+                ``host``, ``port``, ``secret``, ``routes``, ``rate_limit``,
+                ``max_body_bytes`` and ``script_timeout_seconds``.
 
         Note:
             Routes are copied rather than aliased, so later mutation of
-            ``config.extra['routes']`` by a settings overlay does not change
-            a live adapter. Route *validation* is deferred to
-            :meth:`connect`; a config that names a route without a secret
-            constructs fine and then fails loudly on startup.
+            ``config.extra['routes']`` by a settings overlay does not change a
+            live adapter. Route *validation* is deferred to ``connect``; a
+            config that names a route without a secret constructs fine and then
+            fails loudly on startup.
         """
         super().__init__(config, Platform.WEBHOOK)
-        # An empty string and null both mean "let asyncio pick", so collapse
-        # them to None here. Passing "" straight to TCPSite would bind a
+        # Both an empty string and null mean "let asyncio pick", so they are
+        # collapsed to None here. Passing "" straight to TCPSite binds a
         # wildcard IPv4 address on some platforms instead of going dual-stack.
         _cfg_host = config.extra.get("host", DEFAULT_HOST)
         self._host: Optional[str] = _cfg_host or None
@@ -348,18 +374,17 @@ class WebhookAdapter(BasePlatformAdapter):
         self._dynamic_routes_mtime: float = 0.0
         self._routes: Dict[str, dict] = dict(self._static_routes)
         self._runner = None
-        # Dedupe the legacy-signature warning to one hit per route. A busy
-        # sender hitting V1 on every event would otherwise flood the log.
+        # Dedupe the body-only V1 signature warning to one hit per route. A
+        # busy sender hitting V1 on every event would otherwise flood the log.
         self._v1_signature_warned: set[str] = set()
-
         # Where each in-flight reply should go, keyed by session chat_id.
         #
         # send() reads this for every message of the session, not just the
-        # final answer -- the stream consumer may emit interim status
+        # final answer, because the stream consumer may emit interim status
         # messages (fallback-model notices, context-pressure warnings) first.
-        # Cleanup is therefore TTL-based and happens on the POST path; an
-        # entry popped inside send() would be consumed by a status message
-        # and the real answer would silently downgrade to deliver="log".
+        # Cleanup is therefore TTL-based and happens on the POST path; an entry
+        # popped inside send() would be consumed by a status message and the
+        # real answer would silently downgrade to deliver="log".
         self._delivery_info: Dict[str, dict] = {}
         self._delivery_info_created: Dict[str, float] = {}
         self._delivery_info_order: Deque[tuple[float, str]] = deque()
@@ -368,30 +393,27 @@ class WebhookAdapter(BasePlatformAdapter):
         # adapter; left as None when the adapter is built standalone.
         self.gateway_runner = None
 
-        # Delivery ids seen within the TTL window, so a provider that retries
-        # the same event does not trigger a second agent run.
+        # Delivery ids seen within the TTL window; a provider retrying the
+        # same event within the window is suppressed rather than re-run.
         self._seen_deliveries: Dict[str, float] = {}
         self._idempotency_ttl: int = 3600  # 1 hour
         self._seen_deliveries_next_prune_at: float = 0.0
 
-        # Per-route timestamps kept inside the current fixed window.
+        # Per-route timestamps kept inside the current fixed window; entries
+        # older than the window are dropped on the next request.
         self._rate_counts: Dict[str, Deque[float]] = {}
         self._rate_limit: int = int(config.extra.get("rate_limit", 30))  # per minute
 
         # Body cap, enforced both on the declared Content-Length and on the
-        # bytes actually read, since a chunked body has no length header.
-        self._max_body_bytes: int = int(
-            config.extra.get("max_body_bytes", 1_048_576)
-        )  # 1MB
+        # bytes actually read, because a chunked body carries no length header.
+        self._max_body_bytes: int = int(config.extra.get("max_body_bytes", 1_048_576))  # 1MB
         self._script_timeout_seconds: int = int(
             config.extra.get(
                 "script_timeout_seconds",
                 DEFAULT_SCRIPT_TIMEOUT_SECONDS,
             )
         )
-        self._route_processor = WebhookRouteProcessor(
-            script_timeout_seconds=self._script_timeout_seconds
-        )
+        self._route_processor = WebhookRouteProcessor(script_timeout_seconds=self._script_timeout_seconds)
 
     # ---- Lifecycle ----
 
@@ -401,28 +423,27 @@ class WebhookAdapter(BasePlatformAdapter):
         This is the only place where a bad configuration is turned into a
         startup failure. The checks are ordered cheapest-to-mostly-expensive
         and most-important-to-least: route secrets first (a webhook endpoint
-        that accepts anything is a remote-code-execution-shaped exposure),
-        the bind failure second (nothing else is worth serving), and only
-        then is the success state recorded with :meth:`_mark_connected`.
+        that accepts anything is a remote-code-execution-shaped exposure), the
+        bind failure second (nothing else is worth serving), and only then is
+        the success state recorded with ``_mark_connected``.
 
         Args:
             is_reconnect: Whether this attempt follows a lost connection.
-                Currently accepted for interface parity with the other
-                adapters; the bind logic is identical either way because a
-                reconnect reuses the same route set.
+                Accepted for interface parity with the other adapters; the bind
+                logic is identical either way because a reconnect reuses the
+                same route set.
 
         Returns:
-            ``True`` when the listener is live, ``False`` when the port
-            could not be bound. The caller (the gateway runner) treats
-            ``False`` as retryable and does not log it as fatal.
+            ``True`` when the listener is live, ``False`` when the port could
+            not be bound. The caller (the gateway runner) treats ``False`` as
+            retryable and does not log it as fatal.
 
         Raises:
             ValueError: When a route has no effective secret, when
-                ``INSECURE_NO_AUTH`` is combined with a non-loopback bind,
-                or when ``deliver_only`` is set with no real delivery
-                target. These are configuration bugs, not transient
-                conditions, so they abort startup rather than returning
-                ``False``.
+                ``INSECURE_NO_AUTH`` is combined with a non-loopback bind, or
+                when ``deliver_only`` is set with no real delivery target.
+                These are configuration bugs, not transient conditions, so they
+                abort startup rather than returning ``False``.
 
         Invariant:
             On success, ``_runner`` is set and ``running`` is ``True``. On a
@@ -433,9 +454,9 @@ class WebhookAdapter(BasePlatformAdapter):
         # below sees the same routes the handler will dispatch against.
         self._reload_dynamic_routes()
 
-        # Route secret is mandatory. A missing secret here would otherwise
-        # be discovered as a 403 per request, which looks like a network
-        # problem and hides the actual misconfiguration.
+        # Route secret is mandatory. A missing secret here would otherwise be
+        # discovered as a 403 per request, which looks like a network problem
+        # and hides the actual misconfiguration.
         for name, route in self._routes.items():
             secret = route.get("secret", self._global_secret)
             if not secret:
@@ -447,8 +468,8 @@ class WebhookAdapter(BasePlatformAdapter):
 
             # Fail closed on the obvious footgun: an auth-free route that is
             # reachable off-loopback would accept arbitrary agent dispatch
-            # from anyone who can reach the port. Refusing here makes the
-            # mistake a startup crash instead of a shipped exposure.
+            # from anyone who can reach the port. Refusing here turns the
+            # mistake into a startup crash instead of a shipped exposure.
             if secret == _INSECURE_NO_AUTH and not _is_loopback_host(self._host):
                 raise ValueError(
                     f"[webhook] Route '{name}' uses INSECURE_NO_AUTH secret "
@@ -458,7 +479,7 @@ class WebhookAdapter(BasePlatformAdapter):
                 )
             # deliver_only routes never run the agent, so a missing target
             # means every accepted event is silently dropped to the log.
-            # Checking now turns that into a loud startup error.
+            # Checking now surfaces that as a loud startup error.
             if route.get("deliver_only"):
                 deliver = route.get("deliver", "log")
                 if not deliver or deliver == "log":
@@ -468,33 +489,30 @@ class WebhookAdapter(BasePlatformAdapter):
                         f"real target (telegram, discord, slack, github_comment, etc.)."
                     )
 
-        # client_max_size is the server-side enforcement of the body cap.
-        # It matters specifically for Transfer-Encoding: chunked requests,
-        # which carry no Content-Length and would slip past the header-based
-        # check inside the handler.
+        # client_max_size is the server-side enforcement of the body cap. It
+        # matters specifically for Transfer-Encoding: chunked requests carry no
+        # Content-Length and would slip past the header-based check inside the
+        # handler.
         app = web.Application(client_max_size=self._max_body_bytes)
         app.router.add_get("/health", self._handle_health)
         app.router.add_post("/webhooks/{route_name}", self._handle_webhook)
         # A leading /p/<profile>/ segment targets a specific multiplexed
         # profile. The handler is shared; the profile name is read out of
         # match_info and stamped onto the SessionSource so the agent turn
-        # resolves that profile's config, skills and credentials. The
-        # route is only honoured when multiplexing is enabled.
-        app.router.add_post(
-            "/p/{profile}/webhooks/{route_name}", self._handle_webhook
-        )
+        # resolves that profile's config, skills and credentials. The route
+        # is only honoured when multiplexing is enabled.
+        app.router.add_post("/p/{profile}/webhooks/{route_name}", self._handle_webhook)
 
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         # reuse_address is a platform choice, not a stylistic one.
         #
-        # macOS uses BSD semantics where SO_REUSEADDR lets two sockets
-        # (one wildcard, one specific) both report success and split the
-        # traffic between them, so it must be disabled there. On Linux
-        # SO_REUSEADDR only permits rebinding past TIME_WAIT -- a second
-        # live listener needs SO_REUSEPORT, which is never set here.
-        # Disabling it on Linux would make a quick gateway restart fail to
-        # bind for up to ~60s.
+        # macOS uses BSD semantics where SO_REUSEADDR lets two sockets (one
+        # wildcard, one specific) both report success and split the traffic
+        # between them, so it must be disabled there. On Linux SO_REUSEADDR
+        # only permits rebinding past TIME_WAIT -- a second live listener needs
+        # SO_REUSEPORT, which is never set here. Disabling it on Linux would
+        # make a quick gateway restart fail to bind for up to ~60s.
         #
         # No pre-bind port probe is attempted either: with the dual-stack
         # default, a listener bound to IPv6 only already owns the port even
@@ -511,9 +529,7 @@ class WebhookAdapter(BasePlatformAdapter):
             await self._runner.cleanup()
             self._runner = None
             logger.error(
-                "[webhook] Could not bind %s:%d: %s. "
-                "Set a different host or port in config.yaml under "
-                "platforms.webhook.extra.",
+                "[webhook] Could not bind %s:%d: %s. Set a different host or port in config.yaml under platforms.webhook.extra.",
                 self._host or "all IPv4+IPv6 interfaces",
                 self._port,
                 exc,
@@ -533,14 +549,11 @@ class WebhookAdapter(BasePlatformAdapter):
     async def disconnect(self) -> None:
         """Stop the listener and clear connected state.
 
-        Safe to call repeatedly and after a failed :meth:`connect`: the
-        runner is optional, and every teardown step tolerates ``None``.
-        Outstanding handler tasks are not awaited here; the runner's
-        cleanup closes the accepting socket and in-flight requests finish
-        or die with the event loop.
-
-        Returns:
-            Nothing.
+        Safe to call repeatedly and after a failed ``connect``: the runner is
+        optional, and every teardown step tolerates ``None``. Outstanding
+        handler tasks are not awaited here; the runner's cleanup closes the
+        accepting socket and in-flight requests finish or die with the event
+        loop.
         """
         if self._runner:
             await self._runner.cleanup()
@@ -567,13 +580,13 @@ class WebhookAdapter(BasePlatformAdapter):
 
         Args:
             chat_id: The per-delivery session id built in
-                :meth:`_handle_webhook`.
+                ``_handle_webhook``.
             content: The text to deliver.
             reply_to: Unused; accepted for interface parity.
             metadata: Unused; accepted for interface parity.
 
         Returns:
-            A :class:`SendResult` describing the outcome. An unknown
+            A ``SendResult`` describing the outcome. An unknown
             deliver type returns a failure rather than raising, so a bad
             route cannot crash the stream consumer mid-turn.
 
@@ -598,19 +611,16 @@ class WebhookAdapter(BasePlatformAdapter):
         _is_known_platform = deliver_type in _BUILTIN_DELIVER_PLATFORMS
         if not _is_known_platform:
             try:
-                from encre.gateway.platform_registry import platform_registry
+                from encre.pluginapi.gateway import platform_registry
+
                 _is_known_platform = platform_registry.is_registered(deliver_type)
             except Exception:
                 pass
         if self.gateway_runner and _is_known_platform:
-            return await self._deliver_cross_platform(
-                deliver_type, content, delivery
-            )
+            return await self._deliver_cross_platform(deliver_type, content, delivery)
 
         logger.warning("[webhook] Unknown deliver type: %s", deliver_type)
-        return SendResult(
-            success=False, error=f"Unknown deliver type: {deliver_type}"
-        )
+        return SendResult(success=False, error=f"Unknown deliver type: {deliver_type}")
 
     def _prune_delivery_info(self, now: float) -> None:
         """Drop delivery_info entries older than the idempotency TTL.
@@ -625,9 +635,6 @@ class WebhookAdapter(BasePlatformAdapter):
                 both prune passes in one request share the same clock
                 reading.
 
-        Returns:
-            Nothing; the three delivery maps are mutated in place.
-
         Note:
             ``_delivery_info_order`` is rebuilt when it falls out of step
             with ``_delivery_info_created`` -- that can only happen if an
@@ -639,10 +646,7 @@ class WebhookAdapter(BasePlatformAdapter):
         """
         if len(self._delivery_info_order) < len(self._delivery_info_created):
             self._delivery_info_order = deque(
-                (created_at, key)
-                for key, created_at in sorted(
-                    self._delivery_info_created.items(), key=lambda item: item[1]
-                )
+                (created_at, key) for key, created_at in sorted(self._delivery_info_created.items(), key=lambda item: item[1])
             )
         cutoff = now - self._idempotency_ttl
         while self._delivery_info_order and self._delivery_info_order[0][0] < cutoff:
@@ -663,9 +667,6 @@ class WebhookAdapter(BasePlatformAdapter):
         Args:
             now: Current timestamp, same source as the caller's idempotency
                 check so the cutoff is consistent.
-
-        Returns:
-            Nothing.
         """
         if now < self._seen_deliveries_next_prune_at:
             return
@@ -676,7 +677,7 @@ class WebhookAdapter(BasePlatformAdapter):
         self._seen_deliveries_next_prune_at = now + min(60.0, max(1.0, self._idempotency_ttl / 10))
 
     def _record_rate_limit_hit(self, route_name: str, now: float) -> bool:
-        """Record a request against a route's fixed window and report if allowed.
+        """Count a request in a route's fixed window and report if allowed.
 
         Fixed-window counting, not sliding: the deque is truncated at the
         window start and the request is counted as long as fewer than
@@ -708,7 +709,7 @@ class WebhookAdapter(BasePlatformAdapter):
         return True
 
     def _record_delivery_id(self, delivery_id: str, now: float) -> bool:
-        """De-duplicate a webhook delivery by its provider id.
+        """De-duplicate a webhook event by its provider-supplied delivery id.
 
         Providers retry on any non-2xx, and retries are indistinguishable
         from originals apart from the delivery id. Recording the id on
@@ -744,7 +745,7 @@ class WebhookAdapter(BasePlatformAdapter):
         return True
 
     async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
-        """Describe a webhook chat to callers that want session metadata.
+        """Return metadata describing a webhook chat for callers that want it.
 
         Webhook chats have no vendor-side notion of a title or membership:
         the id already encodes route and delivery id, so the name is the id
@@ -762,7 +763,7 @@ class WebhookAdapter(BasePlatformAdapter):
     # ---- HTTP handlers ----
 
     async def _handle_health(self, request: "web.Request") -> "web.Response":
-        """Serve the health probe used by load balancers and orchestrators.
+        """Answer the ``/health`` probe for load balancers and orchestrators.
 
         Deliberately unconditional: this endpoint answers ``ok`` whenever
         the listener is up, regardless of whether any route is configured
@@ -784,15 +785,8 @@ class WebhookAdapter(BasePlatformAdapter):
 
         Agents can add webhook routes at runtime; the file is written by
         the harness and watched here by mtime, so a reload costs a single
-        :func:`stat` on the common path. Called on every request, which is
+        ``stat`` on the common path. Called on every request, which is
         why the stat is the whole hot cost.
-
-        Args:
-            None.
-
-        Returns:
-            Nothing; :attr:`_routes` and :attr:`_dynamic_routes` are
-            rebuilt in place.
 
         Invariant:
             Static routes always override dynamic ones with the same name,
@@ -808,7 +802,8 @@ class WebhookAdapter(BasePlatformAdapter):
             file must degrade to the static route set, never take the
             listener down.
         """
-        from encre.config import get_data_dir
+        from encre.pluginapi.system import get_data_dir
+
         data_dir = get_data_dir()
         subs_path = data_dir / _DYNAMIC_ROUTES_FILENAME
         if not subs_path.exists():
@@ -840,13 +835,9 @@ class WebhookAdapter(BasePlatformAdapter):
                         _INSECURE_NO_AUTH,
                     )
                     continue
-                if (
-                    effective_secret == _INSECURE_NO_AUTH
-                    and not _is_loopback_host(self._host)
-                ):
+                if effective_secret == _INSECURE_NO_AUTH and not _is_loopback_host(self._host):
                     logger.warning(
-                        "[webhook] Dynamic route '%s' skipped: INSECURE_NO_AUTH "
-                        "is only allowed on loopback hosts. Current host: '%s'.",
+                        "[webhook] Dynamic route '%s' skipped: INSECURE_NO_AUTH is only allowed on loopback hosts. Current host: '%s'.",
                         k,
                         self._host,
                     )
@@ -878,7 +869,7 @@ class WebhookAdapter(BasePlatformAdapter):
             single-profile one instead of 404-ing.
           - the profile name as a ``str`` when the prefix is present and
             multiplexing is enabled.
-          - :data:`_PROFILE_REJECTED` when the prefix is present but the
+          - ``_PROFILE_REJECTED`` when the prefix is present but the
             profile is unknown or unconfigured, so the handler can answer
             404 instead of silently falling through to the default profile
             (which would misroute the event and would hide the typo).
@@ -900,7 +891,7 @@ class WebhookAdapter(BasePlatformAdapter):
         return profile
 
     async def _handle_webhook(self, request: "web.Request") -> "web.Response":
-        """Handle ``POST /webhooks/{route_name}`` and ``/p/{profile}/webhooks/...``.
+        """Serve ``POST /webhooks/{route_name}`` and ``/p/{profile}/webhooks/...``.
 
         The whole inbound pipeline lives here, in the order it must run.
         Each stage returns a short-circuit response, so nothing runs after
@@ -952,32 +943,24 @@ class WebhookAdapter(BasePlatformAdapter):
         # config and hide the misrouted URL.
         profile = self._resolve_request_profile(request)
         if profile is _PROFILE_REJECTED:
-            return web.json_response(
-                {"error": "Unknown or unconfigured profile"}, status=404
-            )
+            return web.json_response({"error": "Unknown or unconfigured profile"}, status=404)
 
         if not route_config:
-            return web.json_response(
-                {"error": f"Unknown route: {route_name}"}, status=404
-            )
+            return web.json_response({"error": f"Unknown route: {route_name}"}, status=404)
 
         # Disabled routes are kept around so the dashboard can re-enable
         # them without re-creating them, but they must not accept traffic.
         # The check is against an explicit False so a missing key defaults
         # to enabled, matching the mcp_servers "enabled" semantics.
         if route_config.get("enabled", True) is False:
-            return web.json_response(
-                {"error": f"Route disabled: {route_name}"}, status=403
-            )
+            return web.json_response({"error": f"Route disabled: {route_name}"}, status=403)
 
         # ---- Auth-before-body ----
         # Reject on the declared length before spending any buffer on the
         # read, which is the only way to keep a multi-GB POST cheap.
         content_length = request.content_length or 0
         if content_length > self._max_body_bytes:
-            return web.json_response(
-                {"error": "Payload too large"}, status=413
-            )
+            return web.json_response({"error": "Payload too large"}, status=413)
 
         # Read the bytes exactly once; the signature is computed over them.
         try:
@@ -985,9 +968,7 @@ class WebhookAdapter(BasePlatformAdapter):
         except web.HTTPRequestEntityTooLarge:
             # Tripped by the server's client_max_size: either chunked, or the
             # declared Content-Length lied. Same 413 as the header check.
-            return web.json_response(
-                {"error": "Payload too large"}, status=413
-            )
+            return web.json_response({"error": "Payload too large"}, status=413)
         except Exception as e:
             logger.error("[webhook] Failed to read body: %s", e)
             return web.json_response({"error": "Bad request"}, status=400)
@@ -995,9 +976,7 @@ class WebhookAdapter(BasePlatformAdapter):
             # Second check on the real byte count. The header can be absent
             # or smaller than the body, so the limit is enforced here too
             # rather than trusting aiohttp's configuration.
-            return web.json_response(
-                {"error": "Payload too large"}, status=413
-            )
+            return web.json_response({"error": "Payload too large"}, status=413)
 
         # Signature verification happens before parsing, and a missing secret
         # fails closed here as well as at startup. That keeps the handler safe
@@ -1015,21 +994,15 @@ class WebhookAdapter(BasePlatformAdapter):
             )
         if secret != _INSECURE_NO_AUTH:
             if not self._validate_signature(request, raw_body, secret):
-                logger.warning(
-                    "[webhook] Invalid signature for route %s", route_name
-                )
-                return web.json_response(
-                    {"error": "Invalid signature"}, status=401
-                )
+                logger.warning("[webhook] Invalid signature for route %s", route_name)
+                return web.json_response({"error": "Invalid signature"}, status=401)
 
         # ---- Rate limiting, after auth ----
         # Ordering matters: unauthenticated traffic must not be able to fill
         # a route's window and starve legitimate events.
         now = time.time()
         if not self._record_rate_limit_hit(route_name, now):
-            return web.json_response(
-                {"error": "Rate limit exceeded"}, status=429
-            )
+            return web.json_response({"error": "Rate limit exceeded"}, status=429)
 
         # JSON first, form-urlencoded as a fallback for simple senders.
         try:
@@ -1038,13 +1011,9 @@ class WebhookAdapter(BasePlatformAdapter):
             try:
                 import urllib.parse
 
-                payload = dict(
-                    urllib.parse.parse_qsl(raw_body.decode("utf-8"))
-                )
+                payload = dict(urllib.parse.parse_qsl(raw_body.decode("utf-8")))
             except Exception:
-                return web.json_response(
-                    {"error": "Cannot parse body"}, status=400
-                )
+                return web.json_response({"error": "Cannot parse body"}, status=400)
 
         # Resolve the event type from vendor headers first, then body fields.
         # Header wins because GitHub and GitLab send a header that is
@@ -1064,13 +1033,9 @@ class WebhookAdapter(BasePlatformAdapter):
                 route_name,
                 allowed_events,
             )
-            return web.json_response(
-                {"status": "ignored", "event": event_type}
-            )
+            return web.json_response({"status": "ignored", "event": event_type})
 
-        if not self._route_processor.route_filters_match(
-            route_config, payload, event_type, request.headers
-        ):
+        if not self._route_processor.route_filters_match(route_config, payload, event_type, request.headers):
             logger.info(
                 "[webhook] filtered event=%s route=%s",
                 event_type,
@@ -1111,9 +1076,7 @@ class WebhookAdapter(BasePlatformAdapter):
         # Render the prompt from the route template. An empty template
         # falls back to a JSON dump of the payload inside the renderer.
         prompt_template = route_config.get("prompt", "")
-        prompt = self._render_prompt(
-            prompt_template, payload, event_type, route_name
-        )
+        prompt = self._render_prompt(prompt_template, payload, event_type, route_name)
 
         # Skill injection for the route. Injection must not go through the
         # "/skill-name" slash form, because the gateway's command parser
@@ -1134,15 +1097,13 @@ class WebhookAdapter(BasePlatformAdapter):
                 if cmd_key in skill_cmds:
                     pass
                 else:
-                    logger.warning(
-                        "[webhook] Skill '%s' not found", skill_name
-                    )
+                    logger.warning("[webhook] Skill '%s' not found", skill_name)
                 logger.warning("[webhook] Skill loading failed: %s", e)
 
-        # Delivery id, taken from the most specific provider header
-        # available. It feeds both the idempotency cache and the session
-        # key, so providers that send no id fall back to a millisecond
-        # timestamp, which is unique enough for a single adapter instance.
+        # Delivery id, read from the most specific provider header available.
+        # It feeds both the idempotency cache and the session key, so
+        # providers that send no id fall back to a millisecond timestamp,
+        # which is unique enough for a single adapter instance.
         delivery_id = request.headers.get(
             "X-GitHub-Delivery",
             request.headers.get(
@@ -1156,9 +1117,7 @@ class WebhookAdapter(BasePlatformAdapter):
         # event must not run the agent twice.
         now = time.time()
         if not self._record_delivery_id(delivery_id, now):
-            logger.info(
-                "[webhook] Skipping duplicate delivery %s", delivery_id
-            )
+            logger.info("[webhook] Skipping duplicate delivery %s", delivery_id)
             return web.json_response(
                 {"status": "duplicate", "delivery_id": delivery_id},
                 status=200,
@@ -1174,9 +1133,7 @@ class WebhookAdapter(BasePlatformAdapter):
         if route_config.get("deliver_only"):
             delivery = {
                 "deliver": route_config.get("deliver", "log"),
-                "deliver_extra": self._render_delivery_extra(
-                    route_config.get("deliver_extra", {}), payload
-                ),
+                "deliver_extra": self._render_delivery_extra(route_config.get("deliver_extra", {}), payload),
                 "payload": payload,
             }
             logger.info(
@@ -1235,9 +1192,7 @@ class WebhookAdapter(BasePlatformAdapter):
         # answer; TTL cleanup bounds the dict instead.
         deliver_config = {
             "deliver": route_config.get("deliver", "log"),
-            "deliver_extra": self._render_delivery_extra(
-                route_config.get("deliver_extra", {}), payload
-            ),
+            "deliver_extra": self._render_delivery_extra(route_config.get("deliver_extra", {}), payload),
         }
         self._delivery_info[session_chat_id] = deliver_config
         self._delivery_info_created[session_chat_id] = now
@@ -1295,9 +1250,7 @@ class WebhookAdapter(BasePlatformAdapter):
             status=202,
         )
 
-    async def on_processing_complete(
-        self, event: "MessageEvent", outcome: Any
-    ) -> None:
+    async def on_processing_complete(self, event: "MessageEvent", outcome: Any) -> None:
         """Close the per-delivery webhook session when its run finishes.
 
         A webhook delivery is one-shot: the ``delivery_id`` is baked into the
@@ -1309,11 +1262,11 @@ class WebhookAdapter(BasePlatformAdapter):
         sessions would accumulate without bound and bloat ``state.db``.
 
         This hook is the only seam that fires at the true end of a run:
-        :meth:`BasePlatformAdapter._process_message_background` calls it
+        ``BasePlatformAdapter._process_message_background`` calls it
         after the handler returns, on success, failure, and cancellation
-        alike, so errored runs are reaped too. :meth:`handle_message`
+        alike, so errored runs are reaped too. ``handle_message``
         cannot be used for this because it is fire-and-forget and returns
-        before the run begins. :meth:`SessionDB.end_session` is
+        before the run begins. ``SessionDB.end_session`` is
         first-reason-wins and no-ops on a row that is already ended, so
         this never overwrites a ``compression`` or ``agent_close`` reason.
 
@@ -1322,21 +1275,16 @@ class WebhookAdapter(BasePlatformAdapter):
                 used, to rebuild the session key.
             outcome: The run outcome. Unused; the session is closed
                 regardless of whether the run succeeded.
-
-        Returns:
-            Nothing.
         """
         await self._end_webhook_session(event, event.source.chat_id)
 
-    async def _end_webhook_session(
-        self, event: "MessageEvent", session_chat_id: str
-    ) -> None:
+    async def _end_webhook_session(self, event: "MessageEvent", session_chat_id: str) -> None:
         """Mark a per-delivery webhook session as ended in ``state.db``.
 
         The persisted ``session_id`` is resolved through the gateway's
         session store using the same source the run was keyed on, so key
         construction matches exactly even under profile multiplexing. The
-        close goes through the public :meth:`SessionDB.end_session` API
+        close goes through the public ``SessionDB.end_session`` API
         rather than a hand-written UPDATE, so any bookkeeping that API
         performs stays consistent.
 
@@ -1346,14 +1294,9 @@ class WebhookAdapter(BasePlatformAdapter):
             session_chat_id: The ``webhook:{route}:{delivery_id}`` key,
                 used for logging only.
 
-        Returns:
-            Nothing. Every unavailable dependency is a silent no-op: a
-            missing runner, session store, or key builder simply means
-            there is nothing to close, and logging it would be noise.
-
         Note:
             The private ``_entries`` fallback exists only for stores or test
-            doubles that predate the ``peek_session_id`` accessor. Reading
+            doubles that lack the ``peek_session_id`` accessor. Reading
             through ``peek_session_id`` keeps the lookup under the store's
             lock, which the fallback necessarily gives up.
         """
@@ -1410,14 +1353,12 @@ class WebhookAdapter(BasePlatformAdapter):
 
     # ---- Signature validation ----
 
-    def _validate_signature(
-        self, request: "web.Request", body: bytes, secret: str
-    ) -> bool:
+    def _validate_signature(self, request: "web.Request", body: bytes, secret: str) -> bool:
         """Verify the request signature against *body* and *secret*.
 
         Vendor schemes are detected by which header is present, in a fixed
         priority order: Svix first (its header names are unique), then
-        GitHub, then GitLab, then the generic V2 HMAC, then the legacy V1
+        GitHub, then GitLab, then the generic V2 HMAC, then the body-only V1
         HMAC. A request is accepted only if exactly one scheme matches;
         any ambiguity fails closed.
 
@@ -1436,9 +1377,10 @@ class WebhookAdapter(BasePlatformAdapter):
             the caller maps that to 401.
 
         Note:
-            Comparisons always go through :func:`_hmac_str_equal` so the
+            Comparisons always go through ``_hmac_str_equal`` so the
             check is constant-time and cannot raise on a hostile header.
         """
+
         def _header(name: str) -> str:
             """Fetch a header case-insensitively.
 
@@ -1451,11 +1393,7 @@ class WebhookAdapter(BasePlatformAdapter):
                 lowercase names, but a proxy or an older client may
                 capitalise them, so all three are probed.
             """
-            return (
-                request.headers.get(name, "")
-                or request.headers.get(name.lower(), "")
-                or request.headers.get(name.upper(), "")
-            )
+            return request.headers.get(name, "") or request.headers.get(name.lower(), "") or request.headers.get(name.upper(), "")
 
         # Svix / AgentMail scheme:
         #   svix-id: msg_...
@@ -1479,9 +1417,7 @@ class WebhookAdapter(BasePlatformAdapter):
         # reproduced exactly or the comparison fails.
         gh_sig = request.headers.get("X-Hub-Signature-256", "")
         if gh_sig:
-            expected = "sha256=" + hmac.new(
-                secret.encode(), body, hashlib.sha256
-            ).hexdigest()
+            expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
             return _hmac_str_equal(gh_sig, expected)
 
         # GitLab does not HMAC at all: the token header carries the plain
@@ -1527,12 +1463,10 @@ class WebhookAdapter(BasePlatformAdapter):
                 )
                 return False
             signed_content = v2_timestamp.encode() + b"." + body
-            expected_v2 = hmac.new(
-                secret.encode(), signed_content, hashlib.sha256
-            ).hexdigest()
+            expected_v2 = hmac.new(secret.encode(), signed_content, hashlib.sha256).hexdigest()
             return _hmac_str_equal(v2_sig, expected_v2)
 
-        # Generic V1 (legacy): X-Webhook-Signature = <hex HMAC-SHA256 of body>.
+        # Generic V1 (body-only): X-Webhook-Signature = <hex HMAC-SHA256 of body>.
         # It has no replay protection: the signature covers only the body,
         # so a captured (body, signature) pair replays indefinitely with
         # nothing binding it to a specific delivery. It is still accepted,
@@ -1540,9 +1474,7 @@ class WebhookAdapter(BasePlatformAdapter):
         # above), and every route that uses it is warned about once.
         generic_sig = request.headers.get("X-Webhook-Signature", "")
         if generic_sig:
-            expected = hmac.new(
-                secret.encode(), body, hashlib.sha256
-            ).hexdigest()
+            expected = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
             route_name = request.match_info.get("route_name", "")
             if route_name not in self._v1_signature_warned:
                 self._v1_signature_warned.add(route_name)
@@ -1560,9 +1492,7 @@ class WebhookAdapter(BasePlatformAdapter):
         # Reject rather than accepting, so a provider that signed the
         # request in an unsupported scheme fails closed instead of
         # silently disabling authentication.
-        logger.debug(
-            "[webhook] Secret configured but no signature header found"
-        )
+        logger.debug("[webhook] Secret configured but no signature header found")
         return False
 
     def _validate_svix_signature(
@@ -1602,7 +1532,7 @@ class WebhookAdapter(BasePlatformAdapter):
             Non-``whsec_`` secrets are accepted as raw bytes to support
             providers that reuse Svix's header scheme with a plain shared
             secret. Both forms are compared with
-            :func:`_hmac_str_equal`, which keeps the check constant-time
+            ``_hmac_str_equal``, which keeps the check constant-time
             even when the header carries non-ASCII bytes.
         """
         if not (msg_id and timestamp and signature_header and secret):
@@ -1630,9 +1560,7 @@ class WebhookAdapter(BasePlatformAdapter):
             key = secret.encode()
 
         signed_content = msg_id.encode() + b"." + timestamp.encode() + b"." + body
-        expected = base64.b64encode(
-            hmac.new(key, signed_content, hashlib.sha256).digest()
-        ).decode()
+        expected = base64.b64encode(hmac.new(key, signed_content, hashlib.sha256).digest()).decode()
 
         # Secret rotation means several signatures can be sent at once; any
         # matching v1 entry is enough to accept.
@@ -1654,7 +1582,7 @@ class WebhookAdapter(BasePlatformAdapter):
         event_type: str,
         route_name: str,
     ) -> str:
-        """Render a prompt template with the webhook payload.
+        """Render the route's prompt template against the webhook payload.
 
         Placeholders are ``{name}`` tokens matched by
         ``\\{([a-zA-Z0-9_.]+)\\}``, so nested access uses dots:
@@ -1689,10 +1617,7 @@ class WebhookAdapter(BasePlatformAdapter):
         """
         if not template:
             truncated = json.dumps(payload, indent=2)[:4000]
-            return (
-                f"Webhook event '{event_type}' on route "
-                f"'{route_name}':\n\n```json\n{truncated}\n```"
-            )
+            return f"Webhook event '{event_type}' on route '{route_name}':\n\n```json\n{truncated}\n```"
 
         def _resolve(match: re.Match) -> str:
             """Resolve one ``{placeholder}`` match against the payload.
@@ -1721,12 +1646,10 @@ class WebhookAdapter(BasePlatformAdapter):
 
         return re.sub(r"\{([a-zA-Z0-9_.]+)\}", _resolve, template)
 
-    def _render_delivery_extra(
-        self, extra: dict, payload: dict
-    ) -> dict:
+    def _render_delivery_extra(self, extra: dict, payload: dict) -> dict:
         """Render template placeholders inside ``deliver_extra``.
 
-        Any string value is rendered with :meth:`_render_prompt`, so a
+        Any string value is rendered with ``_render_prompt``, so a
         route can point at the right destination per event, for example
         ``deliver_extra.chat_id: "{user.chat_id}"``. Non-string values are
         copied through unchanged, which is how numeric ids and booleans
@@ -1758,10 +1681,8 @@ class WebhookAdapter(BasePlatformAdapter):
 
     # ---- Response delivery ----
 
-    async def _direct_deliver(
-        self, content: str, delivery: dict
-    ) -> SendResult:
-        """Deliver *content* directly without invoking the agent.
+    async def _direct_deliver(self, content: str, delivery: dict) -> SendResult:
+        """Push *content* to the target without invoking the agent.
 
         Used by ``deliver_only`` routes: the rendered template becomes the
         literal message body, and we dispatch to the same delivery helpers
@@ -1782,13 +1703,9 @@ class WebhookAdapter(BasePlatformAdapter):
 
         # Fall through to the cross-platform dispatcher, which validates the
         # target name and routes via the gateway runner.
-        return await self._deliver_cross_platform(
-            deliver_type, content, delivery
-        )
+        return await self._deliver_cross_platform(deliver_type, content, delivery)
 
-    async def _deliver_github_comment(
-        self, content: str, delivery: dict
-    ) -> SendResult:
+    async def _deliver_github_comment(self, content: str, delivery: dict) -> SendResult:
         """Post a response as a GitHub PR comment through the ``gh`` CLI.
 
         Args:
@@ -1797,7 +1714,7 @@ class WebhookAdapter(BasePlatformAdapter):
                 ``deliver_extra`` carries ``repo`` and ``pr_number``.
 
         Returns:
-            A :class:`SendResult`. Failures are returned rather than
+            A ``SendResult``. Failures are returned rather than
             raised so the caller can report them instead of crashing the
             turn.
 
@@ -1812,12 +1729,8 @@ class WebhookAdapter(BasePlatformAdapter):
         pr_number = extra.get("pr_number", "")
 
         if not repo or not pr_number:
-            logger.error(
-                "[webhook] github_comment delivery missing repo or pr_number"
-            )
-            return SendResult(
-                success=False, error="Missing repo or pr_number"
-            )
+            logger.error("[webhook] github_comment delivery missing repo or pr_number")
+            return SendResult(success=False, error="Missing repo or pr_number")
 
         # Input validation, to prevent CLI argument injection.
         # pr_number must be a positive integer.
@@ -1826,20 +1739,14 @@ class WebhookAdapter(BasePlatformAdapter):
             if pr_int <= 0:
                 raise ValueError("non-positive")
         except (ValueError, TypeError):
-            logger.error(
-                "[webhook] invalid pr_number: %r", pr_number
-            )
-            return SendResult(
-                success=False, error="Invalid pr_number"
-            )
+            logger.error("[webhook] invalid pr_number: %r", pr_number)
+            return SendResult(success=False, error="Invalid pr_number")
 
         # repo must be a bare "owner/name" slug; anything with a slash in
         # the wrong place or shell metacharacters is rejected.
         if not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", repo):
             logger.error("[webhook] invalid repo format: %r", repo)
-            return SendResult(
-                success=False, error="Invalid repo format"
-            )
+            return SendResult(success=False, error="Invalid repo format")
 
         try:
             result = subprocess.run(
@@ -1858,30 +1765,19 @@ class WebhookAdapter(BasePlatformAdapter):
                 timeout=30,
             )
             if result.returncode == 0:
-                logger.info(
-                    "[webhook] Posted comment on %s#%s", repo, pr_number
-                )
+                logger.info("[webhook] Posted comment on %s#%s", repo, pr_number)
                 return SendResult(success=True)
             else:
-                logger.error(
-                    "[webhook] gh pr comment failed: %s", result.stderr
-                )
+                logger.error("[webhook] gh pr comment failed: %s", result.stderr)
                 return SendResult(success=False, error=result.stderr)
         except FileNotFoundError:
-            logger.error(
-                "[webhook] 'gh' CLI not found — install GitHub CLI for "
-                "github_comment delivery"
-            )
-            return SendResult(
-                success=False, error="gh CLI not installed"
-            )
+            logger.error("[webhook] 'gh' CLI not found — install GitHub CLI for github_comment delivery")
+            return SendResult(success=False, error="gh CLI not installed")
         except Exception as e:
             logger.error("[webhook] github_comment delivery error: %s", e)
             return SendResult(success=False, error=str(e))
 
-    async def _deliver_cross_platform(
-        self, platform_name: str, content: str, delivery: dict
-    ) -> SendResult:
+    async def _deliver_cross_platform(self, platform_name: str, content: str, delivery: dict) -> SendResult:
         """Route a response to another connected platform adapter.
 
         This is how ``deliver: telegram`` works: the webhook adapter
@@ -1891,13 +1787,13 @@ class WebhookAdapter(BasePlatformAdapter):
 
         Args:
             platform_name: Target platform name, as a
-                :class:`encre.gateway.config.Platform` member name.
+                ``encre.gateway.config.Platform`` member name.
             content: Text to send.
             delivery: The delivery descriptor; ``deliver_extra`` supplies
                 the destination ``chat_id`` and optional thread.
 
         Returns:
-            A :class:`SendResult` from the target adapter.
+            A ``SendResult`` from the target adapter.
 
         Note:
             Every failure mode returns a ``SendResult`` rather than
@@ -1913,9 +1809,7 @@ class WebhookAdapter(BasePlatformAdapter):
         try:
             target_platform = Platform(platform_name)
         except ValueError:
-            return SendResult(
-                success=False, error=f"Unknown platform: {platform_name}"
-            )
+            return SendResult(success=False, error=f"Unknown platform: {platform_name}")
 
         # Look in the default adapter set first. Under profile multiplexing
         # an adapter may only exist on a secondary profile, so fall back to

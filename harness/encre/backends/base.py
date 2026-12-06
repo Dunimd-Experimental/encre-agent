@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -40,7 +40,7 @@ Lifecycle
 BackendEvent types emitted by chat()
 -------------------------------------
 - :class:`BackendText` -- a text delta (streaming chunk).
-- :class:`BackendThinking` -- reasoning/thinking tokens (Anthropic, DeepSeek, Gemini).
+- :class:`BackendThinking` -- provider-native reasoning/thinking tokens.
 - :class:`BackendToolCallDelta` -- partial tool call name or arguments.
 - :class:`BackendToolCall` -- a complete tool call ready for execution.
 - :class:`BackendFinish` -- signals the end of the response with a finish reason.
@@ -58,7 +58,6 @@ from encre.utils.types import (
     BatchObject,
     BatchRequest,
     EmbeddingResponse,
-    ProviderFileContent,
     FileListResponse,
     FileObject,
     FineTuneEvent,
@@ -67,6 +66,7 @@ from encre.utils.types import (
     FineTuneJobList,
     ImageGenerationResponse,
     ModerationResponse,
+    ProviderFileContent,
     RealtimeSession,
     RealtimeSessionConfig,
     ResponseObject,
@@ -103,8 +103,8 @@ def format_backend_error(exc: BaseException, prefix: str = "") -> str:
             raw = ""
         if raw:
             # Try to lift the provider's structured error message out of the
-            # JSON body.  Many providers (OpenAI, Anthropic, Google, DeepSeek,
-            # Groq, ...) put the user-facing text under one of these keys.
+            # JSON body.  Providers put the user-facing text under one of
+            # these keys.
             try:
                 import json
                 payload = json.loads(raw)
@@ -173,6 +173,19 @@ def format_backend_error(exc: BaseException, prefix: str = "") -> str:
     return rendered
 
 
+# Standard usage keys copied verbatim when present.  Module-level constant:
+# normalize_usage runs at least once per turn per backend, so the key set is
+# materialized once at import time instead of being rebuilt on every call.
+_USAGE_STANDARD_KEYS = (
+    "input_tokens",
+    "output_tokens",
+    "total_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "cache_deleted_input_tokens",
+)
+
+
 def normalize_usage(raw: dict[str, Any] | None) -> dict[str, Any]:
     """Normalize provider-specific usage fields to the standard key set.
 
@@ -183,13 +196,15 @@ def normalize_usage(raw: dict[str, Any] | None) -> dict[str, Any]:
     and telemetry can compute cache hit ratios without provider-specific
     branches:
 
-    * OpenAI reports ``prompt_tokens`` / ``completion_tokens`` and cache hits
-      under ``prompt_tokens_details.cached_tokens`` (a subset of
-      ``prompt_tokens``).
-    * DeepSeek reports cache hits under ``prompt_cache_hit_tokens``.
-    * Gemini reports ``promptTokenCount`` / ``candidatesTokenCount`` and
-      implicit-cache hits under ``cachedContentTokenCount``.
-    * Anthropic already uses ``input_tokens`` / ``output_tokens`` and reports
+    * The OpenAI protocol reports ``prompt_tokens`` / ``completion_tokens``
+      and cache hits under ``prompt_tokens_details.cached_tokens`` (a subset
+      of ``prompt_tokens``).
+    * Some OpenAI-compatible providers report cache hits under
+      ``prompt_cache_hit_tokens``.
+    * The Google protocol reports ``promptTokenCount`` /
+      ``candidatesTokenCount`` and implicit-cache hits under
+      ``cachedContentTokenCount``.
+    * The Anthropic protocol uses ``input_tokens`` / ``output_tokens`` and reports
       ``cache_read_input_tokens`` / ``cache_creation_input_tokens``
       separately; ``cache_deleted_input_tokens`` is passed through when
       present.
@@ -202,17 +217,7 @@ def normalize_usage(raw: dict[str, Any] | None) -> dict[str, Any]:
     """
     if not isinstance(raw, dict):
         return {}
-    out: dict[str, Any] = {}
-    for key in (
-        "input_tokens",
-        "output_tokens",
-        "total_tokens",
-        "cache_read_input_tokens",
-        "cache_creation_input_tokens",
-        "cache_deleted_input_tokens",
-    ):
-        if key in raw:
-            out[key] = raw[key]
+    out: dict[str, Any] = {key: raw[key] for key in _USAGE_STANDARD_KEYS if key in raw}
     # OpenAI-style naming -> standard triplet.
     if "prompt_tokens" in raw:
         out.setdefault("input_tokens", raw["prompt_tokens"])
@@ -225,9 +230,12 @@ def normalize_usage(raw: dict[str, Any] | None) -> dict[str, Any]:
     details = raw.get("prompt_tokens_details")
     if isinstance(details, dict):
         cached += details.get("cached_tokens", 0) or 0
-    # DeepSeek: prompt_cache_hit_tokens
+    # OpenAI-compatible cache-hit field.
     cached += raw.get("prompt_cache_hit_tokens", 0) or 0
-    # Gemini: cachedContentTokenCount (subset of promptTokenCount)
+    # Together AI reports cache hits flat at the top level of ``usage`` on
+    # some non-reasoning models (verified 2026-12-06, together.ai docs).
+    cached += raw.get("cached_tokens", 0) or 0
+    # Google-protocol cache-hit field (subset of promptTokenCount).
     cached += raw.get("cachedContentTokenCount", 0) or 0
     if cached > 0:
         out["cache_read_input_tokens"] = cached + (out.get("cache_read_input_tokens", 0) or 0)
@@ -242,30 +250,35 @@ class BaseBackend(ABC):
     implementations for optional capabilities (thinking, prompt caching, token
     counting) that subclasses may override when the provider supports them.
 
-    Provider backends and their 2026 model support:
+    The base package implements the four wire protocols only:
 
-    +-----------------------+-----------------------------------------------+
-    | Backend               | 2026 models                                   |
-    +-----------------------+-----------------------------------------------+
-    | OpenAIBackend         | GPT-4.1, GPT-4.1 Mini/Nano, GPT-5.x, o3,     |
-    |                       | o4-mini (GPT-4o deprecated)                   |
-    | AnthropicBackend      | Claude Opus 4.6/4.7, Sonnet 4.5/4.6,         |
-    |                       | Haiku 4.5                                      |
-    | GoogleBackend         | Gemini 2.5 Pro, Gemini 2.5 Flash              |
-    | DeepSeekBackend       | DeepSeek V4-Flash, V4-Pro                     |
-    |                       | (deepseek-chat/reasoner deprecated Jul 2026)  |
-    | GroqBackend           | Llama 3.3 70B, Llama 4 Scout, GPT-OSS 120B   |
-    | OllamaBackend         | Any model served by a local Ollama instance    |
-    | LocalBackend          | Any Hugging Face transformers model            |
-    | BedrockBackend        | Claude, Llama, Mistral via AWS Bedrock         |
-    | OpenAICompatibleBackend| vLLM, SGLang, LiteLLM, llama.cpp, etc.       |
-    +-----------------------+-----------------------------------------------+
+    +---------------------------+-------------------------------------------+
+    | Backend                   | Protocol                                  |
+    +---------------------------+-------------------------------------------+
+    | OpenAIBackend             | OpenAI Responses / Chat Completions       |
+    | OpenAICompatibleBackend   | OpenAI Responses / Chat Completions       |
+    | AnthropicBackend          | Anthropic Messages                        |
+    | GoogleBackend             | Google Gemini                             |
+    +---------------------------+-------------------------------------------+
+
+    Vendor differences are declared as ``ProviderProfile`` data in the
+    product layer (``encre.provider_catalog``).  No model list or built-in
+    model is defined here: the model always comes from user configuration.
     """
 
     # User-configured sampling overrides (provider "advanced config").
     # Populated generically by ``create_backend``; request builders merge
     # these into the outgoing payload when non-empty.
     sampling_overrides: dict[str, Any] = {}
+
+    # Media kinds the provider's own chat API documents as inline input.
+    # This is the single declaration consumed by request conversion (which
+    # kinds become native parts and which degrade to a text note) and by the
+    # capability probe (which kinds are reported to the settings dialog).
+    # Subclasses override it with their real surface: the OpenAI and Anthropic
+    # protocols take image + PDF, the Google protocol also takes audio + video,
+    # and every other relay takes images only.
+    multimodal_input_kinds: frozenset[str] = frozenset({"image"})
 
     def _merge_sampling_overrides(
         self, data: dict[str, Any], mapping: dict[str, str] | None = None,
@@ -296,7 +309,7 @@ class BaseBackend(ABC):
         stream: bool = True,
         enable_caching: bool = False,
         cache_edits_state: Any = None,
-    ) -> AsyncGenerator[BackendEvent, None]:
+    ) -> AsyncGenerator[BackendEvent]:
         """Send a chat completion request and stream back events.
 
         This is the central method of every backend.  It accepts an OpenAI-format
@@ -317,7 +330,7 @@ class BaseBackend(ABC):
             stream: If True (default), yields text/tool deltas as they arrive.
                 If False, yields the complete response as a single burst.
             enable_caching: If True, enables prompt caching optimisations
-                (Anthropic, OpenAI, DeepSeek V4 support this).
+                (subject to provider support).
 
         Yields:
             BackendEvent items: :class:`BackendText`, :class:`BackendThinking`,
@@ -340,17 +353,10 @@ class BaseBackend(ABC):
         """Return the maximum context window size in tokens.
 
         This value is used by the agent loop to decide when context compaction
-        is needed.  The returned value should reflect the model's actual limit,
-        not a provider default.
-
-        2026 reference values:
-        - GPT-4.1 family: 1,048,576 (1M)
-        - GPT-5.x: 128,000-400,000 (varies by variant)
-        - Claude Opus/Sonnet 4.6: 200,000 (1M in beta)
-        - Gemini 2.5 Pro: 1,048,576 (1M)
-        - DeepSeek V4: 1,048,576 (1M)
-        - Groq models: 131,072
-        - Ollama: varies by model (default 8,192-131,072)
+        is needed.  The returned value must reflect the caller's configured
+        model limit; the base ships no built-in model table, so implementations
+        resolve it from explicit configuration, the user's model registry, or a
+        protocol-level fallback -- never from a model-name heuristic.
         """
         ...
 
@@ -394,8 +400,8 @@ class BaseBackend(ABC):
         """Release any resources held by this backend.
 
         This includes closing HTTP client sessions (httpx.AsyncClient),
-        shutting down thread pools (LocalBackend), and releasing GPU memory.
-        Called by the agent loop when the backend is no longer needed.
+        shutting down thread pools, and releasing GPU memory.  Called by the
+        agent loop when the backend is no longer needed.
         """
         pass
 

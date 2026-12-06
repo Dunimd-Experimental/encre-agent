@@ -1,25 +1,27 @@
-# ea-skill-byted-las-video-edit
+# Byted LAS Video Edit
 
-EA (Encre Agent) system-default skill package.
+Smart video editing via `las-cli`: describe segments/people/events to keep in natural language, and automatically extract clips from long videos.
 
-| Field | Value |
-| --- | --- |
-| Skill | `byted-las-video-edit` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A smart video-editing skill built on Volcano Engine's `las-cli`. It lets the agent find the segments the user actually wants from a long video by describing them in natural language — keeping a person, a speaker, or a specific event — and then automatically extracts those clips. Reference images can be used for person/object matching.
 
-```
-ea-skill-byted-las-video-edit/
-  pyproject.toml
-  ea_skill_byted_las_video_edit/
-    __init__.py
-    plugin.py
-    skills/
-      byted-las-video-edit/   # SKILL.md + references/assets
-```
+The workflow is strictly ordered:
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+1. **Prerequisite check** — confirm `las-cli` is installed and authenticated.
+2. **Initialization & preparation** — upload the source video and prepare the input reference.
+3. **Price estimation** — the `las-cli price` output is authoritative and must be confirmed by the user before executing.
+4. **Execute & present** — run the task and present the command results directly; do **not** simplify, modify, or summarize them.
+5. **Troubleshooting** — if a step fails, follow the skill's diagnostic checklist.
+
+## How to use
+
+Trigger it when the user wants to edit, trim, or search video content through natural-language descriptions — "find the segment where X happens", "extract the highlight", or "smart edit this video".
+
+## Configuration
+
+Requires the `las-cli` (Volcengine) CLI installed and authenticated, plus the configured region/credentials. Pricing must be confirmed before any billed run.
+
+## Requirements
+
+Bundled with Encre Agent; requires `las-cli` and the Volcengine credentials.

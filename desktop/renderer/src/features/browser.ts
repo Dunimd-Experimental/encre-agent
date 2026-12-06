@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -21,10 +21,15 @@
  */
 
 import { EALoader } from "./ealoader.js";
-import { getState, isEnabled, subscribe } from "../core/state.js";
+import { getState, isEnabled, subscribe, showToast } from "../core/state.js";
+import { Dialog } from "../ui/dialog.js";
 import { sendSetCdpUrl } from "../core/ws.js";
 import { t, onLocaleChange, applyI18n } from "./i18n.js";
 import { createAgentControlOverlay, AgentControlOverlayHandle } from "./agent-control.js";
+import { setBrowserScopeChecker } from "../ui/keybind-scope.js";
+import { parseJsonArray, tryParseJson } from "../core/json.js";
+import { lucideIcon } from "../ui/primitives.js";
+import { fileTypeGlyph } from "../ui/icons.js";
 
 interface BookmarkEntry {
   date_added: string;
@@ -34,6 +39,7 @@ interface BookmarkEntry {
   name: string;
   type: "url" | "folder";
   url?: string;
+  icon?: string;
   children?: BookmarkEntry[];
 }
 
@@ -56,9 +62,98 @@ interface BookmarksData {
   version: number;
 }
 
+/** One row of the downloads flyout (mirrors the main-process record). A push
+ *  with state "removed" means the row with that id was deleted elsewhere.
+ *  `sourceId` is the guest webContents that started the transfer — only the
+ *  view hosting that guest auto-opens its flyout on a new download.
+ *  `exists` (set by main on fetch) is false once the file was moved/deleted
+ *  from its recorded path — the row then renders a strikethrough. */
+interface DownloadRecord {
+  id: string;
+  filename: string;
+  url: string;
+  path: string;
+  state: string;
+  receivedBytes: number;
+  totalBytes: number;
+  startedAt: number;
+  sourceId?: number;
+  exists?: boolean;
+  /** File identity captured at completion (see main.ts); unused by the row
+   *  renderer but kept so the type mirrors the persisted record. */
+  fileId?: number;
+  fileBirth?: number;
+  fileMtime?: number;
+  fileSize?: number;
+}
+
 const LOAD_TIMEOUT_MS = 30000;
 /** Delay before the loading indicator appears, so fast loads never flash it. */
 const LOADING_INDICATOR_DELAY_MS = 200;
+
+// ── Active-instance registry for the browser/ESD shortcuts ─────────────
+// Every BrowserView registers itself; the most recently INTERACTED one (last
+// pointerdown/focus inside its container) is the shortcut target. The
+// `browser` keybind scope resolves through this registry, so the keys fire
+// only while a browser panel is actually visible — otherwise they fall
+// through to the page beneath.
+const liveBrowserViews = new Set<BrowserView>();
+let lastActiveBrowserView: BrowserView | null = null;
+
+/** Most recently active live BrowserView, or the only one alive. */
+export function activeBrowserView(): BrowserView | null {
+  if (lastActiveBrowserView && !lastActiveBrowserView._isDestroyedForScope() && lastActiveBrowserView.container.isConnected) {
+    return lastActiveBrowserView;
+  }
+  for (const v of liveBrowserViews) {
+    if (!v._isDestroyedForScope() && v.container.isConnected) return v;
+  }
+  return null;
+}
+
+/** Whether a browser surface (session panel tab or the ESD sub-app browser)
+ *  is currently rendered — gates the `browser` keybind scope. */
+export function browserSurfaceActive(): boolean {
+  const v = activeBrowserView();
+  if (!v) return false;
+  // A tab switched away hides its container with CSS (offsetParent null);
+  // only a painted panel counts as the foreground.
+  return v.container.offsetParent !== null;
+}
+
+/**
+ * Run a browser/ESD shortcut action on the active browser view.
+ * Called from the keybind dispatcher (app.ts) AND from the main-process
+ * guest relay (`browser-shortcut-relay` IPC) for keys pressed while the
+ * guest webview itself owns keyboard focus.
+ */
+export function dispatchBrowserShortcut(id: string): void {
+  const v = activeBrowserView();
+  if (!v) return;
+  switch (id) {
+    case "browser_back": v.goBack(); break;
+    case "browser_forward": v.goForward(); break;
+    case "browser_reload": v.reload(); break;
+    case "browser_bookmark": v.toggleBookmark(); break;
+    case "browser_bookmarks": v.toggleBookmarksFlyout(); break;
+    case "browser_settings": v.openBrowserSettings(); break;
+    case "browser_new_tab": v.requestNewBlankTab(); break;
+  }
+}
+
+// Scope wiring + main-process guest relay (module init, single call site).
+setBrowserScopeChecker(browserSurfaceActive);
+try {
+  const _api = (window as any).electronAPI;
+  if (_api?.onBrowserShortcut) {
+    _api.onBrowserShortcut((id: string) => {
+      try { dispatchBrowserShortcut(String(id)); } catch {}
+    });
+  }
+} catch {}
+
+/** Checkmark glyph used by the bookmark action sheet's copy feedback. */
+const CHECK_ICON = '<path d="M20 6 9 17l-5-5"/>';
 
 /**
  * Page-side credential capture script, injected into every document of the
@@ -82,8 +177,7 @@ const CRED_CAPTURE_SCRIPT = String.raw`(function () {
   function removeSS(k) { try { sessionStorage.removeItem(k); } catch (e) {} }
 
   function queue(entry) {
-    var q = [];
-    try { q = JSON.parse(readSS('__encre_cred_queue') || '[]'); } catch (e) { q = []; }
+    var q = parseJsonArray(readSS('__encre_cred_queue') || '[]');
     q.push(entry);
     writeSS('__encre_cred_queue', JSON.stringify(q));
   }
@@ -136,8 +230,7 @@ const CRED_CAPTURE_SCRIPT = String.raw`(function () {
     var raw = readSS('__encre_cred_pending');
     if (!raw) return;
     removeSS('__encre_cred_pending');
-    var p = null;
-    try { p = JSON.parse(raw); } catch (e) {}
+    var p: any = tryParseJson(raw);
     if (!p) return;
     if (Date.now() - (p._t || 0) > maxAge) return;
     queue({ origin: p.origin, username: p.username, password: p.password, kind: p.kind, url: p.url, created_at: p.created_at });
@@ -200,8 +293,7 @@ const CRED_CAPTURE_SCRIPT = String.raw`(function () {
   checkNavigation();
 
   window.__encreDrainCreds = function () {
-    var q = [];
-    try { q = JSON.parse(readSS('__encre_cred_queue') || '[]'); } catch (e) { q = []; }
+    var q = parseJsonArray(readSS('__encre_cred_queue') || '[]');
     if (q.length) writeSS('__encre_cred_queue', '[]');
     return q;
   };
@@ -380,6 +472,10 @@ export interface BrowserViewOptions {
   onUrlChange?: (url: string) => void;
   onFaviconChange?: (favicon: string) => void;
   onNewWindow?: (url: string) => void;
+  /** A new BLANK tab was requested (Ctrl+T on the browser surface). The
+   *  browser view can't create tabs itself — the session manager owns the
+   *  tab strip — so it delegates through this callback. */
+  onNewBlankTab?: () => void;
   onDialog?: (type: string, message: string, defaultPromptText: string, respond: (value: string | null) => void) => void;
   onPermissionRequest?: (permission: string, origin: string, details: any) => void;
   /** The page registered a beforeunload handler and tried to leave — show
@@ -398,8 +494,9 @@ export interface BrowserViewOptions {
  * navigation, a new tab, or a guest swap cannot dodge it, because whichever
  * view ends up hosting the operated page is already locked by definition.
  * A per-window broadcast from main keeps every renderer in sync; views
- * created mid-operation inherit the current state at construction. */
-const liveBrowserViews = new Set<BrowserView>();
+ * created mid-operation inherit the current state at construction.
+ * The live-view registry at the top of this file (liveBrowserViews) is
+ * shared here: every constructed view is already tracked in it. */
 let agentControlListenerBound = false;
 
 /* ── beforeunload guard fan-out ──────────────────────────────────────────
@@ -418,7 +515,7 @@ function bindUnloadRequestFanout(): void {
     unloadGuardTargets.get(wcId)?.handleUnloadRequest();
   });
 }
-/** Whether a browser (or future computer-use) tool call is running. */
+/** Whether a browser tool call is running. */
 let agentControlActive = false;
 /** Whether the user took over mid-operation (pill switches, input released). */
 let agentControlTakenOver = false;
@@ -488,12 +585,37 @@ export class BrowserView {
   private _onUrlChange?: (url: string) => void;
   private _onFaviconChange?: (favicon: string) => void;
   private _onNewWindow?: (url: string) => void;
+  private _onNewBlankTab?: () => void;
   private _onDialog?: (type: string, message: string, defaultPromptText: string, respond: (value: string | null) => void) => void;
   private _onPermissionRequest?: (permission: string, origin: string, details: any) => void;
   private _onBeforeUnload?: (respond: (allow: boolean) => void) => void;
   private _settingsBtn: HTMLButtonElement;
   private _bookmarks: BookmarksData | null = null;
   private _starBtn: HTMLButtonElement;
+  private _bookmarksBtn: HTMLButtonElement;
+  private _bookmarksMenu: HTMLDivElement | null = null;
+  private _bookmarksDocClick: ((e: MouseEvent) => void) | null = null;
+  private _downloadsBtn: HTMLButtonElement;
+  private _downloadsMenu: HTMLDivElement | null = null;
+  private _downloadsDocClick: ((e: MouseEvent) => void) | null = null;
+  /** Latest known download records (from IPC push + fetches on open). */
+  private _lastDownloadRecords: DownloadRecord[] = [];
+  private _unsubDownloadProgress: (() => void) | null = null;
+  /** Periodically re-checks whether each row's file still exists while the
+   *  flyout is open, so deleting the file on disk updates the strikethrough
+   *  without closing + reopening the menu. Cleared on close / destroy. */
+  private _downloadsPollTimer: number | null = null;
+  /** Record ids whose first progress push already auto-opened this view's
+   *  flyout — a download must not re-open it on every byte that arrives. */
+  private _autoOpenedDownloadIds = new Set<string>();
+  /** Page favicon URL reported by page-favicon-updated, captured at bookmark
+   *  save time so the stored icon is the site's REAL icon (not /favicon.ico). */
+  private _currentFavicon = "";
+  /** Bookmark URLs whose icon backfill is already in flight (one-shot guard —
+   *  avoids re-fetching the same site on every flyout re-open). */
+  private _backfilledIcons = new Set<string>();
+  /** Marks the most-recently-interacted panel for browser/ESD shortcuts. */
+  private _activityHandler: (() => void) | null = null;
   private _unsubLocale: (() => void) | null = null;
   /** Key of the CSS injected into the webview via insertCSS, kept so we can
    *  remove + re-insert it when the host theme flips (re-inject) or destroy. */
@@ -516,12 +638,20 @@ export class BrowserView {
     return this._agentOverlay;
   }
 
+  /** Lifecycle flag for the module-level shortcut registry (private `_destroyed`
+   *  stays non-public; the registry only needs a boolean). Only user
+   *  interaction inside a live panel promotes it to the shortcut target. */
+  _isDestroyedForScope(): boolean {
+    return this._destroyed;
+  }
+
   constructor(container: HTMLElement, options: BrowserViewOptions = {}) {
     this.container = container;
     this._onTitleChange = options.onTitleChange;
     this._onUrlChange = options.onUrlChange;
     this._onFaviconChange = options.onFaviconChange;
     this._onNewWindow = options.onNewWindow;
+    this._onNewBlankTab = options.onNewBlankTab;
     this._onDialog = options.onDialog;
     this._onPermissionRequest = options.onPermissionRequest;
     this._onBeforeUnload = options.onBeforeUnload;
@@ -536,18 +666,29 @@ export class BrowserView {
     container.innerHTML = `
       <div class="browser-nav-bar${compact}">
         <button class="browser-nav-btn" data-nav="back" data-i18n-title="browserNav.back">
-          <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
+          ${lucideIcon("chevron-left")}
         </button>
         <button class="browser-nav-btn" data-nav="forward" data-i18n-title="browserNav.forward">
-          <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
+          ${lucideIcon("chevron-right")}
         </button>
         <button class="browser-nav-btn" data-nav="reload" data-i18n-title="browserNav.reload">
-          <svg viewBox="0 0 24 24"><path d="M23 4v6h-6M1 20v-6h6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
+          ${lucideIcon("rotate-cw")}
         </button>
-        <input type="text" class="browser-url-input" value="${startUrl}" placeholder="${localePlaceholder}" data-i18n-placeholder="browserNav.searchOrEnter" spellcheck="false" />
-        <button class="browser-star-btn" data-i18n-title="browserNav.bookmark">☆</button>
+        <div class="browser-url-field">
+          <input type="text" class="browser-url-input" placeholder="${localePlaceholder}" data-i18n-placeholder="browserNav.searchOrEnter" spellcheck="false" />
+          <button class="browser-star-btn" data-i18n-title="browserNav.bookmark" type="button">
+            ${lucideIcon("star")}
+          </button>
+        </div>
+        <button class="browser-bookmarks-btn" data-i18n-title="browserNav.bookmarks" type="button">
+          ${lucideIcon("bookmark")}
+        </button>
+        <button class="browser-downloads-btn" data-i18n-title="browserNav.downloads" type="button">
+          ${lucideIcon("download")}
+          <span class="browser-dl-badge" hidden></span>
+        </button>
         <button class="browser-settings-btn" data-i18n-title="browserNav.settings">
-          <svg viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="2" fill="none"/></svg>
+          ${lucideIcon("settings")}
         </button>
       </div>
       <div class="browser-webview-wrap">
@@ -556,7 +697,7 @@ export class BrowserView {
           <div class="browser-status-loading"></div>
           <div class="browser-status-error hidden">
             <div class="si-empty-center browser-error-state">
-              <i data-lucide="cloud-off" class="lucide"></i>
+              ${lucideIcon("cloud-off")}
               <div class="si-empty-title" data-i18n="browserNav.failedToLoad">Failed to load</div>
               <div class="si-empty-sub" data-i18n="browserNav.checkConnection">The page could not be loaded. Please check your connection and try again.</div>
             </div>
@@ -565,6 +706,10 @@ export class BrowserView {
       </div>`;
 
     this.urlInput = container.querySelector(".browser-url-input") as HTMLInputElement;
+    // Set the address as a property, never as an HTML attribute: interpolating
+    // a URL into `value="..."` broke on `&`, `"` and `<`, and non-ASCII paths
+    // showed up percent-encoded (garbled) until the first navigation event.
+    this.urlInput.value = this._toDisplayUrl(startUrl || "");
     this.statusEl = container.querySelector(".browser-webview-status");
     this.loadingEl = container.querySelector(".browser-status-loading");
     this.errorEl = container.querySelector(".browser-status-error");
@@ -573,6 +718,8 @@ export class BrowserView {
     this._settingsBtn = container.querySelector(".browser-settings-btn") as HTMLButtonElement;
 
     this._starBtn = container.querySelector(".browser-star-btn") as HTMLButtonElement;
+    this._bookmarksBtn = container.querySelector(".browser-bookmarks-btn") as HTMLButtonElement;
+    this._downloadsBtn = container.querySelector(".browser-downloads-btn") as HTMLButtonElement;
 
     applyI18n();
     if (typeof (window as any).lucide !== "undefined") {
@@ -580,7 +727,37 @@ export class BrowserView {
     }
     this._bindSettings();
     this._bindStarButton();
+    this._bindBookmarksButton();
+    this._bindDownloadsButton();
     this.loadBookmarks();
+    // Live-update an open downloads flyout while a transfer is in flight, and
+    // auto-open it the moment a NEW download begins in THIS view — the user
+    // must see a transfer started without hunting for the button (Edge/Chrome
+    // pop the download bubble automatically for the same reason).
+    const downloadApi = window.electronAPI as any;
+    if (typeof downloadApi?.onBrowserDownloadProgress === "function") {
+      this._unsubDownloadProgress = downloadApi.onBrowserDownloadProgress((rec: DownloadRecord) => {
+        // Preserve a previously-known `exists` (row already rendered a
+        // strikethrough) across status pushes; a brand-new record is a live
+        // transfer, so its file exists by definition.
+        if (typeof rec.exists !== "boolean") {
+          const prev = this._lastDownloadRecords.find((r) => r.id === rec.id);
+          rec.exists = prev ? prev.exists : true;
+        }
+        this._lastDownloadRecords = this._lastDownloadRecords.filter((r) => r.id !== rec.id);
+        if (rec.state !== "removed") this._lastDownloadRecords.unshift(rec);
+        this._updateDownloadsBadge();
+        if (!this._autoOpenedDownloadIds.has(rec.id)) {
+          this._autoOpenedDownloadIds.add(rec.id);
+          if ((rec.state === "progress" || rec.state === "paused")
+              && (!rec.sourceId || rec.sourceId === this._webContentsId)
+              && !this._downloadsMenu && !this._destroyed) {
+            this._openDownloadsMenu();
+          }
+        }
+        this._renderDownloadRows();
+      });
+    }
     this._unsubLocale = onLocaleChange(() => applyI18n());
 
     const wv = container.querySelector("webview") as any;
@@ -589,6 +766,16 @@ export class BrowserView {
     this.bindEvents();
     this.bindNavButtons();
     this.bindUrlInput();
+
+    // ── Shortcut-registry registration ─────────────────────────────────
+    // Any pointerdown / focus inside this panel (including on the nav bar —
+    // outside the webview's shadow of event swallowing) promotes it to the
+    // shortcut target, so Alt+Left etc. always apply to the panel the user
+    // is actually looking at.
+    liveBrowserViews.add(this);
+    this._activityHandler = () => { lastActiveBrowserView = this; };
+    this.container.addEventListener("pointerdown", this._activityHandler, true);
+    this.container.addEventListener("focusin", this._activityHandler, true);
     // Re-assert the 100% zoom lock on any layout change. The factor is a
     // constant now (see applyZoom) — this is purely a guard, so resizing the
     // side panel or the window can never rescale the page again.
@@ -713,6 +900,16 @@ export class BrowserView {
 
   canGoForward(): boolean {
     try { return this.webview.canGoForward(); } catch { return false; }
+  }
+
+  /** Back/forward buttons render solid when navigation is possible and ghosted
+   *  (faded) when not. Driven by the guest's live navigation history; must run
+   *  after every committed navigation and after the view first attaches. */
+  private _updateNavButtons(): void {
+    const back = this.container.querySelector<HTMLButtonElement>('[data-nav="back"]');
+    const forward = this.container.querySelector<HTMLButtonElement>('[data-nav="forward"]');
+    if (back) back.disabled = !this.canGoBack();
+    if (forward) forward.disabled = !this.canGoForward();
   }
 
   isLoading(): boolean {
@@ -981,6 +1178,12 @@ ${browserForceLightPage() ? ":root, :host { color-scheme: light !important; }" :
 
   destroy(): void {
     this._destroyed = true;
+    this._closeBookmarksMenu();
+    this._closeDownloadsMenu();
+    if (this._unsubDownloadProgress) {
+      this._unsubDownloadProgress();
+      this._unsubDownloadProgress = null;
+    }
     if (this._webContentsId) unloadGuardTargets.delete(this._webContentsId);
     this._hideAgentOverlay();
     liveBrowserViews.delete(this);
@@ -1008,6 +1211,16 @@ ${browserForceLightPage() ? ":root, :host { color-scheme: light !important; }" :
       this._unsubLocale();
       this._unsubLocale = null;
     }
+    // Leave the shortcut registry (see constructor).
+    liveBrowserViews.delete(this);
+    if (lastActiveBrowserView === this) lastActiveBrowserView = null;
+    if (this._activityHandler) {
+      try {
+        this.container.removeEventListener("pointerdown", this._activityHandler, true);
+        this.container.removeEventListener("focusin", this._activityHandler, true);
+      } catch {}
+      this._activityHandler = null;
+    }
     if (this.loader) {
       this.loader.destroy();
       this.loader = null;
@@ -1025,35 +1238,619 @@ ${browserForceLightPage() ? ":root, :host { color-scheme: light !important; }" :
     this.container.innerHTML = "";
   }
 
+  // ── Shortcut entry points (keybind dispatcher + guest relay) ───────────
+  // The nav-bar click handlers below delegate to these same methods, so a
+  // click and its Edge-parity shortcut behave IDENTICALLY, always.
+
+  /** Gear: open the browser settings card (routed to the MAIN window from
+   *  the ESD, exactly like clicking the gear). */
+  /** Delegate a blank-tab request to the session manager (Ctrl+T). */
+  requestNewBlankTab(): void {
+    this._onNewBlankTab?.();
+  }
+
+  openBrowserSettings(): void {
+    if (this._destroyed) return;
+    const isChild = document.body.classList.contains("child-mode");
+    if (isChild) {
+      const api = (window as any).electronAPI;
+      if (!api?.openSettings) {
+        console.warn("[browser] electronAPI.openSettings unavailable in child window");
+        return;
+      }
+      api.openSettings("assist-browser").catch((err: unknown) => {
+        console.error("[browser] openSettings failed", err);
+      });
+    } else {
+      window.dispatchEvent(new CustomEvent("open-settings-panel", { detail: { panel: "assist-browser" } }));
+    }
+  }
+
+  /** Star: save/remove the current page (requires a real navigated URL). */
+  toggleBookmark(): void {
+    if (this._destroyed) return;
+    const raw = this.getUrl();
+    if (!raw || raw === "about:blank" || raw.startsWith("chrome-error://")) return;
+    const url = raw.replace(/\/+$/, "");
+    const api = (window as any).electronAPI;
+    if (!api) return;
+    const refresh = () => this.loadBookmarks();
+    if (this._isBookmarked(url)) {
+      api.removeBookmark(url).then(refresh).catch((err: unknown) => {
+        console.error("[browser] removeBookmark failed", err);
+      });
+    } else {
+      const title = this.getTitle();
+      // Pass the page's own favicon URL (page-favicon-updated) so main can
+      // store the site's REAL icon instead of guessing at /favicon.ico.
+      api.addBookmark({ url, title, faviconUrl: this._currentFavicon || undefined }).then(refresh).catch((err: unknown) => {
+        console.error("[browser] addBookmark failed", err);
+      });
+    }
+  }
+
+  /** Bookmarks flyout: open it (or close it if already open). */
+  toggleBookmarksFlyout(): void {
+    if (this._destroyed) return;
+    if (this._bookmarksMenu) {
+      this._closeBookmarksMenu();
+      return;
+    }
+    void this.loadBookmarks().then(() => this._openBookmarksMenu());
+  }
+
   private _bindSettings(): void {
     this._settingsBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      const isChild = document.body.classList.contains("child-mode");
-      if (isChild) {
-        const api = (window as any).electronAPI;
-        if (api?.openSettings) {
-          api.openSettings("browser");
-        }
-      } else {
-        window.dispatchEvent(new CustomEvent("open-settings-panel", { detail: { panel: "browser" } }));
-      }
+      // Same path as the Ctrl+Alt+, shortcut — one behaviour, two triggers.
+      this.openBrowserSettings();
     });
   }
 
   private _bindStarButton(): void {
     this._starBtn.addEventListener("click", () => {
-      const raw = this.getUrl();
-      if (!raw || raw === "about:blank" || raw.startsWith("chrome-error://")) return;
-      const url = raw.replace(/\/+$/, "");
-      const api = (window as any).electronAPI;
-      if (!api) return;
-      if (this._isBookmarked(url)) {
-        api.removeBookmark(url).then(() => this.loadBookmarks());
+      // Same path as the Ctrl+D shortcut — one behaviour, two triggers.
+      this.toggleBookmark();
+    });
+  }
+
+  /** Toggle the bookmarks flyout. It lists saved WEB PAGES only (type "url"),
+   *  flattened from both roots — folders are not drilled into. Clicking an
+   *  entry navigates the active webview. */
+  private _bindBookmarksButton(): void {
+    this._bookmarksBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      // Same path as the Ctrl+Alt+B shortcut — one behaviour, two triggers.
+      this.toggleBookmarksFlyout();
+    });
+  }
+
+  private _openBookmarksMenu(): void {
+    this._closeBookmarksMenu();
+    // Only one toolbar flyout at a time: opening bookmarks dismisses downloads.
+    this._closeDownloadsMenu();
+    const menu = document.createElement("div");
+    menu.className = "browser-bookmarks-menu";
+    const entries: BookmarkEntry[] = [];
+    if (this._bookmarks) {
+      for (const root of [this._bookmarks.roots.bookmark_bar, this._bookmarks.roots.other]) {
+        for (const child of root.children) {
+          if (child.type === "url") entries.push(child);
+        }
+      }
+    }
+    if (entries.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "browser-bookmarks-empty";
+      // `noBookmarks` lives under `settings`, not `browserNav` (the browserNav
+      // object has no such key, so `t()` fell back to the English default and
+      // the empty state read untranslated in every other locale).
+      empty.textContent = t("settings.noBookmarks");
+      menu.appendChild(empty);
+    } else {
+      for (const b of entries) {
+        menu.appendChild(this._buildBookmarkItem(b));
+      }
+    }
+    // Mount inside the nav bar so `position:absolute` anchors to the toolbar
+    // (the container is a plain flex column with no positioning context).
+    this._bookmarksBtn.closest(".browser-nav-bar")?.appendChild(menu);
+    this._bookmarksMenu = menu;
+    this._bookmarksDocClick = (ev: MouseEvent) => {
+      if (!menu.contains(ev.target as Node)) this._closeBookmarksMenu();
+    };
+    document.addEventListener("click", this._bookmarksDocClick);
+  }
+
+  private _closeBookmarksMenu(): void {
+    // The action sheet and edit form can live OUTSIDE the flyout (the sheet is
+    // anchored to the nav bar to escape the flyout's overflow clipping), so
+    // sweep them from the bar too or they'd outlive the panel.
+    this._bookmarksMenu?.querySelector(".browser-bookmarks-ctx")?.remove();
+    this._bookmarksMenu?.closest(".browser-nav-bar")?.querySelectorAll(".browser-bookmarks-ctx").forEach((el) => el.remove());
+    this._bookmarksMenu?.remove();
+    this._bookmarksMenu = null;
+    if (this._bookmarksDocClick) {
+      document.removeEventListener("click", this._bookmarksDocClick);
+      this._bookmarksDocClick = null;
+    }
+  }
+
+  // ── Downloads flyout (Edge-parity: next to the bookmarks button) ──────
+
+  private _bindDownloadsButton(): void {
+    this._downloadsBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.toggleDownloadsFlyout();
+    });
+  }
+
+  /** Downloads flyout: open it (or close it if already open). */
+  toggleDownloadsFlyout(): void {
+    if (this._destroyed) return;
+    if (this._downloadsMenu) {
+      this._closeDownloadsMenu();
+      return;
+    }
+    const api = window.electronAPI as any;
+    void Promise.resolve(api?.getBrowserDownloads?.() ?? []).then((list: unknown) => {
+      if (this._destroyed) return;
+      const arr = Array.isArray(list) ? (list as DownloadRecord[]) : [];
+      // Main annotates `exists`; guard records that somehow lack it (older data).
+      for (const r of arr) if (typeof r.exists !== "boolean") r.exists = !!r.path;
+      this._lastDownloadRecords = arr;
+      this._openDownloadsMenu();
+    });
+  }
+
+  private _openDownloadsMenu(): void {
+    this._closeDownloadsMenu();
+    // Only one toolbar flyout at a time: opening downloads dismisses bookmarks.
+    this._closeBookmarksMenu();
+    const menu = document.createElement("div");
+    menu.className = "browser-downloads-menu";
+    // Mount inside the nav bar so `position:absolute` anchors to the toolbar
+    // (same reasoning as the bookmarks flyout).
+    this._downloadsBtn.closest(".browser-nav-bar")?.appendChild(menu);
+    this._downloadsMenu = menu;
+    this._renderDownloadRows();
+    this._downloadsDocClick = (ev: MouseEvent) => {
+      if (!menu.contains(ev.target as Node)) this._closeDownloadsMenu();
+    };
+    document.addEventListener("click", this._downloadsDocClick);
+    // Re-check file existence while the menu stays open (a row's file can be
+    // deleted behind it); cleared in _closeDownloadsMenu / destroy.
+    if (this._downloadsPollTimer === null) {
+      this._downloadsPollTimer = window.setInterval(() => this._refreshDownloadExists(), 2500);
+    }
+  }
+
+  private _closeDownloadsMenu(): void {
+    this._downloadsMenu?.remove();
+    this._downloadsMenu = null;
+    if (this._downloadsDocClick) {
+      document.removeEventListener("click", this._downloadsDocClick);
+      this._downloadsDocClick = null;
+    }
+    if (this._downloadsPollTimer !== null) {
+      window.clearInterval(this._downloadsPollTimer);
+      this._downloadsPollTimer = null;
+    }
+  }
+
+  /** Poll the main process while the flyout is open and update only the
+   *  `exists` flags — a file deleted behind the menu strikes its row through
+   *  without disturbing live progress pushes or the row order. */
+  private _refreshDownloadExists(): void {
+    if (this._destroyed) return;
+    const api = window.electronAPI as any;
+    void Promise.resolve(api?.getBrowserDownloads?.() ?? []).then((list: unknown) => {
+      if (this._destroyed) return;
+      const arr = Array.isArray(list) ? (list as DownloadRecord[]) : [];
+      const byId = new Map(arr.map((r) => [r.id, r]));
+      let changed = false;
+      for (const rec of this._lastDownloadRecords) {
+        const fetched = byId.get(rec.id);
+        if (fetched && fetched.exists !== rec.exists) {
+          rec.exists = fetched.exists;
+          changed = true;
+        }
+      }
+      if (changed) this._renderDownloadRows();
+    });
+  }
+
+  /** Active-transfer count on the toolbar button — always-visible feedback
+   *  even when the flyout is closed (Chrome's download-bubble badge). */
+  private _updateDownloadsBadge(): void {
+    const active = this._lastDownloadRecords.filter(
+      (r) => r.state === "progress" || r.state === "paused",
+    ).length;
+    const badge = this._downloadsBtn.querySelector(".browser-dl-badge");
+    if (!badge) return;
+    badge.textContent = active > 9 ? "9+" : String(active);
+    badge.toggleAttribute("hidden", active === 0);
+  }
+
+  /** Rebuild the flyout body from `_lastDownloadRecords`; called on every
+   *  progress push so a live transfer animates in place without reopening. */
+  private _renderDownloadRows(): void {
+    const menu = this._downloadsMenu;
+    if (!menu) return;
+    menu.textContent = "";
+    if (this._lastDownloadRecords.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "browser-bookmarks-empty";
+      empty.textContent = t("browserNav.downloadsEmpty");
+      menu.appendChild(empty);
+      return;
+    }
+    for (const rec of this._lastDownloadRecords.slice(0, 50)) {
+      menu.appendChild(this._buildDownloadItem(rec));
+    }
+  }
+
+  /** One row: file-type tile + name + state/progress sub-line + transfer
+   *  actions (pause/resume/retry) + folder + remove. A record whose file was
+   *  moved/deleted from its recorded path keeps rendering (it is history) but
+   *  gets a strikethrough + tooltip instead of an open action. */
+  private _buildDownloadItem(rec: DownloadRecord): HTMLElement {
+    const item = document.createElement("div");
+    item.className = "browser-bookmarks-item browser-dl-item";
+    item.tabIndex = 0;
+    item.setAttribute("role", "button");
+    // `exists:false` + a path = the file is no longer at its original spot.
+    const missing = !!rec.path && rec.exists === false;
+    if (missing) {
+      item.classList.add("browser-dl-missing");
+      item.title = t("browserNav.downloadMissing");
+    }
+
+    // Deterministic file-type glyph — shared table in ui/icons.ts.
+    const fileIcon = fileTypeGlyph(rec.filename || "");
+    const wrap = document.createElement("span");
+    wrap.className = `browser-bookmarks-item-icon fallback browser-dl-tile${fileIcon.cls ? ` browser-dl-tile-${fileIcon.cls}` : ""}`;
+    wrap.innerHTML = fileIcon.svg;
+
+    const col = document.createElement("span");
+    col.className = "browser-dl-col";
+    const label = document.createElement("span");
+    label.className = "browser-bookmarks-item-link";
+    label.textContent = rec.filename || rec.url || "";
+    col.appendChild(label);
+
+    const sub = document.createElement("span");
+    sub.className = "browser-dl-sub";
+    const pct = rec.totalBytes > 0 ? Math.min(100, Math.round((rec.receivedBytes / rec.totalBytes) * 100)) : 0;
+    const isActive = rec.state === "progress" || rec.state === "paused";
+    if (isActive) {
+      if (rec.state === "paused") {
+        sub.textContent = `${t("browserNav.downloadPaused")} · ${this._formatBytes(rec.receivedBytes)}`;
+      } else if (pct > 0) {
+        sub.textContent = `${pct}% · ${this._formatBytes(rec.receivedBytes)} / ${this._formatBytes(rec.totalBytes)}`;
       } else {
-        const title = this.getTitle();
-        api.addBookmark({ url, title }).then(() => this.loadBookmarks());
+        sub.textContent = this._formatBytes(rec.receivedBytes);
+      }
+      const bar = document.createElement("span");
+      bar.className = "browser-dl-bar";
+      const fill = document.createElement("span");
+      fill.className = "browser-dl-bar-fill";
+      if (rec.totalBytes <= 0 || rec.receivedBytes <= 0) {
+        // Unknown size or just started: the strip sweeps (Chrome's ring).
+        fill.classList.add("indeterminate");
+      } else {
+        fill.style.width = `${pct}%`;
+      }
+      bar.appendChild(fill);
+      col.appendChild(bar);
+    } else if (rec.state === "completed") {
+      sub.textContent = this._formatBytes(rec.totalBytes || rec.receivedBytes);
+    } else {
+      sub.textContent = rec.state === "cancelled" ? t("browserNav.downloadCancelled") : t("browserNav.downloadFailed");
+      col.classList.add("browser-dl-error");
+    }
+    col.appendChild(sub);
+
+    const api = window.electronAPI as any;
+    const mkBtn = (lucide: string, titleKey: string, fn: () => void): HTMLButtonElement => {
+      const btn = document.createElement("button");
+      btn.className = "browser-bookmarks-item-more";
+      btn.type = "button";
+      btn.setAttribute("data-i18n-title", titleKey);
+      btn.innerHTML = `${lucideIcon(lucide)}`;
+      (window as any).lucide?.createIcons?.({ root: btn });
+      btn.addEventListener("click", (e) => { e.stopPropagation(); fn(); });
+      return btn;
+    };
+
+    const actions: HTMLButtonElement[] = [];
+    if (rec.state === "progress") {
+      actions.push(mkBtn("pause", "browserNav.downloadPause", () => { void api?.browserDownloadPause?.(rec.id); }));
+    } else if (rec.state === "paused") {
+      actions.push(mkBtn("play", "browserNav.downloadResume", () => { void api?.browserDownloadResume?.(rec.id); }));
+    } else if (rec.state === "interrupted" || rec.state === "cancelled" || rec.state === "completed") {
+      // Retry re-issues the URL as a fresh transfer (Edge/Chrome Retry).
+      actions.push(mkBtn("rotate-cw", "browserNav.downloadRetry", () => { void api?.browserDownloadRetry?.(rec.id); }));
+    }
+    actions.push(mkBtn("folder", "browserNav.showFolder", () => { void api?.browserDownloadShow?.(rec.id); }));
+    actions.push(mkBtn("x", "browserNav.downloadRemove", () => {
+      this._lastDownloadRecords = this._lastDownloadRecords.filter((r) => r.id !== rec.id);
+      void api?.browserDownloadRemove?.(rec.id);
+      this._updateDownloadsBadge();
+      this._renderDownloadRows();
+    }));
+
+    const open = () => {
+      // A missing file can't be opened — reveal its folder instead so the user
+      // can see where it used to be (Edge does the same for stale rows).
+      if (missing) {
+        void api?.browserDownloadShow?.(rec.id);
+      } else if (rec.state === "completed") {
+        void api?.browserDownloadOpen?.(rec.id);
+      } else if (rec.path) {
+        void api?.browserDownloadShow?.(rec.id);
+      }
+    };
+    item.addEventListener("click", open);
+    item.addEventListener("keydown", (ev) => {
+      if ((ev as KeyboardEvent).key === "Enter") open();
+    });
+
+    item.appendChild(wrap);
+    item.appendChild(col);
+    for (const a of actions) item.appendChild(a);
+    return item;
+  }
+
+  private _formatBytes(n: number): string {
+    if (!Number.isFinite(n) || n <= 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB"];
+    let v = n;
+    let u = 0;
+    while (v >= 1024 && u < units.length - 1) {
+      v /= 1024;
+      u++;
+    }
+    return `${v >= 100 ? Math.round(v) : v.toFixed(1).replace(/\.0$/, "")} ${units[u]}`;
+  }
+
+  /** The stored favicon. Icons are captured at SAVE time (main process fetches
+   *  the page's own icon URL, then the origin's /favicon.ico) so the flyout
+   *  never depends on a live favicon service — which is unreachable in some
+   *  regions. Entries without a stored icon get the lettered-tile fallback,
+   *  and a one-shot backfill swaps in the real icon as soon as main finds one.
+   *  (Bookmarks saved before the real-icon capture keep no favicon; this lazy
+   *  fill repairs them on first open.) */
+  private _faviconEl(entry: BookmarkEntry): HTMLElement {
+    const wrap = document.createElement("span");
+    wrap.className = "browser-bookmarks-item-icon";
+    if (entry.icon) {
+      const img = document.createElement("img");
+      img.src = entry.icon;
+      img.alt = "";
+      img.loading = "lazy";
+      img.addEventListener("error", () => { img.remove(); wrap.classList.add("fallback"); });
+      wrap.appendChild(img);
+    } else {
+      wrap.classList.add("fallback");
+      // Backfill in the background; the row's letter tile stays until then.
+      const api = window.electronAPI as any;
+      if (typeof api?.backfillBookmarkIcon === "function" && entry.url && !this._backfilledIcons.has(entry.url)) {
+        this._backfilledIcons.add(entry.url);
+        api.backfillBookmarkIcon(entry.url).then((icon: string | null) => {
+          if (!icon || this._destroyed) return;
+          const img = document.createElement("img");
+          img.src = icon;
+          img.alt = "";
+          img.loading = "lazy";
+          img.addEventListener("error", () => { img.remove(); wrap.classList.add("fallback"); });
+          wrap.classList.remove("fallback");
+          wrap.appendChild(img);
+        }).catch(() => { /* keep the fallback */ });
+      }
+    }
+    return wrap;
+  }
+
+  /** One row: favicon + name + "⋯" trigger. The ⋯ opens a small action menu
+   *  (edit name+url / rename / copy link / delete); right-click opens it too. */
+  private _buildBookmarkItem(b: BookmarkEntry): HTMLElement {
+    const item = document.createElement("div");
+    item.className = "browser-bookmarks-item";
+    item.tabIndex = 0;
+    item.setAttribute("role", "button");
+
+    const label = document.createElement("span");
+    label.className = "browser-bookmarks-item-link";
+    label.textContent = b.name || b.url || "";
+
+    const more = document.createElement("button");
+    more.className = "browser-bookmarks-item-more";
+    more.type = "button";
+    more.setAttribute("data-i18n-title", "browserNav.bookmarkActions");
+    more.innerHTML = `${lucideIcon("ellipsis")}`;
+    (window as any).lucide?.createIcons?.({ root: more });
+
+    const open = (ev: Event) => {
+      ev.stopPropagation();
+      this._showBookmarkActions(b, more);
+    };    more.addEventListener("click", open);
+    item.addEventListener("contextmenu", open);
+
+    item.addEventListener("click", (ev) => {
+      if (ev.target === more || more.contains(ev.target as Node)) return;
+      if (b.url) this.navigate(b.url);
+      this._closeBookmarksMenu();
+    });
+
+    item.appendChild(this._faviconEl(b));
+    item.appendChild(label);
+    item.appendChild(more);
+    return item;
+  }
+
+  /** Small action sheet anchored to the row's ⋯ button. Attached to the NAV
+   *  BAR — not the flyout — because the flyout scrolls (`overflow-y:auto`),
+   *  which clipped the sheet to its bottom edge. The bar only supplies the
+   *  positioning context; the sheet floats over the webview.
+   *  Same survival pattern as the flyout: explicit element plus one
+   *  document-level click-away listener, torn down in _closeBookmarksMenu. */
+  private _showBookmarkActions(b: BookmarkEntry, anchor: HTMLElement): void {
+    const flyout = this._bookmarksMenu;
+    if (!flyout) return;
+    flyout.querySelector(".browser-bookmarks-ctx")?.remove();
+    // Click-away listener registered below; declared early so row handlers
+    // (copy feedback) can tear the sheet down themselves on completion.
+    let dismiss = () => {};
+
+    const ctx = document.createElement("div");
+    ctx.className = "browser-bookmarks-ctx";
+
+    // Inline stroke icons so the action sheet never depends on lucide being
+    // loaded, and every action reads as a real menu row (icon + label).
+    const ICONS: Record<string, string> = {
+      edit: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
+      copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+      trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+      check: '<path d="M20 6 9 17l-5-5"/>',
+    };
+
+    const add = (
+      labelKey: string,
+      icon: string,
+      fn: () => void,
+      danger = false,
+    ): HTMLButtonElement => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = danger ? "danger" : "";
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "2");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      svg.innerHTML = icon;
+      svg.setAttribute("data-check-row-icon", "");
+      const label = document.createElement("span");
+      label.textContent = t(labelKey);
+      btn.appendChild(svg);
+      btn.appendChild(label);
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        // Copy keeps the sheet open so the row can flash its checkmark;
+        // every other row dismisses immediately.
+        if (!labelKey.includes("copyLink")) ctx.remove();
+        fn();
+      });
+      ctx.appendChild(btn);
+      return btn;
+    };
+
+    add("browserNav.editBookmark", ICONS.edit, () => this._showBookmarkEdit(b));
+    const copyRow = add("browserNav.copyLink", ICONS.copy, async () => {
+      if (!b.url) {
+        ctx.remove();
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(b.url);
+        // The copy→check feedback happens ON THIS ROW inside the dropdown
+        // (the user was explicit: not on the ⋯ trigger). The row keeps itself
+        // open long enough to show the checkmark, then the sheet dismisses.
+        this._flashCopyRow(copyRow, () => dismiss());
+      } catch (err) {
+        console.error("[browser] copyLink failed", err);
+        ctx.remove();
+        showToast(t("common.copyFailed"), "", "error", "Browser");
       }
     });
+    add("common.delete", ICONS.trash, async () => {
+      const ok = await Dialog.confirm(
+        t("browserNav.deleteBookmark"),
+        t("browserNav.deleteBookmarkConfirm", { name: b.name || b.url || "" }),
+        { primary: t("common.delete"), secondary: t("common.cancel"), container: document.body },
+      );
+      if (!ok) return;
+      const api = (window as any).electronAPI;
+      if (b.url && api?.removeBookmark) {
+        try { await api.removeBookmark(b.url); await this.loadBookmarks(); } catch (err) { console.error("[browser] removeBookmark failed", err); }
+      }
+      // Rebuild the flyout so the deleted row disappears immediately.
+      this._openBookmarksMenu();
+    }, true);
+
+    const navbar = flyout.closest(".browser-nav-bar") as HTMLElement | null;
+    if (!navbar) return;
+    const anchorRect = anchor.getBoundingClientRect();
+    const barRect = navbar.getBoundingClientRect();
+    ctx.style.top = `${anchorRect.bottom - barRect.top + 2}px`;
+    ctx.style.right = `${barRect.right - anchorRect.right}px`;
+    navbar.appendChild(ctx);
+
+    // Click-away declared as a function declaration (hoisted) so `dismiss`
+    // below can reference it before the definition point.
+    function onDocClick(ev: MouseEvent) {
+      if (ctx.contains(ev.target as Node)) return;
+      // The copy row keeps the sheet open through its check phase.
+      if (ctx.querySelector(".is-copied")) return;
+      dismiss();
+    }
+    dismiss = () => {
+      ctx.remove();
+      document.removeEventListener("click", onDocClick);
+    };
+    document.addEventListener("click", onDocClick);
+  }
+
+  /** Copy feedback rendered INSIDE the dropdown, on the Copy Link menu row
+   *  itself (the user was explicit that it must not appear on the row's ⋯
+   *  trigger). Sequence: the row's copy glyph becomes a checkmark, the row
+   *  stays open so the state is readable, then the whole menu dismisses.
+   *  `onDone` tears the action sheet down so the transient state never
+   *  lingers. */
+  private _flashCopyRow(row: HTMLElement, onDone?: () => void): void {
+    const icon = row.querySelector("[data-check-row-icon]") as SVGElement | null;
+    const label = row.querySelector("span");
+    if (icon) icon.innerHTML = CHECK_ICON;
+    row.classList.add("is-copied");
+    const copiedText = t("common.copied");
+    if (label && copiedText && copiedText !== "common.copied") label.textContent = copiedText;
+    setTimeout(() => { onDone?.(); }, 900);
+  }
+
+  /** Edit a bookmark: ONE dialog showing both the name and the URL fields
+   *  together, so the two values can be edited in a single step. The separate
+   *  rename action is folded into this edit.
+   *
+   *  `container: document.body` is required: in the ESD the default mount
+   *  (`#main-content`) is `display:none`, so a dialog appended there renders
+   *  but is never visible. */
+  private async _showBookmarkEdit(b: BookmarkEntry): Promise<void> {
+    this._closeBookmarksMenu();
+    const vals = await Dialog.promptFields(
+      t("browserNav.editBookmark"),
+      [
+        { label: t("browserNav.bookmarkName"), value: b.name || "" },
+        { label: t("common.url"), value: b.url || "" },
+      ],
+      {
+        primary: t("common.save"),
+        secondary: t("common.cancel"),
+        container: document.body,
+      },
+    );
+    if (!vals) return;
+    const [name, url] = vals;
+    if (name.trim()) b.name = name.trim();
+    if (url.trim()) b.url = url.trim();
+
+    const api = (window as any).electronAPI;
+    if (this._bookmarks && api?.setBookmarks) {
+      try { await api.setBookmarks(this._bookmarks); await this.loadBookmarks(); } catch (err) { console.error("[browser] setBookmarks failed", err); }
+    }
+    this._openBookmarksMenu();
   }
 
   private _isBookmarked(url: string): boolean {
@@ -1069,24 +1866,26 @@ ${browserForceLightPage() ? ":root, :host { color-scheme: light !important; }" :
     return search(this._bookmarks!.roots.bookmark_bar.children) || search(this._bookmarks!.roots.other.children);
   }
 
-  private loadBookmarks(): void {
+  private loadBookmarks(): Promise<void> {
     const api = (window as any).electronAPI;
-    if (!api?.getBookmarks) return;
-    api.getBookmarks().then((data: BookmarksData) => {
+    if (!api?.getBookmarks) return Promise.resolve();
+    return api.getBookmarks().then((data: BookmarksData) => {
       this._bookmarks = data;
       this._updateStarButton();
-    }).catch(() => {});
+    }).catch((err: unknown) => {
+      console.error("[browser] loadBookmarks failed", err);
+    });
   }
 
   private _updateStarButton(): void {
     const url = this.getUrl();
-    if (url && this._isBookmarked(url)) {
-      this._starBtn.textContent = "★";
-      this._starBtn.classList.add("starred");
-    } else {
-      this._starBtn.textContent = "☆";
-      this._starBtn.classList.remove("starred");
-    }
+    const starred = Boolean(url && this._isBookmarked(url));
+    // The star is an inline SVG now, so state is a class (and the `fill` the
+    // CSS sets from it) rather than a swapped "★"/"☆" character — a text
+    // glyph rendered dimmer and thinner than the neighbouring vector icons
+    // at the subwindow's 0.85 zoom.
+    this._starBtn.classList.toggle("starred", starred);
+    this._starBtn.setAttribute("aria-pressed", starred ? "true" : "false");
   }
 
   private _addHistoryEntry(): void {
@@ -1116,6 +1915,7 @@ ${browserForceLightPage() ? ":root, :host { color-scheme: light !important; }" :
 
     wv.addEventListener("page-favicon-updated", (e: any) => {
       if (e.favicons && e.favicons.length > 0) {
+        this._currentFavicon = e.favicons[0];
         this._onFaviconChange?.(e.favicons[0]);
       }
     });
@@ -1131,6 +1931,8 @@ ${browserForceLightPage() ? ":root, :host { color-scheme: light !important; }" :
       // Ctrl+wheel / Ctrl+± (that is what made one site open magnified while
       // the next opened normal). Resetting here avoids a visible snap later.
       this.applyZoom();
+      // Navigation history is queryable — refresh the nav-button state.
+      this._updateNavButtons();
     });
 
     wv.addEventListener("will-navigate", (e: any) => {
@@ -1138,20 +1940,38 @@ ${browserForceLightPage() ? ":root, :host { color-scheme: light !important; }" :
       this.explicitNav = false;
     });
 
-    wv.addEventListener("did-finish-load", () => this.applyZoom());
+    wv.addEventListener("did-finish-load", () => {
+      this.applyZoom();
+      this._updateNavButtons();
+    });
     wv.addEventListener("did-navigate", () => this.applyZoom());
     this.applyZoom();
+    // Initial state: a fresh tab has nothing to go back/forward to.
+    this._updateNavButtons();
 
     wv.addEventListener("did-start-loading", () => {
-      // Queue the indicator instead of showing it instantly, and only when no
-      // error is on screen. Fast navigations never flash the spinner.
-      if (!this._showedError) this.scheduleLoading();
+      // NO spinner scheduling here. did-start-loading fires for ANY loading
+      // activity — background iframes, lazy images, trackers, long-polling
+      // sockets — not just main-frame navigations. A page that already
+      // painted keep starting background loads, which re-lit the spinner ON
+      // TOP of a fully visible page (the "page is there but the loader is
+      // still spinning" symptom), and did-stop-loading arrives only when ALL
+      // of it settles, so the overlay could hang for up to LOAD_TIMEOUT_MS.
+      // Main-frame navigation start is tracked below instead.
       this.clearLoadTimer();
       this.loadTimer = window.setTimeout(() => {
         // Timeout only retracts the indicator — it never raises an error
         // panel, because a slow page may still finish loading normally.
         if (!this._showedError) this.hideStatus();
       }, LOAD_TIMEOUT_MS);
+    });
+
+    // Spinner rides MAIN-FRAME navigation only. `did-start-navigation`
+    // carries `isMainFrame`, so background sub-frame / resource activity can
+    // never flash the overlay over an already-rendered page.
+    wv.addEventListener("did-start-navigation", (e: any) => {
+      if (e && e.isMainFrame === false) return;
+      if (!this._showedError) this.scheduleLoading();
     });
 
     wv.addEventListener("did-stop-loading", () => {
@@ -1205,12 +2025,14 @@ ${browserForceLightPage() ? ":root, :host { color-scheme: light !important; }" :
         this._onUrlChange?.(url);
         this._addHistoryEntry();
         this._updateStarButton();
+        this._updateNavButtons();
       } catch {}
     });
 
     wv.addEventListener("did-navigate-in-page", (e: any) => {
       this._onUrlChange?.(e.url);
       this._updateStarButton();
+      this._updateNavButtons();
     });
 
     // Browser dialog events (alert, confirm, prompt, beforeunload)
@@ -1242,9 +2064,12 @@ ${browserForceLightPage() ? ":root, :host { color-scheme: light !important; }" :
     this.container.querySelectorAll("[data-nav]").forEach(btn => {
       btn.addEventListener("click", () => {
         const action = btn.getAttribute("data-nav");
+        // A ghosted button must not navigate — only the CSS fade would change
+        // if we let the click through (the webview has nothing to go to).
+        if ((btn as HTMLButtonElement).disabled) return;
         this.hideStatus();
-        if (action === "back") { this.explicitNav = true; this.webview.goBack(); }
-        else if (action === "forward") { this.explicitNav = true; this.webview.goForward(); }
+        if (action === "back") { this.explicitNav = true; this.webview.goBack(); this._updateNavButtons(); }
+        else if (action === "forward") { this.explicitNav = true; this.webview.goForward(); this._updateNavButtons(); }
         else if (action === "reload") { this.webview.reload(); }
       });
     });
@@ -1333,15 +2158,15 @@ ${browserForceLightPage() ? ":root, :host { color-scheme: light !important; }" :
   }
 
   /**
-   * Pin this webview to 100% zoom — the same policy the main window and every
-   * child window already enforce (main.ts locks zoom to 1 and swallows the
-   * Ctrl+/-/0 hotkeys).
+   * Pin this webview to its configured zoom factor — the same policy the main
+   * window and every child window already enforce (main.ts locks zoom to 1 and
+   * swallows the Ctrl+/-/0 hotkeys).
    *
-   * The previous implementation derived the factor from the container width:
-   * `clamp(clientWidth / 1280, 0.3, 1)`. That made the *same* page render at
-   * ~30% inside the narrow session sidebar and at 100% in the wide Encre Agent Desktop Subwindow (ESD) sub-app
-   * tab, and made the size jump whenever the panel or window was resized (the
-   * ResizeObserver re-derived a new factor mid-animation). Content size must
+   * The factor is a fixed setting, never derived from the container width. A
+   * width-derived factor would render the *same* page at ~30% inside the narrow
+   * session sidebar and at 100% in the wide Encre Agent Desktop Subwindow (ESD) sub-app
+   * tab, and would jump whenever the panel or window was resized (a
+   * ResizeObserver re-deriving a new factor mid-animation). Content size must
    * never depend on how wide its container happens to be at that instant.
    */
   private applyZoom(): void {

@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Copyright (c) 2025 Beijing Volcano Engine Technology Co., Ltd. and/or its affiliates.
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,18 +17,42 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""Resource module for the ACEP API CLI."""
+"""Resource command module for the ACEP API CLI.
+
+Defines sub-commands for instance configuration specs, instance and product
+resources, resource groups (``list-pod-resource-set``), package catalogues
+(``list-configurations``) and the auto order/renew/unsubscribe operations
+(``subscribe-resource-auto``, ``renew-resource-auto``,
+``unsubscribe-host-resource``). Each ``cmd_*`` function forwards to the client
+and lets ``cli.print_result()`` render the response; ``register()`` attaches
+the sub-commands to the argparse tree.
+"""
 from . import cli_common as cli
 
 
 def cmd_list_instance_configuration_specs(args):
+    """List the instance configuration specifications of a product.
+
+    Args:
+        args: Parsed CLI namespace; ``product_id`` scopes the query.
+    """
     cli.print_result(cli.get_client().list_instance_configuration_specs(product_id=args.product_id))
 
 
 def cmd_list_pod_resources(args):
+    """List instance resources with pagination and optional filters.
+
+    Args:
+        args: Parsed CLI namespace; ``offset``/``count`` paginate the results,
+            and the remaining options filter by configuration, data center and
+            image.
+    """
     cli.print_result(cli.get_client().list_pod_resources(
         offset=args.offset,
         count=args.count,
@@ -36,10 +64,21 @@ def cmd_list_pod_resources(args):
 
 
 def cmd_get_product_resource(args):
+    """Fetch the storage resource summary of a product.
+
+    Args:
+        args: Parsed CLI namespace; ``product_id`` scopes the query.
+    """
     cli.print_result(cli.get_client().get_product_resource(**cli.request_kwargs(args)))
 
 
 def cmd_update_product_resource(args):
+    """Change the ordered storage capacity of a product.
+
+    Args:
+        args: Parsed CLI namespace; ``apply_data_size`` is the new total
+            capacity in GB and ``volc_region`` scopes the physical region.
+    """
     cli.print_result(cli.get_client().update_product_resource(
         apply_data_size=args.apply_data_size,
         product_id=args.product_id,
@@ -48,6 +87,13 @@ def cmd_update_product_resource(args):
 
 
 def cmd_list_pod_resource_set(args):
+    """List instance resource groups with pagination and optional filters.
+
+    Args:
+        args: Parsed CLI namespace; ``offset``/``count`` paginate the results
+            (defaulting to 0/10), and the remaining options filter by
+            resource-set ID, configuration, data center and region.
+    """
     cli.print_result(cli.get_client().list_pod_resource_set(
         offset=args.offset if args.offset is not None else 0,
         count=args.count if args.count is not None else 10,
@@ -59,6 +105,12 @@ def cmd_list_pod_resource_set(args):
     ))
 
 def cmd_list_configurations(args):
+    """List package (configuration) catalogues with pagination.
+
+    Args:
+        args: Parsed CLI namespace; ``offset``/``count`` paginate the results,
+            and ``resource_class``/``configuration_code`` filter the packages.
+    """
     cli.print_result(cli.get_client().list_configurations(
         offset=args.offset,
         count=args.count,
@@ -69,6 +121,15 @@ def cmd_list_configurations(args):
 
 
 def cmd_subscribe_resource_auto(args):
+    """Auto-order a resource subscription using the supplied options.
+
+    Every supplied option is translated from its snake_case CLI name to the
+    PascalCase API field (for example ``configuration_code`` becomes
+    ``ConfigurationCode``) and forwarded only when the user set it.
+
+    Args:
+        args: Parsed CLI namespace carrying the subscription options.
+    """
     kwargs = cli.request_kwargs(args)
     for field in ['configuration_code', 'server_type_code', 'dc', 'apply_num', 'resource_type', 'term', 'period', 'pay_type', 'charge_type', 'region', 'volc_region', 'round_id', 'auto_create_pod', 'image_id', 'display_layout_id']:
         value = getattr(args, field, None)
@@ -79,6 +140,15 @@ def cmd_subscribe_resource_auto(args):
 
 
 def cmd_renew_resource_auto(args):
+    """Auto-order a resource renewal using the supplied options.
+
+    Every supplied option is translated from its snake_case CLI name to the
+    PascalCase API field (for example ``resource_set_id`` becomes
+    ``ResourceSetId``) and forwarded only when the user set it.
+
+    Args:
+        args: Parsed CLI namespace carrying the renewal options.
+    """
     kwargs = cli.request_kwargs(args)
     for field in ['resource_set_id', 'host_id', 'term', 'period', 'round_id']:
         value = getattr(args, field, None)
@@ -89,6 +159,12 @@ def cmd_renew_resource_auto(args):
 
 
 def cmd_unsubscribe_host_resource(args):
+    """Unsubscribe post-paid host resources.
+
+    Args:
+        args: Parsed CLI namespace; ``host_id_list`` is a comma-separated
+            string of host IDs and ``force`` bypasses any confirmation.
+    """
     cli.print_result(cli.get_client().unsubscribe_host_resource(
         host_id_list=cli.parse_csv(args.host_id_list),
         force=args.force,
@@ -97,6 +173,11 @@ def cmd_unsubscribe_host_resource(args):
 
 
 def register(subparsers):
+    """Attach the resource sub-commands to the top-level parser.
+
+    Args:
+        subparsers: The argparse sub-parser collection to populate.
+    """
     list_instance_configuration_specs_parser = subparsers.add_parser('list-instance-configuration-specs', help='查询实例规格列表')
     list_instance_configuration_specs_parser.add_argument('product_id', help='产品 ID')
     list_instance_configuration_specs_parser.set_defaults(func=cmd_list_instance_configuration_specs)

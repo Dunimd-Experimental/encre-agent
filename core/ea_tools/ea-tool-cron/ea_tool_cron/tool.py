@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -38,17 +38,17 @@ import json
 import time
 from typing import Any
 
-from encre.tools.base import build_tool
-from encre.tools.runtime import get_scheduler, set_scheduler
-
+from encre.pluginapi.runtime import get_scheduler, set_scheduler
+from encre.pluginapi.tools import build_tool
 
 # ── Helper: ensure scheduler ────────────────────────────────────────────
+
 
 def _ensure_scheduler() -> Any:
     """Return the process-wide scheduler, bootstrapping the durable one on demand."""
     sched = get_scheduler()
     if sched is None:
-        from encre.scheduler import EncreScheduler
+        from encre.pluginapi.system import EncreScheduler
 
         sched = EncreScheduler()
         set_scheduler(sched)
@@ -56,6 +56,7 @@ def _ensure_scheduler() -> Any:
 
 
 # ── Action: create ───────────────────────────────────────────────────────
+
 
 async def _cron_create(**kwargs: Any) -> str:
     """Schedule a prompt to run automatically on a recurring cron schedule."""
@@ -67,7 +68,8 @@ async def _cron_create(**kwargs: Any) -> str:
         return "Error: both 'cron' and 'prompt' are required."
 
     # Validate cron expression
-    from encre.scheduler import CronSchedule
+    from encre.pluginapi.system import CronSchedule
+
     try:
         CronSchedule.parse(cron_expr)
     except ValueError as e:
@@ -78,16 +80,21 @@ async def _cron_create(**kwargs: Any) -> str:
         prompt=prompt_text,
         cron=cron_expr,
     )
-    return json.dumps({
-        "status": "scheduled",
-        "job_id": job_id,
-        "name": name,
-        "cron": cron_expr,
-        "prompt_preview": prompt_text[:200],
-    }, ensure_ascii=False, indent=2)
+    return json.dumps(
+        {
+            "status": "scheduled",
+            "job_id": job_id,
+            "name": name,
+            "cron": cron_expr,
+            "prompt_preview": prompt_text[:200],
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
 
 
 # ── Action: list ─────────────────────────────────────────────────────────
+
 
 async def _cron_list(**_kwargs: Any) -> str:
     """List all currently scheduled cron jobs."""
@@ -124,6 +131,7 @@ async def _cron_list(**_kwargs: Any) -> str:
 
 # ── Action: delete ───────────────────────────────────────────────────────
 
+
 async def _cron_delete(**kwargs: Any) -> str:
     """Cancel or delete a previously scheduled cron job by its ID."""
     job_id = kwargs.get("job_id", "")
@@ -133,11 +141,11 @@ async def _cron_delete(**kwargs: Any) -> str:
     cancelled = _ensure_scheduler().cancel(job_id)
     if cancelled:
         return json.dumps({"status": "cancelled", "job_id": job_id}, ensure_ascii=False)
-    return json.dumps({"status": "not_found", "job_id": job_id,
-                       "message": "No such job or already cancelled"}, ensure_ascii=False)
+    return json.dumps({"status": "not_found", "job_id": job_id, "message": "No such job or already cancelled"}, ensure_ascii=False)
 
 
 # ── Unified dispatcher ───────────────────────────────────────────────────
+
 
 async def _cron_execute(**kwargs: Any) -> str:
     """Dispatch the cron action and return the result."""

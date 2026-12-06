@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -30,9 +30,10 @@ the LLM in the choice.
 
 The LLM-driven flow goes like this:
 
-1. The model calls a browser action (``navigate`` / ``click`` / ...).
-2. :class:`EncreComputerUseSession.dispatch` calls into
-   :class:`EncreBrowserSession`, which calls ``_ensure_browser``.
+1. The model calls a browser action (``navigate`` / ``click`` / ...) through
+   the ``browser`` tool.
+2. The tool calls into :class:`EncreBrowserSession`, which calls
+   ``_ensure_browser``.
 3. ``_ensure_browser`` sees the bundled chromium binary is missing.
 4. Instead of raising an error that the LLM would have to read, it
    calls :class:`EngineRequester.request_install` -- the requester

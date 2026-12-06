@@ -1,9 +1,8 @@
-// @ts-nocheck
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -16,16 +15,20 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
 
+// @ts-nocheck
 import { getState, setSettings, openRoutedLink } from "../core/state.js";
 import { send } from "../core/ws.js";
-import { renderSlot } from "../core/ui_slots.js";
+import { renderPluginSlot, PLUGIN_SLOTS } from "../plugin_sdk/slots.js";
+import { modelEmpty, lucideIcon, settingsCard, settingsItemRow, settingsItemControl, modelTableCell } from "../ui/primitives.js";
 import { t } from "../features/i18n.js";
+import { isDemoMode, demoProviderName, demoItemName, demoDescText } from "../features/demo_mode.js";
 import { platformIconHtml } from "../ui/icons.js";
+import { iconButton } from "../ui/icon-button.js";
 import type { ModelConfigMeta, ProviderConfigMeta, ProviderEntry } from "../core/types.js";
 
 interface AdapterFieldDef {
@@ -49,10 +52,12 @@ export function renderModelImpl(this: any): void {
     const st = getState();
     const providers = st.providers || [];
     const catalog = st.modelCatalog;
-    const providerLabel = (p: ProviderConfigMeta): string =>
-      p.backend_type === "openai_compatible"
+    const providerLabel = (p: ProviderConfigMeta): string => {
+      const label = p.backend_type === "openai_compatible"
         ? (p.name?.trim() || catalog.providers.find(x => x.id === p.backend_type)?.label || p.backend_type || "?")
         : catalog.providers.find(x => x.id === p.backend_type)?.label || p.backend_type || "?";
+      return isDemoMode() ? demoProviderName(label) : label;
+    };
 
     let rowsHtml = "";
     for (let i = 0; i < providers.length; i++) {
@@ -63,11 +68,11 @@ export function renderModelImpl(this: any): void {
       // unavailable (mirrors the backend, where the whole provider is skipped).
       const providerOn = p.enabled !== false;
       const available = providerOn ? modelsAll.filter((m: any) => m.enabled !== false).length : 0;
-      // Generic plugin override point ("model.provider-row"): a plugin may
+      // Generic plugin override point (PLUGIN_SLOTS.modelProviderRow): a plugin may
       // replace the row markup declaratively; the default markup below is
       // the guarded fallback (see core/ui_slots.ts).
-      rowsHtml += renderSlot(
-        "model.provider-row",
+      rowsHtml += renderPluginSlot(
+        PLUGIN_SLOTS.modelProviderRow,
         { idx: i, name: providerLabel(p), total, available, providerOn, backend: p.backend_type || "" },
         () => `
         <div class="model-table-row${providerOn ? "" : " model-table-row--off"}" data-provider-idx="${i}">
@@ -76,50 +81,48 @@ export function renderModelImpl(this: any): void {
               <span class="model-name-text">${this.esc(providerLabel(p))}</span>
             </div>
           </div>
-          <div class="model-table-cell model-cell-provider">
+          ${modelTableCell("provider")}
             <span class="model-count${providerOn ? "" : " model-count--off"}"><span class="model-count-avail">${available}</span><span class="model-count-sep">/</span><span class="model-count-total">${total}</span></span>
           </div>
-          <div class="model-table-cell model-cell-actions">
+          ${modelTableCell("actions")}
             <label class="toggle-switch toggle-sm provider-master-switch" data-tooltip="${providerOn ? t("settings.enabled") : t("settings.disabled")}">
               <input type="checkbox" class="provider-enabled-toggle" data-idx="${i}" ${providerOn ? "checked" : ""} />
               <span class="toggle-slider"></span>
             </label>
             <button class="btn-icon" data-action="edit" data-idx="${i}" data-tooltip="${t("settings.open")}">
-              <i data-lucide="arrow-up-right" class="lucide"></i>
+              ${lucideIcon("arrow-up-right")}
             </button>
-            <button class="btn-icon btn-icon--danger" data-action="delete" data-idx="${i}" data-tooltip="${t("settings.deleteProvider")}">
-              <i data-lucide="trash-2" class="lucide"></i>
-            </button>
+            ${iconButton({ attrs: { "data-action": "delete", "data-idx": String(i) }, tooltip: t("settings.deleteProvider") })}
           </div>
         </div>`,
       );
     }
 
     const tableHtml = providers.length === 0
-      ? `<div class="model-empty"><i data-lucide="cpu" class="lucide"></i><span>${t("settings.noProvidersYet")}</span></div>`
+      ? modelEmpty(lucideIcon("cpu") + `<span>${t("settings.noProvidersYet")}</span>`)
       : `
         <div class="model-table">
           <div class="model-table-header">
-            <div class="model-table-cell model-cell-name">${t("settings.provider")}</div>
-            <div class="model-table-cell model-cell-provider">${t("settings.providerModelsCol")}</div>
-            <div class="model-table-cell model-cell-actions">${t("settings.actions")}</div>
+            ${modelTableCell("name")}${t("settings.provider")}</div>
+            ${modelTableCell("provider")}${t("settings.providerModelsCol")}</div>
+            ${modelTableCell("actions")}${t("settings.actions")}</div>
           </div>
           ${rowsHtml}
         </div>`;
 
     this.panels.model.innerHTML = `
       <div class="settings-section-title">
-        <i data-lucide="cpu" class="lucide section-title-icon"></i>
+        ${lucideIcon("cpu", "lucide section-title-icon")}
         ${t("settings.providerManagement")}
-        <button class="btn-icon" id="btn-model-pool-settings" data-tooltip="${t("settings.modelPoolSettings")}" style="margin-inline-start:auto">
-          <i data-lucide="settings" class="lucide"></i>
+        <button class="btn-icon flex-spacer" id="btn-model-pool-settings" data-tooltip="${t("settings.modelPoolSettings")}">
+          ${lucideIcon("settings")}
         </button>
       </div>
-      <div class="settings-card">
+      ${settingsCard()}
         <div class="model-manage-header">
           <div class="model-manage-desc">${t("settings.providerManagementDesc")}</div>
           <button class="btn-add-model-top" id="btn-goto-create-provider">
-            <i data-lucide="plus" class="lucide"></i>
+            ${lucideIcon("plus")}
             <span>${t("settings.addProvider")}</span>
           </button>
         </div>
@@ -140,14 +143,39 @@ export function renderGatewayImpl(this: any): void {
     let cardsHtml = "";
     // Connector cards are plugin-provided: each adapter entry in the gateway
     // status payload carries a declarative ``ui`` spec (fields/docs/qr) from
-    // its ea-connector-* plugin.  Locale keys (adapterName*/adapterDesc*)
-    // still win when present; ui.name/ui.desc are the fallback for
-    // third-party connectors without locale entries.
+    // its ea-connector-* plugin. The plugin's own ui.name/ui.desc are the
+    // primary label source — the renderer must never override plugin data,
+    // so uninstalling a plugin removes its name instead of leaving stale
+    // entries. Locale keys (adapterName*/adapterDesc*) only fill in for
+    // built-ins whose plugin spec lacks a name.
     const localeOr = (key: string, fallback: string): string => {
       const v = t(key);
       return v && v !== key ? v : fallback;
     };
-    for (const stInfo of adapters) {
+    // Deterministic A→Z order regardless of plugin load timing: connector
+    // cards must read alphabetically by their visible name, never by which
+    // ea-connector-* plugin happened to finish loading first.
+    const connectorDisplayName = (stInfo: any): string => {
+      const defId = stInfo.name;
+      const ui = ((stInfo as any).ui ?? {}) as {
+        name?: string; desc?: string; docs?: string; qr?: boolean;
+        fields?: AdapterFieldDef[];
+      };
+      if (isDemoMode()) return demoItemName("Connector", defId);
+      const adapterNameKey = `settings.adapterName${defId.charAt(0).toUpperCase() + defId.slice(1)}`;
+      return ui.name || localeOr(adapterNameKey, stInfo.platform || defId);
+    };
+    const orderedAdapters = [...adapters]
+      .filter((stInfo: any) => {
+        const ui = ((stInfo as any).ui ?? {}) as { name?: string; fields?: AdapterFieldDef[] };
+        return !!(ui.name || (ui.fields && ui.fields.length));
+      })
+      .sort((a: any, b: any) =>
+        connectorDisplayName(a).localeCompare(connectorDisplayName(b), undefined, {
+          sensitivity: "base",
+          numeric: true,
+        }));
+    for (const stInfo of orderedAdapters) {
       const defId = stInfo.name;
       const ui = ((stInfo as any).ui ?? {}) as {
         name?: string; desc?: string; docs?: string; qr?: boolean;
@@ -159,7 +187,9 @@ export function renderGatewayImpl(this: any): void {
       if (!ui.name && !(ui.fields && ui.fields.length)) continue;
       const fields = ui.fields ?? [];
       const adapterNameKey = `settings.adapterName${defId.charAt(0).toUpperCase() + defId.slice(1)}`;
-      const displayName = localeOr(adapterNameKey, ui.name || stInfo.platform || defId);
+      const displayName = isDemoMode()
+        ? demoItemName("Connector", defId)
+        : (ui.name || localeOr(adapterNameKey, stInfo.platform || defId));
       const enabled = !!(s[`adapter_${defId}_enabled` as keyof typeof s]);
       const statusInfo = stInfo;
       const connected = statusInfo?.connected ?? false;
@@ -170,65 +200,80 @@ export function renderGatewayImpl(this: any): void {
         return val && String(val).length > 0;
       });
 
-      // Unified status: only ONE state shown at a time
+      // Unified status: only one state is shown at a time. Colour comes from a
+      // semantic .badge variant (no hand-drawn ●/○ glyph) so it reads like every
+      // other status indicator in the app and follows the theme tokens.
       let statusLabel: string;
-      let statusStyle: string;
+      let statusBadgeCls: string;
       if (!enabled) {
-        statusLabel = `○ ${t("settings.adapterDisabled")}`;
-        statusStyle = "color:var(--text-muted)";
+        statusLabel = t("settings.adapterDisabled");
+        statusBadgeCls = "";
       } else if (!allConfigured) {
-        statusLabel = `○ ${t("settings.adapterNotConfigured")}`;
-        statusStyle = "color:var(--text-muted)";
+        statusLabel = t("settings.adapterNotConfigured");
+        statusBadgeCls = "";
       } else if (connected) {
-        statusLabel = `● ${t("settings.adapterStatusConnected")}`;
-        statusStyle = "color:var(--text-success)";
+        statusLabel = t("settings.adapterStatusConnected");
+        statusBadgeCls = "badge-success";
       } else {
-        statusLabel = `● ${t("settings.adapterStatusDisconnected")}`;
-        statusStyle = "color:var(--text-warning)";
+        statusLabel = t("settings.adapterStatusDisconnected");
+        statusBadgeCls = "badge-warning";
       }
 
-      // Description shows connection error, adapter description, or config hint
+      // Description shows connection error, adapter description, or config hint.
+      // Demo mode masks all three — they may embed plugin text or error detail.
       const connErr = statusInfo?.error || null;
       const descFallback = ui.desc || "";
+      const adapterDesc = isDemoMode()
+        ? demoDescText(defId)
+        : this.esc(localeOr(`settings.adapterDesc${defId.charAt(0).toUpperCase() + defId.slice(1)}`, descFallback));
       let descHtml: string;
       if (connErr && enabled && allConfigured) {
-        descHtml = `<span style="color:var(--text-danger);font-size:11px"><i data-lucide="alert-circle" style="width:11px;height:11px;display:inline-block;vertical-align:middle;margin-right:3px"></i> ${this.esc(connErr)}</span>`;
+        descHtml = `<span style="color:var(--error);font-size:11px">${lucideIcon("alert-circle", "", "width:11px;height:11px;display:inline-block;vertical-align:middle;margin-right:3px")} ${isDemoMode() ? adapterDesc : this.esc(connErr)}</span>`;
       } else if (!enabled) {
-        descHtml = `<span style="color:var(--text-muted);font-size:11px">${t("settings.adapterDisabled")} · ${this.esc(localeOr(`settings.adapterDesc${defId.charAt(0).toUpperCase() + defId.slice(1)}`, descFallback))}</span>`;
+        descHtml = `<span style="color:var(--text-muted);font-size:11px">${t("settings.adapterDisabled")} · ${adapterDesc}</span>`;
       } else if (!allConfigured) {
-        descHtml = `<span style="color:var(--text-muted);font-size:11px">${this.esc(localeOr(`settings.adapterDesc${defId.charAt(0).toUpperCase() + defId.slice(1)}`, descFallback))}</span>`;
+        descHtml = `<span style="color:var(--text-muted);font-size:11px">${adapterDesc}</span>`;
       } else {
-        descHtml = `<span style="color:var(--text-muted);font-size:11px">${this.esc(localeOr(`settings.adapterDesc${defId.charAt(0).toUpperCase() + defId.slice(1)}`, descFallback))}</span>`;
+        descHtml = `<span style="color:var(--text-muted);font-size:11px">${adapterDesc}</span>`;
       }
 
       const iconHtml = platformIconHtml(defId, 22, "", "margin-right:10px");
 
       cardsHtml += `
-        <div class="settings-card" style="margin-bottom:12px">
-          <div class="settings-item-row" data-adapter-toggle="${defId}">
-            <div class="settings-item-info">
+        ${settingsCard(' style="margin-bottom:var(--space-3)"')}
+          ${settingsItemRow(`<div class="settings-item-info">
               <div class="settings-item-title" style="display:flex;align-items:center">
                 ${iconHtml}
                  ${this.esc(displayName)}
-                <span style="margin-left:8px;font-size:11px;font-weight:400">${statusLabel}</span>
+                <span class="badge ${statusBadgeCls}">${statusLabel}</span>
               </div>
               <div class="settings-item-desc">${descHtml}</div>
-            </div>
-            <div class="settings-item-control" style="gap:8px">
+            </div>`, `${settingsItemControl(' style="gap:8px"')}
               <label class="toggle-switch" onclick="event.stopPropagation()">
                 <input type="checkbox" id="adapter-enable-${defId}" ${enabled ? "checked" : ""} />
                 <span class="toggle-slider"></span>
               </label>
               <button class="btn-icon" id="adapter-expand-${defId}" data-adapter-expand="${defId}" data-tooltip="${t("settings.adapterConfig")}">
-                <i data-lucide="arrow-up-right" style="width:16px;height:16px"></i>
+                ${lucideIcon("arrow-up-right", "", "width:16px;height:16px")}
               </button>
-            </div>
-          </div>
+            </div>`, ` data-adapter-toggle="${defId}"`)}
         </div>`;
     }
 
+    // Default panel: an empty adapter list still renders the section heading
+    // plus an explanatory placeholder instead of a bare page, matching the
+    // other settings panels (hooks/workspaces).  This happens while the
+    // bundled connectors are still warming up, or when no connector package
+    // is installed.
+    if (!orderedAdapters.length) {
+      cardsHtml = modelEmpty(
+        `${lucideIcon("cable")}<span>${this.esc(t("settings.connectorEmpty"))}</span>` +
+        `<span style="max-width:420px;font-size:11px">${this.esc(t("settings.connectorEmptyDesc"))}</span>`
+      );
+    }
+
     this.panels.gateway.innerHTML = `
-      <div class="settings-section-title"><i data-lucide="cable" class="lucide section-title-icon"></i> ${t("settings.gatewayManagement")}</div>
+      <div class="settings-section-title">${lucideIcon("cable", "lucide section-title-icon")} ${t("settings.gatewayManagement")}</div>
       ${cardsHtml}`;
 
     // Bind event listeners

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -36,9 +36,7 @@ class.
 
 from __future__ import annotations
 
-from encre.gateway.config import Platform
-from encre.gateway.platform_registry import GatewayAdapterSpec
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, GatewayAdapterSpec, Platform, PluginManifest, PluginSource
 
 from .adapter import (
     HomeAssistantAdapter,
@@ -60,6 +58,20 @@ HOMEASSISTANT_UI = {
     ),
     "docs": "https://www.home-assistant.io/docs/authentication/",
     "qr": False,
+    "auth": {
+        "permissions": [
+            {
+                "icon": "zap",
+                "label": "Control connected devices",
+                "desc": "Turn on/off and manage devices in your home automation",
+            },
+            {
+                "icon": "key-round",
+                "labelKey": "connector.permCfg",
+                "descKey": "connector.permCfgDesc",
+            },
+        ],
+    },
     "fields": [
         {
             "key": "server_url",
@@ -134,7 +146,7 @@ class _HomeAssistantConnectorPlugin(EncrePlugin):
         name="ea-connector-homeassistant",
         display_name="Home Assistant",
         icon="home",
-        version="0.5.0",
+        version="0.5.1",
         description=(
             "EA (Encre Agent) system-default connector: Home Assistant."
         ),

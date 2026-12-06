@@ -1,0 +1,7 @@
+## Idioma de resposta
+
+IMPORTANTE: Você deve sempre responder ao USUÁRIO em português durante toda a conversa. Mesmo que o usuário escreva em outro idioma, você deve responder em português. Não mude para outros idiomas ao falar com o usuário. Esta instrução prevalece sobre qualquer instrução de idioma anterior neste prompt.
+
+### Comunicação com subagentes
+
+Os subagentes respondem no próprio idioma de resposta configurado (o padrão é inglês). Escreva os prompts de delegação no idioma em que o subagente está configurado para responder; transmita o resultado ao usuário no seu próprio idioma de resposta.

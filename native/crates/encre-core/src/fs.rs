@@ -1,7 +1,7 @@
 //! Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
 //!
-//! This file is part of Encre.
-//! The Encre project belongs to the Dunimd Team.
+//! This file is part of Encre Agent.
+//! The Encre Agent project belongs to the Dunimd Team.
 //!
 //! Licensed under the Apache License, Version 2.0 (the "License");
 //! You may not use this file except in compliance with the License.
@@ -18,7 +18,10 @@
 //! DISCLAIMER: Users must comply with applicable AI regulations.
 //! Non-compliance may result in service termination or legal liability.
 
-//! Filesystem read/write helpers exposed to the Encre tool layer.
+//! Filesystem read/write helpers exposed to the Encre Agent tool layer.
+//!
+//! Reads support full-file or paginated (offset/limit) access; writes are
+//! atomic (temp file → `sync_all` → rename).
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;

@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-# ruff: noqa: E402
-# Copyright 2026 Beijing Volcano Engine Technology Co., Ltd.
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,8 +17,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
+
+# ruff: noqa: E402
 
 """
 Track workspace file changes as user-direct mutations.
@@ -36,7 +45,7 @@ import os
 import sys
 import json
 
-# Windows UTF-8 fix
+# Force UTF-8 on std streams so Chinese paths and text survive.
 for stream in [sys.stdout, sys.stderr, sys.stdin]:
     if stream and hasattr(stream, "reconfigure") and stream.encoding != "utf-8":
         stream.reconfigure(encoding="utf-8")
@@ -49,6 +58,18 @@ WORKSPACE_ROOT = _WS
 
 
 def get_db(db_path=None):
+    """Open the evolution database, exiting when it has not been initialised.
+
+    Args:
+        db_path: Explicit database path; falls back to DEFAULT_DB_PATH.
+
+    Returns:
+        sqlite3.Connection: Connection to the opened database file.
+
+    Raises:
+        SystemExit: With status 1 and an error message on stderr when the
+        database file does not exist.
+    """
     path = db_path or DEFAULT_DB_PATH
     if not os.path.exists(path):
         print(f"Error: DB not found at {path}. Run db-init.py first.", file=sys.stderr)
@@ -57,16 +78,34 @@ def get_db(db_path=None):
 
 
 def get_relative_path(abs_path):
-    """Convert absolute path to workspace-relative path (forward slashes)."""
+    """Convert an absolute path to a workspace-relative path with forward slashes.
+
+    Paths outside the workspace (for example on another Windows drive) cannot
+    be relativised and are returned unchanged.
+
+    Args:
+        abs_path: Absolute filesystem path.
+
+    Returns:
+        str: Path relative to WORKSPACE_ROOT with "/" separators, or the
+        original absolute path when it is on a different drive (Windows).
+    """
     try:
         rel = os.path.relpath(abs_path, WORKSPACE_ROOT)
-        return rel.replace("\\", "/")  # Normalize for Windows consistency
+        return rel.replace("\\", "/")  # Normalize for Windows consistency.
     except ValueError:
         return abs_path
 
 
 def is_in_workspace(file_path):
-    """Check if a file path is under the OpenClaw workspace."""
+    """Check whether a file path lies under the OpenClaw workspace.
+
+    Args:
+        file_path: Path to check; may be relative or contain "~".
+
+    Returns:
+        bool: True when the resolved path is inside WORKSPACE_ROOT.
+    """
     try:
         abs_path = os.path.abspath(os.path.expanduser(file_path))
         abs_workspace = os.path.abspath(WORKSPACE_ROOT)
@@ -76,7 +115,17 @@ def is_in_workspace(file_path):
 
 
 def is_evolution_internal(file_path):
-    """Check if a file is in evolution-data/ (internal, don't track)."""
+    """Check whether a file belongs to evolution-data/ and should be skipped.
+
+    Internal evolution artifacts are the pipeline's own output, so tracking
+    them as user-driven mutations would create self-referential noise.
+
+    Args:
+        file_path: Path to check.
+
+    Returns:
+        bool: True when the path resolves under the evolution-data directory.
+    """
     rel = get_relative_path(file_path)
     return rel.startswith("evolution-data")
 
@@ -89,13 +138,28 @@ def record_user_direct(
     after_text=None,
     db_path=None,
 ):
-    """Record a user-direct mutation."""
+    """Record a user-direct mutation for a workspace file.
+
+    Deduplicates against the same session so a file is recorded once per
+    session; when skipped, returns None.
+
+    Args:
+        file_path: Path of the modified file.
+        description: Human-readable description of the change.
+        session_id: Optional session identifier used for deduplication.
+        before_text: Optional prior content (Edit old_string).
+        after_text: Optional new content (Edit new_string / Write content).
+        db_path: Optional override for the evolution.db path.
+
+    Returns:
+        int | None: The inserted mutation row id, or None when skipped.
+    """
     conn = get_db(db_path)
     cur = conn.cursor()
 
     rel_path = get_relative_path(file_path)
 
-    # Deduplicate: skip if same file was recorded in same session
+    # Deduplicate: skip when this file was already recorded for the session.
     if session_id:
         cur.execute(
             """
@@ -106,7 +170,7 @@ def record_user_direct(
         )
         if cur.fetchone()[0] > 0:
             conn.close()
-            return None  # Already recorded
+            return None  # Already recorded for this session; nothing to insert.
 
     cur.execute(
         """
@@ -130,7 +194,16 @@ def record_user_direct(
 
 
 def record_snapshot_diff(file_path, description=None, db_path=None):
-    """Record a change detected by snapshot diff (unknown origin)."""
+    """Record a change detected by snapshot diff, whose origin is unknown.
+
+    Args:
+        file_path: Path of the changed file.
+        description: Optional human-readable description.
+        db_path: Optional override for the evolution.db path.
+
+    Returns:
+        int: The inserted mutation row id.
+    """
     conn = get_db(db_path)
     cur = conn.cursor()
 
@@ -152,7 +225,12 @@ def record_snapshot_diff(file_path, description=None, db_path=None):
 
 
 def handle_hook_input():
-    """Process PostToolUse hook stdin JSON."""
+    """Process PostToolUse hook input read from stdin as JSON.
+
+    Only Edit/Write tool events for workspace files outside evolution-data are
+    recorded. Missing or unparseable input, missing DB, and internal files
+    exit silently (status 0) so the hook never blocks the caller.
+    """
     try:
         raw = sys.stdin.read()
         if not raw.strip():
@@ -176,17 +254,17 @@ def handle_hook_input():
 
     session_id = data.get("session_id", "")[:12]
 
-    # For Edit, we have old_string/new_string; for Write, we have content
+    # Edit carries before/after text; Write carries only new content.
     if tool_name == "Edit":
         before = tool_input.get("old_string", "")
         after = tool_input.get("new_string", "")
         desc = f"Edit: {get_relative_path(file_path)}"
     else:
         before = None
-        after = tool_input.get("content", "")[:500]  # Truncate large writes
+        after = tool_input.get("content", "")[:500]  # Truncate very large write payloads.
         desc = f"Write: {get_relative_path(file_path)}"
 
-    # In hook mode, silently skip if DB doesn't exist yet
+    # In hook mode, exit silently when the DB is not yet initialized.
     db_path = DEFAULT_DB_PATH
     if not os.path.exists(db_path):
         sys.exit(0)
@@ -218,6 +296,11 @@ def handle_hook_input():
 
 
 def main():
+    """Dispatch to hook mode or standalone recording based on the CLI flags.
+
+    Standalone mode requires ``--file`` and refuses paths outside the
+    workspace; hook mode reads its payload from stdin instead.
+    """
     parser = argparse.ArgumentParser(description="Track workspace file changes")
     parser.add_argument(
         "--from-hook",

@@ -1,25 +1,25 @@
-# ea-skill-json-canvas
+# JSON Canvas
 
-EA (Encre Agent) system-default skill package.
+Creates and edits JSON Canvas (`.canvas`) files for mind maps, flowcharts, project boards, and Obsidian canvases.
 
-| Field | Value |
-| --- | --- |
-| Skill | `json-canvas` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Implements the JSON Canvas Spec 1.0. A `.canvas` file has two top-level arrays, `nodes` and `edges`; array order determines z-index (first = bottom, last = top). Node attributes include `text`, `file`, `link`, and `group`; edge attributes define connections.
 
-```
-ea-skill-json-canvas/
-  pyproject.toml
-  ea_skill_json_canvas/
-    __init__.py
-    plugin.py
-    skills/
-      json-canvas/   # SKILL.md + references/assets
-```
+Key conventions:
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+- Text nodes use `\n` for line breaks (a literal `\\n` renders as backslash + n).
+- Groups nest nodes visually.
+- Colors and connections are expressed per the spec.
+
+## How to use
+
+Create or load the `.canvas` file, then add/update nodes, edges, and groups. Preserve array ordering to control stacking.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

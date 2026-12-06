@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -34,17 +34,23 @@
 import { getState, setActiveWorkspace, setWorkspaceMode, subscribe, removeArchivedSessionById, clearMessages, setSessionId, setSessionState, getTraySessions, setSessionsList } from "../core/state.js";
 import { send } from "../core/ws.js";
 import { setRequestedSessionId } from "../core/stream.js";
-import { t } from "../features/i18n.js";
+import { t, LOCALES } from "../features/i18n.js";
 import { Dialog } from "../ui/dialog.js";
+import { emptyState, emptyCenter, emptyTitle, emptySubSpan, lucideIcon, modelEmpty, settingsCard, modelFormRow, modelFormLabel, modelTableCell, modelFormHelpButton } from "../ui/primitives.js";
+import { iconButton } from "../ui/icon-button.js";
+import { renderDropdownImpl, bindDropdownImpl, type DropdownOption } from "../ui/dropdown.js";
+import { permissionPickerHtml, bindPermissionPicker } from "../ui/permission_picker.js";
+import { attachInputExpand } from "../ui/input-expand.js";
 import { showContextMenu, hideContextMenu, renderContextMenuItems } from "../ui/context-menu.js";
 import { pluginMenuSpecs } from "../features/plugin_contributions.js";
 import { hideAnimated, showAnimated } from "../ui/animate.js";
 import { scheduleRender } from "../core/render_scheduler.js";
-import { guardRender } from "../core/ui_boundary.js";
+import { runRenderPhase } from "../core/render_scheduler.js";
 import { registerSurface, unregisterSurface } from "../core/scope.js";
 import { workspaceIconHtml } from "../chat/session-projection.js";
 import { bindTargetModelSelection, readTargetModelSelection, readTargetModelSelectionEnabled, renderTargetModelSelection } from "../settings/model-selection.js";
 import type { WorkspaceEntry, WorkspaceConfig, SessionEntryData } from "../core/types.js";
+import { TransitionGate } from "../core/transition_gate.js";
 
 /**
  * Manages iWork mode transitions (enter / exit / force-exit).
@@ -52,7 +58,10 @@ import type { WorkspaceEntry, WorkspaceConfig, SessionEntryData } from "../core/
 export class Workspace {
   private isInWorkspaceMode = false;
   private _exiting = false;
-  private _transitioning = false;
+  private _gate = new TransitionGate();
+  private get _transitioning(): boolean {
+    return this._gate.busy;
+  }
   private pendingWorkspacePath = "";
 
   /** Public read-only access to the workspace mode flag. */
@@ -159,7 +168,7 @@ export class Workspace {
 
   private async enterWorkspaceMode(): Promise<void> {
     if (this.isInWorkspaceMode || this._transitioning) return;
-    this._transitioning = true;
+    await this._gate.run(async () => {
     this.isInWorkspaceMode = true;
     this._exiting = false;
 
@@ -203,25 +212,25 @@ export class Workspace {
       // per-mutation broadcasts. Seed the sidebar below and render.
     }
 
-    // Seed the sidebar with the cached iWork sessions for this workspace
-    // immediately, so the list never keeps showing the previous (normal)
-    // scope's rows while the async open_workspace round-trip is in flight.
-    // The authoritative sessions_list response replaces this a beat later.
-    const targetWs = getState().activeWorkspace;
-    const cachedIwork = getTraySessions().iwork.filter((s: any) => {
-      const wsPath = s?.metadata?.workspace_path || s?.metadata?.workspace || "";
-      return wsPath === targetWs;
-    });
-    setSessionsList(cachedIwork);
+    // Seed the sidebar with the cached iWork sessions immediately, so the
+    // list never keeps showing the previous (normal) scope's rows while the
+    // async open_workspace round-trip is in flight.  The seed must be the
+    // FULL iwork list (every workspace, recency-mixed) — the backend's
+    // authoritative snapshot is never filtered by the active workspace, and
+    // seeding a single-workspace subset made the other workspaces' rows pop
+    // in later "inserted into position" instead of everything showing at
+    // once.  The authoritative response replaces this in one step; identical
+    // content is deduped by the list signature, so no second render.
+    setSessionsList(getTraySessions().iwork);
 
     this.syncFirstNavActive();
-    this._transitioning = false;
     this.onModeChange?.();
+    });
   }
 
   private async exitWorkspaceMode(): Promise<void> {
     if (this._transitioning) return;
-    this._transitioning = true;
+    await this._gate.run(async () => {
     this._exiting = true;
     this.isInWorkspaceMode = false;
 
@@ -239,7 +248,6 @@ export class Workspace {
     // keeping the workspace's rows until the close_workspace round-trip lands.
     setSessionsList(getTraySessions().normal);
     this.syncFirstNavActive();
-    this._transitioning = false;
     // Symmetric to enterWorkspaceMode(): drop the outgoing workspace session's
     // messages so its conversation cannot linger while normal mode is re-entered.
     clearMessages();
@@ -247,6 +255,7 @@ export class Workspace {
     setWorkspaceMode("normal");
     this.onModeChange?.();
     setTimeout(() => { this._exiting = false; }, 100);
+    });
   }
 
   private syncFirstNavActive(): void {
@@ -257,16 +266,13 @@ export class Workspace {
   private activate(path: string): void {
     if (this._exiting || this._transitioning || !this.isInWorkspaceMode) return;
     setActiveWorkspace(path);
-    // Seed the sidebar with cached sessions of the TARGET workspace (same
-    // pattern as enterWorkspaceMode) so the previous workspace's rows don't
-    // linger until the authoritative sessions_list lands with the
-    // workspace_opened snapshot.  The seed is replaced in one step — never
-    // cleared — so there is no empty flash in between.
-    const cached = getTraySessions().iwork.filter((s: any) => {
-      const wsPath = s?.metadata?.workspace_path || s?.metadata?.workspace || "";
-      return wsPath === path;
-    });
-    setSessionsList(cached);
+    // NO sessions-list seed here: the backend's iwork snapshot spans EVERY
+    // workspace (it is never filtered by the active one), so switching
+    // workspaces must not touch the list at all. Seeding would swap the
+    // whole list for a single-workspace subset, invalidating every row and
+    // replaying the sidebar fade-in — which looked like a full refresh.
+    // The workspace_opened round-trip only changes the session CONTEXT
+    // (messages), not the history rows.
     const requestId = crypto.randomUUID();
     setRequestedSessionId("", requestId);
     send({ type: "open_workspace", path, request_id: requestId });
@@ -314,53 +320,168 @@ export function nameHue(name: string): number {
 /** Unsaved form state captured from the settings DOM before a re-render. */
 interface SettingsFormState {
   name: string;
-  ctx: Record<string, boolean>;
   modelToggle: boolean;
   models: string[];
+  systemPrompt: string;
+  permissionMode: string;
+  language: string;
+  /** Icon picked in this dialog but not uploaded yet (saved with the form). */
+  pendingIcon: string;
 }
 
 export class WorkspaceManager {
   private workspace: Workspace;
   private overlay: HTMLElement | null = null;
   private contextMenu: HTMLElement | null = null;
-  private view: "list" | "details" | "settings" | "archive" = "list";
+  private view: "list" | "settings" | "archive" = "list";
   private editingPath = "";
   private unsub: (() => void) | null = null;
   private wsConfigPending = new Set<string>();
+
+  /** The workspace-settings dialog opened from the Settings panel. While it is
+   *  up, background state updates repaint its body instead of the panel behind
+   *  it — the same updates the dialog body needs to stay current. */
+  private settingsDialog: {
+    overlay: HTMLElement;
+    container: HTMLElement;
+    close: () => void;
+    path: string;
+  } | null = null;
+  /** The archived-conversations dialog opened from the Settings panel — the
+   *  same editor container as the workspace settings, with a back arrow and
+   *  no footer. Kept in sync while it is up. */
+  private archiveDialog: {
+    overlay: HTMLElement;
+    container: HTMLElement;
+    close: () => void;
+  } | null = null;
   /** Signature of the state slices the settings view renders; used to skip
    *  needless re-renders that would wipe the user's unsaved edits. */
   private settingsSig = "";
 
+  /** Per-instance suffix for dropdown DOM ids. The chat-view manager and the
+   *  Settings-panel manager can both be mounted, and the shared dropdown
+   *  binder resolves ids document-wide — a fixed id would make one instance's
+   *  picker unbindable. */
+  private readonly uid = Math.random().toString(36).slice(2, 8);
+  private dropdownId(kind: "perm" | "lang"): string {
+    return `wsmgr-${this.uid}-${kind}`;
+  }
+
+  /** True when mounted inside the Settings workspace panel instead of the
+   *  floating dialog. Same rendering, different mount/teardown rules. */
+  private inline = false;
+
+  /** The Settings panel container this manager was opened into (inline mode). */
+  private host: HTMLElement | null = null;
+
+  /** The Settings view owning that panel — it carries `_showFormDialog`, so a
+   *  workspace's settings open in the same big editor container the provider /
+   *  model editors use, instead of being swapped into the panel inline. */
+  private settingsHost: any = null;
+
+  /** Dismiss any open context menu on any document click. */
+  private onDocClick = (): void => {
+    this.hideContextMenu();
+  };
+
+  /** The workspace this manager manages — a second (inline) manager is built
+   *  from the app's existing one, which owns the real Workspace instance. */
+  get innerWorkspace(): Workspace {
+    return this.workspace;
+  }
+
+  /** True when the manager is on screen: modal = not hidden, inline = the
+   *  panel it lives in is still laid out. */
+  private isVisible(): boolean {
+    if (!this.overlay) return false;
+    return this.inline
+      ? this.overlay.offsetParent !== null
+      : !this.overlay.classList.contains("hidden");
+  }
+
+  /** Re-render only when on screen (shared by the state subscription and the
+   *  async-config refresh). */
+  private renderIfVisible(): void {
+    if (!this.isVisible()) return;
+    if (this.view === "settings" && this.computeSettingsSig() === this.settingsSig) return;
+    if (this.inline) {
+      if (this.settingsDialog) {
+        this.repaintSettingsDialog();
+        return;
+      }
+      if (this.archiveDialog) {
+        this.repaintArchiveDialog();
+        return;
+      }
+      this.renderBody();
+      return;
+    }
+    scheduleRender("workspace-manager", () => {
+      runRenderPhase("workspace-manager", "body", () => this.renderBody());
+    }, 60);
+  }
+
+  /** Refresh the overlay whenever workspace state changes so the list
+   *  stays in sync with the backend in real time. */
   constructor(workspace: Workspace) {
     this.workspace = workspace;
     this.contextMenu = document.getElementById("workspace-mgr-context-menu");
-    document.addEventListener("click", () => this.hideContextMenu());
-    // Refresh the overlay whenever workspace state changes so the list
-    // stays in sync with the backend in real time.
-    this.unsub = subscribe(() => {
-      if (!this.overlay || this.overlay.classList.contains("hidden")) return;
-      // While editing settings, only re-render when the data this view
-      // actually shows changes. Unrelated background updates (usage stats,
-      // session lists, a late workspace_config response, …) would otherwise
-      // rebuild the form and snap unsaved toggles back to their saved value.
-      if (this.view === "settings" && this.computeSettingsSig() === this.settingsSig) return;
-      // Coalesced paint + shared boundary, like every other surface.
-      scheduleRender("workspace-manager", () => {
-        guardRender("workspace-manager", "body", () => this.renderBody());
-      }, 60);
-    }, ["workspaces", "activeWorkspace", "workspaceConfigs", "usageStats"]);
+    document.addEventListener("click", this.onDocClick);
+    this.unsub = subscribe(() => this.renderIfVisible(), [
+      "workspaces",
+      "activeWorkspace",
+      "workspaceConfigs",
+      "usageStats",
+      "archivedSessions",
+    ]);
   }
 
+  /** Open as the floating dialog (the entry-point button). */
   open(): void {
+    this.inline = false;
+    this.host = null;
+    this.settingsHost = null;
     this.view = "list";
     this.editingPath = "";
-    if (!this.overlay) this.buildOverlay();
+    if (!this.overlay) this.buildShell();
     showAnimated(this.overlay);
     this.renderBody();
     window.addEventListener("keydown", this.onKeyDown);
   }
 
+  /** Open inline inside a Settings panel page (same rendering, no popup).
+   *  `settingsHost` is the Settings view: when given, drilling into a workspace
+   *  opens the provider/model editor dialog instead of an inline sub-page. */
+  openInto(host: HTMLElement, settingsHost?: any): void {
+    this.inline = true;
+    this.host = host;
+    this.settingsHost = settingsHost ?? null;
+    this.view = "list";
+    this.editingPath = "";
+    if (!this.overlay) this.buildShell(host);
+    this.renderBody();
+  }
+
+  /** Tear down an inline instance (called when Settings itself unmounts). */
+  detach(): void {
+    this.hideContextMenu();
+    this.unsub?.();
+    this.unsub = null;
+    document.removeEventListener("click", this.onDocClick);
+    this.overlay?.remove();
+    this.overlay = null;
+    this.host = null;
+    this.settingsHost = null;
+  }
+
   close(): void {
+    if (this.inline) {
+      // The panel is owned by the Settings screen; leaving it just hides the
+      // DOM, nothing to animate or unregister.
+      this.hideContextMenu();
+      return;
+    }
     this.hideContextMenu();
     window.removeEventListener("keydown", this.onKeyDown);
     if (this.overlay) unregisterSurface(this.overlay);
@@ -369,50 +490,69 @@ export class WorkspaceManager {
 
   /** Re-render the open overlay (used when async config responses arrive). */
   refresh(): void {
-    if (!this.overlay || this.overlay.classList.contains("hidden")) return;
-    // Same guard as the state subscription: don't rebuild the settings form
-    // when nothing it displays changed (the edits are preserved anyway, but
-    // skipping avoids needless focus loss while typing).
-    if (this.view === "settings" && this.computeSettingsSig() === this.settingsSig) return;
-    this.renderBody();
+    this.renderIfVisible();
   }
 
   private onKeyDown = (e: KeyboardEvent): void => {
     if (e.key === "Escape") this.close();
   };
 
-  private buildOverlay(): void {
+  /** Build the manager UI. With no parent it mounts as the floating dialog
+   *  (backdrop, surface registration, Escape-to-close); with a parent it
+   *  mounts inline inside that container — identical contents, no popup. */
+  private buildShell(parent?: HTMLElement): void {
     const overlay = document.createElement("div");
     overlay.className = "toast-overlay";
-    overlay.id = "workspace-mgr-overlay";
+    if (!parent) overlay.id = "workspace-mgr-overlay";
+    // Inside a Settings panel the header is only the drill-down bar: the list
+    // view renders its own model-style section title / add button, so the
+    // toolbar actions live there instead of duplicating them here.
+    const header = parent
+      ? `<div class="workspace-mgr-header">
+          <button class="btn-icon btn-sm" id="wsmgr-back" title="${t("workspace.back")}">${lucideIcon("arrow-left")}</button>
+          ${lucideIcon("monitor", "lucide section-title-icon workspace-mgr-glyph")}
+          <span class="workspace-mgr-title" id="wsmgr-title"></span>
+        </div>`
+      : `<div class="workspace-mgr-header">
+          <button class="btn-icon btn-sm" id="wsmgr-back" title="${t("workspace.back")}">${lucideIcon("arrow-left")}</button>
+          <span class="workspace-mgr-title" id="wsmgr-title"></span>
+          <div class="workspace-mgr-actions">
+            <button class="btn-icon btn-sm" id="wsmgr-archive" title="${t("workspace.archive")}">${lucideIcon("archive")}</button>
+            <button class="btn-icon btn-sm" id="wsmgr-new" title="${t("workspace.newWorkspace")}">${lucideIcon("plus")}</button>
+          </div>
+        </div>`;
     overlay.innerHTML = `<div class="toast-dialog workspace-mgr-dialog">
-      <div class="workspace-mgr-header">
-        <button class="btn-icon btn-sm" id="wsmgr-back" title="${t("workspace.back")}"><i data-lucide="arrow-left" class="lucide"></i></button>
-        <span class="workspace-mgr-title" id="wsmgr-title"></span>
-        <div class="workspace-mgr-actions">
-          <button class="btn-icon btn-sm" id="wsmgr-archive" title="${t("workspace.archive")}"><i data-lucide="archive" class="lucide"></i></button>
-          <button class="btn-icon btn-sm" id="wsmgr-new" title="${t("workspace.newWorkspace")}"><i data-lucide="plus" class="lucide"></i></button>
-        </div>
-      </div>
+      ${header}
       <div class="workspace-mgr-body" id="wsmgr-body"></div>
       <div class="dialog-footer workspace-mgr-footer" id="wsmgr-footer" style="display:none"></div>
     </div>`;
-    // Mount into the content area (not <body>) so the dimmed backdrop covers
-    // the region the manager belongs to. It is WORKSPACE-wide — it manages
-    // every conversation, not the open one — so it declares itself to the
-    // scope host as an APP surface: switching conversations must not shelf it
-    // or leave it repainted over somebody else's chat.
-    const mount = document.getElementById("main-content") ?? document.body;
-    mount.appendChild(overlay);
-    registerSurface(overlay, {
-      scope: "app",
-      parent: mount,
-      onClose: () => this.close(),
-    });
     this.overlay = overlay;
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) this.close();
-    });
+    if (parent) {
+      // Inline mount inside a Settings panel: the panel owns the DOM, so no
+      // backdrop, no surface registration and no Escape-to-close — leaving
+      // the panel simply stops laying the manager out.
+      this.inline = true;
+      this.host = parent;
+      parent.appendChild(overlay);
+    } else {
+      // Mount into the content area (not <body>) so the dimmed backdrop covers
+      // the region the manager belongs to. It is WORKSPACE-wide — it manages
+      // every conversation, not the open one — so it declares itself to the
+      // scope host as an APP surface: switching conversations must not shelf it
+      // or leave it repainted over somebody else's chat.
+      this.inline = false;
+      this.host = null;
+      const mount = document.getElementById("main-content") ?? document.body;
+      mount.appendChild(overlay);
+      registerSurface(overlay, {
+        scope: "app",
+        parent: mount,
+        onClose: () => this.close(),
+      });
+      overlay.addEventListener("click", (e) => {
+        if (e.target === overlay) this.close();
+      });
+    }
     overlay.querySelector("#wsmgr-back")?.addEventListener("click", (e) => {
       e.stopPropagation();
       this.handleBack();
@@ -423,12 +563,11 @@ export class WorkspaceManager {
     });
     overlay.querySelector("#wsmgr-archive")?.addEventListener("click", (e) => {
       e.stopPropagation();
-      this.view = "archive";
       // Render purely from state: the archived list is filled by the boot
       // pull and re-pushed by the backend after every archive/unarchive/
       // delete mutation, and the state subscription re-renders this view —
       // entering the tab must never fire a per-entry refill request.
-      this.renderBody();
+      this.openArchiveDialog();
     });
     if (typeof (window as any).lucide !== "undefined") {
       (window as any).lucide.createIcons({ root: overlay });
@@ -437,7 +576,8 @@ export class WorkspaceManager {
 
   private handleBack(): void {
     if (this.view === "list") {
-      this.close();
+      // Inside a panel there is nothing to go back to — stay on the list.
+      if (!this.inline) this.close();
     } else {
       this.view = "list";
       this.editingPath = "";
@@ -450,40 +590,47 @@ export class WorkspaceManager {
     const body = this.overlay.querySelector<HTMLElement>("#wsmgr-body");
     const titleEl = this.overlay.querySelector<HTMLElement>("#wsmgr-title");
     if (!body || !titleEl) return;
-    // New-workspace / archive actions only belong to the workspace list; hide
-    // them while drilling into a workspace's details/settings view.
-    const showActions = this.view === "list";
+    // In the Settings panel the LIST is a full page that carries its own
+    // section title and action buttons (the model-provider grammar), so the
+    // dialog header is hidden there.  Drill-down views keep the back bar.
+    const pageMode = this.inline && this.view === "list";
+    const headerEl = this.overlay.querySelector<HTMLElement>(".workspace-mgr-header");
+    if (headerEl) headerEl.style.display = pageMode ? "none" : "";
+    body.classList.toggle("workspace-mgr-body--page", pageMode);
+    // New-workspace / archive actions only belong to the workspace list.
+    const showActions = this.view === "list" && !this.inline;
     const archiveBtn = this.overlay.querySelector<HTMLElement>("#wsmgr-archive");
     const newBtn = this.overlay.querySelector<HTMLElement>("#wsmgr-new");
     if (archiveBtn) archiveBtn.style.display = showActions ? "" : "none";
     if (newBtn) newBtn.style.display = showActions ? "" : "none";
+    // Inside a panel the back arrow only makes sense on a sub-page: on the
+    // workspace list there is nothing to go back to, so the header reads as a
+    // plain section title instead of a dialog's toolbar.
+    const backBtn = this.overlay.querySelector<HTMLElement>("#wsmgr-back");
+    if (backBtn) backBtn.style.display = this.inline && this.view === "list" ? "none" : "";
+    // The section-title monitor glyph belongs to the workspace LIST only; the
+    // settings/archive sub-pages carry the back arrow instead.
+    const glyph = this.overlay.querySelector<HTMLElement>(".workspace-mgr-glyph");
+    if (glyph) glyph.style.display = this.inline && this.view === "list" ? "" : "none";
     const footer = this.overlay.querySelector<HTMLElement>("#wsmgr-footer");
     if (footer) footer.style.display = this.view === "settings" ? "" : "none";
-    if (this.view === "details") {
-      const ws = getState().workspaces.find((w) => w.path === this.editingPath);
+    if (this.view === "settings") {
+      const registered = getState().workspaces.find((w) => w.path === this.editingPath);
+      const ws = registered || (this.editingPath ? this.workspaceDraft(this.editingPath) : null);
       if (!ws) {
         this.view = "list";
         this.editingPath = "";
         this.renderBody();
         return;
       }
-      titleEl.textContent = ws.name;
-      body.innerHTML = this.renderDetails(ws);
-    } else if (this.view === "settings") {
-      const ws = getState().workspaces.find((w) => w.path === this.editingPath);
-      if (!ws) {
-        this.view = "list";
-        this.editingPath = "";
-        this.renderBody();
-        return;
-      }
-      titleEl.textContent = t("workspace.settingsTitle");
-      // Preserve the user's unsaved edits (name, context-file toggles, model
+      titleEl.textContent = registered ? t("workspace.settingsTitle") : t("workspace.newWorkspace");
+      // Preserve the user's unsaved edits (name, icon, prompt, pickers, model
       // selection) across async re-renders, so a late workspace_config
       // response or any background state update cannot reset the form.
        const prior = this.captureSettingsFormState(body, ws);
        body.innerHTML = this.renderSettings(ws, prior);
        this.bindSettings(body, ws);
+       this.wireRichText(body);
        this.renderSettingsFooter(body, ws);
        this.settingsSig = this.computeSettingsSig();
     } else if (this.view === "archive") {
@@ -502,12 +649,64 @@ export class WorkspaceManager {
 
   private renderList(): string {
     const workspaces = getState().workspaces;
+    if (this.inline) {
+      // Settings panel: the model-provider page, one for one — section title
+      // with the trailing archive action, a description + add button header,
+      // then the shared `.model-table`.
+      const table = workspaces.length === 0
+        ? modelEmpty(lucideIcon("folder-open") + `<span>${t("workspace.noWorkspaces")}</span>`)
+        : `<div class="model-table">
+            <div class="model-table-header">
+              ${modelTableCell("name")}${this.esc(t("workspace.workspaceName"))}</div>
+              ${modelTableCell("provider")}${this.esc(t("workspace.sessionCount"))}</div>
+              ${modelTableCell("actions")}${this.esc(t("settings.actions"))}</div>
+            </div>
+            ${workspaces.map((w) => this.renderWorkspaceRow(w)).join("")}
+          </div>`;
+      return `<div class="settings-section-title">
+          ${lucideIcon("monitor", "lucide section-title-icon")}
+          ${this.esc(t("sidebar.workspaces"))}
+          <button class="btn-icon" id="wsmgr-archive" data-tooltip="${this.esc(t("workspace.archive"))}" style="margin-inline-start:auto">
+            ${lucideIcon("archive")}
+          </button>
+        </div>
+        ${settingsCard()}
+          <div class="model-manage-header">
+            <div class="model-manage-desc">${this.esc(t("workspace.manageDesc"))}</div>
+            <button class="btn-add-model-top" id="wsmgr-new">
+              ${lucideIcon("plus")}
+              <span>${this.esc(t("workspace.newWorkspace"))}</span>
+            </button>
+          </div>
+          ${table}
+        </div>`;
+    }
     if (workspaces.length === 0) {
-      return `<div class="si-empty-center"><i data-lucide="folder-open" class="lucide"></i>
-        <span class="si-empty-title">${t("workspace.noWorkspaces")}</span>
-        <span class="si-empty-sub">${t("workspace.empty")}</span></div>`;
+      return emptyCenter(lucideIcon("folder-open") + emptyTitle(t("workspace.noWorkspaces")) + emptySubSpan(t("workspace.empty")));
     }
     return `<div class="workspace-mgr-list">${workspaces.map((w) => this.renderListItem(w)).join("")}</div>`;
+  }
+
+  /** One workspace as a `.model-table-row` (settings panel variant of
+   *  `renderListItem`).  Keeps `data-path` so the list bindings below work
+   *  unchanged: click drills in, right-click opens the context menu. */
+  private renderWorkspaceRow(w: WorkspaceEntry): string {
+    return `<div class="model-table-row" data-path="${this.esc(w.path)}">
+        <div class="model-cell-name">
+          <div class="model-name-wrap">
+            <span class="model-name-text" data-tooltip="${this.esc(w.path)}">${this.esc(w.name)}</span>
+          </div>
+        </div>
+        ${modelTableCell("provider")}
+          <span class="model-count"><span class="model-count-avail">${w.session_count ?? 0}</span></span>
+        </div>
+        ${modelTableCell("actions")}
+          <button class="btn-icon" data-wsmgr-open="${this.esc(w.path)}" data-tooltip="${this.esc(t("settings.open"))}">
+            ${lucideIcon("arrow-up-right")}
+          </button>
+          ${iconButton({ attrs: { "data-wsmgr-delete": w.path }, tooltip: t("workspace.delete") })}
+        </div>
+      </div>`;
   }
 
   private renderListItem(w: WorkspaceEntry): string {
@@ -525,14 +724,15 @@ export class WorkspaceManager {
   }
 
   private bindList(container: HTMLElement): void {
-    container.querySelectorAll(".workspace-mgr-item").forEach((el) => {
-      const item = el as HTMLElement;
+    // Floating dialog rows have no action column, so a row click still drills
+    // into the settings view there. The Settings-panel table rows only open
+    // from their own action button, exactly like the provider list.
+    container.querySelectorAll<HTMLElement>(".workspace-mgr-item").forEach((item) => {
       const path = item.dataset.path || "";
       item.addEventListener("click", (e) => {
         e.stopPropagation();
         if (!path) return;
-        // Left-click drills into the workspace's details view.
-        this.view = "details";
+        this.view = "settings";
         this.editingPath = path;
         this.renderBody();
       });
@@ -542,33 +742,55 @@ export class WorkspaceManager {
         this.showItemMenu(path, e.clientX, e.clientY, item);
       });
     });
+    container.querySelectorAll<HTMLElement>(".model-table-row[data-path]").forEach((item) => {
+      item.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.showItemMenu(item.dataset.path || "", e.clientX, e.clientY, item);
+      });
+    });
+    // The action-column arrow is the only way into a workspace's settings from
+    // the table, mirroring the provider list.
+    container.querySelectorAll<HTMLButtonElement>("[data-wsmgr-open]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const path = btn.dataset.wsmgrOpen || "";
+        if (!path) return;
+        if (this.inline && typeof this.settingsHost?._showFormDialog === "function") {
+          this.openSettingsDialog(path);
+          return;
+        }
+        this.view = "settings";
+        this.editingPath = path;
+        this.renderBody();
+      });
+    });
+    container.querySelectorAll<HTMLButtonElement>("[data-wsmgr-delete]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const path = btn.dataset.wsmgrDelete || "";
+        if (path) void this.handleDelete(path);
+      });
+    });
+    // Page-mode actions (Settings panel list): archive + new workspace live in
+    // the rendered page, so they are rebound with every repaint.
+    container.querySelector("#wsmgr-archive")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.openArchiveDialog();
+    });
+    container.querySelector("#wsmgr-new")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.handleNewWorkspace();
+    });
   }
 
   private showItemMenu(path: string, x: number, y: number, target?: HTMLElement | null): void {
     if (!this.contextMenu) return;
-    renderContextMenuItems(
-      [
-        {
-          id: "wsmgr-ctx-settings",
-          icon: "settings",
-          label: t("workspace.settingsTitle"),
-          onClick: () => {
-            this.view = "settings";
-            this.editingPath = path;
-            this.renderBody();
-          },
-        },
-        ...pluginMenuSpecs("workspace_manager", { path }),
-        {
-          id: "wsmgr-ctx-delete",
-          icon: "trash-2",
-          danger: true,
-          label: t("workspace.delete"),
-          onClick: () => void this.handleDelete(path),
-        },
-      ],
-      { container: this.contextMenu },
-    );
+    // Delete lives in the actions column alone — the context menu only carries
+    // plugin contributions, so the same action is never offered twice.
+    const pluginItems = pluginMenuSpecs("workspace_manager", { path });
+    if (pluginItems.length === 0) return;
+    renderContextMenuItems(pluginItems, { container: this.contextMenu });
     showContextMenu(this.contextMenu, x, y, { target });
   }
 
@@ -576,25 +798,10 @@ export class WorkspaceManager {
     hideAnimated(this.contextMenu);
   }
 
-  private renderDetails(w: WorkspaceEntry): string {
-    const createdAt = w.created_at ? new Date(w.created_at * 1000).toLocaleString() : "";
-    return `<div class="workspace-mgr-settings">
-      <div class="workspace-mgr-form-row"><span class="workspace-mgr-form-label">${t("workspace.workspaceName")}</span><span class="workspace-mgr-form-value">${this.esc(w.name)}</span></div>
-      <div class="workspace-mgr-form-row"><span class="workspace-mgr-form-label">${t("workspace.path")}</span><span class="workspace-mgr-form-value workspace-mgr-form-value-path">${this.esc(w.path)}</span></div>
-      <div class="workspace-mgr-form-row"><span class="workspace-mgr-form-label">${t("workspace.sessionCount")}</span><span class="workspace-mgr-form-value">${w.session_count ?? 0}</span></div>
-      <div class="workspace-mgr-form-row"><span class="workspace-mgr-form-label">${t("workspace.workspaceId")}</span><span class="workspace-mgr-form-value">${this.esc(w.id)}</span></div>
-      ${createdAt ? `<div class="workspace-mgr-form-row"><span class="workspace-mgr-form-label">${t("workspace.createdAt")}</span><span class="workspace-mgr-form-value">${this.esc(createdAt)}</span></div>` : ""}
-    </div>`;
-  }
-
   private renderSettings(w: WorkspaceEntry, prior?: SettingsFormState | null): string {
     const initial = (w.name.trim()[0] || "?").toUpperCase();
-    const iconInner = w.icon_data
-      ? `<img class="workspace-mgr-icon-img" src="${w.icon_data}" alt="" draggable="false">`
-      : `<span class="workspace-mgr-icon-letter">${this.esc(initial)}</span>`;
-    const bgAttr = w.icon_data ? "" : ` style="background:hsl(${nameHue(w.name)}, 62%, 46%)"`;
-    // Pull the per-workspace config (target models, etc.) once; the
-    // workspace_config response re-renders this view with the saved values.
+    // Pull the per-workspace config (target models, prompt, defaults) once;
+    // the workspace_config response re-renders this view with the saved values.
     const cached = getState().workspaceConfigs[w.path];
     if (!cached && !this.wsConfigPending.has(w.path)) {
       this.wsConfigPending.add(w.path);
@@ -609,39 +816,75 @@ export class WorkspaceManager {
     // is being re-rendered underneath them.
     const selected = prior ? prior.models : savedSelected;
     const modelSelEnabled = prior ? prior.modelToggle : savedEnabled;
-    // Context-file toggles (AGENTS.md / CLAUDE.md), same card style as the
-    // multimodal toggle in model config. A file only shows a toggle when it
-    // exists in the workspace; it is enabled by default.
-    const filesNow = getState().workspaceFiles[w.path] || {};
-    const ctxConfig = (cached?.context_files as Record<string, boolean> | undefined) || {};
-    const ctxToggles = ["AGENTS.md", "CLAUDE.md"]
-      .filter((nm) => filesNow[nm])
-      .map((nm) => {
-        const enabled = prior && nm in prior.ctx ? prior.ctx[nm] : ctxConfig[nm] !== false;
-        return `<div class="model-form-thinking-card" data-ctx-card="${this.esc(nm)}">
-      <div class="model-form-thinking-info">
-        <div class="model-form-thinking-title">${this.esc(nm)}</div>
-        <div class="model-form-thinking-desc">${t("workspace.contextFileHint")}</div>
-      </div>
-      <label class="toggle-switch">
-        <input type="checkbox" class="wsmgr-ctx-toggle" data-ctx-file="${this.esc(nm)}" ${enabled ? "checked" : ""} />
-        <span class="toggle-slider"></span>
-      </label>
-    </div>`;
-      })
-      .join("");
+    const rawLanguage = String(cached?.language || "");
+    const savedPrompt = prior ? prior.systemPrompt : (cached?.system_prompt || "");
+    // The picker normalises an unknown stored mode to "inherit".
+    const savedPermission = prior ? prior.permissionMode : String(cached?.permission_mode || "inherit");
+    const savedLanguage = prior ? prior.language : ((LOCALES as readonly string[]).includes(rawLanguage) ? rawLanguage : "inherit");
+    // An icon picked in this dialog is staged on the preview node and only
+    // uploaded with Save, so Cancel leaves the stored icon untouched.
+    const pendingIcon = prior ? prior.pendingIcon : "";
+    const iconData = pendingIcon || (w.icon_data || "");
+    const iconInner = iconData
+      ? `<img class="workspace-mgr-icon-img" src="${this.esc(iconData)}" alt="" draggable="false">`
+      : `<span class="workspace-mgr-icon-letter">${this.esc(initial)}</span>`;
+    const bgAttr = iconData ? "" : ` style="background:hsl(${nameHue(w.name)}, 62%, 46%)"`;
+    const languageOptions: DropdownOption[] = [
+      { id: "inherit", label: t("workspace.inheritGlobal") },
+      ...LOCALES.map((code) => ({ id: code, label: t(`language.${code}`) })),
+    ];
+    // Field idiom of every settings editor in the app (see the network-proxy
+    // and provider editors): one `.model-form-row` per field, a label on top
+    // with the `?` hint parked inline, and the control filling the row.
+    const row = (
+      forId: string,
+      labelKey: string,
+      controlHtml: string,
+      opts: { hintKey?: string; required?: boolean } = {},
+    ): string => modelFormRow(
+      `${modelFormLabel(forId, "", opts.hintKey ? " model-form-label--inline" : "")}`
+      + `${opts.required ? '<span class="model-form-required">*</span>' : ""}`
+      + `${this.esc(t(labelKey))}`
+      + `${opts.hintKey ? modelFormHelpButton(this.esc(t(opts.hintKey))) : ""}</label>`
+      + controlHtml,
+    );
     return `<div class="workspace-mgr-settings">
       <div class="workspace-mgr-icon-row">
         <div class="workspace-mgr-icon-wrap">
-          <div class="workspace-mgr-icon"${bgAttr}>${iconInner}</div>
-          <button class="workspace-mgr-icon-upload" id="wsmgr-icon-upload" title="${t("workspace.uploadIcon")}"><i data-lucide="image-plus" class="lucide"></i></button>
+          <div class="workspace-mgr-icon" id="wsmgr-icon-preview" data-pending-icon="${this.esc(pendingIcon)}"${bgAttr}>${iconInner}</div>
+          <button class="workspace-mgr-icon-upload" id="wsmgr-icon-upload" title="${t("workspace.uploadIcon")}">${lucideIcon("image-plus")}</button>
         </div>
       </div>
+      ${row(
+        "wsmgr-name-input",
+        "workspace.workspaceName",
+        `<input type="text" class="model-form-input" id="wsmgr-name-input" value="${this.esc(prior ? prior.name : w.name)}" />`,
+        { required: true },
+      )}
+      ${row(
+        "wsmgr-path-input",
+        "workspace.path",
+        `<input class="model-form-input" id="wsmgr-path-input" readonly value="${this.esc(w.path)}" />`,
+      )}
       <div class="model-form-row">
-        <label class="model-form-label">${t("workspace.workspaceName")}</label>
-        <input type="text" class="model-form-input" id="wsmgr-name-input" value="${this.esc(prior ? prior.name : w.name)}" />
+        ${modelFormLabel("")}${this.esc(t("workspace.defaultPermission"))}</label>
+        <div class="model-form-dropdown-row">
+          ${permissionPickerHtml(this.dropdownId("perm"), savedPermission)}
+        </div>
       </div>
-      ${ctxToggles}
+      ${row(
+        this.dropdownId("lang"),
+        "workspace.languageOverride",
+        `<div class="model-form-dropdown-row">${renderDropdownImpl(this.dropdownId("lang"), languageOptions, savedLanguage, () => {})}</div>`,
+        { hintKey: "workspace.languageOverrideHint" },
+      )}
+      ${row(
+        "wsmgr-system-prompt",
+        "workspace.systemPrompt",
+        `<div class="input-wrapper input-wrapper--dialog">
+          <textarea class="setting-rich-text" id="wsmgr-system-prompt" spellcheck="false" placeholder="${this.esc(t("workspace.systemPromptPlaceholder"))}">${this.esc(savedPrompt)}</textarea>
+        </div>`,
+      )}
       ${renderTargetModelSelection({
         id: w.id,
         models: getState().modelConfigs || [],
@@ -655,6 +898,9 @@ export class WorkspaceManager {
     </div>`;
   }
 
+  /** Model dropdown value for a workspace: "inherit" unless the stored
+   *  identity still resolves to one of the configured models. */
+
 
   /**
    * Snapshot the user's live, unsaved settings-form values from the DOM.
@@ -664,16 +910,23 @@ export class WorkspaceManager {
   private captureSettingsFormState(body: HTMLElement, w: WorkspaceEntry): SettingsFormState | null {
     const nameInput = body.querySelector<HTMLInputElement>("#wsmgr-name-input");
     if (!nameInput) return null;
-    const ctx: Record<string, boolean> = {};
-    body.querySelectorAll<HTMLInputElement>(".wsmgr-ctx-toggle").forEach((cb) => {
-      const fname = cb.dataset.ctxFile;
-      if (fname) ctx[fname] = cb.checked;
-    });
+    // Both pickers keep the chosen entry as `.selected` on the option list,
+    // which is what makes the value readable from the DOM across re-renders.
+    const picked = (dropdownId: string): string =>
+      body.querySelector<HTMLElement>(`#${dropdownId}-dropdown .settings-dropdown-item.selected`)
+        ?.getAttribute("data-value") || "inherit";
+    // The permission picker keeps its choice on the trigger, because its option
+    // list is only built while the menu is open.
+    const pickerValue = (dropdownId: string): string =>
+      body.querySelector<HTMLElement>(`#${dropdownId}-trigger`)?.getAttribute("data-value") || "inherit";
     return {
       name: nameInput.value,
-      ctx,
       modelToggle: readTargetModelSelectionEnabled(body, w.id),
       models: readTargetModelSelection(body, w.id),
+      systemPrompt: body.querySelector<HTMLTextAreaElement>("#wsmgr-system-prompt")?.value || "",
+      permissionMode: pickerValue(this.dropdownId("perm")),
+      language: picked(this.dropdownId("lang")),
+      pendingIcon: body.querySelector<HTMLElement>("#wsmgr-icon-preview")?.dataset.pendingIcon || "",
     };
   }
 
@@ -692,7 +945,6 @@ export class WorkspaceManager {
       ws ? ws.name : "",
       ws ? (ws.icon_data || "").length : 0,
       st.workspaceConfigs[this.editingPath] ?? null,
-      st.workspaceFiles[this.editingPath] ?? null,
       models,
     ]);
   }
@@ -703,7 +955,7 @@ export class WorkspaceManager {
     nameInput?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        this.saveWorkspaceSettings(container, w);
+        void this.saveWorkspaceSettings(container, w);
       }
     });
 
@@ -718,18 +970,171 @@ export class WorkspaceManager {
         if (!file) return;
         const reader = new FileReader();
         reader.onload = () => {
-          if (typeof reader.result === "string" && reader.result.startsWith("data:image/")) {
-            send({ type: "upload_workspace_icon", path: this.editingPath, icon_data: reader.result });
-          }
+          if (typeof reader.result !== "string" || !reader.result.startsWith("data:image/")) return;
+          // Staged only — the icon is uploaded by Save, so Cancel keeps the
+          // stored icon exactly as it was.
+          const preview = container.querySelector<HTMLElement>("#wsmgr-icon-preview");
+          if (!preview) return;
+          preview.dataset.pendingIcon = reader.result;
+          preview.style.background = "";
+          preview.innerHTML = `<img class="workspace-mgr-icon-img" src="${reader.result}" alt="" draggable="false">`;
         };
         reader.readAsDataURL(file);
       });
       input.click();
     });
 
+    // The two pickers keep their own state (the option list of the permission
+    // picker is built on open), so Save reads their current values back.
+    bindPermissionPicker(container, this.dropdownId("perm"));
+    bindDropdownImpl(this.dropdownId("lang"), () => {});
+
     // Target-model selection: wire up the widget, but do NOT persist on
     // change — the Save button collects the final toggle + selection state.
     bindTargetModelSelection(container, w.id, () => {});
+  }
+
+  /** Drill into a workspace from the Settings panel: open its settings inside
+   *  the same big editor container the provider / model editors use
+   *  (`_showFormDialog`), with the panel's own Cancel / Save footer. */
+  private openSettingsDialog(path: string): void {
+    const host = this.settingsHost;
+    const ws = this.workspaceDraft(path);
+    const isNew = this.isDraftWorkspace(path);
+    if (typeof host?._showFormDialog !== "function") {
+      // No dialog host available — fall back to the inline sub-page.
+      this.view = "settings";
+      this.editingPath = path;
+      this.renderBody();
+      return;
+    }
+    this.editingPath = path;
+    const dialog = host._showFormDialog(
+      isNew ? t("workspace.newWorkspace") : `${t("workspace.settingsTitle")} : ${ws.name || ws.path}`,
+      `<div id="wsmgr-main-view">${this.renderSettings(ws, null)}</div>`,
+      true,
+    ) as { overlay: HTMLElement; close: () => void };
+    const overlay = dialog.overlay;
+    const close = dialog.close;
+    const container = overlay.querySelector("#wsmgr-main-view") as HTMLElement;
+    this.bindSettings(container, ws);
+    this.settingsDialog = { overlay, container, close, path };
+    const footer = overlay.querySelector<HTMLElement>(".dialog-footer");
+    if (footer) {
+      footer.style.display = "flex";
+      footer.innerHTML = `
+        <button class="btn" id="wsmgr-settings-cancel">${this.esc(t("common.cancel"))}</button>
+        <button class="btn btn--primary" id="wsmgr-settings-save">${this.esc(t("common.save"))}</button>`;
+      footer.querySelector("#wsmgr-settings-cancel")?.addEventListener("click", (e: Event) => {
+        e.stopPropagation();
+        this.closeSettingsDialog();
+      });
+      footer.querySelector("#wsmgr-settings-save")?.addEventListener("click", (e: Event) => {
+        e.stopPropagation();
+        void this.saveWorkspaceSettings(container, ws).then((ok) => {
+          if (ok) this.closeSettingsDialog();
+        });
+      });
+    }
+    if (typeof (window as any).lucide !== "undefined") {
+      (window as any).lucide.createIcons({ root: overlay });
+    }
+  }
+
+  /** Re-apply the dialog rich-text wiring after an innerHTML repaint.
+   *
+   *  The expand toggle and the auto-grow listener live on the DOM nodes, so a
+   *  re-render drops them and the prompt box would degrade to a bare textarea.
+   *  Mirrors exactly what the panel/modal dialog entry does on first insert. */
+  private wireRichText(root: HTMLElement): void {
+    attachInputExpand(root);
+    root.querySelectorAll<HTMLTextAreaElement>("textarea.setting-rich-text").forEach((ta) => {
+      let raf = 0;
+      const autoResize = () => {
+        if (raf) return;
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          ta.style.height = "auto";
+          ta.style.height = Math.min(ta.scrollHeight, 300) + "px";
+        });
+      };
+      ta.addEventListener("input", autoResize);
+      autoResize();
+    });
+  }
+
+  /** Repaint the open settings dialog from the latest state (a workspace_config
+   *  response or any other background update). */
+  private repaintSettingsDialog(): void {
+    const dialog = this.settingsDialog;
+    if (!dialog) return;
+    const ws = getState().workspaces.find((x) => x.path === dialog.path);
+    if (!ws) {
+      // A brand-new draft keeps the form exactly as typed until it is saved;
+      // only a registered workspace that disappeared dismisses the dialog.
+      if (this.isDraftWorkspace(dialog.path)) return;
+      this.closeSettingsDialog();
+      return;
+    }
+    const prior = this.captureSettingsFormState(dialog.container, ws);
+    dialog.container.innerHTML = this.renderSettings(ws, prior);
+    this.bindSettings(dialog.container, ws);
+    this.wireRichText(dialog.container);
+    this.settingsSig = this.computeSettingsSig();
+    if (typeof (window as any).lucide !== "undefined") {
+      (window as any).lucide.createIcons({ root: dialog.container });
+    }
+  }
+
+  /** Close the panel settings dialog and refresh the list behind it. */
+  private closeSettingsDialog(): void {
+    const dialog = this.settingsDialog;
+    this.settingsDialog = null;
+    dialog?.close();
+    this.backToWorkspaceList();
+  }
+
+  /** Archived conversations open in the SAME settings editor container as the
+   *  workspace / provider editors (title bar with arrow, no footer), never as
+   *  another full-screen page. */
+  private openArchiveDialog(): void {
+    const host = this.settingsHost;
+    if (!this.inline || typeof host?._showFormDialog !== "function") {
+      // No dialog host available — fall back to the inline page.
+      this.view = "archive";
+      this.renderBody();
+      return;
+    }
+    this.archiveDialog = null;
+    const dialog = host._showFormDialog(
+      t("workspace.archive"),
+      `<div id="wsmgr-archive-view">${this.renderArchive()}</div>`,
+      true,
+      { footer: "none", subPage: true },
+    ) as { overlay: HTMLElement; close: () => void };
+    const container = dialog.overlay.querySelector("#wsmgr-archive-view") as HTMLElement;
+    this.bindArchive(container);
+    this.archiveDialog = { overlay: dialog.overlay, container, close: dialog.close };
+    if (typeof (window as any).lucide !== "undefined") {
+      (window as any).lucide.createIcons({ root: dialog.overlay });
+    }
+  }
+
+  /** Repaint the open archive dialog from the latest state (restore / delete
+   *  pushes land here instead of repainting the panel behind it). */
+  private repaintArchiveDialog(): void {
+    const dialog = this.archiveDialog;
+    if (!dialog) return;
+    if (!dialog.container.isConnected) {
+      // Closed through the editor's back arrow — drop the stale handle.
+      this.archiveDialog = null;
+      return;
+    }
+    dialog.container.innerHTML = this.renderArchive();
+    this.bindArchive(dialog.container);
+    if (typeof (window as any).lucide !== "undefined") {
+      (window as any).lucide.createIcons({ root: dialog.container });
+    }
   }
 
   /** Fixed footer for the settings view (mirrors the model-edit dialog). */
@@ -746,36 +1151,77 @@ export class WorkspaceManager {
     });
     footer.querySelector("#wsmgr-settings-save")?.addEventListener("click", (e) => {
       e.stopPropagation();
-      this.saveWorkspaceSettings(container, w);
-      this.backToWorkspaceList();
+      void this.saveWorkspaceSettings(container, w).then((ok) => {
+        if (ok) this.backToWorkspaceList();
+      });
     });
   }
 
-  /** Persist the staged settings, then return to the workspace home list. */
-  private saveWorkspaceSettings(container: HTMLElement, w: WorkspaceEntry): void {
-    if (!this.editingPath) return;
+  /** Persist the staged settings, then return to the workspace home list.
+   *  Returns false (and keeps the dialog open) when the form is invalid. */
+  private async saveWorkspaceSettings(container: HTMLElement, w: WorkspaceEntry): Promise<boolean> {
+    if (!this.editingPath) return false;
+    const isNew = this.isDraftWorkspace(this.editingPath);
     const nameInput = container.querySelector<HTMLInputElement>("#wsmgr-name-input");
     const newName = nameInput?.value.trim() || "";
-    if (newName && newName !== w.name) {
-      send({ type: "rename_workspace", path: this.editingPath, name: newName });
+    if (!newName) {
+      void Dialog.alert(t("workspace.nameRequiredTitle"), t("workspace.nameRequired"), { scope: "app" });
+      return false;
     }
+    // The preview only carries a value when a new icon was picked; uploading
+    // is deferred until after the save so Cancel stays a true no-op.
+    const pendingIcon = container.querySelector<HTMLElement>("#wsmgr-icon-preview")?.dataset.pendingIcon || "";
     const on = readTargetModelSelectionEnabled(container, w.id);
     const selected = readTargetModelSelection(container, w.id);
+    // An enabled pool with nothing selected would leave every session in this
+    // workspace without a usable model.  Ask for a pick; if the user still
+    // wants to save, the pool is switched back off instead of saved empty.
+    let poolEnabled = on;
+    if (on && selected.length === 0) {
+      const closePool = await Dialog.confirm(
+        t("workspace.modelPoolEmptyTitle"),
+        t("workspace.modelPoolEmpty"),
+        {
+          scope: "app",
+          primary: t("workspace.modelPoolCloseAndSave"),
+          secondary: t("workspace.modelPoolPickModel"),
+        },
+      );
+      if (!closePool) return false;
+      poolEnabled = false;
+    }
+    const systemPrompt = container.querySelector<HTMLTextAreaElement>("#wsmgr-system-prompt")?.value.trim() || "";
+    // The pickers' current choices live on their own DOM (option list for the
+    // plain dropdown, the trigger for the permission picker).
+    const permission = container.querySelector<HTMLElement>(`#${this.dropdownId("perm")}-trigger`)
+      ?.getAttribute("data-value") || "inherit";
+    const language = container.querySelector<HTMLElement>(`#${this.dropdownId("lang")}-dropdown .settings-dropdown-item.selected`)
+      ?.getAttribute("data-value") || "inherit";
+    // A null value deletes the key on the backend, which is exactly the
+    // "inherit from the global config" behaviour the pickers promise.
     send({
       type: "save_workspace_config",
       path: this.editingPath,
-      config: { models: selected.length ? selected : null, models_enabled: on ? true : false },
+      // Only used when this save registers a brand-new workspace.
+      name: newName,
+      config: {
+        models: selected.length ? selected : null,
+        models_enabled: poolEnabled ? true : false,
+        system_prompt: systemPrompt || null,
+        permission_mode: permission === "inherit" ? null : permission,
+        language: language === "inherit" ? null : language,
+      },
     });
-    const current: Record<string, boolean> = {};
-    container.querySelectorAll<HTMLInputElement>(".wsmgr-ctx-toggle").forEach((cb) => {
-      const fname = cb.dataset.ctxFile;
-      if (fname) current[fname] = cb.checked;
-    });
-    send({
-      type: "save_workspace_config",
-      path: this.editingPath,
-      config: { context_files: current },
-    });
+    // Renaming a registered workspace stays its own message; a brand-new one
+    // is created with the requested name by the save above. Both follow the
+    // save so the record exists when the rename / icon upload arrives.
+    if (!isNew && newName !== w.name) {
+      send({ type: "rename_workspace", path: this.editingPath, name: newName });
+    }
+    if (pendingIcon) {
+      send({ type: "upload_workspace_icon", path: this.editingPath, icon_data: pendingIcon });
+    }
+    return true;
   }
 
   /** Navigate back from a sub-view (settings/archive/details) to the list. */
@@ -789,17 +1235,16 @@ export class WorkspaceManager {
    * Archive manager view.
    *
    * Lists every archived conversation (not workspaces) using the exact same
-   * row UI as the sidebar session list ("全部任务" rows): the same
+   * row UI as the sidebar session list ("All tasks" rows): the same
    * `ws-tree-session-item` / `session-item-top` / `session-preview` markup
-   * and styles. Each row carries two trailing actions — restore (移出归档)
+   * and styles. Each row carries two trailing actions — restore (from archive)
    * and delete (identical to deleting a normal conversation) — plus a
    * right-click context menu offering the same two actions.
    */
   private renderArchive(): string {
     const archived = getState().archivedSessions;
     if (archived.length === 0) {
-      return `<div class="si-empty-center"><i data-lucide="archive" class="lucide"></i>
-        <span class="si-empty-title">${t("workspace.archiveEmpty")}</span></div>`;
+      return emptyState("archive", t("workspace.archiveEmpty"));
     }
     return `<div class="workspace-mgr-list">${archived.map((s) => this.renderArchiveItem(s)).join("")}</div>`;
   }
@@ -816,8 +1261,8 @@ export class WorkspaceManager {
         ${wsIcon}
         <span class="session-preview">${this.esc(displayName)}</span>
         <span class="archive-item-actions">
-          <button class="btn-icon btn-sm archive-action-restore" title="${t("workspace.unarchive")}"><i data-lucide="archive-restore" class="lucide"></i></button>
-          <button class="btn-icon btn-sm archive-action-delete" title="${t("workspace.delete")}"><i data-lucide="trash-2" class="lucide"></i></button>
+          <button class="btn-icon btn-sm archive-action-restore" title="${t("workspace.unarchive")}">${lucideIcon("archive-restore")}</button>
+          <button class="btn-icon btn-sm archive-action-delete" title="${t("workspace.delete")}">${lucideIcon("trash-2")}</button>
         </span>
       </div>
     </div>`;
@@ -890,9 +1335,10 @@ export class WorkspaceManager {
     if (!(await Dialog.confirm(t("session.confirmDeleteTitle"), t("session.confirmDelete", { name }), { scope: "app" }))) return;
     // Optimistically drop the row from the archive view.
     removeArchivedSessionById(sid);
-    // If the deleted session is the one currently being viewed, clear the
-    // chat area to show the "new task" welcome screen immediately.
+    // If the deleted session is the one currently being viewed, leave it
+    // properly (teardown + fold the right panel) before clearing state.
     if (getState().sessionId === sid) {
+      (window as any).__appLeaveRemovedSession?.(sid);
       clearMessages();
       setSessionId("");
       setSessionState("idle", "");
@@ -909,8 +1355,35 @@ export class WorkspaceManager {
     // Backend replies workspace_removed; the state subscription refreshes the list.
   }
 
+  /** Editor record for a folder: the registered workspace, or a draft built
+   *  from the picked folder before anything has been persisted. */
+  private workspaceDraft(path: string): WorkspaceEntry {
+    const existing = getState().workspaces.find((w) => w.path === path);
+    if (existing) return existing;
+    const name = path.split(/[\\/]/).filter(Boolean).pop() || path;
+    return { id: "", path, name, opened_at: Date.now() / 1000 };
+  }
+
+  /** A folder picked for creation that has no persisted record yet. */
+  private isDraftWorkspace(path: string): boolean {
+    return !getState().workspaces.some((w) => w.path === path);
+  }
+
+  /** Pick a folder, then open its editor. The workspace record is only written
+   *  by the backend when that editor is saved, so cancelling (or closing the
+   *  dialog) never registers a workspace. */
   private handleNewWorkspace(): void {
-    void this.workspace.openFolder();
+    void (async () => {
+      const path = await window.electronAPI?.pickDirectory();
+      if (!path) return;
+      this.editingPath = path;
+      if (this.inline) {
+        this.openSettingsDialog(path);
+        return;
+      }
+      this.view = "settings";
+      this.renderBody();
+    })();
   }
 
   private esc(s: string): string {

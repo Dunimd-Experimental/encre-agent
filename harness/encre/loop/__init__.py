@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -29,7 +29,7 @@ The former monolithic ``encre/loop.py`` is split into:
 
 * :mod:`encre.loop.runner` -- the ``EncreLoop`` coordinator and phase sequence;
 * :mod:`encre.loop.wiring` -- constructor wiring of every collaborator;
-* :mod:`encre.loop.control` -- external control API (plan mode, permissions,
+* :mod:`encre.loop.control` -- external control API (modes, permissions,
   commands);
 * :mod:`encre.loop.support` -- cross-phase helper methods;
 * :mod:`encre.loop.turn_ctx` -- the shared :class:`TurnContext` /

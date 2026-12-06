@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -31,9 +31,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-
-
 from encre.logging_config import get_logger
+
 logger = get_logger(__name__)
 
 try:
@@ -114,7 +113,7 @@ class LibraryNode:
         return d
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "LibraryNode":
+    def from_dict(cls, d: dict[str, Any]) -> LibraryNode:
         """Reconstruct a :class:`LibraryNode` from manifest JSON."""
         return cls(
             id=str(d.get("id", "")),
@@ -132,21 +131,31 @@ class LibraryNode:
         )
 
 
+# Precompiled HTML-stripping patterns (hot path: every crawled document).
+_HTML_SCRIPT_RE = re.compile(r"<script[^>]*>.*?</script>", re.DOTALL | re.IGNORECASE)
+_HTML_STYLE_RE = re.compile(r"<style[^>]*>.*?</style>", re.DOTALL | re.IGNORECASE)
+_HTML_NAV_RE = re.compile(r"<nav[^>]*>.*?</nav>", re.DOTALL | re.IGNORECASE)
+_HTML_FOOTER_RE = re.compile(r"<footer[^>]*>.*?</footer>", re.DOTALL | re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_HTML_WS_RE = re.compile(r"\s+")
+_HTML_HREF_RE = re.compile(r'href=["\']([^"\']+)["\']', re.IGNORECASE)
+
+
 def _strip_html(html: str) -> str:
     """Strip scripts/styles/nav/footer and tags from HTML, returning plain text."""
-    text = re.sub(r"<script[^>]*>.*?</script>", "", html, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"<style[^>]*>.*?</style>", "", html, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"<nav[^>]*>.*?</nav>", "", html, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"<footer[^>]*>.*?</footer>", "", html, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
+    text = _HTML_SCRIPT_RE.sub("", html)
+    text = _HTML_STYLE_RE.sub("", text)
+    text = _HTML_NAV_RE.sub("", text)
+    text = _HTML_FOOTER_RE.sub("", text)
+    text = _HTML_TAG_RE.sub(" ", text)
+    text = _HTML_WS_RE.sub(" ", text).strip()
     return text[:100000]
 
 
 def _extract_same_domain_links(html: str, base_url: str, domain: str) -> set[str]:
     """Extract same-domain HTTP(S) links from an HTML page (for crawling)."""
     links: set[str] = set()
-    for m in re.finditer(r'href=["\']([^"\']+)["\']', html, re.IGNORECASE):
+    for m in _HTML_HREF_RE.finditer(html):
         href = m.group(1).strip()
         if not href or href.startswith("#") or href.startswith("javascript:"):
             continue

@@ -1,25 +1,29 @@
-# ea-skill-s3
+# S3
 
-EA (Encre Agent) system-default skill package.
+Works with S3-compatible object storage with proper security, lifecycle policies, and access patterns.
 
-| Field | Value |
-| --- | --- |
-| Skill | `s3` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Guides S3 object-storage operations across the concerns that matter:
 
-```
-ea-skill-s3/
-  pyproject.toml
-  ea_skill_s3/
-    __init__.py
-    plugin.py
-    skills/
-      s3/   # SKILL.md + references/assets
-```
+- **Public access control** — block public buckets, use bucket policies to restrict access.
+- **Presigned URLs** — grant temporary, scoped access without making objects public.
+- **Lifecycle rules** — transition objects to cheaper tiers and expire old versions automatically.
+- **Versioning behavior** — understand how versioning interacts with delete/overwrite.
+- **Multipart uploads** — use for large files to avoid single-request limits.
+- **CORS for browser access** — configure only the origins that need it.
+- **Key naming** — use prefixes to organize objects for cost and access patterns.
+- **Cost awareness** — understand storage class, retrieval, and request pricing.
+- **Replication** — configure cross-region replication where needed.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger when the user needs to upload/download/manage S3 objects, secure a bucket, set lifecycle rules, or design access patterns.
+
+## Configuration
+
+Uses standard AWS / S3-compatible credentials (access key, secret, region, endpoint).
+
+## Requirements
+
+Bundled with Encre Agent; requires AWS or an S3-compatible endpoint.

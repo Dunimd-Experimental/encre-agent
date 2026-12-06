@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -42,6 +42,8 @@ backs the public drop-in API :func:`register_backend_adapter` /
 adapter and its ``backend_type`` works with zero core changes.
 """
 
+
+from typing import Any
 
 from encre.backends.adapter_api import BackendConfig
 from encre.backends.adapters import BUILTIN_ADAPTERS

@@ -40,6 +40,7 @@ Usage::
     )
 """
 
+import json
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import Any, ClassVar
@@ -192,6 +193,34 @@ class EncreTool(ABC):
 
 
 # --- build_tool -- the recommended way ----------------------------------------
+
+def dumps(payload: Any, *, indent: int | None = None) -> str:
+    """Serialize a tool-reply payload to JSON.
+
+    The single serialization exit for tool replies: always emits UTF-8 text
+    (``ensure_ascii=False``) so non-ASCII field values reach the caller
+    verbatim instead of being escaped to ``\\uXXXX``.  Pass ``indent=2`` for
+    the pretty, human-readable replies the management tools return.
+    """
+    return json.dumps(payload, ensure_ascii=False, indent=indent)
+
+
+def get_progress_emitter() -> Callable[[str], None] | None:
+    """Return the active tool-progress emitter for this turn.
+
+    Long-running tools call the returned ``str -> None`` callable to push
+    incremental progress chunks to the wire layer while still executing
+    (streamed as ``tool_progress`` events, which the desktop appends to the
+    in-flight tool call's result). Returns ``None`` when no emitter is bound
+    (e.g. the tool runs outside a turn context).
+
+    This is part of the tool SDK surface: plugin tool modules import it from
+    this module (``encre.tools.base``) rather than reaching into the runtime.
+    """
+    from encre.tools.runtime import get_progress_emitter as _get
+
+    return _get()
+
 
 def build_tool(
     *,
@@ -375,5 +404,29 @@ def _minify_schema(schema: dict[str, Any]) -> dict[str, Any]:
     result = dict(schema)
     result["properties"] = out_props
     return result
+
+
+def tool(
+    name: str | None = None,
+    description: str | None = None,
+    input_schema: dict[str, Any] | None = None,
+    **options: Any,
+) -> Callable[[Callable[..., Any]], EncreTool]:
+    """Decorator that turns an async function into an :class:`EncreTool`.
+
+    ``name`` defaults to the function name, ``description`` to its
+    docstring, and ``input_schema`` to an empty object schema.  Remaining
+    keyword arguments are forwarded to :func:`build_tool`, so a decorated
+    function gets the same metadata options as a factory-built tool.
+    """
+    def decorator(fn: Callable[..., Any]) -> EncreTool:
+        return build_tool(
+            name=name or fn.__name__,
+            description=description or (fn.__doc__ or "").strip(),
+            input_schema=input_schema or {"type": "object", "properties": {}},
+            execute=fn,
+            **options,
+        )
+    return decorator
 
 

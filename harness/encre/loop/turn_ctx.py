@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -112,6 +112,7 @@ class TurnContext:
         "turn_events",
         "turn_start",
         "assistant_content",
+        "assistant_materialized",
         "assistant_tool_calls",
         "prepared",
         "spec_approved",
@@ -211,6 +212,7 @@ class TurnContext:
         self.turn_events = 0
         self.turn_start = 0.0
         self.assistant_content = ""
+        self.assistant_materialized = False
         self.assistant_tool_calls: list[dict[str, Any]] = []
         self.prepared: list[dict[str, Any]] = []
         self.spec_approved = True

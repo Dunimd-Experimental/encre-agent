@@ -51,6 +51,18 @@ jobs:
         with:
           toolchain: stable
 
+      - name: Architecture gate
+        # Blocking dependency-boundary / debt gate (phase 2.4).  Runs on every
+        # platform in the matrix so all three report the same verdict.
+        run: python harness/tools/arch_check.py
+
+      - name: Public API snapshot
+        # Blocking compatibility gate (phase 6.5): the exported `encre`
+        # surface and its signatures must match api_snapshot.json.  Refresh it
+        # deliberately with `python harness/tools/api_snapshot.py --update`
+        # and document the migration in the same change.
+        run: python harness/tools/api_snapshot.py
+
       - name: Build
         run: python build.py
         env:

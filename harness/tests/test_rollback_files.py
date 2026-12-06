@@ -245,3 +245,24 @@ def test_extract_file_paths_handles_apply_patch(tmp_path: Path) -> None:
     paths = _extract_file_paths_from_messages([msg], sess)
     assert str(a) in paths
     assert str(b) in paths
+
+
+def test_commit_blob_is_bounded(tmp_path, monkeypatch):
+    """Large touched files and long transcripts must not blow up commit writes."""
+    import encre.rollback as rollback_mod
+
+    monkeypatch.setattr(rollback_mod, "_BASE", tmp_path / "rollback")
+    sess = _new_session()
+    git = EncreRollbackGit()
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * (5 * 1024 * 1024))
+    sess.files_touched_since_commit.add(str(big))
+    for i in range(220):
+        sess.add_message(role="user", content=f"m{i}", branch_id=sess.active_branch_id)
+
+    commit = git.commit(sess, "bounded")
+    blob = git._read_object(sess.id, commit)
+
+    assert blob["state_bounded"] is True
+    assert len(blob["state"]["messages"]) <= 200
+    assert len(json.dumps(blob)) < 20 * 1024 * 1024

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 
 # Copyright (c) 2025-2026 Wenze Wei. All Rights Reserved.
 #
@@ -63,7 +62,8 @@ from __future__ import annotations
 import logging
 import os
 import urllib.request
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 from urllib.parse import quote, urlunsplit
 
 logger = logging.getLogger("encre.proxy")
@@ -176,6 +176,28 @@ def apply_network_proxy(settings: Mapping[str, Any] | None) -> None:
         if mode == "direct":
             _clear_managed()
             logger.info("[proxy] mode=direct -- proxy environment cleared")
+            return
+
+        if mode == "policy":
+            # Start the process-local domain-policy proxy and point every
+            # standard proxy-aware HTTP client at it.  The policy table is
+            # shared with the permission layer (EncreConfig.fetch_domain_policy
+            # mirrored into settings by the configure handler), so there is
+            # exactly one domain decision -- never a second evaluator here.
+            from encre.network_policy_proxy import get_policy_proxy
+
+            proxy = get_policy_proxy()
+            raw_rules = cfg.get("fetch_domain_policy") or {}
+            rules = raw_rules if isinstance(raw_rules, dict) else {}
+            proxy.set_policy(rules, str(cfg.get("fetch_domain_default") or "allow"))
+            url = proxy.start()
+            _clear_managed()
+            for var in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+                os.environ[var] = url
+            # Loopback must bypass the proxy or the proxy would proxy itself.
+            for var in ("NO_PROXY", "no_proxy"):
+                os.environ[var] = "127.0.0.1,localhost,::1"
+            logger.info("[proxy] mode=policy url=%s rules=%d", url, len(rules))
             return
 
         if mode == "manual":

@@ -1,25 +1,19 @@
-# ea-skill-travel-itinerary
+# Travel Itinerary
 
-EA (Encre Agent) system-default skill package.
+Builds multi-day travel itineraries with logistics, pacing, and combined transport + stays + activities.
 
-| Field | Value |
-| --- | --- |
-| Skill | `travel-itinerary` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A travel-planning skill that assembles complete multi-day itineraries. It combines transport, accommodation, and activities into a coherent day-by-day plan, handling logistics and pacing so the trip is realistic rather than overstuffed. It uses **search + fetch** against aggregator sources to fill in real, current details.
 
-```
-ea-skill-travel-itinerary/
-  pyproject.toml
-  ea_skill_travel_itinerary/
-    __init__.py
-    plugin.py
-    skills/
-      travel-itinerary/   # SKILL.md + references/assets
-```
+## How to use
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Trigger it when the user asks for a trip plan or itinerary. Gather the destination and dates, research the transport/stays/activities, then lay out each day with sensible pacing and travel time between stops.
+
+## Configuration
+
+None required; relies on the agent's web search and fetch tools.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

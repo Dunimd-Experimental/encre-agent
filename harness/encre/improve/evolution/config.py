@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -48,19 +48,16 @@ class EvolutionConfig:
     reflex: Any = None
     meta: Any = None
     reviewer: Any = None
-    event_store: Any = None
     learner_enabled: bool = True
     optimizer_enabled: bool = True
     reflex_enabled: bool = True
     meta_enabled: bool = True
     reviewer_enabled: bool = True
-    event_store_enabled: bool = True
 
     @classmethod
-    def create_default(cls) -> "EvolutionConfig":
+    def create_default(cls) -> EvolutionConfig:
         """Build a fully-enabled config with components wired to disk storage."""
         from encre.config import get_data_dir
-        from encre.improve.evolution.event_store import EventStore
         from encre.improve.evolution.learner import EncreEvolutionLearner
         from encre.improve.evolution.meta import EncreMetaCognition
         from encre.improve.evolution.optimizer import EncreStrategyOptimizer
@@ -73,11 +70,10 @@ class EvolutionConfig:
             reflex=EncreReflexLoop(enabled=True),
             meta=EncreMetaCognition(),
             reviewer=BackgroundReviewer(),
-            event_store=EventStore(),
         )
 
     @classmethod
-    def create_disabled(cls) -> "EvolutionConfig":
+    def create_disabled(cls) -> EvolutionConfig:
         """Build a config where every evolution component is disabled."""
         from encre.config import get_data_dir
         from encre.improve.evolution.learner import EncreEvolutionLearner
@@ -95,7 +91,6 @@ class EvolutionConfig:
             reflex_enabled=False,
             meta_enabled=False,
             reviewer_enabled=False,
-            event_store_enabled=False,
         )
 
 

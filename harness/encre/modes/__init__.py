@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,9 +23,9 @@
 
 from __future__ import annotations
 
-"""Agent interaction modes: plan mode, mode profiles, and spec engine.
+"""Agent interaction modes: goal/spec modes, mode profiles, and spec engine.
 
-Consolidated from the former top-level ``loop_plan_mode`` /
+Consolidated from the former top-level ``mode_manager`` /
 ``mode_profiles`` modules and the ``spec`` package (Task 7.2 of the
 architecture refactor).  Everything that decides *how* a turn behaves
 (mode gating, profile lookups, spec workflow) lives here; the loop

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -24,9 +24,6 @@
 from __future__ import annotations
 
 """QQ Bot inline keyboards, approval rendering, and interaction decoding.
-
-Attribution: inspired by the Hermes Agent project
-(https://github.com/NousResearch/hermes-agent.git).
 
 This module owns both halves of QQ Bot's interactive button protocol. On the
 outbound side it serialises Encre's approval and update-confirmation flows
@@ -74,8 +71,6 @@ Public API:
     :func:`build_approval_text`, :func:`build_update_prompt_keyboard`,
     :func:`parse_approval_button_data`, :func:`parse_update_prompt_button_data`,
     :func:`parse_interaction_event`.
-
-Reference: https://bot.q.qq.com/wiki/develop/api-v2/
 """
 
 import logging
@@ -569,17 +564,17 @@ def _build_exec_text(req: ApprovalRequest) -> str:
     Returns:
         Markdown body for the exec-approval message.
     """
-    lines: List[str] = ["馃攼 **鍛戒护鎵ц瀹℃壒**", ""]
+    lines: List[str] = ["🔐 **鍛戒护鎵ц\ue511瀹℃壒**", ""]
     if req.command_preview:
         # Truncate command preview to prevent excessively long messages.
         preview = req.command_preview[:300]
         lines.append(f"```\n{preview}\n```")
     if req.cwd:
-        lines.append(f"馃搧 鐩綍: {req.cwd}")
+        lines.append(f"📁 鐩綍: {req.cwd}")
     if req.title and req.title != req.command_preview:
-        lines.append(f"馃搵 {req.title}")
+        lines.append(f"📋 {req.title}")
     if req.description:
-        lines.append(f"馃摑 {req.description}")
+        lines.append(f"📝 {req.description}")
     lines.append("")
     lines.append(f"⏱️ Timeout: {req.timeout_sec}s")
     return "\n".join(lines)
@@ -605,16 +600,16 @@ def _build_plugin_text(req: ApprovalRequest) -> str:
     """
     # Select icon color based on severity level.
     icon = (
-        "馃敶" if req.severity == "critical"
-        else "馃數" if req.severity == "info"
-        else "馃煛"
+        "🔴" if req.severity == "critical"
+        else "🔵" if req.severity == "info"
+        else "🟡"
     )
     lines: List[str] = [f"{icon} **瀹¨壒璇锋眰**", ""]
-    lines.append(f"馃搵 {req.title}")
+    lines.append(f"📋 {req.title}")
     if req.description:
-        lines.append(f"馃摑 {req.description}")
+        lines.append(f"📝 {req.description}")
     if req.tool_name:
-        lines.append(f"馃敡 宸ュ叿: {req.tool_name}")
+        lines.append(f"🔧 宸ュ叿: {req.tool_name}")
     lines.append("")
     lines.append(f"⏱️ Timeout: {req.timeout_sec}s")
     return "\n".join(lines)
@@ -635,11 +630,11 @@ from the adapter, so the sending logic can be unit-tested with fakes.
 class ApprovalSender:
     """Send an approval request message with an inline keyboard attached.
 
-    Combines :func:`build_approval_text` and
-    :func:`build_approval_keyboard` and routes the result to the correct
-    endpoint for the chat type. All outbound failures are swallowed and
-    reported as ``False`` rather than raised, because an approval prompt that
-    cannot be delivered should never take down the caller's send pipeline.
+    Combines :func:`build_approval_text` and :func:`build_approval_keyboard`
+    and routes the result to the correct endpoint for the chat type. All
+    outbound failures are swallowed and reported as ``False`` rather than
+    raised, because an approval prompt that cannot be delivered should never
+    take down the caller's send pipeline.
 
     The adapter supplies its C2C and group posting helpers as the two
     callables.
@@ -694,8 +689,8 @@ class ApprovalSender:
             chat_id: User openid for c2c, group_openid for group.
             req: The structured approval request to render and send.
             msg_id: Message id to reply to. QQ requires a message reference
-                on the first outbound message to a user the bot has not
-                previously addressed, so callers pass the last inbound id.
+                on the first outbound message to a user the bot has not yet
+                addressed, so callers pass the last inbound id.
 
         Returns:
             ``True`` when the message was posted, ``False`` on any failure or
@@ -706,7 +701,7 @@ class ApprovalSender:
         keyboard = build_approval_keyboard(req.session_key)
 
         logger.info(
-            "[%s] Sending approval request to %s:%s (session=%.20s鈥?",
+            "[%s] Sending approval request to %s:%s (session=%.20s—",
             self._log_tag, chat_type, chat_id, req.session_key,
         )
 

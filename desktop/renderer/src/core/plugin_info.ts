@@ -1,11 +1,11 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
+ * You may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -15,7 +15,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
@@ -24,14 +24,14 @@
  * Plugin lifecycle facts the chat layer needs but does not own.
  *
  * The backend pushes one snapshot per plugin on every lifecycle change
- * (`plugin_changed`).  Management surfaces read their own copy from that
+ * (`plugin_changed`). Management surfaces read their own copy from that
  * event; the fault card cannot, because it renders inside a pure string
- * function with no state access.  This module is the one place both kinds of
+ * function with no state access. This module is the one place both kinds of
  * consumer read from, so a plugin's identity, version and support channels
  * are always the same numbers.
  *
  * The full last snapshot is kept here as well, readable through
- * `pluginStates()`.  The frame goes out on connect and after warmup, so a
+ * `pluginStates()`. The frame goes out on connect and after warmup, so a
  * surface that only subscribes when the user opens it would otherwise sit on
  * a "loading" state forever, waiting for a push that already happened.
  */
@@ -57,6 +57,7 @@ export interface PluginInfo {
 
 let _byName: Map<string, PluginInfo> = new Map();
 let _states: PluginStateEntry[] | null = null;
+let _lastSignature: string | null = null;
 
 function normalize(entry: Partial<PluginInfo> & { name?: string }): PluginInfo | null {
   const name = (entry.name || "").trim();
@@ -74,8 +75,16 @@ function normalize(entry: Partial<PluginInfo> & { name?: string }): PluginInfo |
   };
 }
 
-/** Replaces the snapshot. Idempotent; an empty list clears it. */
-export function setPluginInfo(entries: Array<Partial<PluginInfo>>): void {
+/** Replaces the snapshot. Returns false when an identical snapshot is replayed. */
+export function setPluginInfo(
+  entries: Array<Partial<PluginInfo>>,
+  signature?: string,
+): boolean {
+  if (signature !== undefined) {
+    if (signature === _lastSignature) return false;
+  } else if (entries === _states) {
+    return false;
+  }
   const next = new Map<string, PluginInfo>();
   for (const entry of entries || []) {
     const info = normalize(entry);
@@ -86,7 +95,9 @@ export function setPluginInfo(entries: Array<Partial<PluginInfo>>): void {
   // installed/enabled read it back through `pluginStates()` instead of
   // keeping a second copy that can lag behind this one.
   _states = (entries || []) as PluginStateEntry[];
+  _lastSignature = signature ?? null;
   window.dispatchEvent(new CustomEvent(PLUGIN_STATES_CHANGED));
+  return true;
 }
 
 /** The last complete lifecycle snapshot, `null` while no frame has arrived. */

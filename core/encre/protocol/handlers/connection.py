@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,26 +25,23 @@ from __future__ import annotations
 
 """Per-connection state isolation for the WebSocket transport.
 
-Historically every per-connection attribute lived directly on the singleton
-:class:`~encre.protocol.handlers.base.HandlerBase`, so two concurrently
-connected clients overwrote each other's session binding, workspace, terminal
-table and write lock.  This module introduces :class:`ConnectionState`, one
-object per socket, plus a :class:`ConnectionRegistry` that
+Every per-connection attribute lives on :class:`ConnectionState`, one object
+per socket, plus a :class:`ConnectionRegistry` that
 
 1. maps each live socket to its state,
 2. exposes the state of the *currently dispatching* connection through a
-   :class:`contextvars.ContextVar`, so the ~100 existing ``self._xyz``
-   handler references keep working unchanged while resolving to
-   connection-local values, and
+   :class:`contextvars.ContextVar`, so the many ``self._xyz`` handler
+   references keep working unchanged while resolving to connection-local
+   values, and
 3. requires every broadcast path to address a socket's state explicitly via
    :meth:`ConnectionRegistry.state_for`, never implicitly.
 
-Why a ContextVar rather than a per-connection handler instance: the handler
-mixins are composed once per *server*, not per socket, and roughly a hundred
-call sites read ``self._current_session_id`` / ``self._workspace_path`` /
+A ContextVar is used rather than a per-connection handler instance because the
+handler mixins are composed once per *server*, not per socket, and many call
+sites read ``self._current_session_id`` / ``self._workspace_path`` /
 ``self._send_lock``.  A ContextVar gives real isolation (each connection is
 served by its own task, so each task carries its own value) without a
-100-site rewrite, while still letting broadcasts opt into explicit,
+site-by-site rewrite, while still letting broadcasts opt into explicit,
 connection-addressed state.
 
 Invariant: transport encryption is **always on**.  ``client_encrypted`` is
@@ -67,55 +64,55 @@ class ConnectionState:
 
     Args:
         ws: The live socket, used as the registry key and send target.
-        ws_id: A short stable identifier for log lines.
+        ws_id: A short stable identifier used in log lines.
     """
 
     ws: Any
     ws_id: str
 
-    # -- transport ---------------------------------------------------------
-    # One lock per connection serialises the direct-send fallback.  Normal
+    # -- transport: per-connection send serialisation and outbound writer -------
+    # One lock per connection serialises the direct-send fallback; normal
     # frames go through the outbox below instead.
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    # Outbound pipeline: producers serialise a frame and enqueue it; a single
-    # writer task per connection encrypts and writes it.  The agent loop never
-    # waits on socket I/O, and a slow client cannot stall generation.  Bounded
-    # so a wedged socket applies backpressure instead of growing memory.
+    # Outbound pipeline: producers serialise a frame and enqueue it, and a
+    # single writer task per connection encrypts and writes it.  The agent
+    # loop never waits on socket I/O, and a slow client cannot stall
+    # generation.  Bounded so a wedged socket applies backpressure instead of
+    # growing memory.
     #: ``(payload, already_encrypted)``. Producers queue plaintext JSON;
     #: internal broadcast replay queues an already-encrypted frame so it joins
-    #: the same ordered writer instead of racing it with a direct socket write.
+    #: the same ordered writer instead of racing a direct socket write.
     outbox: asyncio.Queue[tuple[str, bool] | None] = field(
         default_factory=lambda: asyncio.Queue(maxsize=2048)
     )
     writer_task: asyncio.Task[Any] | None = None
     closed: bool = False
-    # Recorded for diagnostics; encryption is mandatory so this is always True.
+    # Recorded for diagnostics only; encryption is mandatory so this is always True.
     client_encrypted: bool = True
     protocol_version: int | None = None
 
-    # -- session / workspace binding --------------------------------------
+    # -- session and workspace binding ------------------------------------
     info: Any = None
     current_session_id: str | None = None
     workspace_path: str = ""
     current_ws_id: str = ""
 
-    # -- connection-scoped resources ---------------------------------------
-    # These used to be shared across every client on the server, which let one
-    # session's spec approval state bleed into another's, and exposed one
-    # client's live PTYs to all others.
+    # -- connection-scoped resources (spec engines, terminal sessions) -------
+    # These are scoped to one connection so a session's spec approval state
+    # cannot bleed into another's, and one client's live PTYs stay private.
     spec_engines: dict[str, Any] = field(default_factory=dict)
     term_sessions: dict[int, dict] = field(default_factory=dict)
     term_seq: int = 0
 
-    # -- in-flight work ----------------------------------------------------
-    # Tasks spawned on this connection's behalf.  Cancelled on disconnect so a
+    # -- in-flight work (tasks spawned on this connection's behalf) ---------
+    # Tasks spawned on this connection's behalf; cancelled on disconnect so a
     # dead client cannot keep the Encre Agent Core busy or hold a session open.
     tasks: set[asyncio.Task[Any]] = field(default_factory=set)
     iclaw_task: asyncio.Task[Any] | None = None
     wechat_poll_tasks: dict[str, asyncio.Task[Any]] = field(default_factory=dict)
 
     def reset_binding(self) -> None:
-        """Clear the session/workspace binding for a fresh connection.
+        """Reset the session and workspace binding to their unbound defaults.
 
         Returns:
             None.
@@ -130,7 +127,8 @@ class ConnectionState:
         """Return a short human-readable identifier for logs.
 
         Returns:
-            A ``ws_id`` plus the bound session prefix, or ``"(unbound)"``.
+            The ``ws_id`` plus the bound session prefix, or ``"(unbound)"``
+            when no session is bound.
         """
         sid = self.current_session_id or "(unbound)"
         return f"{self.ws_id} session={sid[:8]}"
@@ -140,15 +138,16 @@ class ConnectionRegistry:
     """Owns the socket -> :class:`ConnectionState` map and the ambient binding.
 
     Args:
-        handler: The composed handler that owns this registry.
+        handler: The composed handler whose per-connection attributes are
+            routed through this registry.
     """
 
     def __init__(self, handler: Any) -> None:
         """Initialise an empty registry bound to *handler*.
 
         Args:
-            handler: The handler whose per-connection attribute reads are
-                routed through this registry.
+            handler: The composed handler whose per-connection attribute reads
+                are routed through this registry.
         """
         self._handler = handler
         self._states: dict[int, ConnectionState] = {}
@@ -156,10 +155,10 @@ class ConnectionRegistry:
             contextvars.ContextVar("encre_connection_state", default=None)
         )
         # Read-only fallback for code that runs outside any connection task
-        # (broadcast fan-out).  Writes to it are a bug and are logged loudly.
+        # (broadcast fan-out); writing to it is a bug and is logged loudly.
         self._detached = ConnectionState(ws=None, ws_id="detached")
 
-    # ---- registry ---------------------------------------------------------
+    # ---- registry: socket to state map ------------------------------------
 
     def register(self, ws: Any) -> ConnectionState:
         """Create and register the state for a newly accepted socket.
@@ -168,7 +167,7 @@ class ConnectionRegistry:
             ws: The accepted WebSocket.
 
         Returns:
-            The freshly created :class:`ConnectionState`.
+            The freshly created :class:`ConnectionState` for that socket.
         """
         state = ConnectionState(ws=ws, ws_id=f"ws{id(ws):x}")
         self._states[id(ws)] = state
@@ -181,7 +180,7 @@ class ConnectionRegistry:
             ws: The socket being closed.
 
         Returns:
-            The removed state, or ``None`` if it was not registered.
+            The removed state, or ``None`` if the socket was not registered.
         """
         return self._states.pop(id(ws), None)
 
@@ -189,8 +188,8 @@ class ConnectionRegistry:
         """Return the state owned by *ws*, registering a placeholder if absent.
 
         Broadcast paths call this with an arbitrary socket.  A socket that was
-        never registered (or was already unregistered) gets a throwaway state so
-        the frame is still encoded with the mandatory transport encryption
+        never registered (or was already unregistered) gets a throwaway state
+        so the frame is still encoded with the mandatory transport encryption
         rather than raising and silently dropping the broadcast.
 
         Args:
@@ -213,7 +212,7 @@ class ConnectionRegistry:
         """Return every live connection state.
 
         Returns:
-            A snapshot list, safe to iterate while a connection closes.
+            A snapshot list that is safe to iterate while a connection closes.
         """
         return list(self._states.values())
 
@@ -222,18 +221,19 @@ class ConnectionRegistry:
         """Return every live socket.
 
         Returns:
-            A snapshot list of registered sockets.
+            A snapshot list of registered sockets (``None`` entries are
+            dropped).
         """
         return [s.ws for s in self._states.values() if s.ws is not None]
 
-    # ---- ambient binding --------------------------------------------------
+    # ---- ambient binding: ContextVar routing ------------------------------
 
     @property
     def current(self) -> ConnectionState:
         """Return the state of the connection currently being dispatched.
 
         Returns:
-            The bound state, or a detached read-only fallback when called from
+            The bound state, or a detached read-only fallback when called
             outside any connection task.
         """
         state = self._current.get()
@@ -246,7 +246,7 @@ class ConnectionRegistry:
             state: The connection whose state should be ambient.
 
         Returns:
-            A token to pass to :meth:`unbind`.
+            A contextvars token to pass to :meth:`unbind`.
         """
         return self._current.set(state)
 
@@ -254,14 +254,14 @@ class ConnectionRegistry:
         """Restore the previous ambient connection.
 
         Args:
-            token: The token returned by :meth:`bind`.
+            token: The contextvars token returned by :meth:`bind`.
 
         Returns:
             None.
         """
         self._current.reset(token)
 
-    # ---- attribute routing ------------------------------------------------
+    # ---- attribute routing: proxy self._xyz to the ambient state ----------
 
     def _routed(self, attr: str) -> Any:
         """Read a per-connection attribute from the ambient connection.
@@ -270,7 +270,7 @@ class ConnectionRegistry:
             attr: The :class:`ConnectionState` field name.
 
         Returns:
-            The field's value.
+            The field's value on the ambient state.
         """
         return getattr(self.current, attr)
 
@@ -281,7 +281,7 @@ class ConnectionRegistry:
             attr: The :class:`ConnectionState` field name.
 
         Returns:
-            A function suitable for use as a property getter.
+            A getter function that reads the attribute from the ambient state.
         """
         return lambda self: self._connections_state._routed(attr)
 
@@ -292,7 +292,8 @@ class ConnectionRegistry:
             attr: The :class:`ConnectionState` field name.
 
         Returns:
-            A function suitable for use as a property setter.
+            A setter function that writes the attribute on the ambient state,
+            or ignores the write when no connection is bound.
         """
         def _set(self, value: Any) -> None:
             state = self._connections_state.current
@@ -312,19 +313,19 @@ class ConnectionRegistry:
             attr: The :class:`ConnectionState` field name.
 
         Returns:
-            A property exposing get/set behaviour routed to the ambient
+            A property whose get/set behaviour is routed to the ambient
             connection.
         """
         return property(self._route(attr), self._route_setter(attr))
 
 
-#: Per-connection handler attributes that are proxied to the ambient
+#: Per-connection handler attributes proxied to the ambient
 #: :class:`ConnectionState` instead of living on the singleton handler.
 #:
 #: Every name here MUST be removed from ``HandlerBase.__init__`` and from the
 #: per-connection reset in ``EncreWSHandler.handle`` -- leaving a real
-#: attribute would shadow the property and reintroduce the cross-connection
-#: leak this module exists to remove.
+#: attribute would shadow the property and reintroduce cross-connection state
+#: bleeding between sockets.
 CONNECTION_SCOPED_ATTRS: tuple[str, ...] = (
     "info",
     "current_session_id",

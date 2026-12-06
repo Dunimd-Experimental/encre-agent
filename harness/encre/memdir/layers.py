@@ -73,24 +73,55 @@ AES-256-GCM ciphertext at rest, and the store is fully offline-capable.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
+import json
 import re
 import threading
 import time
-import uuid
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, ClassVar
 
+from encre.kernel.services import get_store
 from encre.logging_config import get_logger
+from encre.memdir._memdir_models import (  # noqa: F401
+    _LINK_RELATION_LEGACY,
+    _MEMORY_TYPE_LEGACY,
+    _TERMINAL_COMMITMENT_STATUSES,
+    COMMITMENT_DEADLINE_KEY,
+    COMMITMENT_MAX_REMINDS_DEFAULT,
+    COMMITMENT_MAX_REMINDS_KEY,
+    COMMITMENT_REMIND_BEFORE_DEFAULT,
+    COMMITMENT_REMIND_BEFORE_KEY,
+    COMMITMENT_REMIND_REPEAT_DEFAULT,
+    COMMITMENT_REMIND_REPEAT_KEY,
+    COMMITMENT_STAGE_KEY,
+    COMMITMENT_STATUS_ACTIVE,
+    COMMITMENT_STATUS_DONE,
+    COMMITMENT_STATUS_EXPIRED,
+    COMMITMENT_STATUS_KEY,
+    DecayState,
+    LinkRelation,
+    MemoryEntry,
+    MemoryLink,
+    MemoryType,
+    _as_float,
+    _as_int,
+    _commitment_fire_time,
+    iter_due_commitments,
+)
 from encre.memdir.judgment import MemoryCandidate
-from encre.memdir.semantic import MemoryConsolidator, WorkingMemory
+from encre.memdir.semantic import MemoryConsolidator, SemanticMemorySearch, WorkingMemory
 from encre.paths import get_data_dir
-from encre.secure_io import (
+from encre.storage.io import (
     append_jsonl,
     read_json,
     read_jsonl,
+    read_jsonl_lines,
     read_text,
     write_json,
     write_text,
@@ -98,13 +129,35 @@ from encre.secure_io import (
 
 logger = get_logger(__name__)
 
+#: Workspace scope of the run currently executing in this context.  The store
+#: is process-wide, so a mutable store-level project would let the newest
+#: binding hijack recall for every concurrent session; a context variable
+#: keeps scope per task while the store value stays the durable default.
+_active_project: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "encre_memory_project",
+    default="",
+)
+
+
+@contextlib.contextmanager
+def project_scope(project: str) -> Iterator[None]:
+    """Scope memory recall and intake to ``project`` for the current task."""
+    token = _active_project.set(str(project or ""))
+    try:
+        yield
+    finally:
+        _active_project.reset(token)
+
+
 __all__ = [
     "DecayState",
     "LinkRelation",
     "MemoryEntry",
     "MemoryLayerStore",
     "MemoryLink",
+    "MemorySearchHit",
     "MemoryType",
+    "project_scope",
 ]
 
 #: Default short-term buffer capacity (entries).
@@ -117,14 +170,37 @@ DEFAULT_BUFFER_TTL_SECONDS = 3600.0
 #: Half-life used by :meth:`MemoryLayerStore._decay_score` (7 days).
 DECAY_HALF_LIFE_SECONDS = 7 * 24 * 3600.0
 
-#: Importance added when a memory is re-observed or re-referenced.
-IMPORTANCE_BUMP = 0.1
-#: Recurrence is evidence: every independent repeat sighting confirms the
-#: node's trustworthiness a little (capped, see ``MemoryLayerStore._merge``).
-CONFIDENCE_BUMP = 0.05
+#: Confidence added by one *confirming* outcome (a turn that used the memory
+#: and was not corrected).  Confirmation is thin evidence, so the bump is small;
+#: only repeat confirmation across sessions can promote a belief.
+CONFIDENCE_BUMP = 0.03
+#: Confidence removed by one contradiction (a corrected turn that used the
+#: memory).  Deliberately asymmetric: one contradiction outweighs four
+#: confirmations, because silence is weak evidence and a correction is strong.
+CONTRADICTION_PENALTY = 0.15
+#: Importance added by one confirming outcome (never by a bare re-observation).
+IMPORTANCE_BUMP = 0.05
+#: Importance removed by one contradiction.
+IMPORTANCE_PENALTY = 0.1
 
-#: Access count at which a buffered entry is consolidated into long-term memory.
-PROMOTION_ACCESS_THRESHOLD = 2
+#: Confidence a rewritten statement starts from.  Replacement text is a new
+#: claim: it may not inherit the belief the old wording earned.
+PROVISIONAL_CONFIDENCE = 0.5
+
+#: Confirmed uses at which a buffered entry is consolidated into long-term
+#: memory.  Retrieval alone never promotes: being *recalled* is relevance, not
+#: evidence, and treating the two as one is what let noise become belief.
+PROMOTION_CONFIRMATION_THRESHOLD = 2
+
+#: Contradictions after which an unpromoted belief is retired outright.
+RETIRE_CONTRADICTIONS = 2
+#: Confidence floor under which a contradicted belief is retired.
+RETIRE_CONFIDENCE = 0.4
+
+#: Distinct sessions that must have observed a candidate before a repeated
+#: sighting alone may promote it.  Repeat observation is evidence of stability,
+#: so it may promote -- but only when the repeats are genuinely independent.
+PROMOTION_OBSERVATION_SESSIONS = 2
 
 #: Decay score below which a long-term memory is archived (forgetting).
 #: Archiving is *invisible but auditable*: the entry disappears from recall but
@@ -133,9 +209,42 @@ ARCHIVE_DECAY_THRESHOLD = 0.05
 
 #: Importance given to an ingested human-curated ``.md`` memory file.  Such a
 #: file was deliberately written and kept by the user, so it ranks slightly
-#: above the ``0.5`` a judged candidate gets by default; it still decays like
-#: every other memory (there is one forgetting implementation, not two).
+#: above the ``0.5`` a judged candidate gets by default.  Human-authored nodes
+#: are also *protected* (see :meth:`MemoryLayerStore.is_protected`): the
+#: machine may read them, but it may not rewrite or fade them.
 INGESTED_MEMORY_IMPORTANCE = 0.6
+
+#: Provenance origins whose nodes are never a legal machine write target.
+_PROTECTED_ORIGINS = frozenset({"directive"})
+
+_MACHINE_ORIGINS = frozenset(
+    {
+        "autonomy",
+        "dream_distill",
+        "dream_curate",
+        "deep_learning",
+        "environment",
+        "viola",
+        "study_user",
+        "memory_groom",
+    }
+)
+
+
+def _is_machine_metadata(metadata: dict[str, Any] | None) -> bool:
+    data = metadata or {}
+    return bool(data.get("machine_generated")) or str(data.get("origin") or "") in _MACHINE_ORIGINS
+
+
+def _is_machine_entry(entry: Any) -> bool:
+    return _is_machine_metadata(getattr(entry, "metadata", None))
+
+#: A committed node this confident and this heavily *confirmed* is protected
+#: from forgetting too: it earned its place through evidence.  The bar is high
+#: (eight confirmed uses, never contradicted) so protection cannot be farmed by
+#: recalling a node repeatedly.
+_PROTECTED_MIN_CONFIDENCE = 0.9
+_PROTECTED_MIN_CONFIRMATIONS = 8
 
 #: Metadata key holding the sha256 of an ingested file's stored content.  It is
 #: the idempotency signal of :meth:`MemoryLayerStore.ingest_memory_dir`.
@@ -146,423 +255,36 @@ INGEST_CONTENT_HASH_KEY = "content_hash"
 #: parsing itself stays in the facade (one parser, never two).
 _FRONTMATTER_BLOCK_RE = re.compile(r"^---\s*\n.*?\n---\s*\n?", re.DOTALL)
 
+#: Provenance prefix of a node that mirrors one past session transcript.
+SESSION_EPISODE_SOURCE_PREFIX = "session:"
 
-class MemoryType(str, Enum):
-    """The graph node kinds, on one shared schema.
+#: Metadata key marking a session-transcript node (see :meth:`ingest_sessions`).
+SESSION_EPISODE_KEY = "session_episode"
 
-    ``working`` is the transient reasoning scratchpad; the others are the
-    durable graph nodes.  The string values match the ``suggested_type``
-    produced by the significance judge, and legacy names from earlier store
-    revisions (``episodic`` / ``semantic`` / ``procedural`` /
-    ``autobiographical``) are canonicalised on load -- one taxonomy, never two.
+#: Re-scanning every session directory on each turn would turn recall into a
+#: per-turn disk walk.  Session ingestion is signature-checked and rate-limited;
+#: a short window of staleness costs nothing for history recall.
+_SESSION_SCAN_INTERVAL_S = 30.0
 
-    ``commitment`` carries a deadline in its metadata (``deadline_ts``) and is
-    the node kind the resident watcher wakes on (see
-    :func:`iter_due_commitments`).
-    """
-
-    WORKING = "working"
-    FACT = "fact"
-    PREFERENCE = "preference"
-    DECISION = "decision"
-    LESSON = "lesson"
-    ENTITY = "entity"
-    EPISODE = "episode"
-    COMMITMENT = "commitment"
-
-    #: Legacy kind -> canonical kind.  Applied on every load and write so
-    #: the migration is a property of the schema, not a one-off script.
-    #: The map itself lives at module level (``_MEMORY_TYPE_LEGACY``) because
-    #: enum class attributes must not be resolved through the enum metaclass.
-
-    @classmethod
-    def canonical(cls, value: Any) -> MemoryType:
-        """Canonicalise a type value (legacy names remapped, unknown kept)."""
-        if isinstance(value, cls):
-            return value
-        text = str(value).strip().lower()
-        try:
-            return cls(text)
-        except ValueError:
-            return _MEMORY_TYPE_LEGACY.get(text, cls.EPISODE)
-
-    @classmethod
-    def from_suggestion(cls, value: Any) -> MemoryType:
-        """Map a judge ``suggested_type`` (or any string) to a memory type.
-
-        Unknown values fall back to ``EPISODE`` (a lived event), never raise:
-        the judge is the gate, this is only a classification hint.
-        """
-        return cls.canonical(value)
+#: Bounds on one session document (keeps the graph and the index small).
+_SESSION_MAX_MESSAGES = 60
+_SESSION_MAX_CHARS_PER_MESSAGE = 1200
+_SESSION_MAX_CHARS = 20_000
 
 
-class LinkRelation(str, Enum):
-    """Typed edges between graph nodes (used by associative recall)."""
-
-    CAUSES = "causes"
-    CONTRADICTS = "contradicts"
-    REFINES = "refines"
-    SUPERSEDES = "supersedes"
-    SUPPORTS = "supports"
-    MENTIONS = "mentions"
-    CO_OCCURS = "co_occurs"
-
-    #: Legacy relation -> canonical relation.  Normalised on every load and
-    #: write so old edges read as their new semantic counterparts.
-    #: The map itself lives at module level (``_LINK_RELATION_LEGACY``).
-
-    @classmethod
-    def canonical(cls, value: Any) -> LinkRelation | None:
-        """Canonicalise a relation value; ``None`` when it is not one."""
-        if isinstance(value, cls):
-            return value
-        text = str(value).strip().lower()
-        try:
-            return cls(text)
-        except ValueError:
-            return _LINK_RELATION_LEGACY.get(text)
-
-
-#: Module-level legacy maps: enum class bodies must not carry plain dicts
-#: because the enum metaclass resolves class attributes before instance
-#: attribute lookup, which breaks ``cls._LEGACY``-style access on members.
-_MEMORY_TYPE_LEGACY: dict[str, MemoryType] = {
-    "episodic": MemoryType.EPISODE,
-    "semantic": MemoryType.FACT,
-    "procedural": MemoryType.LESSON,
-    "autobiographical": MemoryType.EPISODE,
-}
-
-_LINK_RELATION_LEGACY: dict[str, LinkRelation] = {
-    "causal": LinkRelation.CAUSES,
-    "dependency": LinkRelation.SUPPORTS,
-    "same_goal": LinkRelation.CO_OCCURS,
-    "reference": LinkRelation.MENTIONS,
-}
-
-
-def _as_float(value: Any, default: float) -> float:
-    """Coerce ``value`` to float, returning ``default`` when absent/invalid."""
-    if value is None:
-        return default
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
-
-
-def _as_int(value: Any, default: int) -> int:
-    """Coerce ``value`` to int, returning ``default`` when absent/invalid."""
-    if value is None:
-        return default
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
-
-
-@dataclass
-class DecayState:
-    """Freshness/usage bookkeeping that drives forgetting (Task 5).
+@dataclass(frozen=True)
+class MemorySearchHit:
+    """One lexical hit over the memory graph.
 
     Args:
-        last_access: Wall-clock time of the most recent access or reference.
-        access_count: How many times the memory has been observed/referenced;
-            the promotion and forgetting heuristics both read it.
-        archived: Whether the memory has been archived (invisible to recall
-            but still auditable).  Physical deletion is never performed.
-        decay_score: Cached ``importance * freshness`` score.
+        entry: The matched graph node.
+        score: Normalised relevance in ``[0.0, 1.0]`` from the shared index.
+        snippet: Query-hit-centred excerpt of the node content.
     """
 
-    last_access: float = field(default_factory=time.time)
-    access_count: int = 0
-    archived: bool = False
-    decay_score: float = 0.0
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-serialisable dict representation."""
-        return {
-            "last_access": self.last_access,
-            "access_count": self.access_count,
-            "archived": self.archived,
-            "decay_score": self.decay_score,
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any] | None) -> DecayState:
-        """Build a :class:`DecayState` from a dict (see :meth:`to_dict`)."""
-        data = data or {}
-        return cls(
-            last_access=_as_float(data.get("last_access"), time.time()),
-            access_count=_as_int(data.get("access_count"), 0),
-            archived=bool(data.get("archived", False)),
-            decay_score=_as_float(data.get("decay_score"), 0.0),
-        )
-
-
-@dataclass
-class MemoryLink:
-    """An explicit, typed edge from one memory to another.
-
-    Args:
-        target_id: Id of the memory this edge points at.
-        relation: One of :class:`LinkRelation` (``causes`` / ``contradicts``
-            / ``refines`` / ``supersedes`` / ``supports`` / ``mentions`` /
-            ``co_occurs``); free-form strings are tolerated.
-        weight: Edge strength in ``[0.0, 1.0]`` (used by spreading activation).
-        created_at: Wall-clock time the edge was created.
-    """
-
-    target_id: str
-    relation: str = LinkRelation.MENTIONS.value
-    weight: float = 1.0
-    created_at: float = field(default_factory=time.time)
-
-    def __post_init__(self) -> None:
-        if isinstance(self.relation, Enum):
-            self.relation = str(self.relation.value)
-        else:
-            self.relation = str(self.relation)
-        # Canonicalise legacy relations at the schema boundary: every edge
-        # that enters the store -- whatever its source -- reads as its new
-        # semantic counterpart, so old and new edges are one graph.
-        canonical = LinkRelation.canonical(self.relation)
-        self.relation = canonical.value if canonical is not None else self.relation
-        self.target_id = str(self.target_id)
-        self.weight = _as_float(self.weight, 1.0)
-        self.created_at = _as_float(self.created_at, time.time())
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-serialisable dict representation."""
-        return {
-            "target_id": self.target_id,
-            "relation": self.relation,
-            "weight": self.weight,
-            "created_at": self.created_at,
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> MemoryLink:
-        """Build a :class:`MemoryLink` from a dict (see :meth:`to_dict`)."""
-        return cls(
-            target_id=str(data.get("target_id", "")),
-            relation=data.get("relation", LinkRelation.MENTIONS.value),
-            weight=_as_float(data.get("weight"), 1.0),
-            created_at=_as_float(data.get("created_at"), time.time()),
-        )
-
-
-@dataclass
-class MemoryEntry:
-    """One memory, whatever its layer -- the unified entry schema.
-
-    Args:
-        content: The remembered statement.
-        type: One of :class:`MemoryType` (stored as its string value).
-        id: Stable unique id.
-        created_at: Wall-clock time the memory was first seen.
-        importance: Significance in ``[0.0, 1.0]``; raised on re-observation.
-        confidence: Belief strength in ``[0.0, 1.0]``; raised by supportive
-            outcomes and lowered by failures or contradictions.  Unlike
-            ``importance`` it answers "how much do we believe this", not
-            "how much does this matter".
-        superseded_by: Id of the node that replaced this one (tombstone).
-            Non-empty means the node lost a contradiction arbitration: it is
-            invisible to recall but never physically deleted.
-        links: Explicit typed edges to other memories.
-        decay: Freshness/usage state (see :class:`DecayState`).
-        version: Monotonic revision counter (bumped on every merge/promotion).
-        source: Where the entry came from (``significance_judgment``,
-            ``working_memory``, ...).
-        source_refs: Provenance references (event ids, tool call ids, ...).
-        detail_ref: Pointer into the verbatim detail layer, shaped as
-            ``details/<type>.md#<id>``.  The node's ``content`` may be a
-            truncated summary used for lexical math; the detail file carries
-            the complete statement.  Empty means the node *is* the whole
-            memory (legacy entries before the detail layer existed).
-        metadata: Free-form extras (judge reasons, promotion reason, ...).
-    """
-
-    content: str
-    type: str = MemoryType.EPISODE.value
-    id: str = field(default_factory=lambda: uuid.uuid4().hex)
-    created_at: float = field(default_factory=time.time)
-    importance: float = 0.5
-    confidence: float = 0.5
-    superseded_by: str = ""
-    links: list[MemoryLink] = field(default_factory=list)
-    decay: DecayState = field(default_factory=DecayState)
-    version: int = 1
-    source: str = ""
-    source_refs: list[str] = field(default_factory=list)
-    detail_ref: str = ""
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        """Normalise loosely-typed inputs so the entry is always JSON-clean."""
-        self.type = MemoryType.canonical(self.type).value
-        if isinstance(self.decay, dict):
-            self.decay = DecayState.from_dict(self.decay)
-        elif not isinstance(self.decay, DecayState):
-            self.decay = DecayState()
-        normalised: list[MemoryLink] = []
-        for link in self.links or []:
-            if isinstance(link, MemoryLink):
-                normalised.append(link)
-            elif isinstance(link, dict):
-                normalised.append(MemoryLink.from_dict(link))
-        self.links = normalised
-        self.id = str(self.id)
-        self.created_at = _as_float(self.created_at, time.time())
-        self.importance = _as_float(self.importance, 0.5)
-        self.confidence = min(1.0, max(0.0, _as_float(self.confidence, 0.5)))
-        self.superseded_by = str(self.superseded_by or "")
-        self.version = _as_int(self.version, 1)
-        self.source = str(self.source)
-        self.source_refs = [str(r) for r in (self.source_refs or [])]
-        self.detail_ref = str(self.detail_ref or "")
-        self.metadata = dict(self.metadata or {})
-
-    @property
-    def memory_type(self) -> MemoryType:
-        """The entry's layer as a :class:`MemoryType` (canonicalised)."""
-        return MemoryType.canonical(self.type)
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-serialisable dict representation."""
-        return {
-            "id": self.id,
-            "type": self.type,
-            "content": self.content,
-            "created_at": self.created_at,
-            "importance": self.importance,
-            "confidence": self.confidence,
-            "superseded_by": self.superseded_by,
-            "links": [link.to_dict() for link in self.links],
-            "decay": self.decay.to_dict(),
-            "version": self.version,
-            "source": self.source,
-            "source_refs": list(self.source_refs),
-            "detail_ref": self.detail_ref,
-            "metadata": dict(self.metadata),
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> MemoryEntry:
-        """Build a :class:`MemoryEntry` from a dict (see :meth:`to_dict`)."""
-        return cls(
-            content=str(data.get("content", "")),
-            type=data.get("type", MemoryType.EPISODE.value),
-            id=str(data.get("id", "") or uuid.uuid4().hex),
-            created_at=_as_float(data.get("created_at"), time.time()),
-            importance=_as_float(data.get("importance"), 0.5),
-            confidence=_as_float(data.get("confidence"), 0.5),
-            superseded_by=str(data.get("superseded_by", "") or ""),
-            links=list(data.get("links") or []),
-            decay=data.get("decay") or DecayState(),
-            version=_as_int(data.get("version"), 1),
-            source=str(data.get("source", "")),
-            source_refs=[str(r) for r in (data.get("source_refs") or [])],
-            detail_ref=str(data.get("detail_ref", "") or ""),
-            metadata=dict(data.get("metadata", {}) or {}),
-        )
-
-
-#: ---------------------------------------------------------------------
-#: Commitment nodes (``MemoryType.COMMITMENT``) -- deadline metadata keys
-#: and the pure-math notification schedule.  All arithmetic lives here so
-#: the resident watcher only consumes decisions, never computes them.
-#: ---------------------------------------------------------------------
-
-#: Epoch-seconds deadline.  The only required commitment metadata key.
-COMMITMENT_DEADLINE_KEY = "deadline_ts"
-#: Lifecycle status: ``active`` until the user (or the agent) closes it out,
-#: ``done`` / ``expired`` are terminal.  Repetition is tracked by the stage
-#: counter, not by flipping the status back and forth.
-COMMITMENT_STATUS_KEY = "commitment_status"
-COMMITMENT_STATUS_ACTIVE = "active"
-COMMITMENT_STATUS_DONE = "done"
-COMMITMENT_STATUS_EXPIRED = "expired"
-#: How many notifications have already fired (0 = none yet).
-COMMITMENT_STAGE_KEY = "notify_stage"
-#: Warn this many seconds before the deadline (notification #1).
-COMMITMENT_REMIND_BEFORE_KEY = "remind_before"
-#: Re-remind every this many seconds once the deadline has passed.
-COMMITMENT_REMIND_REPEAT_KEY = "remind_repeat"
-#: Total notification budget (default: one pre-deadline + one at deadline).
-COMMITMENT_MAX_REMINDS_KEY = "max_reminds"
-
-COMMITMENT_REMIND_BEFORE_DEFAULT = 86400.0
-COMMITMENT_REMIND_REPEAT_DEFAULT = 86400.0
-COMMITMENT_MAX_REMINDS_DEFAULT = 2
-
-#: Terminal statuses -- a closed commitment never wakes again.
-_TERMINAL_COMMITMENT_STATUSES = frozenset({COMMITMENT_STATUS_DONE, COMMITMENT_STATUS_EXPIRED})
-
-
-def _commitment_fire_time(entry: MemoryEntry, stage: int) -> float | None:
-    """Epoch time of the ``stage``-th notification (1-based); ``None`` if malformed.
-
-    Notification #1 fires ``remind_before`` seconds ahead of the deadline;
-    every later notification fires ``remind_repeat`` seconds after the
-    previous one, anchored at the deadline.  Pure arithmetic on metadata.
-    """
-    meta = entry.metadata or {}
-    deadline = _as_float(meta.get(COMMITMENT_DEADLINE_KEY), -1.0)
-    if deadline <= 0.0:
-        return None
-    remind_before = max(0.0, _as_float(meta.get(COMMITMENT_REMIND_BEFORE_KEY), COMMITMENT_REMIND_BEFORE_DEFAULT))
-    remind_repeat = max(0.0, _as_float(meta.get(COMMITMENT_REMIND_REPEAT_KEY), COMMITMENT_REMIND_REPEAT_DEFAULT))
-    if stage <= 1:
-        return deadline - remind_before
-    return deadline + (stage - 2) * remind_repeat
-
-
-def iter_due_commitments(
-    entries: list[MemoryEntry] | tuple[MemoryEntry, ...],
-    now: float,
-) -> tuple[list[tuple[MemoryEntry, int]], list[str]]:
-    """Split commitment entries into due-for-notification and expired.
-
-    The single source of truth for "does this commitment need a wake right
-    now" -- the watcher calls this, it never re-derives the schedule.
-
-    Args:
-        entries: Candidate memory entries (any types; non-commitments and
-            superseded nodes are skipped).
-        now: Current epoch seconds.
-
-    Returns:
-        ``(due, expired)`` where ``due`` is a list of ``(entry, next_stage)``
-        pairs whose next notification time has arrived, and ``expired`` lists
-        the ids of commitments whose notification budget is exhausted and
-        whose last fire time has passed (candidates for terminal marking).
-    """
-    due: list[tuple[MemoryEntry, int]] = []
-    expired: list[str] = []
-    for entry in entries:
-        if entry.memory_type is not MemoryType.COMMITMENT:
-            continue
-        if entry.superseded_by:
-            continue
-        meta = entry.metadata or {}
-        status = str(meta.get(COMMITMENT_STATUS_KEY) or COMMITMENT_STATUS_ACTIVE)
-        if status in _TERMINAL_COMMITMENT_STATUSES:
-            continue
-        stage = max(0, _as_int(meta.get(COMMITMENT_STAGE_KEY), 0))
-        max_reminds = max(1, _as_int(meta.get(COMMITMENT_MAX_REMINDS_KEY), COMMITMENT_MAX_REMINDS_DEFAULT))
-        last_fire = _commitment_fire_time(entry, max_reminds)
-        if last_fire is None:
-            continue
-        next_stage = stage + 1
-        if next_stage > max_reminds:
-            if now >= last_fire:
-                expired.append(entry.id)
-            continue
-        fire = _commitment_fire_time(entry, next_stage)
-        if fire is not None and now >= fire:
-            due.append((entry, next_stage))
-    return due, expired
+    entry: MemoryEntry
+    score: float
+    snippet: str = ""
 
 
 class MemoryLayerStore:
@@ -609,13 +331,22 @@ class MemoryLayerStore:
         consolidator: MemoryConsolidator | None = None,
         buffer_capacity: int = DEFAULT_BUFFER_CAPACITY,
         buffer_ttl: float = DEFAULT_BUFFER_TTL_SECONDS,
+        project: str = "",
     ) -> None:
         self._root = Path(root) if root is not None else get_data_dir("memory", ensure=False)
+        self._project = str(project or "")
         self._layers_dir = self._root / "layers"
         # Verbatim detail layer (hippocampal-trace analog): the graph nodes
         # carry summaries for lexical math; this directory carries the full
         # statements as human-editable markdown, one file per type.
         self._details_dir = self._root / "details"
+        # Create both roots up front.  The storage helpers deliberately no-op
+        # when a parent directory is missing, so without this a store rooted at
+        # a not-yet-created tree would accept writes, report success, and lose
+        # every one of them on reload -- silent data loss is the one failure
+        # mode a memory substrate must never have.
+        self._layers_dir.mkdir(parents=True, exist_ok=True)
+        self._details_dir.mkdir(parents=True, exist_ok=True)
         self._consolidator = consolidator or MemoryConsolidator(str(self._layers_dir))
         self._buffer_capacity = max(1, int(buffer_capacity))
         self._buffer_ttl = float(buffer_ttl)
@@ -624,6 +355,13 @@ class MemoryLayerStore:
         self._long_term: dict[str, list[MemoryEntry]] = {memory_type.value: [] for memory_type in self.LONG_TERM_TYPES}
         self._working_entry: MemoryEntry | None = None
         self._attached: set[int] = set()
+        #: One lexical index per recall shape (all entries / episodes only / ...).
+        #: The value pairs the pool snapshot with the searcher, so any graph
+        #: write invalidates only the shapes whose pool actually changed.
+        self._search_cache: dict[tuple[Any, ...], tuple[tuple[Any, ...], SemanticMemorySearch]] = {}
+        #: Session-transcript ingestion bookkeeping (signature + throttle).
+        self._session_signature: dict[str, list[int | None]] | None = None
+        self._session_last_scan = 0.0
         self.reload()
 
     # ------------------------------------------------------------------
@@ -639,6 +377,25 @@ class MemoryLayerStore:
     def layers_dir(self) -> Path:
         """The directory holding the per-layer files."""
         return self._layers_dir
+
+    @property
+    def project(self) -> str:
+        """Workspace scope stamped onto newly learned memories (may be empty)."""
+        return self._project
+
+    def set_project(self, project: str) -> None:
+        """Set the durable default workspace scope for this store.
+
+        A run overrides this default through :func:`project_scope`, so
+        concurrent sessions in different workspaces never overwrite each
+        other's recall scope.  Already-stored nodes keep the scope they were
+        learned in.
+        """
+        self._project = str(project or "")
+
+    def _current_project(self) -> str:
+        """Workspace scope of the current run, falling back to the default."""
+        return _active_project.get() or self._project
 
     @property
     def consolidator(self) -> MemoryConsolidator:
@@ -836,7 +593,7 @@ class MemoryLayerStore:
         """
         for legacy_name, target_type in self.LEGACY_TYPE_FILES.items():
             legacy_path = self._layers_dir / f"{legacy_name}.jsonl"
-            if not legacy_path.exists():
+            if not get_store().exists(str(legacy_path)):
                 continue
             try:
                 records = read_jsonl(legacy_path)
@@ -862,8 +619,8 @@ class MemoryLayerStore:
                 append_jsonl(self._type_path(target_type), entry.to_dict())
                 migrated += 1
             try:
-                legacy_path.unlink()
-            except OSError:
+                get_store().delete(str(legacy_path))
+            except Exception:
                 logger.warning(
                     "[memdir.layers] failed to remove legacy layer file %s",
                     legacy_path.name,
@@ -920,7 +677,14 @@ class MemoryLayerStore:
                 self._hand_over_detail(buffered, entry)
                 self._merge(buffered, entry, now)
                 self._sync_detail(buffered)
-                self._promote(buffered, now, reason="repeated")
+                # A repeat sighting promotes only when it is genuinely
+                # independent (another session observed the same statement).
+                # Repetition inside one conversation stays buffered: it proves
+                # recurrence, not correctness.
+                if self._distinct_observations(buffered) >= PROMOTION_OBSERVATION_SESSIONS:
+                    self._promote(buffered, now, reason="repeated")
+                else:
+                    self._persist_buffer()
                 return buffered
 
             self._sync_detail(entry)
@@ -964,15 +728,38 @@ class MemoryLayerStore:
         cand_turn = (candidate.metadata or {}).get("turn")
         if isinstance(cand_turn, int) and not isinstance(cand_turn, bool):
             metadata["turn"] = cand_turn
+        # Provenance keys ride through verbatim: machine-initiated (autonomy)
+        # runs stamp their origin at the engine's intake door, and the node
+        # keeps it so the evolution graph can trace 产生 -> 仲裁 -> 巩固 ->
+        # 被引用 back to the originating self-run.
+        for prov_key in ("origin", "origin_run", "origin_plan", "origin_reason", "parent_session_id"):
+            prov_val = (candidate.metadata or {}).get(prov_key)
+            if isinstance(prov_val, str) and prov_val.strip():
+                metadata[prov_key] = prov_val
+        if _is_machine_metadata(candidate.metadata):
+            metadata["machine_generated"] = True
+        # The first sighting is itself an observation, and its session counts.
+        # Without this the corpus could never tell "seen twice in one chat"
+        # from "seen independently in two", which is the whole promotion rule.
+        session = str(getattr(candidate, "session_id", "") or "")
+        metadata["observed_sessions"] = (
+            [session] if session and not _is_machine_metadata(candidate.metadata) else []
+        )
         return MemoryEntry(
             content=str(candidate.content or ""),
             type=MemoryType.from_suggestion(candidate.suggested_type).value,
             created_at=created_at,
             importance=_as_float(candidate.significance, 0.5),
+            confidence=(
+                PROVISIONAL_CONFIDENCE
+                if getattr(candidate, "confidence", None) is None
+                else max(0.0, min(PROVISIONAL_CONFIDENCE, float(candidate.confidence)))
+            ),
             source="significance_judgment",
             source_refs=list(candidate.source_refs),
-            decay=DecayState(last_access=created_at, access_count=1),
+            decay=DecayState(last_access=created_at, observations=1),
             metadata=metadata,
+            project=self._current_project(),
         )
 
     # ------------------------------------------------------------------
@@ -1006,7 +793,7 @@ class MemoryLayerStore:
             remaining: list[MemoryEntry] = []
 
             for entry in list(self._buffer):
-                if entry.decay.access_count >= PROMOTION_ACCESS_THRESHOLD:
+                if entry.decay.user_confirmations >= PROMOTION_CONFIRMATION_THRESHOLD:
                     self._promote(entry, moment, reason="referenced")
                     promoted.append(entry.id)
                 elif (moment - entry.decay.last_access) > self._buffer_ttl:
@@ -1032,28 +819,41 @@ class MemoryLayerStore:
             }
 
     def _merge(self, target: MemoryEntry, incoming: MemoryEntry, now: float) -> None:
-        """Fold ``incoming`` into ``target`` (dedupe): bump stats, keep first
-        timestamp, adopt the longer body.
+        """Fold ``incoming`` into ``target`` (dedupe): count the sighting, keep
+        the first timestamp and the longer body.
 
-        Re-observation is evidence, but it can also be newer.  The numeric
-        bumps below are monotonic in the sense that access/importance
-        only grow; the content, however, needs to move in the *other*
-        direction too -- when the judge restates the memory with more
-        detail (a fresh ``full_content`` payload, or a longer re-summary),
-        the target's summary must follow, otherwise the node's visible
-        title and preview are frozen at the state of its first sighting
-        forever and the settings panel cannot reflect what the corpus
-        actually says now.  Shorter incoming content is ignored so a
-        tool-written one-liner merged onto a full-text node never shrinks
-        the graph's representation of it.
+        Evidence discipline is the whole point of this method.  A re-observation
+        proves the statement *recurs*; it does not prove it is *right*, so a
+        merge never raises ``confidence`` and never inflates ``importance``
+        beyond the stronger of the two observations.  Only an outcome -- a
+        confirming or contradicting turn (see :meth:`record_access`) -- may
+        move belief.  Content still moves in both directions when the judge
+        restates with more detail (a fresh ``full_content`` payload or a longer
+        re-summary), otherwise the visible title and preview would be frozen at
+        the first sighting forever.  Shorter incoming content is ignored so a
+        tool-written one-liner can never shrink a full-text node.
         """
-        target.importance = min(1.0, max(target.importance, incoming.importance) + IMPORTANCE_BUMP)
-        target.confidence = min(0.95, target.confidence + CONFIDENCE_BUMP)
-        target.decay.access_count += 1
+        incoming_content = str(incoming.content or "")
+        if self.is_protected(target):
+            # Human-authored content and its belief strength belong to the
+            # user: a re-observation may refresh usage counters only, never the
+            # text, importance or confidence.
+            target.decay.observations += 1
+            target.decay.last_access = now
+            target.decay.decay_score = self._decay_score(target, now)
+            target.version += 1
+            self._note_observation(target, incoming)
+            for ref in incoming.source_refs:
+                if ref not in target.source_refs:
+                    target.source_refs.append(ref)
+            return
+        target.importance = min(1.0, max(target.importance, incoming.importance))
+        target.decay.observations += 1
         target.decay.last_access = now
         target.decay.decay_score = self._decay_score(target, now)
         target.version += 1
         target.created_at = min(target.created_at, incoming.created_at)
+        self._note_observation(target, incoming)
         for ref in incoming.source_refs:
             if ref not in target.source_refs:
                 target.source_refs.append(ref)
@@ -1061,7 +861,6 @@ class MemoryLayerStore:
         # the node summary.  Equal length keeps the incumbent (stable titles
         # in the graph); shorter incoming is dropped, so a truncated merge
         # never truncates the target's already-longer text.
-        incoming_content = str(incoming.content or "")
         if len(incoming_content) > len(str(target.content or "")):
             target.content = incoming_content
         # Same rule for the human-readable label: adopt the longer
@@ -1080,7 +879,38 @@ class MemoryLayerStore:
             target_full = str(target_meta.get("full_content") or "")
             if len(incoming_full) > len(target_full):
                 target_meta["full_content"] = incoming_full
+        # Merge provenance: the absorbed observation's identity rides in the
+        # target's metadata, so the evolution surface can show real merge
+        # activity ("this belief absorbed N re-observations") instead of a
+        # branch-only lineage.  Deduped and capped -- a hot node observed
+        # hundreds of times must not bloat every persisted write.
+        merged_from = target_meta.get("merged_from")
+        absorbed = [str(x) for x in merged_from] if isinstance(merged_from, list) else []
+        incoming_id = str(incoming.id or "")
+        if incoming_id and incoming_id not in absorbed:
+            absorbed.append(incoming_id)
+        target_meta["merged_from"] = absorbed[-16:]
         target.metadata = target_meta
+
+    @staticmethod
+    def _note_observation(target: MemoryEntry, incoming: MemoryEntry) -> None:
+        """Record the session a sighting came from.
+
+        Repeat sightings only count as independent evidence when they come from
+        different sessions; counting the same conversation twice would let one
+        chat promote its own noise.
+        """
+        sessions = (target.metadata or {}).get("observed_sessions")
+        seen = [str(x) for x in sessions] if isinstance(sessions, list) else []
+        session = str((incoming.metadata or {}).get("session_id") or "")
+        if session and not _is_machine_entry(incoming) and session not in seen:
+            seen.append(session)
+        target.metadata["observed_sessions"] = seen[-8:]
+
+    def _distinct_observations(self, entry: MemoryEntry) -> int:
+        """Number of independent sessions that have observed ``entry``."""
+        sessions = (entry.metadata or {}).get("observed_sessions")
+        return len(sessions) if isinstance(sessions, list) else 0
 
     def _promote(self, entry: MemoryEntry, now: float, *, reason: str) -> None:
         """Move a buffered entry into its long-term layer."""
@@ -1151,11 +981,9 @@ class MemoryLayerStore:
                 source.version += 1
                 self._persist_source(source)
 
-            target = self._find_by_id(target_id)
-            if target is not None and self._is_buffered(target.id):
-                # Being referenced is a promotion trigger.
-                target.decay.access_count += 1
-                self._promote(target, time.time(), reason="linked")
+            # A structural edge is not evidence: linking two memories says they
+            # are related, not that either is true, so it never promotes a
+            # buffered node and never raises its belief.
             return source
 
     def unlink(
@@ -1192,30 +1020,139 @@ class MemoryLayerStore:
             self._persist_source(source)
             return True
 
-    def record_access(self, entry_id: str, *, now: float | None = None) -> MemoryEntry | None:
-        """Record a retrieval hit on an entry; a buffered hit is promoted.
+    def record_access(
+        self,
+        entry_id: str,
+        *,
+        kind: str = "retrieve",
+        source: str = "user",
+        now: float | None = None,
+    ) -> MemoryEntry | None:
+        """Record one signal about an entry: retrieval, confirmation or doubt.
+
+        The three signals are deliberately *not* interchangeable:
+
+        * ``retrieve`` -- recall surfaced the node.  Relevance only: it bumps
+          ``retrieval_hits`` and freshness, never belief and never promotion.
+          Treating a recall as evidence is what turned noise into conviction.
+        * ``confirm`` -- a turn that used the node ended without a correction
+          (or an outcome otherwise confirmed it).  This is real, if thin,
+          evidence: it may promote a buffered node and move confidence.
+        * ``contradict`` -- the user corrected a turn that used the node.  One
+          contradiction outweighs several confirmations; two of them retire a
+          belief that has fallen below the confidence floor.
+        * ``source`` -- ``"user"`` outcomes may move belief; ``"autonomy"``
+          outcomes are audit-only and can never promote or strengthen.
+
+        Human-authored nodes (ingested ``.md`` files, directives, explicitly
+        stamped entries) are never moved by machine evidence -- only their
+        audit counters change.  Nodes that merely *earned* protection through
+        use are demotable: evidence that contradicts them outranks the
+        protection their past earned.
 
         Args:
-            entry_id: The accessed entry id.
+            entry_id: The node receiving the signal.
+            kind: ``"retrieve"``, ``"confirm"`` or ``"contradict"``.
+            source: Evidence producer; only real user outcomes may move belief.
             now: Optional clock override (tests).
 
         Returns:
-            The accessed entry, or ``None`` when it does not exist.
+            The updated entry, or ``None`` when it does not exist.
         """
+        signal = str(kind or "retrieve").strip().lower()
+        if signal not in ("retrieve", "confirm", "contradict"):
+            raise ValueError(f"unknown access kind: {kind!r}")
+        producer = str(source or "user").strip().lower()
+        if producer not in ("user", "autonomy"):
+            raise ValueError(f"unknown evidence source: {source!r}")
+        is_user_outcome = producer == "user"
         with self._lock:
             entry = self._find_by_id(entry_id)
             if entry is None:
                 return None
             moment = time.time() if now is None else float(now)
-            entry.decay.access_count += 1
             entry.decay.last_access = moment
             entry.decay.decay_score = self._decay_score(entry, moment)
-            if self._is_buffered(entry_id):
-                self._promote(entry, moment, reason="retrieved")
-            else:
+            if signal == "retrieve":
+                entry.decay.retrieval_hits += 1
                 entry.version += 1
+                if self._is_buffered(entry_id):
+                    self._persist_buffer()
+                else:
+                    self._persist_entry(entry)
+                return entry
+
+            if signal == "confirm":
+                entry.decay.confirmations += 1
+                if is_user_outcome:
+                    entry.decay.user_confirmations += 1
+                    entry.decay.access_count += 1
+                    if not self._is_human_protected(entry):
+                        entry.confidence = min(0.95, entry.confidence + CONFIDENCE_BUMP)
+                        entry.importance = min(1.0, entry.importance + IMPORTANCE_BUMP)
+                    self._note_belief_history(entry, CONFIDENCE_BUMP, "confirmed")
+                else:
+                    entry.decay.autonomy_confirmations += 1
+                entry.version += 1
+                if (
+                    is_user_outcome
+                    and self._is_buffered(entry_id)
+                    and entry.decay.user_confirmations >= PROMOTION_CONFIRMATION_THRESHOLD
+                ):
+                    self._promote(entry, moment, reason="confirmed")
+                elif self._is_buffered(entry_id):
+                    self._persist_buffer()
+                else:
+                    self._persist_entry(entry)
+                return entry
+
+            # Machine-run doubt is not user correction evidence.
+            if not is_user_outcome:
+                entry.version += 1
+                self._persist_source(entry)
+                return entry
+
+            # contradict
+            entry.decay.contradictions += 1
+            moved = 0.0
+            if not self._is_human_protected(entry):
+                before = entry.confidence
+                entry.confidence = max(0.0, entry.confidence - CONTRADICTION_PENALTY)
+                entry.importance = max(0.05, entry.importance - IMPORTANCE_PENALTY)
+                moved = entry.confidence - before
+            self._note_belief_history(entry, moved, "contradicted")
+            entry.version += 1
+            if (
+                not self._is_human_protected(entry)
+                and entry.decay.contradictions >= RETIRE_CONTRADICTIONS
+                and entry.confidence < RETIRE_CONFIDENCE
+            ):
+                entry.decay.archived = True
+                entry.metadata["archived_reason"] = "contradicted"
+                self._persist_entry(entry)
+                self._persist_buffer()
+                return entry
+            if self._is_buffered(entry_id):
+                self._persist_buffer()
+            else:
                 self._persist_entry(entry)
             return entry
+
+    @staticmethod
+    def _note_belief_history(entry: MemoryEntry, delta: float, reason: str) -> None:
+        """Append one belief move to the node's audit history."""
+        history = entry.metadata.setdefault("confidence_history", [])
+        if not isinstance(history, list):
+            entry.metadata["confidence_history"] = history = []
+        history.append(
+            {
+                "delta": round(float(delta), 6),
+                "confidence": round(float(entry.confidence), 6),
+                "reason": reason,
+                "at": time.time(),
+            }
+        )
+        entry.metadata["confidence_history"] = history[-24:]
 
     def adjust_confidence(
         self,
@@ -1223,6 +1160,7 @@ class MemoryLayerStore:
         delta: float,
         *,
         reason: str = "",
+        force: bool = False,
     ) -> MemoryEntry | None:
         """Move a node's belief strength by ``delta`` (outcome feedback).
 
@@ -1230,18 +1168,26 @@ class MemoryLayerStore:
         nodes that participated in a success and weaken the ones implicated in
         a failure, so confidence tracks evidence rather than staying frozen.
 
+        Protected nodes (human-authored files, the user's evolution
+        directives, high-utility committed beliefs) are not a legal machine
+        write target; ``force`` is reserved for system rollback.
+
         Args:
             entry_id: The node whose confidence moves.
             delta: Signed shift in ``[-1.0, 1.0]``; the result is clamped to
                 ``[0.0, 1.0]``.
             reason: Free-form provenance recorded in ``metadata``.
+            force: Bypass the protection rule (system rollback only).
 
         Returns:
-            The updated entry, or ``None`` when it does not exist.
+            The updated entry, or ``None`` when it does not exist or is
+            protected.
         """
         with self._lock:
             entry = self._find_by_id(entry_id)
             if entry is None:
+                return None
+            if not force and self._is_human_protected(entry):
                 return None
             shift = max(-1.0, min(1.0, float(delta)))
             entry.confidence = min(1.0, max(0.0, entry.confidence + shift))
@@ -1260,7 +1206,7 @@ class MemoryLayerStore:
             self._persist_source(entry)
             return entry
 
-    def supersede(self, old_id: str, new_id: str) -> bool:
+    def supersede(self, old_id: str, new_id: str, *, force: bool = False) -> bool:
         """Tombstone ``old_id`` in favour of ``new_id`` (contradiction win).
 
         The loser keeps its records (append-only audit trail) but gains a
@@ -1275,9 +1221,14 @@ class MemoryLayerStore:
         long-term first, so a later buffer eviction can never leave the
         tombstone pointing at a vanished node.
 
+        Protected nodes cannot be superseded by the machine (``force`` is
+        reserved for system rollback): a human-authored belief outranks any
+        inferred contradiction.
+
         Args:
             old_id: Id of the node that lost the arbitration.
             new_id: Id of the node that replaces it.
+            force: Bypass the protection rule (system rollback only).
 
         Returns:
             ``True`` when the old node was found and tombstoned.
@@ -1285,6 +1236,8 @@ class MemoryLayerStore:
         with self._lock:
             old = self._find_by_id(old_id)
             if old is None or not str(new_id):
+                return False
+            if not force and self.is_protected(old):
                 return False
             new = self._find_by_id(str(new_id))
             if new is None or new.decay.archived:
@@ -1362,7 +1315,273 @@ class MemoryLayerStore:
             )
         ]
 
-    def archive_entry(self, entry_id: str, reason: str = "") -> bool:
+    def _in_scope(self, entry: MemoryEntry) -> bool:
+        """Whether this store's workspace may recall ``entry``.
+
+        An empty ``project`` on either side means portable: legacy corpora and
+        the user's own durable beliefs are visible everywhere.  A memory
+        stamped with another workspace's id is invisible here, which is what
+        stops one repository's conventions from leaking into another.
+        """
+        project = str(getattr(entry, "project", "") or "")
+        scope = self._current_project()
+        return not project or not scope or project == scope
+
+    def visible_for_project(self, include_archived: bool = False) -> list[MemoryEntry]:
+        """Visible entries scoped to this store's workspace.
+
+        The graph and audit views use :meth:`visible_entries` (the whole
+        corpus); recall and the prompt surfaces use this project-scoped view.
+        """
+        return [
+            entry for entry in self.visible_entries(include_archived)
+            if self._in_scope(entry)
+        ]
+
+    def search(
+        self,
+        query: str,
+        *,
+        top_k: int = 10,
+        min_score: float = 0.0,
+        types: Any = None,
+        exclude_session: str = "",
+        include_archived: bool = False,
+    ) -> list[MemorySearchHit]:
+        """Lexically search the memory graph through the one shared index.
+
+        Every retrieval entry point (associative recall seeds, session-history
+        recall, tools) goes through this method, so there is exactly one index
+        over the graph.  The index is cached per recall shape and rebuilt only
+        when the matching entry pool changes (ids or versions), which keeps a
+        turn's recall off the rebuild path.
+
+        Args:
+            query: Free-text query.
+            top_k: Maximum number of hits.
+            min_score: Minimum cosine/jaccard relevance.
+            types: Optional ``MemoryType`` value, enum, or iterable of them;
+                only matching node kinds are searched.
+            exclude_session: Session id whose nodes are hidden (the live
+                session's own transcript).
+            include_archived: Include archived (forgotten) nodes.
+
+        Returns:
+            Hits ordered by descending relevance.
+        """
+        text = str(query or "")
+        if not text.strip():
+            return []
+        wanted = self._normalise_types(types)
+        shape = (
+            tuple(sorted(wanted)) if wanted else (),
+            str(exclude_session or ""),
+            bool(include_archived),
+        )
+        pool = [
+            entry for entry in self.visible_for_project(include_archived)
+            if (not wanted or entry.type in wanted)
+            and not (
+                exclude_session
+                and str((entry.metadata or {}).get("session_id") or "") == exclude_session
+            )
+        ]
+        if not pool:
+            return []
+        snapshot = tuple(sorted((entry.id, int(entry.version or 0)) for entry in pool))
+        with self._lock:
+            cached = self._search_cache.get(shape)
+            if cached is None or cached[0] != snapshot:
+                searcher = SemanticMemorySearch(str(self._layers_dir))
+                searcher.index({entry.id: str(entry.content or "") for entry in pool})
+                if len(self._search_cache) >= 4:
+                    self._search_cache.clear()
+                cached = (snapshot, searcher)
+                self._search_cache[shape] = cached
+            searcher = cached[1]
+        by_id = {entry.id: entry for entry in pool}
+        hits: list[MemorySearchHit] = []
+        for result in searcher.search(text, top_k=top_k, min_score=min_score):
+            entry = by_id.get(result.file_name)
+            if entry is None:
+                continue
+            hits.append(MemorySearchHit(entry=entry, score=float(result.score), snippet=result.snippet))
+        return hits
+
+    @staticmethod
+    def _normalise_types(types: Any) -> set[str]:
+        """Normalise a ``types`` filter into a set of canonical type values."""
+        if types is None:
+            return set()
+        if isinstance(types, str | MemoryType):
+            raw = [types]
+        else:
+            try:
+                raw = list(types)
+            except TypeError:
+                raw = [types]
+        normalised: set[str] = set()
+        for value in raw:
+            try:
+                normalised.add(MemoryType.canonical(value).value)
+            except Exception:
+                continue
+        return normalised
+
+    def ingest_sessions(
+        self,
+        sessions_dir: str | Path | None = None,
+        *,
+        exclude: str = "",
+        force: bool = False,
+    ) -> int:
+        """Mirror past session transcripts into the graph as episode nodes.
+
+        This is the ingestion half of session-history recall: each session
+        directory becomes one ``episode`` node whose content is assembled from
+        real on-disk sources (``meta.json`` title/summary plus the
+        ``message.appended`` events of ``events.jsonl``).  Session-history
+        retrieval then asks :meth:`search` with ``types=("episode",)`` -- the
+        graph's single index -- instead of a second BM25 implementation.
+
+        Ingestion is idempotent: a session whose document hash is unchanged is
+        left alone.  The live session is excluded by the caller (``exclude``)
+        so its continuously rewritten transcript does not append a revision on
+        every scan.
+
+        Args:
+            sessions_dir: Sessions tree; defaults to ``<data>/sessions`` (the
+                store root is ``<data>/memory``).
+            exclude: Session id to skip (the live session).
+            force: Bypass the rate limit (explicit refresh).
+
+        Returns:
+            Number of episode nodes created or updated.
+        """
+        target = Path(sessions_dir) if sessions_dir is not None else self._root.parent / "sessions"
+        store = get_store()
+        if not store.is_dir(str(target)):
+            return 0
+        now = time.monotonic()
+        with self._lock:
+            if (
+                not force
+                and self._session_signature is not None
+                and now - self._session_last_scan < _SESSION_SCAN_INTERVAL_S
+            ):
+                return 0
+            self._session_last_scan = now
+        # Scan and read outside the store lock: the first pass over a large
+        # session tree must never stall a concurrent recall on the event loop.
+        signature = self._session_signature_of(str(target))
+        with self._lock:
+            if not force and signature == self._session_signature:
+                return 0
+        documents: list[tuple[str, str, str]] = []
+        for entry in sorted(store.list(str(target)), key=lambda item: item.name):
+            if not entry.is_dir or entry.name == exclude:
+                continue
+            content = self._session_document(entry.key)
+            if content:
+                documents.append((entry.name, entry.key, content))
+        changed = 0
+        with self._lock:
+            for session_id, session_path, content in documents:
+                source = f"{SESSION_EPISODE_SOURCE_PREFIX}{session_id}"
+                digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+                metadata = {
+                    "session_id": session_id,
+                    SESSION_EPISODE_KEY: True,
+                    "path": session_path,
+                    "session_doc_hash": digest,
+                }
+                existing = self._find_by_source(source)
+                if existing is not None:
+                    if existing.metadata.get("session_doc_hash") == digest:
+                        continue
+                    existing.content = content
+                    existing.metadata.update(metadata)
+                    existing.version += 1
+                    self._persist_entry(existing)
+                    self._invalidate_search()
+                    changed += 1
+                    continue
+                node = MemoryEntry(
+                    id=self._ingest_entry_id(source),
+                    content=content,
+                    type=MemoryType.EPISODE.value,
+                    importance=0.5,
+                    confidence=0.5,
+                    source=source,
+                    metadata=metadata,
+                    decay=DecayState(last_access=time.time(), observations=1),
+                    project=self._current_project(),
+                )
+                # The transcript *is* the whole memory: skip the detail layer so
+                # a thousand sessions do not bloat one markdown file.
+                self._long_term[MemoryType.EPISODE.value].append(node)
+                self._persist_entry(node)
+                self._invalidate_search()
+                changed += 1
+            self._session_signature = signature
+        return changed
+
+    def _invalidate_search(self) -> None:
+        """Drop every cached lexical index (called after a pool write)."""
+        self._search_cache.clear()
+
+    @staticmethod
+    def _session_signature_of(sessions_dir: str) -> dict[str, list[int | None]]:
+        """Return ``{session_id: [events_mtime, events_size, meta_mtime, meta_size]}``."""
+        signature: dict[str, list[int | None]] = {}
+        store = get_store()
+        for entry in sorted(store.list(sessions_dir), key=lambda item: item.name):
+            if not entry.is_dir:
+                continue
+            row: list[int | None] = []
+            children = {child.name: child for child in store.list(entry.key)}
+            for name in ("events.jsonl", "meta.json"):
+                child = children.get(name)
+                if child is not None and not child.is_dir:
+                    row.extend([int(child.mtime * 1_000_000_000), child.size])
+                else:
+                    row.extend([None, None])
+            signature[entry.name] = row
+        return signature
+
+    @staticmethod
+    def _session_document(session_dir: str) -> str:
+        """Assemble one session's retrievable document from stored sources."""
+        parts: list[str] = []
+        meta = read_json(Path(session_dir) / "meta.json", default=None)
+        if isinstance(meta, dict):
+            for key in ("title", "summary", "name", "description"):
+                value = meta.get(key)
+                if isinstance(value, str) and value.strip():
+                    parts.append(value.strip()[:_SESSION_MAX_CHARS_PER_MESSAGE])
+        taken = 0
+        for line in read_jsonl_lines(Path(session_dir) / "events.jsonl"):
+            if taken >= _SESSION_MAX_MESSAGES:
+                break
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except Exception:
+                continue
+            if event.get("type") != "message.appended":
+                continue
+            if event.get("role") not in ("user", "assistant"):
+                continue
+            content = event.get("content")
+            if not isinstance(content, str) or not content.strip():
+                continue
+            parts.append(content.strip()[:_SESSION_MAX_CHARS_PER_MESSAGE])
+            taken += 1
+        return "\n".join(parts)[:_SESSION_MAX_CHARS]
+
+    def archive_entry(self, entry_id: str, reason: str = "", *, force: bool = False) -> bool:
         """Archive one entry by id (structural retirement, not deletion).
 
         The record stays in the append-only log; archiving only hides the
@@ -1371,9 +1590,13 @@ class MemoryLayerStore:
         the index is derived state, so retiring it is bookkeeping, not
         information destruction.
 
+        Protected nodes survive machine archival; ``force`` is reserved for
+        system rollback.
+
         Args:
             entry_id: Id of the entry to archive.
             reason: Optional audit stamp written into metadata.
+            force: Bypass the protection rule (system rollback only).
 
         Returns:
             ``True`` when the entry was found and archived.
@@ -1382,10 +1605,45 @@ class MemoryLayerStore:
             entry = self._find_by_id(entry_id)
             if entry is None:
                 return False
+            if not force and self.is_protected(entry):
+                return False
             entry.decay.archived = True
             entry.version += 1
             if reason:
                 entry.metadata["archived_reason"] = reason
+            self._persist_source(entry)
+            return True
+
+    def restore_entry(self, entry_id: str, reason: str = "") -> bool:
+        """Reverse the machine-side hiding of one node (user veto support).
+
+        Clears ``decay.archived`` and the ``superseded_by`` tombstone so the
+        node becomes visible to recall and graph views again.  This is the
+        undo primitive behind a user veto of a landed destructive verdict:
+        the *caller* is responsible for retiring whatever replacement the
+        vetoed decision produced (a restored belief and its replacement
+        must never both be alive at once).  A human decision outranks the
+        machine's, so no protection rule blocks the restore.
+
+        Args:
+            entry_id: Id of the node to restore.
+            reason: Optional audit stamp written into metadata.
+
+        Returns:
+            ``True`` when the entry was found and restored.
+        """
+        with self._lock:
+            entry = self._find_by_id(entry_id)
+            if entry is None:
+                return False
+            entry.decay.archived = False
+            entry.superseded_by = ""
+            entry.version += 1
+            entry.metadata["restored_at"] = time.time()
+            entry.metadata.pop("archived_reason", None)
+            entry.metadata.pop("superseded_at", None)
+            if reason:
+                entry.metadata["restore_reason"] = str(reason)[:300]
             self._persist_source(entry)
             return True
 
@@ -1511,6 +1769,99 @@ class MemoryLayerStore:
                     return buffered
             return None
 
+    @staticmethod
+    def _reset_earned_belief(entry: MemoryEntry, *, reason: str) -> None:
+        """Return a rewritten node to provisional status.
+
+        Belief belongs to the statement that earned it.  When the statement is
+        replaced, the confidence, confirmations and retrieval history describe
+        a claim that no longer exists; carrying them over would let a rewrite
+        inherit the authority of the text it replaced, which is exactly how a
+        memory graph rots while still looking healthy.  The node keeps its
+        identity (id, links, importance, source) and starts a fresh evidence
+        slate that outcomes must earn again.
+        """
+        before = float(entry.confidence)
+        decay = entry.decay
+        decay.confirmations = 0
+        decay.user_confirmations = 0
+        decay.autonomy_confirmations = 0
+        decay.contradictions = 0
+        decay.retrieval_hits = 0
+        decay.access_count = 0
+        # The new sentence has been seen exactly once -- by the caller that
+        # wrote it -- so it cannot count as an independent second observation.
+        decay.observations = 1
+        entry.confidence = min(before, PROVISIONAL_CONFIDENCE)
+        MemoryLayerStore._note_belief_history(
+            entry, entry.confidence - before, reason,
+        )
+
+    def update_entry(
+        self,
+        entry_id: str,
+        *,
+        content: str | None = None,
+        importance: float | None = None,
+        confidence: float | None = None,
+        keywords: list[str] | None = None,
+        metadata_patch: dict[str, Any] | None = None,
+        force: bool = False,
+    ) -> MemoryEntry | None:
+        """Edit an existing entry in place (the single content-update path).
+
+        Both layers are editable: a long-term edit appends a revision (last
+        record wins on reload) and a buffer edit rewrites the buffer snapshot,
+        so the audit trail survives without a second update implementation.
+        Protected nodes refuse the edit unless ``force`` is set.
+
+        Replacing the statement also resets the node's evidence ledger to a
+        provisional slate: belief earned by the old wording must not flow into
+        new wording (see :meth:`_reset_earned_belief`).  The node keeps its id,
+        links and importance, so callers do not need a re-link round-trip.
+
+        Args:
+            entry_id: The node to update.
+            content: Replacement statement; ``None`` leaves it unchanged.
+            importance: New importance score; ``None`` leaves it unchanged.
+            confidence: New belief strength; ``None`` leaves it unchanged.
+            keywords: Replacement model keywords (stored in metadata).
+            metadata_patch: Extra metadata merged into the node.
+            force: Bypass the protection rule (system rollback only).
+
+        Returns:
+            The updated entry, or ``None`` when the id is unknown or the node
+            is protected and ``force`` is not set.
+        """
+        with self._lock:
+            entry = self._find_by_id(entry_id)
+            if entry is None:
+                return None
+            if self.is_protected(entry) and not force:
+                return None
+            if content is not None and str(content) != str(entry.content):
+                entry.metadata["previous_content_hash"] = hashlib.sha256(
+                    str(entry.content).encode("utf-8")
+                ).hexdigest()
+                entry.content = str(content)
+                self._sync_detail(entry)
+                self._reset_earned_belief(entry, reason="content_rewritten")
+            if importance is not None:
+                entry.importance = float(importance)
+            if confidence is not None:
+                entry.confidence = float(confidence)
+            if keywords is not None:
+                cleaned = [str(k).strip() for k in keywords if str(k).strip()]
+                if cleaned:
+                    entry.metadata["model_keywords"] = cleaned[:8]
+            if metadata_patch:
+                entry.metadata.update(dict(metadata_patch))
+            entry.metadata["updated_at"] = time.time()
+            entry.version += 1
+            self._persist_source(entry)
+            self._invalidate_search()
+            return entry
+
     def buffer(self) -> list[MemoryEntry]:
         """A copy of the current short-term buffer."""
         with self._lock:
@@ -1539,11 +1890,55 @@ class MemoryLayerStore:
     # Forgetting (archival semantics; no physical deletion, ever)
     # ------------------------------------------------------------------
 
+    def _is_human_protected(self, entry: MemoryEntry) -> bool:
+        """Whether ``entry`` is authored by the user (machine-immutable)."""
+        meta = getattr(entry, "metadata", {}) or {}
+        if bool(meta.get("protected")):
+            return True
+        if str(getattr(entry, "source", "") or "").startswith("md:"):
+            return True
+        return str(meta.get("origin", "") or "") in _PROTECTED_ORIGINS
+
+    def is_protected(self, entry: MemoryEntry) -> bool:
+        """Whether ``entry`` is a protected (machine-immutable) node.
+
+        Protection is the memory side of the evolution safety rule: the agent
+        may read a human-authored belief and build on it, but it may not
+        rewrite, fade or supersede it.  Two sources qualify:
+
+        * a human-authored node (ingested ``.md`` file, the user's evolution
+          directives, an explicitly stamped ``metadata.protected``);
+        * a heavily evidenced committed belief (high confidence, eight
+          confirmed uses, never contradicted).
+
+        Earned protection guards against forgetting, not against evidence: a
+        contradiction may still demote such a node (see :meth:`record_access`),
+        because the user's correction outranks the node's past record.
+
+        Args:
+            entry: The node to classify.
+
+        Returns:
+            ``True`` when the machine must leave the node alone.
+        """
+        if self._is_human_protected(entry):
+            return True
+        confidence = float(getattr(entry, "confidence", 0.0) or 0.0)
+        decay = getattr(entry, "decay", None)
+        confirmations = int(getattr(decay, "user_confirmations", 0) or 0)
+        contradictions = int(getattr(decay, "contradictions", 0) or 0)
+        return (
+            confidence >= _PROTECTED_MIN_CONFIDENCE
+            and confirmations >= _PROTECTED_MIN_CONFIRMATIONS
+            and contradictions == 0
+        )
+
     def apply_decay(
         self,
         *,
         now: float | None = None,
         threshold: float = ARCHIVE_DECAY_THRESHOLD,
+        force: bool = False,
     ) -> dict[str, Any]:
         """Recompute long-term freshness and archive what has faded.
 
@@ -1562,28 +1957,37 @@ class MemoryLayerStore:
         Args:
             now: Optional clock override (tests).
             threshold: Decay score below which an entry is archived.
+            force: Bypass the protection rule (system rollback only).
 
         Returns:
             A summary dict with ``scanned`` / ``archived`` (newly archived ids)
-            / ``already_archived`` / ``long_term`` counts.
+            / ``already_archived`` / ``protected`` / ``long_term`` counts.
         """
         moment = time.time() if now is None else float(now)
         with self._lock:
             newly_archived: list[str] = []
             already_archived = 0
+            protected = 0
             scanned = 0
             for memory_type in self.LONG_TERM_TYPES:
                 for entry in self._long_term[memory_type.value]:
                     scanned += 1
+                    # Session transcripts are append-only history, not derived
+                    # beliefs: forgetting never retires a past session.
+                    if (entry.metadata or {}).get(SESSION_EPISODE_KEY):
+                        continue
                     score = self._decay_score(entry, moment)
                     changed = abs(score - entry.decay.decay_score) > 1e-9
                     entry.decay.decay_score = score
                     if entry.decay.archived:
                         already_archived += 1
                     elif score < threshold:
-                        entry.decay.archived = True
-                        newly_archived.append(entry.id)
-                        changed = True
+                        if not force and self.is_protected(entry):
+                            protected += 1
+                        else:
+                            entry.decay.archived = True
+                            newly_archived.append(entry.id)
+                            changed = True
                     if changed:
                         entry.version += 1
                         self._persist_entry(entry)
@@ -1591,6 +1995,7 @@ class MemoryLayerStore:
                 "scanned": scanned,
                 "archived": newly_archived,
                 "already_archived": already_archived,
+                "protected": protected,
                 "long_term": sum(len(entries) for entries in self._long_term.values()),
             }
 
@@ -1606,6 +2011,55 @@ class MemoryLayerStore:
     # ------------------------------------------------------------------
     # Direct writes and working memory (the working layer's view)
     # ------------------------------------------------------------------
+
+    def evidence(self, *, include_archived: bool = True) -> dict[str, Any]:
+        """Aggregate outcome evidence over the whole stored corpus.
+
+        This is the quality half of the evolution metrics: confirmations and
+        contradictions are the only signals that move belief, so their ratio
+        is the one honest answer to "is what we believe actually working".
+        Retrieval hits are reported alongside for comparison -- a high hit
+        count with a low confirmation rate is exactly the noise-to-belief leak
+        the split counters exist to expose.
+
+        Unlike :meth:`visible_entries`, this deliberately counts *every*
+        stored node, tombstoned and archived included: an audit aggregate that
+        silently dropped the nodes the system got wrong would report a better
+        record than the corpus has.
+
+        Args:
+            include_archived: Keep the parameter for call-site symmetry; the
+                audit aggregate always counts archived nodes.
+
+        Returns:
+            ``entries``, ``confirmations``, ``user_confirmations``,
+            ``autonomy_confirmations``, ``contradictions``, ``retrieval_hits``
+            and ``confirmation_rate`` (``0.0`` when no user outcome has been
+            observed yet).
+        """
+        with self._lock:
+            entries = [
+                entry
+                for layer in self._long_term.values()
+                for entry in layer
+            ] + list(self._buffer)
+        confirmations = sum(int(e.decay.confirmations) for e in entries)
+        user_confirmations = sum(int(e.decay.user_confirmations) for e in entries)
+        autonomy_confirmations = sum(int(e.decay.autonomy_confirmations) for e in entries)
+        contradictions = sum(int(e.decay.contradictions) for e in entries)
+        retrievals = sum(int(e.decay.retrieval_hits) for e in entries)
+        outcome_total = user_confirmations + contradictions
+        return {
+            "entries": len(entries),
+            "confirmations": confirmations,
+            "user_confirmations": user_confirmations,
+            "autonomy_confirmations": autonomy_confirmations,
+            "contradictions": contradictions,
+            "retrieval_hits": retrievals,
+            "confirmation_rate": (
+                round(user_confirmations / outcome_total, 4) if outcome_total else 0.0
+            ),
+        }
 
     def store(self, entry: MemoryEntry) -> MemoryEntry:
         """Persist a fully-formed entry into its layer, without filtering.
@@ -1657,8 +2111,9 @@ class MemoryLayerStore:
                 created_at=now,
                 importance=0.5,
                 source="working_memory",
-                decay=DecayState(last_access=now, access_count=1),
+                decay=DecayState(last_access=now, observations=1),
                 metadata={"working": working.to_dict()},
+                project=self._current_project(),
             )
             self._working_entry = entry
             write_json(self._working_path, entry.to_dict())
@@ -1800,6 +2255,8 @@ class MemoryLayerStore:
                     "branch_of": header.branch_of,
                     "branch_index": header.branch_index,
                     INGEST_CONTENT_HASH_KEY: digest,
+                    # Human-authored: the machine may read it, never rewrite it.
+                    "protected": True,
                 }
 
                 existing = self._find_by_source(source)

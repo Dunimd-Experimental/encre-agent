@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,13 +23,12 @@
 
 from __future__ import annotations
 
-"""Tests for the prompt system: base classes, builder, templates, and specializations.
+"""Tests for the prompt system: base classes, builder, templates, specializations.
 
 The prompt stack is exercised from the abstract base down to the concrete
-specialties: ``EncreBasePrompt``, ``EncrePromptTemplate``, ``PromptBlock``
-and ``EncrePromptBuilder``, then the frontmatter loader, the runtime prompt
-helpers re-exported by ``encre.loop_stability``, and the per-specialty
-prompt classes.
+specialties: ``EncreBasePrompt``, ``EncrePromptTemplate``, ``PromptBlock`` and
+``EncrePromptBuilder``, then the frontmatter loader, the runtime prompt helpers
+re-exported by ``encre.loop.stability``, and the per-specialty prompt classes.
 """
 
 
@@ -39,10 +38,9 @@ import pytest
 class TestEncreBasePrompt:
     """Tests for the ``EncreBasePrompt`` abstract base class.
 
-    Confirms the base cannot be instantiated directly (it raises
-    ``TypeError``) and that the two required abstract method slots,
-    ``build_system_prompt`` and ``build_tool_instructions``, are declared
-    on the class.
+    Confirms the base cannot be instantiated directly (it raises ``TypeError``)
+    and that the two required abstract method slots, ``build_system_prompt`` and
+    ``build_tool_instructions``, are declared on the class.
     """
 
     def test_verify_base_prompt_is_abstract(self):
@@ -63,11 +61,11 @@ class TestEncreBasePrompt:
 class TestEncrePromptTemplate:
     """Tests for ``EncrePromptTemplate`` construction and prompt building.
 
-    Covers default construction, specialty injection, custom builder
-    injection and the builder property, system prompt generation with and
-    without tools, custom instruction injection, the content difference
-    between specialties, permission-mode variation, and tool-instruction
-    text for both empty and populated tool lists.
+    Covers default construction, specialty injection, custom builder injection
+    and the builder property, system prompt generation with and without tools,
+    custom instruction injection, the content difference between specialties,
+    permission-mode variation, and tool-instruction text for both empty and
+    populated tool lists.
     """
 
     def test_verify_prompt_template_construction_defaults(self):
@@ -158,10 +156,10 @@ class TestEncrePromptTemplate:
         tmpl = EncrePromptTemplate()
 
         bypass_result = tmpl.build_system_prompt(mode="bypass")
-        plan_result = tmpl.build_system_prompt(mode="plan")
+        spec_result = tmpl.build_system_prompt(mode="spec")
 
         assert "bypass" in bypass_result.lower()
-        assert "plan" in plan_result.lower()
+        assert "spec" in spec_result.lower()
 
     def test_verify_prompt_template_build_tool_instructions_empty_list(self):
         """An empty tool list renders the no-tools access message."""
@@ -186,9 +184,9 @@ class TestEncrePromptTemplate:
 class TestPromptBlock:
     """Tests for ``PromptBlock`` construction and context substitution.
 
-    Confirms the block stores its priority, name and content as given,
-    and that ``with_context`` performs ``{{key}}`` substitution while
-    leaving the block metadata untouched.
+    Confirms the block stores its priority, name and content as given, and that
+    ``with_context`` performs ``{{key}}`` substitution while leaving the block
+    metadata untouched.
     """
 
     def test_verify_prompt_block_construction(self):
@@ -220,12 +218,12 @@ class TestPromptBlock:
 class TestEncrePromptBuilder:
     """Tests for ``EncrePromptBuilder`` block management and prompt assembly.
 
-    Covers construction, block add and remove, the no-op behaviour of
-    removing a missing block, skill-summary and custom-instruction
-    injection, builds for the default, coding, research, data and unknown
-    specialties, permission-mode variation, tool guidance, context
-    variable substitution, override precedence, mandatory-constraints
-    placement and memory-discipline positioning.
+    Covers construction, block add and remove, the no-op behaviour of removing a
+    missing block, skill-summary and custom-instruction injection, builds for
+    the default, coding, research, data and unknown specialties, permission-mode
+    variation, tool guidance, context variable substitution, override
+    precedence, mandatory-constraints placement and memory-discipline
+    positioning.
     """
 
     def test_verify_prompt_builder_construction(self):
@@ -247,7 +245,7 @@ class TestEncrePromptBuilder:
         assert builder._blocks["extra"].content == "Extra instructions"
 
     def test_verify_prompt_builder_remove_block(self):
-        """remove_block deletes a previously registered block."""
+        """remove_block deletes a block that was added by name."""
         from encre.prompts.system import EncrePromptBuilder, PromptBlock
 
         builder = EncrePromptBuilder()
@@ -469,16 +467,16 @@ class TestEncrePromptBuilder:
 class TestRuntimePromptFiles:
     """Tests that every runtime prompt helper returns non-empty content.
 
-    Each function re-exported from ``encre.loop_stability``
+    Each function re-exported from ``encre.loop.stability``
     (``build_auto_continue_message``, ``build_grace_message``,
     ``build_delegation_guidance``, ``build_steer_injection``,
-    ``build_thinking_prefill``) must produce a non-empty string, which
-    proves no prompt file is missing or blank at runtime.
+    ``build_thinking_prefill``) must produce a non-empty string, which proves no
+    prompt file is missing or blank at runtime.
     """
 
     def test_verify_runtime_prompt_files_exist(self):
         """Every re-exported runtime prompt helper returns non-empty content."""
-        from encre.loop_stability import (
+        from encre.loop.stability import (
             build_auto_continue_message,
             build_grace_message,
             build_delegation_guidance,
@@ -498,10 +496,10 @@ class TestRuntimePromptFiles:
 class TestPromptFrontmatter:
     """Tests for frontmatter YAML parsing in prompt files.
 
-    Confirms ``_parse_frontmatter`` handles float priorities such as
-    ``0.5`` and ``-1.5``, integer priorities, inline list conditions,
-    block-style YAML lists, empty block-style values that fall back to
-    ``None``, and documents with or without a closing delimiter.
+    Confirms ``_parse_frontmatter`` handles float priorities such as ``0.5`` and
+    ``-1.5``, integer priorities, inline list conditions, block-style YAML
+    lists, empty block-style values that fall back to ``None``, and documents
+    with or without a closing delimiter.
     """
 
     def test_verify_frontmatter_float_priority_parses(self):
@@ -557,16 +555,15 @@ class TestPromptFrontmatter:
 class TestCheckpointHardGate:
     """Tests for the checkpoint hard-gate helpers in loop stability.
 
-    Exercises ``count_consecutive_tool_steps`` over sequential tool-call
-    chains, user interrupts and plain-text messages,
-    ``checkpoint_gate_relaxed`` for autonomy-keyword detection, the
-    checkpoint message builder, and the invariant that
-    ``CHECKPOINT_TOOL_STEP_THRESHOLD`` is an integer >= 3.
+    Exercises ``count_consecutive_tool_steps`` over sequential tool-call chains,
+    user interrupts and plain-text messages, ``checkpoint_gate_relaxed`` for
+    autonomy-keyword detection, the checkpoint message builder, and the
+    invariant that ``CHECKPOINT_TOOL_STEP_THRESHOLD`` is an integer >= 3.
     """
 
     def test_verify_checkpoint_count_consecutive_tool_steps(self):
         """A three-step tool chain counts as three consecutive tool steps."""
-        from encre.loop_stability import count_consecutive_tool_steps
+        from encre.loop.stability import count_consecutive_tool_steps
 
         msgs = [
             {"role": "user", "content": "do it"},
@@ -580,7 +577,7 @@ class TestCheckpointHardGate:
 
     def test_verify_checkpoint_count_consecutive_tool_steps_breaks_on_user(self):
         """A user message breaks the consecutive tool-step count."""
-        from encre.loop_stability import count_consecutive_tool_steps
+        from encre.loop.stability import count_consecutive_tool_steps
 
         msgs = [
             {"role": "user", "content": "do it"},
@@ -593,7 +590,7 @@ class TestCheckpointHardGate:
 
     def test_verify_checkpoint_count_consecutive_tool_steps_ignores_plain_text(self):
         """Assistant text without tool calls does not extend the tool-step run."""
-        from encre.loop_stability import count_consecutive_tool_steps
+        from encre.loop.stability import count_consecutive_tool_steps
 
         msgs = [
             {"role": "user", "content": "hi"},
@@ -604,21 +601,21 @@ class TestCheckpointHardGate:
 
     def test_verify_checkpoint_gate_relaxed_on_authorization(self):
         """Autonomy keywords relax the checkpoint gate."""
-        from encre.loop_stability import checkpoint_gate_relaxed
+        from encre.loop.stability import checkpoint_gate_relaxed
 
         assert checkpoint_gate_relaxed("run fully autonomous and don't ask me")
         assert checkpoint_gate_relaxed("HANDS-OFF please")
 
     def test_verify_checkpoint_gate_not_relaxed_on_normal_prompt(self):
         """Ordinary prompts, including the empty one, keep the gate strict."""
-        from encre.loop_stability import checkpoint_gate_relaxed
+        from encre.loop.stability import checkpoint_gate_relaxed
 
         assert not checkpoint_gate_relaxed("refactor the auth module")
         assert not checkpoint_gate_relaxed("")
 
     def test_verify_checkpoint_build_message(self):
         """The checkpoint message names the step count and the checkpoint."""
-        from encre.loop_stability import build_checkpoint_message
+        from encre.loop.stability import build_checkpoint_message
 
         msg = build_checkpoint_message(7)
         assert msg
@@ -627,7 +624,7 @@ class TestCheckpointHardGate:
 
     def test_verify_checkpoint_threshold_constant(self):
         """The threshold constant is an integer of at least 3."""
-        from encre.loop_stability import CHECKPOINT_TOOL_STEP_THRESHOLD
+        from encre.loop.stability import CHECKPOINT_TOOL_STEP_THRESHOLD
 
         assert isinstance(CHECKPOINT_TOOL_STEP_THRESHOLD, int)
         assert CHECKPOINT_TOOL_STEP_THRESHOLD >= 3
@@ -636,15 +633,15 @@ class TestCheckpointHardGate:
 class TestStandingOrdersReminder:
     """Tests for the per-turn standing-orders reminder mechanism.
 
-    Confirms ``build_standing_orders_reminder`` returns a non-empty
-    reminder carrying the expected keywords, that
-    ``append_to_last_user_message`` appends suffix text to the last user
-    message, and that it is a no-op when no user message exists.
+    Confirms ``build_standing_orders_reminder`` returns a non-empty reminder
+    carrying the expected keywords, that ``append_to_last_user_message`` appends
+    suffix text to the last user message, and that it is a no-op when no user
+    message exists.
     """
 
     def test_verify_standing_orders_reminder_loads_from_prompt_file(self):
         """The reminder loads from its prompt file and carries its key headings."""
-        from encre.loop_stability import build_standing_orders_reminder
+        from encre.loop.stability import build_standing_orders_reminder
 
         reminder = build_standing_orders_reminder()
         assert reminder
@@ -653,7 +650,7 @@ class TestStandingOrdersReminder:
 
     def test_verify_standing_orders_append_to_last_user_message(self):
         """The suffix is appended to the content of the last user message."""
-        from encre.loop_stability import append_to_last_user_message
+        from encre.loop.stability import append_to_last_user_message
 
         msgs = [
             {"role": "system", "content": "sys"},
@@ -664,7 +661,7 @@ class TestStandingOrdersReminder:
 
     def test_verify_standing_orders_append_noop_without_user(self):
         """Without a user message the append leaves the history untouched."""
-        from encre.loop_stability import append_to_last_user_message
+        from encre.loop.stability import append_to_last_user_message
 
         msgs = [{"role": "system", "content": "sys"}]
         append_to_last_user_message(msgs, "X")
@@ -676,10 +673,10 @@ class TestUserRulesInterpretation:
     """Tests for the rules prompt block loading and context substitution.
 
     Confirms ``PromptLoader`` substitutes the ``{{rules_content}}`` and
-    ``{{execution_context}}`` placeholders, that the loaded rules text
-    frames user directives as intent rather than absolute law, that
-    scope-check language is present, and that the block encourages asking
-    when interpretation is unclear.
+    ``{{execution_context}}`` placeholders, that the loaded rules text frames
+    user directives as intent rather than absolute law, that scope-check language
+    is present, and that the block encourages asking when interpretation is
+    unclear.
     """
 
     def test_verify_rules_block_loads_with_context(self):
@@ -732,10 +729,10 @@ class TestSpecializationPrompts:
 
     Asserts that ``EncreCodingPrompt``, ``EncreGeneralPrompt``,
     ``EncreResearchPrompt`` and ``EncreDataPrompt`` expose the correct
-    ``_specialty`` value and generate system prompts containing their
-    domain heading (Software Engineering, Research, Data Analysis).
-    The final test checks that tools and custom instructions merge into
-    the coding specialty prompt.
+    ``_specialty`` value and generate system prompts containing their domain
+    heading (Software Engineering, Research, Data Analysis). The final test
+    checks that tools and custom instructions merge into the coding specialty
+    prompt.
     """
 
     def test_verify_specialization_coding_prompt_specialty(self):
@@ -781,10 +778,10 @@ class TestResponseRegisters:
 
     The register is the axis that keeps a greeting from inheriting an
     implementation request's delivery standard, and a real request from being
-    answered as conversation.  Covers frontmatter parsing of the ``registers``
-    key, the cache contract (the prefix never varies by register), the
-    activation table read from that metadata, the per-turn live declaration,
-    and the classifier that resolves the register.
+    answered as conversation. Covers frontmatter parsing of the ``registers``
+    key, the cache contract (the prefix never varies by register), the activation
+    table read from that metadata, the per-turn live declaration, and the
+    classifier that resolves the register.
     """
 
     def test_verify_frontmatter_registers_list_parses(self):
@@ -798,9 +795,9 @@ class TestResponseRegisters:
         """The prefix carries every register section and never varies by turn.
 
         This is the cache contract, in three parts: ``build()`` accepts no
-        register argument at all and emits all three register sections; with
-        the specialty supplied per turn (``include_specialty=False``) the prefix
-        is also independent of the detected domain intents; and the same inputs
+        register argument at all and emits all three register sections; with the
+        specialty supplied per turn (``include_specialty=False``) the prefix is
+        also independent of the detected domain intents; and the same inputs
         always produce the same bytes.
         """
         import inspect
@@ -832,7 +829,7 @@ class TestResponseRegisters:
 
     def test_verify_live_declaration_only_names_present_sections(self):
         """The inert list describes this prompt, not the whole blocks directory."""
-        from encre.loop_stability import build_live_register_text
+        from encre.loop.stability import build_live_register_text
         from encre.prompts.system import EncrePromptBuilder
 
         tools = [{"function": {"name": "file_read", "description": "Read a file"}}]
@@ -857,7 +854,7 @@ class TestResponseRegisters:
 
     def test_verify_live_register_declaration_names_the_inert_sections(self):
         """The per-turn declaration says what governs and what is switched off."""
-        from encre.loop_stability import build_live_register_text
+        from encre.loop.stability import build_live_register_text
 
         chat = build_live_register_text("chat")
         assert "Live Register: chat" in chat
@@ -957,7 +954,7 @@ class TestResponseRegisters:
 
     def test_verify_checkpoint_gate_is_register_scoped(self):
         """Only ``work`` carries a pause budget; chat and answer carry none."""
-        from encre.loop_stability import checkpoint_threshold_for
+        from encre.loop.stability import checkpoint_threshold_for
 
         assert checkpoint_threshold_for("chat") == 0
         assert checkpoint_threshold_for("answer") == 0
@@ -966,7 +963,7 @@ class TestResponseRegisters:
 
     def test_verify_checkpoint_relaxation_is_bilingual_and_scoped_to_user_turns(self):
         """Hands-off authorisation is recognised in Chinese and across turns."""
-        from encre.loop_stability import checkpoint_gate_relaxed, recent_user_texts
+        from encre.loop.stability import checkpoint_gate_relaxed, recent_user_texts
 
         assert checkpoint_gate_relaxed("你一口气做完吧", ["帮我把项目梳理一遍"])
         assert checkpoint_gate_relaxed("now finish it", ["work autonomously on this"])

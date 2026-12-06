@@ -1,6 +1,39 @@
-﻿from __future__ import annotations
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 
-"""Generate an evolution diff report in HTML format (Chinese)."""
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
+from __future__ import annotations
+
+"""Generate a self-contained HTML evolution diff report with Chinese labels.
+
+Pulls signals, in-flight mutations, tracked user edits, pending proposal groups
+and trajectory counts from the database, assembles the HTML document, writes it
+under ``<data-dir>/reports/``, and records the run in the ``evolution_runs``
+table.
+
+Usage:
+    python report-gen.py [--db <path>] [--run-id <id>] [--sessions N]
+        [--sessions-cost 0.0] [--evolution-cost 0.0] [--saturation-note TEXT]
+"""
 
 import sqlite3
 import json
@@ -9,6 +42,7 @@ import sys
 import argparse
 from datetime import datetime
 
+# Keep the standard streams on UTF-8 so the Chinese report text prints intact.
 for stream in [sys.stdout, sys.stderr, sys.stdin]:
     if stream and hasattr(stream, "reconfigure") and stream.encoding != "utf-8":
         stream.reconfigure(encoding="utf-8")
@@ -17,7 +51,7 @@ from _workspace import resolve_workspace_root
 
 DEFAULT_DB_PATH = os.path.join(resolve_workspace_root(), "evolution-data/evolution.db")
 
-# Badge: (css_class, chinese_label)
+# Badge: maps a layer name to its (css_class, chinese_label).
 LAYER_BADGE = {
     "identity": ("badge-identity", "identity"),
     "context": ("badge-context", "context"),
@@ -49,6 +83,7 @@ STATUS_COLOR = {
     "partial": "var(--amber)",
 }
 
+# Embedded stylesheet of the generated report; injected verbatim into <style>.
 CSS = """\
 :root {
   --bg: #fafafa; --surface: #ffffff; --border: #e5e7eb;
@@ -117,6 +152,18 @@ summary { cursor: pointer; font-weight: 600; font-size: 15px; color: var(--muted
 
 
 def get_db(db_path=None):
+    """Open the evolution database, exiting with a hint when it is missing.
+
+    Args:
+        db_path: Optional database path; the workspace default is used when
+            omitted.
+
+    Returns:
+        An sqlite3 connection whose rows behave like read-only dicts.
+
+    Raises:
+        SystemExit: With status 1 when the database file does not exist.
+    """
     path = db_path or DEFAULT_DB_PATH
     if not os.path.exists(path):
         print(f"Error: DB not found at {path}. Run db-init.py first.", file=sys.stderr)
@@ -127,7 +174,14 @@ def get_db(db_path=None):
 
 
 def esc(text):
-    """Escape HTML."""
+    """Escape HTML-special characters in text for safe interpolation.
+
+    Args:
+        text: Raw value to escape.
+
+    Returns:
+        The escaped string, or '' when text is falsy.
+    """
     if not text:
         return ""
     return (
@@ -140,6 +194,14 @@ def esc(text):
 
 
 def badge(layer):
+    """Render the coloured layer badge span, or an empty string for unknown layers.
+
+    Args:
+        layer: Layer name as stored on the mutation row.
+
+    Returns:
+        An HTML ``<span>`` badge, or "" when the layer has no badge mapping.
+    """
     if not layer or layer not in LAYER_BADGE:
         return ""
     cls, label = LAYER_BADGE[layer]
@@ -147,6 +209,14 @@ def badge(layer):
 
 
 def status_html(status):
+    """Render a mutation status label in its status-specific colour.
+
+    Args:
+        status: Status value from the mutation row.
+
+    Returns:
+        An HTML ``<span>`` styled with the status colour and label.
+    """
     color = STATUS_COLOR.get(status, "var(--muted)")
     label = STATUS_CN.get(status, status)
     return f'<span style="color:{color};font-weight:600">{esc(label)}</span>'
@@ -160,17 +230,33 @@ def generate_report(
     evolution_cost=0.0,
     saturation_note=None,
 ):
+    """Assemble, write and record one evolution diff report.
+
+    Sections are appended only when they have data, so a quiet run still yields
+    a valid document. The generated path and the run counters are returned to
+    stdout as JSON.
+
+    Args:
+        db_path: Database holding the evolution data; workspace default when
+            omitted.
+        run_id: Identifier for this run; derived from the date and mutation
+            count when omitted.
+        sessions_count: Number of sessions this analysis covered.
+        sessions_cost: Total cost of those sessions in USD.
+        evolution_cost: Cost of this analysis in USD.
+        saturation_note: Optional custom saturation assessment text.
+    """
     conn = get_db(db_path)
     cur = conn.cursor()
     today = datetime.now().strftime("%Y-%m-%d")
 
-    # --- Fetch data ---
+    # Load every dataset the report needs before touching the HTML builders.
 
-    # Unprocessed signals
+    # Unprocessed signals, oldest first, drive the report's signal sections.
     cur.execute("SELECT * FROM signals WHERE processed = 0 ORDER BY created_at")
     signals = [dict(r) for r in cur.fetchall()]
 
-    # Evolution mutations (proposed by evolution analysis)
+    # Evolution mutations still in flight (source 'evolution'), newest first.
     cur.execute("""
         SELECT * FROM mutations
         WHERE status IN ('proposed', 'approved', 'applied', 'verified')
@@ -179,7 +265,7 @@ def generate_report(
     """)
     mutations = [dict(r) for r in cur.fetchall()]
 
-    # User-direct and snapshot-diff mutations (tracked changes)
+    # User-made or snapshot-detected changes, tracked for the evolution analysis.
     cur.execute("""
         SELECT * FROM mutations
         WHERE source IN ('user-direct', 'snapshot-diff')
@@ -187,7 +273,7 @@ def generate_report(
     """)
     tracked_changes = [dict(r) for r in cur.fetchall()]
 
-    # Pending proposals
+    # Proposal groups not yet accepted/rejected, so they remain visible.
     cur.execute("""
         SELECT proposal_group_id, proposal_summary, proposal_status, MIN(created_at) as created_at, COUNT(*) as mutation_count
         FROM mutations
@@ -197,11 +283,11 @@ def generate_report(
     """)
     pending_proposals = [dict(r) for r in cur.fetchall()]
 
-    # Trajectory stats
+    # Trajectory counts by type for the trajectory library section.
     cur.execute("SELECT type, COUNT(*) as cnt FROM trajectories GROUP BY type")
     traj_stats = {r["type"]: r["cnt"] for r in cur.fetchall()}
 
-    # Signal aggregation
+    # Tally unprocessed signals by type and by layer for the breakdowns.
     total_signals = len(signals)
     signal_types = {}
     signal_layers = {}
@@ -210,7 +296,7 @@ def generate_report(
         if s["layer"]:
             signal_layers[s["layer"]] = signal_layers.get(s["layer"], 0) + 1
 
-    # Previous runs for saturation
+    # Mutation counts from the latest runs, used to judge saturation.
     cur.execute(
         "SELECT mutations_proposed FROM evolution_runs ORDER BY created_at DESC LIMIT 3"
     )
@@ -221,14 +307,14 @@ def generate_report(
         if is_saturated:
             saturation_note = "\u8d8b\u4e8e\u9971\u548c\u3002\u8fde\u7eed 3 \u6b21\u8fdb\u5316\u4ea7\u51fa \u22641 \u4e2a\u65b9\u6848\uff0c\u5efa\u8bae\u964d\u4f4e\u9891\u7387\u6216\u5173\u6ce8\u65b0\u65b9\u5411\u3002"
         else:
-            saturation_note = "\u672a\u9971\u548c\u3002"  # 未饱和。
+            saturation_note = "\u672a\u9971\u548c\u3002"  # Default text when the run is not saturated.
     if not run_id:
         run_id = f"evo_{datetime.now().strftime('%Y%m%d')}_{len(mutations):03d}"
 
-    # Cost
+    # ROI: evolution cost as a share of the analyzed sessions' cost.
     roi = (evolution_cost / sessions_cost) if sessions_cost > 0 else 0
 
-    # Pareto
+    # Count mutations whose pareto_check passed, for the summary card.
     pareto_pass = sum(
         1
         for m in mutations
@@ -240,10 +326,10 @@ def generate_report(
         else f"{pareto_pass}/{len(mutations)}"
     )
 
-    # --- Build HTML ---
+    # Build the HTML document piece by piece so empty sections can be skipped.
     h = []
 
-    # Head
+    # HTML head, page title, embedded CSS, and the metadata header row.
     h.append(f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -262,7 +348,7 @@ def generate_report(
 </div>
 """)
 
-    # Summary grid
+    # Summary cards: signals, mutations, pareto pass, and user changes.
     tracked_count = len(tracked_changes)
     h.append(f"""
 <div class="summary-grid">
@@ -273,7 +359,7 @@ def generate_report(
 </div>
 """)
 
-    # ── Overview table ──
+    # Compact table of every evolution mutation with layer and status.
     if mutations:
         h.append("<h2>\u603b\u89c8</h2>\n<table>\n")
         h.append(
@@ -291,7 +377,7 @@ def generate_report(
 
     h.append("<hr>\n")
 
-    # ── Mutation detail cards ──
+    # One detail card per mutation with signals, diff, and checks.
     for i, m in enumerate(mutations, 1):
         verified_border = (
             ' style="border-color: var(--green-border);"'
@@ -306,7 +392,7 @@ def generate_report(
   </div>
 """)
 
-        # Trigger signals
+        # Signals that triggered the mutation, quoted with severity styling.
         sig_ids = []
         if m.get("signal_ids"):
             try:
@@ -332,7 +418,7 @@ def generate_report(
                 )
             h.append("  </div>\n")
 
-        # Layer attribution reason
+        # Why the mutation was attributed to its layer.
         if m.get("layer_reason"):
             h.append('  <div class="evo-section">\n')
             h.append(
@@ -341,7 +427,7 @@ def generate_report(
             h.append(f"    <p>{esc(m['layer_reason'])}</p>\n")
             h.append("  </div>\n")
 
-        # Before / After
+        # Side-by-side before/after text for the modified file.
         if m.get("before_text") or m.get("after_text"):
             target = esc(m.get("target_file", ""))
             h.append(f"""  <div class="evo-section">
@@ -356,7 +442,7 @@ def generate_report(
             )
             h.append("    </div>\n  </div>\n")
 
-        # Pareto check
+        # Pareto validation result for this mutation.
         if m.get("pareto_check"):
             h.append('  <div class="evo-section">\n')
             h.append(
@@ -365,7 +451,7 @@ def generate_report(
             h.append(f"    <p>{esc(m['pareto_check'])}</p>\n")
             h.append("  </div>\n")
 
-        # Verification checklist
+        # Verification criteria rendered as checkboxes, checked when verified.
         criteria = []
         if m.get("verification_criteria"):
             try:
@@ -385,7 +471,7 @@ def generate_report(
             h.append("    </div>\n")
             h.append("  </div>\n")
 
-        # Verified banner
+        # Green banner shown once the mutation is verified.
         if m["status"] == "verified":
             applied = m.get("applied_at", "")
             h.append('  <div class="evo-section">\n')
@@ -398,7 +484,7 @@ def generate_report(
 
         h.append("</div>\n")
 
-    # ── Pending proposals ──
+    # Pending proposal queue table with counts and timestamps.
     if pending_proposals:
         h.append("<hr>\n<h2>待处理提案队列</h2>\n")
         h.append(
@@ -413,7 +499,7 @@ def generate_report(
                 f'    <tr><td><code>{esc(pp.get("proposal_group_id", ""))}</code></td><td>{status_html(pp.get("proposal_status", "pending"))}</td><td>{pp.get("mutation_count", 0)}</td><td>{esc(pp.get("proposal_summary", ""))}</td><td style="font-size:14px;color:var(--muted)">{esc(pp.get("created_at", ""))}</td></tr>\n'
             )
         h.append("  </tbody>\n</table>\n")
-    # ── Signal distribution by layer ──
+    # Table of unprocessed signals per layer with a legend.
     if signal_layers:
         h.append("<hr>\n<h2>\u4fe1\u53f7\u5206\u5e03\uff08\u6309\u5c42\uff09</h2>\n")
         h.append(
@@ -432,7 +518,7 @@ def generate_report(
             h.append(f"    <tr><td>{badge(layer)}</td><td>{cnt}</td></tr>\n")
         h.append("  </tbody>\n</table>\n")
 
-    # ── Signal type breakdown ──
+    # Table of unprocessed signals per type with a hint per type.
     if signal_types:
         type_cn = {
             "correction": "\u7ea0\u6b63",
@@ -458,7 +544,7 @@ def generate_report(
             )
         h.append("  </tbody>\n</table>\n")
 
-    # ── High severity signals detail ──
+    # Full text of high-severity signals for manual review.
     high_signals = [s for s in signals if s["severity"] == "high"]
     if high_signals:
         h.append("<h2>\u9ad8\u4e25\u91cd\u5ea6\u4fe1\u53f7</h2>\n")
@@ -471,7 +557,7 @@ def generate_report(
                     f'<p style="font-size:14px;color:var(--muted);margin-top:-4px">{esc(s["context"])}</p>\n'
                 )
 
-    # ── Tracked user changes ──
+    # Table of tracked user/snapshot-diff changes with source labels.
     if tracked_changes:
         source_cn = {
             "user-direct": "Hook \u5b9e\u65f6\u6355\u83b7",
@@ -499,7 +585,7 @@ def generate_report(
             h.append("    </tr>\n")
         h.append("  </tbody>\n</table>\n")
 
-        # Show before/after for user-direct changes that have diff data
+        # Expandable before/after detail for changes carrying diff text.
         changes_with_diff = [
             tc
             for tc in tracked_changes
@@ -527,7 +613,7 @@ def generate_report(
                 h.append("</div>\n")
             h.append("</details>\n")
 
-    # ── Trajectory stats ──
+    # Counts of golden/correction/candidate trajectories.
     golden = traj_stats.get("golden", 0)
     corrections = traj_stats.get("correction", 0)
     candidates = traj_stats.get("candidate", 0)
@@ -550,7 +636,7 @@ def generate_report(
             )
         h.append("  </tbody>\n</table>\n")
 
-    # ── Cost tracking ──
+    # Cost table: sessions, evolution, and ROI ratio.
     h.append("<hr>\n<h2>\u6210\u672c\u8ffd\u8e2a</h2>\n<table>\n")
     h.append(
         "  <thead><tr><th>\u9879\u76ee</th><th>\u6570\u503c</th></tr></thead>\n  <tbody>\n"
@@ -569,7 +655,7 @@ def generate_report(
     )
     h.append("  </tbody>\n</table>\n")
 
-    # ── Saturation assessment ──
+    # Saturation note plus the add/modify breakdown when not saturated.
     h.append("<h2>\u9971\u548c\u8bc4\u4f30</h2>\n")
     h.append(
         '<p class="hint" style="margin-bottom:8px">\u8fde\u7eed\u591a\u6b21\u8fdb\u5316\u4ea7\u51fa\u6781\u5c11\u65b0\u65b9\u6848\u65f6\uff0c\u8bf4\u660e\u5f53\u524d\u65b9\u5411\u5df2\u5145\u5206\u4f18\u5316\uff0c\u53ef\u4ee5\u964d\u4f4e\u8fdb\u5316\u9891\u7387\u3002</p>\n'
@@ -579,7 +665,7 @@ def generate_report(
             f'<p><strong style="color:var(--amber)">\u8d8b\u4e8e\u9971\u548c\u3002</strong>{esc(saturation_note)}</p>\n'
         )
     else:
-        # More detail
+        # Break down the mutation types for the not-saturated message.
         new_count = sum(1 for m in mutations if m.get("mutation_type") == "add")
         modify_count = sum(1 for m in mutations if m.get("mutation_type") == "modify")
         h.append(
@@ -589,7 +675,7 @@ def generate_report(
             h.append(f" {esc(saturation_note)}")
         h.append("</p>\n")
 
-    # ── Footer ──
+    # Footer with the skill version and run id.
     h.append(f"""
 <hr>
 <p style="color:var(--muted);font-size:14px;text-align:center;">
@@ -600,7 +686,7 @@ def generate_report(
 </html>
 """)
 
-    # --- Write ---
+    # Write the report file under <data-dir>/reports/.
     report_dir = os.path.join(os.path.dirname(db_path or DEFAULT_DB_PATH), "reports")
     os.makedirs(report_dir, exist_ok=True)
 
@@ -609,7 +695,7 @@ def generate_report(
     with open(report_path, "w", encoding="utf-8") as f:
         f.write("".join(h))
 
-    # Record run
+    # Record the run in the evolution_runs table.
     cur.execute(
         """
         INSERT INTO evolution_runs
@@ -647,6 +733,7 @@ def generate_report(
 
 
 def main():
+    """CLI entry point that forwards its arguments to generate_report."""
     parser = argparse.ArgumentParser(
         description="Generate evolution diff report (Chinese)"
     )

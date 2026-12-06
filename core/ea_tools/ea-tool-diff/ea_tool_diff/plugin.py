@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -40,7 +40,7 @@ reads file and directory contents from the local filesystem.
 
 from pathlib import Path
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_diff.tool import diff_tool
 
 # The plugin directory is resolved at import time to support relative
@@ -85,7 +85,7 @@ class _DiffPlugin(EncrePlugin):
         name="ea-tool-diff",
         display_name="Diff",
         icon="file-diff",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default diff tool.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

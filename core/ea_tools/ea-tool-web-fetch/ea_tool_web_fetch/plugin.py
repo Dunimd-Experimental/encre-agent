@@ -24,7 +24,7 @@
 
 from __future__ import annotations
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 
 from ea_tool_web_fetch.tool import web_fetch_tool
 
@@ -38,7 +38,7 @@ class _WebFetchPlugin(EncrePlugin):
         name="ea-tool-web-fetch",
         display_name="Web Fetch",
         icon="cloud-download",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: web_fetch.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,8 +21,6 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-from __future__ import annotations
-
 """
 DAG (Directed Acyclic Graph) workflow orchestration.
 
@@ -30,7 +28,15 @@ Provides :class:`DagExecutor` that takes a :class:`TaskTree` (from
 ``encre.swarm.planner``) and executes its nodes in dependency order,
 running independent tasks in parallel and handling failures with
 configurable retry and skip policies.
+
+Orchestration boundary (see ``encre.loop.runner``): the DAG engine schedules
+nodes; it never runs an agent loop itself.  Each node's work is delegated to
+the caller-supplied runner (the swarm session's ``delegate`` callable, which
+is the parent loop's public delegation entry on the single ``EncreLoop``),
+or to plain callables for non-agent nodes.
 """
+
+from __future__ import annotations
 
 from encre.dag.executor import DagExecutionResult, DagExecutor, NodeResult
 

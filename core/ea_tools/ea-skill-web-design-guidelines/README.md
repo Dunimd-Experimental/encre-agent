@@ -1,25 +1,23 @@
-# ea-skill-web-design-guidelines
+# Web Design Guidelines
 
-EA (Encre Agent) system-default skill package.
+Audits UI against the Web Interface Guidelines (accessibility, focus, keyboard, forms, motion, dark mode, copy).
 
-| Field | Value |
-| --- | --- |
-| Skill | `web-design-guidelines` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A design-audit skill that checks a UI against the current upstream Web Interface Guidelines and returns terse, actionable findings rather than an essay.
 
-```
-ea-skill-web-design-guidelines/
-  pyproject.toml
-  ea_skill_web_design_guidelines/
-    __init__.py
-    plugin.py
-    skills/
-      web-design-guidelines/   # SKILL.md + references/assets
-```
+- **Categories covered:** accessibility, focus rings, keyboard interaction, form semantics, motion, dark mode, and copy.
+- **Findings style:** concrete and actionable — what to fix, where, and why.
+- **Guidelines source:** fetched live from upstream (`web_fetch`, retried once with `curl -sL`); if both fail, it reports the guidelines as unavailable and audits only the categories it can verify — it never invents rule numbers.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it with `review-my-UI`, `check-accessibility`, or `audit-design` on a page. It fetches the current rules first, then produces the findings list.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; needs network access to fetch the current guideline rules.

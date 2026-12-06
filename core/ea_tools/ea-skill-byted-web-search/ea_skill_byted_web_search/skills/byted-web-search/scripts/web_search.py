@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 """火山引擎联网搜索 API 客户端"""
 

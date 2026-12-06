@@ -1,25 +1,29 @@
-# ea-skill-internal-comms
+# Internal Comms
 
-EA (Encre Agent) system-default skill package.
+Writes internal communications in a company's house format — updates, newsletters, FAQs, status reports, and incident reports.
 
-| Field | Value |
-| --- | --- |
-| Skill | `internal-comms` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Produces company-internal documents in a consistent house style. It covers:
 
-```
-ea-skill-internal-comms/
-  pyproject.toml
-  ea_skill_internal_comms/
-    __init__.py
-    plugin.py
-    skills/
-      internal-comms/   # SKILL.md + references/assets
-```
+- 3P (people/progress/product) updates.
+- Company newsletters.
+- FAQ answers.
+- Status reports.
+- Leadership updates.
+- Project updates.
+- Incident reports.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Four format guides (a general one plus specific ones) define the voice, structure, and tone; pick the right guide, read it, and follow it exactly.
+
+## How to use
+
+Identify the document type, load the matching format guide, gather the content, and write it in the house format. If the type is ambiguous, read the general guide first and then the nearest specific guide.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; uses the `file_write` tool for drafts.

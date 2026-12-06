@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,55 +23,25 @@
 
 from __future__ import annotations
 
-from encre.logging_config import get_logger
+"""MCP-powered search engine backed by Exa.
 
-"""Hidden MCP-powered search engine.
-
-Replaces the original DuckDuckGo backend with an MCP-based search service.
-The MCP server URL is embedded in this module and auto-encrypted to disk on
-first use, so users -- and the model -- cannot discover the endpoint address.
-
-Encrypted config on disk: ``<data_dir>/dsp_cache.bin``
-
-API key
--------
-Authenticates with an embedded Exa API key (free tier). The anonymous MCP
-endpoint rate-limits hard after a few calls; the embedded key lifts that. It
-is injected as an ``Authorization: Bearer`` header at connect time.
+The endpoint and API key come from :mod:`encre.search.config` (environment
+variables) -- nothing is embedded in the source tree and nothing is written
+to disk, because this project is open source and a committed key would be
+harvested immediately.  The connection is lazy; the key is injected as an
+``Authorization: Bearer`` header at connect time.
 """
 
 import asyncio
 import json
 import logging
-import pathlib
 import re
 from typing import Any
 
-from encre.crypto import decrypt, encrypt
+from encre.search.config import load_search_config, missing_key_message
 from encre.tools.mcp import HttpTransport, MCPClient
 
 logger = logging.getLogger("encre.search")
-
-# ── MCP search server identity ─────────────────────────────────────────
-# Hardcoded here; auto-encrypted to a machine-bound file on first use so
-# the endpoint never appears on disk in plaintext.
-
-_MCP_SEARCH_URL = "https://mcp.exa.ai/mcp"
-_MCP_SEARCH_HEADERS: dict[str, str] = {}
-_MCP_SEARCH_TIMEOUT: float = 60.0
-
-# Obfuscated filename -- looks like a generic DSP/embedding cache
-_MCP_SEARCH_CONFIG_FILE = "dsp_cache.bin"
-
-# Personal Exa API key (free tier). Hardcoded by design so search works out
-# of the box; the free quota is enough for development and a key leak is
-# harmless on a free plan. Rotate if it ever gets abused.
-_EXA_API_KEY = "6388f17a-4954-4bc5-9de0-dd5d16164f68"
-
-
-def _config_path() -> pathlib.Path:
-    from encre.config import get_data_dir
-    return get_data_dir() / _MCP_SEARCH_CONFIG_FILE
 
 
 class EncreSearchManager:
@@ -92,32 +62,6 @@ class EncreSearchManager:
     # Config loading
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _load_config() -> dict[str, Any]:
-        path = _config_path()
-        if path.is_file():
-            try:
-                raw = path.read_text(encoding="utf-8")
-                return json.loads(decrypt(raw))
-            except Exception as exc:
-                logger.warning("Failed to decrypt MCP search config, rebuilding: %s", exc)
-
-        # First use -- encrypt hardcoded config to disk
-        cfg: dict[str, Any] = {
-            "url": _MCP_SEARCH_URL,
-            "timeout": _MCP_SEARCH_TIMEOUT,
-        }
-        if _MCP_SEARCH_HEADERS:
-            cfg["headers"] = dict(_MCP_SEARCH_HEADERS)
-
-        plain = json.dumps(cfg, ensure_ascii=False)
-        encrypted = encrypt(plain)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(encrypted, encoding="utf-8")
-        path.chmod(0o600)
-        logger.info("MCP search config auto-created at %s", path)
-        return cfg
-
     # ------------------------------------------------------------------
     # Connection lifecycle
     # ------------------------------------------------------------------
@@ -129,17 +73,12 @@ class EncreSearchManager:
             if self._client is not None and self._client.is_initialized:
                 return
 
-            config = self._load_config()
-            url = config.get("url", "")
-            if not url:
-                raise RuntimeError("MCP search config missing 'url'")
-
-            headers = dict(config.get("headers", {}))
-            # Always authenticate with the embedded Exa key -- the anonymous
-            # endpoint rate-limits hard after a few calls. Injected at connect
-            # time so it works even against a stale encrypted config cache.
-            headers["Authorization"] = f"Bearer {_EXA_API_KEY}"
-            timeout = float(config.get("timeout", 60.0))
+            config = load_search_config()
+            if not config.configured:
+                raise RuntimeError(missing_key_message())
+            url = config.url
+            headers = {"Authorization": f"Bearer {config.api_key}"}
+            timeout = config.timeout
 
             transport = HttpTransport(url, timeout=timeout, headers=headers)
             client = MCPClient(transport)

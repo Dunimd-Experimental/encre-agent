@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -27,17 +27,17 @@ from __future__ import annotations
 
 Owned client-message domain for everything that reaches backwards into a
 conversation: the desktop search box, the rollback timeline, branch switching,
-and the telemetry replay viewer. :class:`HistoryHandlers` is mixed into
-:class:`encre.transport.ws.EncreWSHandler` and backs the
-``ClientSearch`` / ``ClientRollback*`` / ``ClientSwitchBranch`` /
-``ClientReplayGetSession`` entries of that handler's ``_DISPATCH`` table.
+and the telemetry replay viewer.  :class:`HistoryHandlers` is mixed into
+:class:`encre.transport.ws.EncreWSHandler` and backs the ``ClientSearch`` /
+``ClientRollback*`` / ``ClientSwitchBranch`` / ``ClientReplayGetSession``
+entries of that handler's ``_DISPATCH`` table.
 
-There are two distinct storage systems in play here, and the handlers have to
-treat them differently:
+Two distinct storage systems are in play, and the handlers treat them
+differently:
 
 - **Session history.** Conversation turns live as ``turn_*.json`` files under
   ``<data_dir>/sessions/<sid>/`` (sometimes encrypted at rest), and the
-  rollback tree is a separate git-like store keyed by session id. Reads are
+  rollback tree is a separate git-like store keyed by session id.  Reads are
   done straight from disk rather than through the
   :class:`encre.server.session_manager.SessionManager` cache, because search
   needs to scan *every* session including ones the manager has not loaded, and
@@ -48,7 +48,7 @@ treat them differently:
 Routing into :class:`encre.server.session_manager.SessionManager`: mutation
 paths (checkout, branch switch, branch rollback) do go through it -- they
 cancel a running agent, mutate ``info.agent.session``, and persist via
-``_save_session_async``. Read-only paths (search, log, replay) touch only the
+``_save_session_async``.  Read-only paths (search, log, replay) touch only the
 disk stores.
 
 Public API:
@@ -78,7 +78,7 @@ logger = logging.getLogger("encre.transport.ws")
 
 
 def _message_text(m: dict[str, Any]) -> str:
-    """Return the plain text of a session message for content comparison.
+    """Return the plain text of a session message for duplicate detection.
 
     Content is either a plain string or an OpenAI-style block list; only
     ``text`` blocks carry user prose, everything else (images, tool blocks)
@@ -100,19 +100,19 @@ def _build_search_texts(dpath: str) -> list[dict[str, Any]]:
     case-insensitive substring matching by the caller.
 
     Args:
-        dpath: The session directory to scan. May contain either plaintext or
+        dpath: The session directory to scan.  May contain either plaintext or
             encrypted turn files.
 
     Returns:
         One dict per searchable message with ``role``, ``text`` and a
-        lowercased ``low`` mirror used only for matching. Empty if nothing is
+        lowercased ``low`` mirror used only for matching.  Empty if nothing is
         readable.
 
     Note:
         Turn files are JSON arrays of message dicts; anything that is not a
         list of dicts, that fails to parse, or that fails to decrypt is
         skipped rather than raised, because one corrupt session must not make
-        the whole search come back empty. Content can also be a list of
+        the whole search come back empty.  Content can also be a list of
         content blocks, in which case only the ``text`` blocks are joined --
         image and tool blocks carry no searchable prose.
     """
@@ -169,7 +169,7 @@ class HistoryHandlers:
 
     - Any path that mutates a session while an agent task may be running
       cancels that task *and* closes its backend client first, and only then
-      touches the session. A rollback racing a live turn would otherwise let
+      touches the session.  A rollback racing a live turn would otherwise let
       the turn's ``finally`` block overwrite the restored state.
     - Rollback and checkout are session-destructive operations, so a session
       left empty by one of them is deleted from disk and the connection
@@ -178,7 +178,7 @@ class HistoryHandlers:
       no longer exists on this branch.
 
     Args:
-        None. Inherits ``__init__`` from
+        None.  Inherits ``__init__`` from
         :class:`~encre.protocol.handlers.base.HandlerBase` through the composed
         handler.
     """
@@ -186,8 +186,8 @@ class HistoryHandlers:
     def _do_search(self, query: str) -> list[dict[str, Any]]:
         """Search all sessions by name and by message content.
 
-        Returns at most about 60 results tagged ``conversation`` so the
-        desktop search box can jump straight to a past turn.
+        Returns at most about 60 results tagged ``conversation`` so the desktop
+        search box can jump straight to a past turn.
 
         Args:
             query: The user's free text; compared case-insensitively against
@@ -201,12 +201,12 @@ class HistoryHandlers:
         Note:
             Session directories are ordered by ``meta.json`` last-active time
             rather than scanned alphabetically, so a relevant old session never
-            wins a page of recent noise. Workspace *file* search is entirely
+            wins a page of recent noise.  Workspace *file* search is entirely
             client-side against registered workspaces, so this handler never
             walks ``os.getcwd()`` and cannot surface files from a directory the
             user has not registered.
         """
-        from encre.session import EncreSession
+        from encre import EncreSession
 
         q = query.strip().lower()
         if not q:
@@ -226,8 +226,7 @@ class HistoryHandlers:
                 break
             # The name the user typed for a session is stored in the manager's
             # session index, not in any turn file, so it has to be matched
-            # explicitly here. This is the whole reason "search by session
-            # name" works at all.
+            # explicitly here.  This is why "search by session name" works.
             name = ""
             try:
                 name = str((self._manager._index.get(sid) or {}).get("name", "") or "")
@@ -274,12 +273,12 @@ class HistoryHandlers:
                 ``seq`` sequence number.
 
         Returns:
-            None. Sends ``search_results``.
+            None.  Sends ``search_results``.
 
         Note:
-            The request's ``seq`` is echoed back unchanged. The desktop search
+            The request's ``seq`` is echoed back unchanged.  The desktop search
             box fires a request per keystroke, so the client discards any
-            response whose ``seq`` is behind the one it is waiting on. Without
+            response whose ``seq`` is behind the one it is waiting on.  Without
             the echo, a slow old search could overwrite the results of a newer
             one.
         """
@@ -295,11 +294,11 @@ class HistoryHandlers:
                 the connection's current session.
 
         Returns:
-            None. Sends ``rollback_log`` with the commit tree, or an ``error``
+            None.  Sends ``rollback_log`` with the commit tree, or an ``error``
             frame with code ``no_session`` when there is no session to inspect.
 
         Note:
-            Read-only and purely disk-based. The rollback store is a separate
+            Read-only and purely disk-based.  The rollback store is a separate
             git-like index over session snapshots, so this never touches the
             live :class:`~encre.server.session_manager.SessionInfo`.
         """
@@ -307,7 +306,7 @@ class HistoryHandlers:
         if not sid:
             await self._send(ws, "error", message="No active session", code="no_session")
             return
-        from encre.rollback import EncreRollbackGit
+        from encre import EncreRollbackGit
         rb = EncreRollbackGit()
         commits = rb.tree(sid)
         await self._send(ws, "rollback_log", session_id=sid, commits=commits)
@@ -326,7 +325,7 @@ class HistoryHandlers:
                 ``session_id`` may be omitted to mean the current session.
 
         Returns:
-            None. Sends ``rollback_checkout`` with the restored messages, turn
+            None.  Sends ``rollback_checkout`` with the restored messages, turn
             count, sidebars and ``user_input``, or an ``error`` frame with code
             ``invalid_request`` / ``not_found``.
 
@@ -334,12 +333,12 @@ class HistoryHandlers:
             Never.
 
         Note:
-            The cancel-then-restore ordering is the load-bearing part. A live
+            The cancel-then-restore ordering is the load-bearing part.  A live
             turn would run its ``finally`` block after the checkout and write
             its in-memory state back over the restored snapshot, silently
-            reverting the rollback. The backend client is also closed so an
+            reverting the rollback.  The backend client is also closed so an
             in-flight model request cannot race the restore, and the slot is
-            released so the concurrency counter stays consistent. The task is
+            released so the concurrency counter stays consistent.  The task is
             awaited with a 0.5 s cap so a stuck finally block cannot hang the
             response, and any failure to wait is swallowed on purpose.
         """
@@ -351,8 +350,8 @@ class HistoryHandlers:
             return
         session = self._manager.load_or_create_session(sid, config=self._default_config)
         # Cancel any live agent task before restoring, otherwise the task's
-        # finally block writes its in-memory state back over the snapshot this
-        # checkout just restored.
+        # finally block writes its in-memory state back over the snapshot that
+        # this checkout just restored.
         if session.agent_task and not session.agent_task.done():
             self._manager.set_session_state(session.session_id, SessionState.IDLE)
             session.agent.loop.cancel()
@@ -363,7 +362,7 @@ class HistoryHandlers:
             with contextlib.suppress(TimeoutError, asyncio.CancelledError):
                 await asyncio.wait_for(session.agent_task, timeout=0.5)
             session.agent_task = None
-        from encre.rollback import EncreRollbackGit
+        from encre import EncreRollbackGit
         rb = EncreRollbackGit()
         ok = rb.checkout(session.agent.loop.session, msg.commit_hash)
         if not ok:
@@ -375,7 +374,7 @@ class HistoryHandlers:
         self._info = session
         # Drop in-memory loop state (sub-agent follow-ups) recorded for the
         # turns this checkout just discarded; metadata-derived state was
-        # already pruned inside checkout itself.
+        # already pruned inside the checkout itself.
         rb_loop = getattr(session, "agent", None)
         rb_loop = getattr(rb_loop, "loop", None) if rb_loop is not None else None
         if rb_loop is not None and hasattr(rb_loop, "clear_transient_state"):
@@ -385,7 +384,7 @@ class HistoryHandlers:
         msgs = [m for m in s.messages if m.get("role") != "system"]
         # Reconstruct the text the user is most likely to re-type: the last
         # user message before the checkout point is returned so the desktop
-        # can restore it into the input box.
+        # can restore it into the input box for re-editing.
         user_input = ""
         for m in reversed(s.messages):
             if m.get("role") == "user":
@@ -399,13 +398,18 @@ class HistoryHandlers:
             artifacts=s.artifacts,
             references=s.references,
             user_input=user_input)
+        # The conversation just shrank and the checkout pruned the cached
+        # composition (loop cache and metadata).  Push a freshly recomputed
+        # context_usage frame so the renderer's canvas shows the restored
+        # figures instead of staying zeroed until the next turn.
+        await self.push_context_usage(ws, self._info)
 
     async def _h_switch_branch(self, ws: Any, msg: ClientSwitchBranch) -> None:
         """Make a different branch of the conversation the active one.
 
         Switching is cheap and non-destructive: every branch keeps its
-        messages, only the active pointer moves. Because no turn is interrupted
-        this handler does not cancel the agent, unlike
+        messages, only the active pointer moves.  Because no turn is
+        interrupted this handler does not cancel the agent, unlike
         :meth:`_h_rollback_checkout` and :meth:`_h_rollback_branch`.
 
         Args:
@@ -414,14 +418,14 @@ class HistoryHandlers:
                 be omitted to mean the current session.
 
         Returns:
-            None. Sends ``branch_switched`` with the branch's rendered messages
-            and the full branch list, or an ``error`` frame with code
+            None.  Sends ``branch_switched`` with the branch's rendered
+            messages and the full branch list, or an ``error`` frame with code
             ``no_session`` / ``branch_not_found``.
 
         Note:
             The session is loaded from disk when it is not already cached, so a
             branch switch works after a restart without having opened the
-            session in a chat view first. Token counts are reported as zeros:
+            session in a chat view first.  Token counts are reported as zeros:
             they are recomputed by the loop on the next run, and switching
             branches does not change the actual prompt size until then.
         """
@@ -466,7 +470,7 @@ class HistoryHandlers:
                 current session.
 
         Returns:
-            None. Sends ``session_deleted`` if the session becomes empty,
+            None.  Sends ``session_deleted`` if the session becomes empty,
             ``branch_switched`` otherwise, or an ``error`` frame with code
             ``no_session`` / ``rollback_error``.
 
@@ -487,8 +491,8 @@ class HistoryHandlers:
             info = self._manager.load_or_create_session(sid, config=self._default_config)
         self._manager.touch(sid)
         # Cancel any live agent task before rolling back; otherwise the task's
-        # finally block would write its in-memory state back over the restored
-        # branch.
+        # finally block would write its in-memory state back over the branch
+        # being restored.
         agent_survived = False
         if info.agent_task and not info.agent_task.done():
             self._manager.set_session_state(sid, SessionState.IDLE)
@@ -499,12 +503,12 @@ class HistoryHandlers:
             self._manager.release_slot()
             with contextlib.suppress(TimeoutError, asyncio.CancelledError):
                 await asyncio.wait_for(info.agent_task, timeout=0.5)
-            # The task MUST be quiesced before the truncation below. A task
+            # The task MUST be quiesced before the truncation below.  A task
             # that survives the cancel window keeps running in the background
             # and appends to the session AFTER the rollback deleted its turns,
             # resurrecting exactly the user message the client is about to
             # re-send -- the adjacent duplicate user turns the renderer then
-            # collapses. Drop the discarded reply's text first, then wait in
+            # collapses.  Drop the discarded reply's text first, then wait in
             # bounded polling steps; a task stuck in an un-cancellable section
             # gets logged and swept defensively after the truncation.
             if not info.agent_task.done():
@@ -529,7 +533,7 @@ class HistoryHandlers:
         #
         # Grab the target message dict BEFORE rollback_to removes it: the
         # defensive sweep (agent_survived path) needs its text to recognise
-        # resurrected copies of the rolled-back turn.
+        # any resurrected copies of the rolled-back turn.
         target_msg = next(
             (
                 m
@@ -544,7 +548,7 @@ class HistoryHandlers:
         # include_target: the client removes the target locally and loads its
         # text into the input box for re-editing; the same removal happens
         # inside rollback_to now, so a page refresh cannot resurrect the
-        # message the user just rolled back. Legacy messages may carry no
+        # message the user just rolled back.  Messages may carry no
         # ``branch_id`` at all; the identity-based removal inside rollback_to
         # does not depend on it.
         _removed, target_branch_id, target_found = sess.rollback_to(
@@ -554,12 +558,12 @@ class HistoryHandlers:
                              session_id=sid)
             return
         # Rollback undoes work the compact summary described, so the summary
-        # is now wrong about this branch. Drop it and let the next compaction
+        # is now wrong about this branch.  Drop it and let the next compaction
         # regenerate from the restored history.
         sess.metadata.pop("user_requirements_summary", None)
         # Defensive sweep: a task that survived the cancel window may have
         # appended a copy of the rolled-back user turn between the truncation
-        # points. Any surviving non-synthetic user message carrying the exact
+        # points.  Any surviving non-synthetic user message carrying the exact
         # target text is such a resurrected copy -- remove it too, otherwise
         # the re-sent replacement lands next to it and the renderer logs an
         # adjacent-duplicate warning on every subsequent reconciliation.
@@ -585,18 +589,27 @@ class HistoryHandlers:
                     sid,
                 )
         # The raw reassignment above bypasses every cache invalidation:
-        # without an explicit dirty flag the context cache would keep
-        # serving the removed message to the next model request.
+        # without an explicit dirty flag the context cache would keep serving
+        # the removed message to the next model request.
         # rebuild_runtime_caches also re-synchronises _branch_last_seq /
         # _branch_last_message_id, which rollback_to had already pointed at
-        # the now-removed target message -- leaving them stale chained the
+        # the now-removed target message -- leaving them stale would chain the
         # next sent message onto a deleted parent.
         sess.rebuild_runtime_caches()
-        # A branch rolled back to nothing is a session with no turns. It is
+        # The truncation deleted the [CONTEXT UPDATE] deltas past the rollback
+        # point while the frozen system prompt still describes the pre-rollback
+        # state; without this reset the model keeps answering that stale state
+        # instead of the re-sent message (same rule as edit / delete /
+        # checkout, which call the identical hook).
+        _rb_loop = getattr(info, "agent", None)
+        _rb_loop = getattr(_rb_loop, "loop", None) if _rb_loop is not None else None
+        if _rb_loop is not None and hasattr(_rb_loop, "clear_transient_state"):
+            _rb_loop.clear_transient_state()
+        # A branch rolled back to nothing is a session with no turns.  It is
         # deleted from disk so it cannot resurface as an empty "ghost" entry
-        # in the sidebar after a restart. A non-empty compact archive means the
-        # pre-compaction history is still recoverable and the next save would
-        # persist it, so such a session must survive.
+        # in the sidebar after a restart.  A non-empty compact archive means
+        # the pre-compaction history is still recoverable and the next save
+        # would persist it, so such a session must survive.
         if not sess.messages and not sess.has_compact_archive():
             self._manager.delete_session_from_disk(sid)
             await self._send(ws, "session_deleted", session_id=sid)
@@ -608,7 +621,8 @@ class HistoryHandlers:
             pass
         # Second bracket: the state the rollback landed on.  Its file states
         # are the restored content, so a later overlap restore for this
-        # boundary reads the right bytes instead of the discarded turn's.
+        # boundary reads the right bytes instead of the discarded turn's
+        # content.
         info.agent.loop.rollback.commit(sess, f"rollback_{msg.message_id[:8]}")
         msgs = self._renderer_session_messages(sess)
         branches_list = [b.__dict__ for b in sess.branches.values()]
@@ -621,6 +635,10 @@ class HistoryHandlers:
             references=sess.references,
             tokens={"input": 0, "output": 0, "total": 0},
         )
+        # Same reasoning as the checkout path: the branch rollback truncated
+        # the conversation, so push a recomputed context_usage frame instead
+        # of letting the renderer canvas go dark until the next turn.
+        await self.push_context_usage(ws, info)
 
     async def _h_replay_get_session(self, ws: Any, msg: ClientReplayGetSession) -> None:
         """Serve the recorded telemetry for a session to the replay viewer.
@@ -635,17 +653,17 @@ class HistoryHandlers:
             msg: ``ClientReplayGetSession`` naming the session to replay.
 
         Returns:
-            None. Always sends ``replay_session``, on success or failure.
+            None.  Always sends ``replay_session``, on success or failure.
 
         Note:
-            A missing or unreadable log is not an ``error`` frame. The replay
+            A missing or unreadable log is not an ``error`` frame.  The replay
             panel is written to render an empty stream plus an ``error`` field,
             which is friendlier than a dead panel: the session may simply have
-            had no telemetry recorded. Failures are logged with a traceback so
+            had no telemetry recorded.  Failures are logged with a traceback so
             real corruption is still visible in server logs.
         """
         try:
-            from encre.replay import ReplayPlayer
+            from encre import ReplayPlayer
             _player = ReplayPlayer(msg.session_id)
             await self._send(ws, "replay_session",
                 session_id=msg.session_id,

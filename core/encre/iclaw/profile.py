@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -26,25 +26,25 @@ from __future__ import annotations
 """iClaw launcher profile: self-improvement add-ons layered over the server.
 
 The core server launcher already owns the runtime -- sessions, router, WS
-transport, scheduler, hooks, safety, plugins. This profile deliberately does
-not re-create any of that; it layers only what is unique to iClaw on top of
-:class:`encre.server.app.EncreServer`:
+transport, scheduler, hooks, safety, plugins.  This profile deliberately
+does not re-create any of that; it layers only what is unique to iClaw on
+top of :class:`encre.server.app.EncreServer`:
 
 - learning / evolution / reflex / metacognition / feedback subsystems
 - memory consolidator and goal runner
 - the post-run self-improvement pipeline
 - housekeeping loops (cleanup, heartbeat, reflex scan)
-- the channel submit pipeline (hooks + compaction + learning feed)
+- the channel submit pipeline (hooks + learning feed)
 
 Data flow: a channel prompt arrives at :meth:`IclawProfile.submit` or
 :meth:`IclawProfile.submit_stream`, which delegates execution to
 :class:`encre.protocol.session_router.EventRouter` (the same router the
-gateway and desktop path use), observes the event stream for tool activity,
-and then feeds a :class:`encre.iclaw.post_run.PostRunPipeline` so the run is
-reflected back into the agent's memory, evolution, and feedback state.
+gateway and desktop path use), observes the event stream for tool
+activity, and then feeds a
+:class:`encre.iclaw.post_run.PostRunPipeline` so the run is reflected
+back into the agent's memory, evolution, and feedback state.
 
-Public API (mirrors the established iClaw engine surface so callers are
-unchanged):
+Public API:
 
 - :meth:`IclawProfile.start` / :meth:`IclawProfile.stop`
 - :meth:`IclawProfile.submit` / :meth:`IclawProfile.submit_stream`
@@ -62,36 +62,24 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from encre.agent import EncreAgent
-from encre.compact.engine import EncreCompactEngine
-from encre.compact.engine import EncreMultiStagePipeline
-from encre.config import EncreConfig, get_data_dir
-from encre.goal import (
-    EncreGoalRunner,
-    GoalDefinition,
-    GoalEvent,
-    GoalResult,
-    GoalStatus,
-)
+from encre import EncreAgent
+from encre import get_data_dir
+from encre import EncreGoalRunner, GoalDefinition, GoalEvent, GoalResult, GoalStatus
 from encre.iclaw.post_run import PostRunOrchestrator, PostRunPipeline, RunSummary
-from encre.improve.evolution.config import EvolutionConfig  # noqa: F401  (re-exported for profile consumers)
-from encre.improve.evolution.learner import EncreEvolutionLearner
-from encre.improve.evolution.meta import EncreMetaCognition
-from encre.improve.evolution.reflex import EncreReflexLoop
-from encre.improve.feedback.learner import EncreFeedbackLearner
-from encre.improve.learning.consolidator import MemoryConsolidator
-from encre.improve.learning.engine import LearningEngine
+from encre import EncreEvolutionLearner
+from encre import EncreMetaCognition
+from encre import EncreReflexLoop
+from encre import EncreFeedbackLearner
+from encre import LearningConsolidator
+from encre import LearningEngine
 from encre.protocol.session_router import EventRouter
-from encre.scheduler import EncreScheduler, ScheduledJob
-from encre.swarm.blackboard import EncreBlackboard
-from encre.swarm.planner import EncreTaskPlanner
-from encre.swarm.roles import AgentRole, RoleRegistry  # noqa: F401  (AgentRole re-exported)
-from encre.swarm.session import EncreSwarmSession
-from encre.utils.types import (
-    AgentEvent,
-    Finish,
-    ToolResult,
-)
+from encre import EncreScheduler, ScheduledJob
+from encre import EncreBlackboard
+from encre import EncreTaskPlanner
+from encre import RoleRegistry
+from encre import EncreSwarmSession
+from encre import AgentEvent, ToolResult
+from encre import Finish
 
 logger = logging.getLogger("encre.iclaw")
 
@@ -100,27 +88,28 @@ logger = logging.getLogger("encre.iclaw")
 class DaemonStats:
     """Counters collected while the iClaw profile is running.
 
-    Every field is monotonically increasing except ``started_at``, which is a
-    timestamp. Values are mutated from the event loop only, and
-    :meth:`IclawProfile.get_stats` returns a fresh dict each call so a caller
-    can never observe a half-updated snapshot.
+    Every field is monotonically increasing except ``started_at``, which
+    is a timestamp.  Values are mutated from the event loop only, and
+    :meth:`IclawProfile.get_stats` returns a fresh dict each call so a
+    caller can never observe a half-updated snapshot.
 
     Attributes:
-        started_at: Epoch seconds when :meth:`IclawProfile.start` ran; ``0.0``
-            means the profile has never been started.
-        sessions_created: Submissions accepted by the profile, whether they
-            finished or not.
-        sessions_completed: Submissions that yielded a :class:`Finish` event.
+        started_at: Epoch seconds when :meth:`IclawProfile.start` ran;
+            ``0.0`` means the profile has never been started.
+        sessions_created: Submissions accepted by the profile, whether
+            they finished or not.
+        sessions_completed: Submissions that yielded a :class:`Finish`
+            event.
         jobs_executed: Scheduled jobs registered (not executions).
         skills_generated: Skills written by the learning stage of the
             post-run pipeline.
         consolidation_runs: Memory consolidation cycles completed.
         swarm_tasks_executed: Swarm executions started.
-        compact_runs: Context compactions actually applied to a prompt.
         evolution_observations: Tool results observed by the evolution
             learner during a run.
         reflex_evaluations: Cycles the reflex scan loop completed.
-        feedback_records: User corrections recorded by the feedback learner.
+        feedback_records: User corrections recorded by the feedback
+            learner.
         errors: Count of failures caught inside the background loops.
     """
 
@@ -131,7 +120,6 @@ class DaemonStats:
     skills_generated: int = 0
     consolidation_runs: int = 0
     swarm_tasks_executed: int = 0
-    compact_runs: int = 0
     evolution_observations: int = 0
     reflex_evaluations: int = 0
     feedback_records: int = 0
@@ -142,47 +130,48 @@ class IclawProfile:
     """iClaw add-on profile attached to a running :class:`EncreServer`.
 
     Owns only the self-improvement and autonomy subsystems; transport,
-    sessions, and scheduling come from the server. Presents the same public
-    surface callers already rely on (submit / run_goal / run_swarm /
-    schedule_job / stats), so existing call sites keep working unchanged.
+    sessions, and scheduling come from the server.  Presents the public
+    surface callers use (submit / run_goal / run_swarm / schedule_job /
+    stats).
 
     Invariants:
 
-    - All subsystem attributes are ``None`` until :meth:`start` has run, and
-      every accessor therefore checks for ``None`` before delegating. A
-      profile built but never started degrades to unavailable rather than
-      raising.
-    - ``_running`` is the single authority on liveness. Background loops test
-      it and exit, so :meth:`stop` never has to wait for a loop to finish a
-      full interval.
-    - Subsystem state is created once in :meth:`start` and released once in
-      :meth:`stop`; calling :meth:`start` twice is a no-op.
+    - All subsystem attributes are ``None`` until :meth:`start` has run,
+      and every accessor therefore checks for ``None`` before
+      delegating.  A profile built but never started degrades to
+      unavailable rather than raising.
+    - ``_running`` is the single authority on liveness.  Background loops
+      test it and exit, so :meth:`stop` never has to wait for a loop to
+      finish a full interval.
+    - Subsystem state is created once in :meth:`start` and released once
+      in :meth:`stop`; calling :meth:`start` twice is a no-op.
 
-    Lifecycle: construct with the server's agent, router, and scheduler ->
-    :meth:`start` (assemble subsystems, spawn background loops) -> serve ->
-    :meth:`stop` (cancel loops, stop the consolidator and learning engine).
+    Lifecycle: construct with the server's agent, router, and scheduler
+    -> :meth:`start` (assemble subsystems, spawn background loops) ->
+    serve -> :meth:`stop` (cancel loops, stop the consolidator and
+    learning engine).
 
     Attributes:
         stats: Live :class:`DaemonStats` counters; read through
             :meth:`get_stats` rather than directly so uptime is computed.
-        agent: The server's agent; the post-run pipeline and analyze callable
-            read its backend and registries.
-        router: The :class:`encre.protocol.session_router.EventRouter` that
-            actually executes prompts.
+        agent: The server's agent; the post-run pipeline and analyze
+            callable read its backend and registries.
+        router: The :class:`encre.protocol.session_router.EventRouter`
+            that actually executes prompts.
         scheduler: The :class:`encre.scheduler.EncreScheduler` used for
             scheduled jobs.
         is_running: Whether the profile has been started.
         session_manager: The server-owned session manager, exposed for
-            compatibility with callers expecting a direct attribute.
+            callers expecting a direct attribute.
 
     Args:
         agent: The server agent that subsystems improve.
         router: Router used for prompt submission.
         scheduler: Scheduler used for job operations.
-        max_concurrent: Cap on concurrent sessions; also bounds swarm width.
-        consolidation_interval: Seconds between memory consolidations. A value
-            of ``0`` disables the consolidator.
-        enable_compact: Build a context compaction engine.
+        max_concurrent: Cap on concurrent sessions; also bounds swarm
+            width.
+        consolidation_interval: Seconds between memory consolidations.  A
+            value of ``0`` disables the consolidator.
         enable_evolution: Build the evolution learner.
         enable_reflex: Build the reflex loop and its scan task.
         enable_metacognition: Build the metacognition module.
@@ -200,7 +189,6 @@ class IclawProfile:
         scheduler: EncreScheduler,
         max_concurrent: int = 20,
         consolidation_interval: int = 3600,
-        enable_compact: bool = True,
         enable_evolution: bool = True,
         enable_reflex: bool = True,
         enable_metacognition: bool = True,
@@ -210,36 +198,40 @@ class IclawProfile:
     ) -> None:
         """Capture server collaborators and pre-allocate every subsystem slot.
 
-        Construction allocates no subsystems and spawns no tasks; it only stores
-        the injected collaborators, records the feature toggles, and sets every
-        subsystem attribute to ``None``. Pre-allocating the ``None`` slots is
-        what lets the public accessors degrade to "unavailable" instead of
-        raising ``AttributeError`` before :meth:`start` runs, and it means
-        :meth:`stop` can walk the same slots without an ``if hasattr`` guard.
+        Construction allocates no subsystems and spawns no tasks; it only
+        stores the injected collaborators, records the feature toggles,
+        and sets every subsystem attribute to ``None``.  Pre-allocating
+        the ``None`` slots is what lets the public accessors degrade to
+        "unavailable" instead of raising ``AttributeError`` before
+        :meth:`start` runs, and it means :meth:`stop` can walk the same
+        slots without an ``if hasattr`` guard.
 
         Args:
-            agent: The server's :class:`encre.agent.EncreAgent`; subsystems
-                build against its registries and backend.
-            router: The :class:`encre.protocol.session_router.EventRouter`
-                that executes prompts and owns the session manager.
-            scheduler: The :class:`encre.scheduler.EncreScheduler` used by
-                :meth:`schedule_job`.
+            agent: The server's :class:`encre.agent.EncreAgent`;
+                subsystems build against its registries and backend.
+            router: The
+                :class:`encre.protocol.session_router.EventRouter` that
+                executes prompts and owns the session manager.
+            scheduler: The :class:`encre.scheduler.EncreScheduler` used
+                by :meth:`schedule_job`.
             max_concurrent: Cap on concurrent sessions; swarm fan-out is
                 bounded by the same value.
-            consolidation_interval: Seconds between memory consolidations. A
-                value of ``0`` or below suppresses the consolidator entirely.
-            enable_compact: Build the context compaction engine.
+            consolidation_interval: Seconds between memory
+                consolidations.  A value of ``0`` or below suppresses the
+                consolidator entirely.
             enable_evolution: Build the evolution learner.
             enable_reflex: Build the reflex loop and its scan task.
             enable_metacognition: Build the metacognition module.
             enable_feedback: Build the feedback learner.
-            enable_swarm: Build the swarm session, blackboard, and planner.
-            enable_hooks: Emit turn-start/turn-end events to the agent's hook
-                system from :meth:`submit_stream`.
+            enable_swarm: Build the swarm session, blackboard, and
+                planner.
+            enable_hooks: Emit turn-start/turn-end events to the agent's
+                hook system from :meth:`submit_stream`.
 
         Invariant:
-            On return ``self._running`` is ``False``, ``self.stats`` is a fresh
-            :class:`DaemonStats`, and every subsystem attribute is ``None``.
+            On return ``self._running`` is ``False``, ``self.stats`` is a
+            fresh :class:`DaemonStats`, and every subsystem attribute is
+            ``None``.
         """
         self._agent = agent
         self._router = router
@@ -248,17 +240,12 @@ class IclawProfile:
         self._consolidation_interval = consolidation_interval
         self._running = False
 
-        # -- Compact engine -------------------------------------------------
-        self._compact_engine: EncreCompactEngine | None = None
-        self._enable_compact = enable_compact
-        self._compact_max_tokens = 128000
-
         # -- Hook pipeline --------------------------------------------------
         self._enable_hooks = enable_hooks
 
         # -- Learning subsystems --------------------------------------------
         self._learning_engine: LearningEngine | None = None
-        self._consolidator: MemoryConsolidator | None = None
+        self._consolidator: LearningConsolidator | None = None
         self._evolution_learner: EncreEvolutionLearner | None = None
         self._reflex_loop: EncreReflexLoop | None = None
         self._meta_cognition: EncreMetaCognition | None = None
@@ -298,8 +285,7 @@ class IclawProfile:
         """Return the server-owned session manager (compat accessor).
 
         The profile does not own sessions; it forwards to the router's
-        manager so callers that read the attribute directly keep
-        working.
+        manager so callers that read the attribute directly keep working.
 
         Returns:
             The :class:`encre.server.session_manager.SessionManager`.
@@ -314,17 +300,18 @@ class IclawProfile:
         Transport, sessions, and scheduler come from the server launcher;
         only the self-improvement add-ons are assembled here.
 
-        Idempotent: a second call while already running returns immediately.
-        Subsystems that need a file store create their parent directories
-        with ``exist_ok=True`` so a fresh install and an existing install
-        both work. The reflex scan, cleanup, and heartbeat loops are spawned
-        with ``asyncio.create_task`` rather than awaited, because they run
-        for the lifetime of the daemon.
+        Idempotent: a second call while already running returns
+        immediately.  Subsystems that need a file store create their
+        parent directories with ``exist_ok=True`` so a fresh install and
+        an existing install both work.  The reflex scan, cleanup, and
+        heartbeat loops are spawned with ``asyncio.create_task`` rather
+        than awaited, because they run for the lifetime of the daemon.
 
         Raises:
-            Exception: Any subsystem constructor error propagates; a failed
-                :meth:`start` leaves the profile in a half-initialised state,
-                so the caller should not serve traffic afterwards.
+            Exception: Any subsystem constructor error propagates; a
+                failed :meth:`start` leaves the profile in a
+                half-initialised state, so the caller should not serve
+                traffic afterwards.
         """
         if self._running:
             return
@@ -333,22 +320,19 @@ class IclawProfile:
         agent = self._agent
         data_dir = get_data_dir()
 
-        # -- Compact engine -------------------------------------------------
-        if self._enable_compact:
-            self._compact_engine = EncreCompactEngine(
-                strategy=EncreMultiStagePipeline(),
-            )
-
         # -- Learning engine ------------------------------------------------
         self._learning_engine = LearningEngine(agent)
         await self._learning_engine.start()
 
         # -- Evolution learner ----------------------------------------------
-        # Persistence is file-based JSON under the data dir; the learner is the
-        # only writer of that file.
-        evo_path = data_dir / "evolution" / "state.json"
-        evo_path.parent.mkdir(parents=True, exist_ok=True)
-        self._evolution_learner = EncreEvolutionLearner(storage_path=str(evo_path))
+        # One owner for learning: the process-wide self-evolution engine owns
+        # the learner, and therefore its single state file.  Constructing a
+        # second learner here made iClaw and the main path two writers of the
+        # same JSON, where the last writer silently discarded the other's
+        # history -- a parallel implementation of the same memory.
+        from encre.improve.evolution.engine import get_shared_evolution_engine
+
+        self._evolution_learner = get_shared_evolution_engine().learner
 
         # -- Reflex loop ----------------------------------------------------
         self._reflex_loop = EncreReflexLoop(enabled=True)
@@ -366,7 +350,7 @@ class IclawProfile:
         # A non-positive interval disables consolidation entirely, which is how
         # an operator turns off periodic memory rewriting.
         if self._consolidation_interval > 0:
-            self._consolidator = MemoryConsolidator(
+            self._consolidator = LearningConsolidator(
                 agent,
                 interval=self._consolidation_interval,
             )
@@ -429,16 +413,16 @@ class IclawProfile:
 
         Cancel the loops first and await them so no cleanup callback runs
         after the flag is cleared, then stop the long-lived subsystems in
-        reverse of their start order. Clearing ``_running`` before cancelling
-        means a loop that wakes up concurrently observes the flag and exits
-        by itself instead of racing the cancel.
+        reverse of their start order.  Clearing ``_running`` before
+        cancelling means a loop that wakes up concurrently observes the
+        flag and exits by itself instead of racing the cancel.
 
-        Subsystem handles are cleared so a subsequent :meth:`start` rebuilds
-        them instead of reusing a stopped object.
+        Subsystem handles are cleared so a subsequent :meth:`start`
+        rebuilds them instead of reusing a stopped object.
 
         Raises:
-            Exception: Nothing is re-raised; a subsystem that refuses to stop
-                is left for process exit to clean up.
+            Exception: Nothing is re-raised; a subsystem that refuses to
+                stop is left for process exit to clean up.
         """
         if not self._running:
             return
@@ -473,14 +457,16 @@ class IclawProfile:
         """Submit a one-shot prompt to a channel and return the full text.
 
         Thin delegation to the router: no hooks, compaction, or post-run
-        pipeline are applied here. Callers that want the full self-improvement
-        treatment should use :meth:`submit_stream` instead.
+        pipeline are applied here.  Callers that want the full
+        self-improvement treatment should use :meth:`submit_stream`
+        instead.
 
         Args:
-            channel_name: Originating channel; recorded on the session so the
-                session list can badge its source.
+            channel_name: Originating channel; recorded on the session so
+                the session list can badge its source.
             prompt: The user prompt.
-            session_id: Existing session to resume, or ``None`` for a new one.
+            session_id: Existing session to resume, or ``None`` for a new
+                one.
             system_prompt: Optional system-prompt override.
 
         Returns:
@@ -504,27 +490,29 @@ class IclawProfile:
     ) -> AsyncGenerator[AgentEvent, None]:
         """Stream an agent run, wrapped with the self-improvement pipeline.
 
-        Wraps the router stream with four additions: a pre-turn hook, prompt
-        compaction for oversized inputs, in-stream observation of tool and
-        finish events, and a post-run pipeline invocation after the stream is
-        exhausted.
+        Wraps the router stream with four additions: a pre-turn hook,
+        prompt compaction for oversized inputs, in-stream observation of
+        tool and finish events, and a post-run pipeline invocation after
+        the stream is exhausted.
 
-        Everything added is best-effort and swallows its own errors, so the
-        caller always sees the agent's real events and a real terminal event.
+        Everything added is best-effort and swallows its own errors, so
+        the caller always sees the agent's real events and a real
+        terminal event.
 
         Args:
             channel_name: Originating channel.
             prompt: The user prompt.
-            session_id: Existing session to resume, or ``None`` for a new one.
+            session_id: Existing session to resume, or ``None`` for a new
+                one.
             system_prompt: Optional system-prompt override.
 
         Yields:
-            The :class:`encre.utils.types.AgentEvent` values from the agent,
-            in order and unmodified.
+            The :class:`encre.utils.types.AgentEvent` values from the
+            agent, in order and unmodified.
 
         Raises:
-            Exception: Not caught; an error from the router propagates so the
-                caller can report it.
+            Exception: Not caught; an error from the router propagates so
+                the caller can report it.
         """
         self.stats.sessions_created += 1
 
@@ -536,22 +524,6 @@ class IclawProfile:
         if hook_system:
             with contextlib.suppress(Exception):
                 await hook_system.emit_turn_start(turn=0, prompt=prompt)
-
-        # -- Compact: check if context needs compaction ---------------------
-        # Only very long prompts are compacted; short prompts would pay for a
-        # compaction round trip they do not need.
-        if self._compact_engine and len(prompt) > 50000:
-            try:
-                messages = [{"role": "user", "content": prompt}]
-                if await self._compact_engine.should_compact(messages, self._compact_max_tokens):
-                    compressed = await self._compact_engine.compact(messages, self._compact_max_tokens)
-                    if compressed and len(compressed) > 0:
-                        prompt = compressed[0].get("content", prompt)
-                        self.stats.compact_runs += 1
-                        logger.debug("Context compacted: %d chars -> %d chars",
-                                     len(prompt), len(compressed[0].get("content", "")))
-            except Exception:
-                pass
 
         collected_events: list[AgentEvent] = []
         tool_names: list[str] = []
@@ -607,9 +579,9 @@ class IclawProfile:
     ) -> GoalResult:
         """Run a goal-driven autonomous session via the goal runner.
 
-        Degrades to a failed :class:`GoalResult` rather than raising when the
-        goal runner was never built, so a caller can always treat the return
-        value as the outcome.
+        Degrades to a failed :class:`GoalResult` rather than raising when
+        the goal runner was never built, so a caller can always treat the
+        return value as the outcome.
 
         Args:
             description: What the agent should accomplish.
@@ -709,16 +681,16 @@ class IclawProfile:
     def blackboard_get(self, namespace: str, key: str) -> Any:
         """Read the first value stored for a blackboard key, or ``None``.
 
-        The blackboard stores every write per key, so only the first entry is
-        returned: callers treat the first writer as authoritative.
+        The blackboard stores every write per key, so only the first entry
+        is returned: callers treat the first writer as authoritative.
 
         Args:
             namespace: Logical partition to read from.
             key: Entry key to read.
 
         Returns:
-            The first value for the key, or ``None`` when absent or when no
-            blackboard exists.
+            The first value for the key, or ``None`` when absent or when
+            no blackboard exists.
         """
         if self._blackboard is None:
             return None
@@ -786,8 +758,9 @@ class IclawProfile:
     def get_stats(self) -> dict[str, Any]:
         """Return a snapshot of running counters and uptime stats.
 
-        Builds a fresh dict each call, so it is safe to pass to a WebSocket
-        frame without holding a reference into the live counters.
+        Builds a fresh dict each call, so it is safe to pass to a
+        WebSocket frame without holding a reference into the live
+        counters.
 
         Returns:
             A dict of counter values plus computed ``uptime_seconds``,
@@ -804,7 +777,6 @@ class IclawProfile:
             "skills_generated": self.stats.skills_generated,
             "consolidation_runs": self.stats.consolidation_runs,
             "swarm_tasks_executed": self.stats.swarm_tasks_executed,
-            "compact_runs": self.stats.compact_runs,
             "evolution_observations": self.stats.evolution_observations,
             "reflex_evaluations": self.stats.reflex_evaluations,
             "feedback_records": self.stats.feedback_records,
@@ -815,13 +787,13 @@ class IclawProfile:
     def get_health(self) -> dict[str, Any]:
         """Return a lightweight health/status summary of the profile.
 
-        Cheap enough to call from a health endpoint on every poll: it touches
-        only in-memory flags and counter attributes.
+        Cheap enough to call from a health endpoint on every poll: it
+        touches only in-memory flags and counter attributes.
 
         Returns:
             A dict with ``status``, ``running``, ``uptime_seconds``,
-            ``active_sessions``, ``scheduled_jobs``, and a ``subsystems`` map
-            of boolean availability flags.
+            ``active_sessions``, ``scheduled_jobs``, and a ``subsystems``
+            map of boolean availability flags.
         """
         return {
             "status": "ok" if self._running else "stopped",
@@ -847,9 +819,9 @@ class IclawProfile:
     async def _reflex_scan_loop(self) -> None:
         """Background loop that periodically marks reflex evaluation runs.
 
-        Sleeps first so a freshly started profile does not burn a reflex cycle
-        before any session has happened, and re-checks ``_running`` after the
-        sleep so :meth:`stop` can interrupt it immediately.
+        Sleeps first so a freshly started profile does not burn a reflex
+        cycle before any session has happened, and re-checks ``_running``
+        after the sleep so :meth:`stop` can interrupt it immediately.
         """
         while self._running and self._reflex_loop:
             await asyncio.sleep(900)
@@ -861,9 +833,9 @@ class IclawProfile:
     async def _cleanup_loop(self, session_manager=None) -> None:
         """Background loop that periodically evicts idle sessions.
 
-        Re-checks ``_running`` after every sleep so shutdown is responsive,
-        and counts an evict failure as an error rather than dying: a single
-        bad session must not kill the whole daemon.
+        Re-checks ``_running`` after every sleep so shutdown is
+        responsive, and counts an evict failure as an error rather than
+        dying: a single bad session must not kill the whole daemon.
 
         Args:
             session_manager: Optional manager override, mainly for tests;
@@ -884,8 +856,8 @@ class IclawProfile:
     async def _heartbeat_loop(self) -> None:
         """Background loop that logs periodic daemon heartbeat stats.
 
-        Debug-level only, so a production deploy stays quiet while an operator
-        who needs liveness detail can turn logging down.
+        Debug-level only, so a production deploy stays quiet while an
+        operator who needs liveness detail can turn logging down.
         """
         while self._running:
             await asyncio.sleep(300)
@@ -902,8 +874,8 @@ class IclawProfile:
     def _format_duration(seconds: float) -> str:
         """Format a duration in seconds as a compact ``Nh Mm Ss`` string.
 
-        Zero-valued high-order units are omitted so short durations render as
-        ``42s`` rather than ``0h 0m 42s``.
+        Zero-valued high-order units are omitted so short durations render
+        as ``42s`` rather than ``0h 0m 42s``.
 
         Args:
             seconds: Duration to format.
@@ -925,17 +897,17 @@ class IclawProfile:
     def _extract_json_object(text: str) -> str | None:
         """Return the first brace-balanced ``{...}`` slice of ``text``.
 
-        Scans from the first ``{`` and tracks brace depth while skipping over
-        string literals and their escapes, so a brace that appears inside a
-        string value cannot unbalance the count, and a second object appended
-        after the first is never folded into the slice the way a
-        first-open/last-close pair would. This is what lets a model reply that
-        wraps its JSON in prose -- or emits two objects -- still yield the
-        intended payload.
+        Scans from the first ``{`` and tracks brace depth while skipping
+        over string literals and their escapes, so a brace that appears
+        inside a string value cannot unbalance the count, and a second
+        object appended after the first is never folded into the slice
+        the way a first-open/last-close pair would.  This is what lets a
+        model reply that wraps its JSON in prose -- or emits two objects
+        -- still yield the intended payload.
 
         Args:
-            text: The raw model reply, which may contain prose, code fences,
-                and one or more JSON-looking objects.
+            text: The raw model reply, which may contain prose, code
+                fences, and one or more JSON-looking objects.
 
         Returns:
             The substring from the first ``{`` to its matching ``}``
@@ -974,11 +946,12 @@ class IclawProfile:
     def _make_analyze_fn(self) -> Callable[[RunSummary], Awaitable[dict[str, Any]]]:
         """Build the LLM-powered run-analysis callable for the post-run pipeline.
 
-        The returned coroutine asks the agent's own backend to read a finished
-        run and return structured learnings. Every failure mode -- no tool
-        calls at all, no backend attached, a model reply without JSON, or a
-        malformed payload -- degrades to an empty dict, because analysis is a
-        nice-to-have and must never fail the run it reflects on.
+        The returned coroutine asks the agent's own backend to read a
+        finished run and return structured learnings.  Every failure mode
+        -- no tool calls at all, no backend attached, a model reply
+        without JSON, or a malformed payload -- degrades to an empty
+        dict, because analysis is a nice-to-have and must never fail the
+        run it reflects on.
 
         Returns:
             The analyze callable passed into :class:`PostRunPipeline`.
@@ -988,30 +961,32 @@ class IclawProfile:
         async def _analyze(summary: RunSummary) -> dict[str, Any]:
             """Summarise one finished run by asking the agent's own backend.
 
-            Runs a single LLM turn over the truncated run digest and parses the
-            reply into the four learning fields the post-run pipeline consumes.
-            Every degenerate input -- no tool calls, no backend attached, a
-            reply with no JSON object, or a parse failure -- yields ``{}``, so a
-            bad analysis can never be reported as a failed run.
+            Runs a single LLM turn over the truncated run digest and
+            parses the reply into the four learning fields the post-run
+            pipeline consumes.  Every degenerate input -- no tool calls,
+            no backend attached, a reply with no JSON object, or a parse
+            failure -- yields ``{}``, so a bad analysis can never be
+            reported as a failed run.
 
             Args:
-                summary: The :class:`RunSummary` digest of the completed run;
-                    only its prompt, tool set, repeated patterns, and text
-                    preview reach the model, each truncated to bound prompt
-                    size.
+                summary: The :class:`RunSummary` digest of the completed
+                    run; only its prompt, tool set, repeated patterns, and
+                    text preview reach the model, each truncated to bound
+                    prompt size.
 
             Returns:
-                A dict with                 ``task_summary``, ``user_preferences``,
-                ``skill_candidates``, and ``key_insights``, or an empty dict when
-                nothing could be extracted.
+                A dict with ``task_summary``, ``user_preferences``,
+                ``skill_candidates``, and ``key_insights``, or an empty
+                dict when nothing could be extracted.
 
             Note:
                 The payload is recovered by scanning for the first
-                brace-balanced object rather than decoding the whole reply,
-                because models routinely wrap JSON in prose or code fences.
-                Braces inside string values and any trailing second object are
-                handled by :meth:`_extract_json_object`, so a naive
-                first-open/last-close slice can no longer truncate the payload.
+                brace-balanced object rather than decoding the whole
+                reply, because models routinely wrap JSON in prose or
+                code fences.  Braces inside string values and any
+                trailing second object are handled by
+                :meth:`_extract_json_object`, so a naive
+                first-open/last-close slice would truncate the payload.
             """
             if not summary.tool_calls:
                 return {}
@@ -1065,8 +1040,8 @@ def _make_agent_factory(main_agent: EncreAgent) -> Callable[[dict[str, Any] | No
     main agent; per-job model overrides are applied from ``agent_config``.
 
     Sharing rather than duplicating the registries is what keeps spawned
-    workers consistent with the parent: a skill or tool the parent learned is
-    immediately visible to any worker created afterwards.
+    workers consistent with the parent: a skill or tool the parent learned
+    is immediately visible to any worker created afterwards.
 
     Args:
         main_agent: The parent agent whose registries are reused.
@@ -1077,22 +1052,22 @@ def _make_agent_factory(main_agent: EncreAgent) -> Callable[[dict[str, Any] | No
     def _factory(agent_config: dict[str, Any] | None = None) -> EncreAgent:
         """Materialise one worker agent from the parent's registries.
 
-        Starts from a dataclasses copy of the parent config, applies only the
-        whitelisted overrides, and reuses the parent's registry objects by
-        reference. Sharing by reference -- rather than cloning -- is what keeps
-        a worker created after the parent learns a new skill or tool already
-        able to see it.
+        Starts from a dataclasses copy of the parent config, applies only
+        the whitelisted overrides, and reuses the parent's registry
+        objects by reference.  Sharing by reference -- rather than
+        cloning -- is what keeps a worker created after the parent learns
+        a new skill or tool already able to see it.
 
         Args:
-            agent_config: Optional override dict. Only ``backend_type``,
+            agent_config: Optional override dict.  Only ``backend_type``,
                 ``api_key``, ``base_url``, ``model_id``, ``max_tokens``,
-                ``workspace``, and ``permission_mode`` are honoured; any other
-                key is ignored so a caller cannot wholesale replace the config
-                object.
+                ``workspace``, and ``permission_mode`` are honoured; any
+                other key is ignored so a caller cannot wholesale replace
+                the config object.
 
         Returns:
-            A new :class:`encre.agent.EncreAgent` bound to the parent's tool,
-            hook, memory, safety, and plugin registries.
+            A new :class:`encre.agent.EncreAgent` bound to the parent's
+            tool, hook, memory, safety, and plugin registries.
 
         Note:
             ``model_id`` updates both ``config.model`` and

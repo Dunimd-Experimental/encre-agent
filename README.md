@@ -30,7 +30,7 @@ English | [简体中文](README.zh.md)
     <img alt="License" src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square"/>
 </a>
 
-**Encre Agent** — A powerful AI Agent platform that supports 51 mainstream LLM providers, 74 built-in tools, 24 chat platform integrations, and a plugin market with 256 official packages. Whether it's coding, desktop automation, cross-platform messaging, or multi-agent collaboration, Encre Agent gets the job done.
+**Encre Agent** — a cross-platform agentic AI client. One Rust native engine, one Python agent library, one Python runtime with 28 chat-platform integrations, 53 LLM providers, 256 plugin packages, and an Electron desktop. Coding, research, desktop automation, scheduled jobs and multi-agent work run on the same turn loop.
 
 </div>
 
@@ -38,173 +38,188 @@ English | [简体中文](README.zh.md)
 
 ### One-Liner
 
-Encre Agent is an AI Agent platform — tell it what you want to do, and it will automatically analyze, use tools, execute tasks, and deliver results to you.
+Encre Agent is an AI Agent platform. Describe the outcome you want, and it plans the steps, picks the tools, executes them under a permission rule, and returns the result.
 
 ### Core Capabilities
 
 <div align="center">
 
-| Capability | Description |
+| Capability | What it does |
 |:------|:------|
-| 🧠 **51 AI Models** | Supports OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Qwen, GLM, local models, and more — switch freely |
-| 🛠️ **74 Built-in Tools** | File operations, shell execution, browser automation (CDP engine), code editing, web search, databases, scheduling, Docker, Git, image gen, email — ready to use |
-| 💬 **24 Chat Platforms** | Integrate with Telegram, Discord, Slack, DingTalk, WeChat, WhatsApp, email, QQ Bot, Matrix, and more — chat with Agent wherever you are |
-| 🖥️ **Desktop Automation** | Control desktop apps, operate browsers, read screenshots — simulates human operations |
-| 🤝 **Multi-Agent Collaboration** | Multiple Agents work simultaneously, dividing tasks and cooperating on complex projects |
-| 💾 **Persistent Memory** | Agent remembers your preferences, habits, and project info — gets smarter with use |
-| 🛡️ **Safety & Control** | 7 permission modes to precisely control what Agent can and cannot do |
+| 🧠 **53 LLM providers** | OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Qwen, GLM, Kimi, Ollama and LM Studio locally — switch or fail over freely |
+| 💬 **28 chat platforms** | Telegram, Discord, Slack, DingTalk, Feishu, WeCom, WeChat, WhatsApp, QQ Bot, Matrix, email, SMS and more |
+| 🧩 **256 plugin packages** | 185 `ea-skill-*` skills, 47 `ea-tool-*` capability tools, 24 `ea-connector-*` chat connectors |
+| 🖥️ **Desktop client** | Electron + TypeScript: chat, Monaco editor, embedded terminal, settings, tray |
+| 🤝 **Multi-agent** | Role-specialised sub-agents, a shared blackboard, consensus and DAG task planning |
+| 💾 **Persistent memory** | Weighted knowledge graph with confidence decay — it gets more accurate the more you use it |
+| 🛡️ **Safety and control** | 9 permission modes, SSRF guard, Docker and Landlock sandboxes, AI risk classification |
 
 </div>
 
 ### Use Cases
 
-- **Code Development Assistant** — You find a bug → tell Encre Agent → it reads the code, runs LSP diagnostics, applies a patch, runs tests, and reports the fix
-- **Cross-Platform Research** — Give Encre Agent one prompt like "research the best AI coding tools for me" → it opens a browser, searches Google, clicks articles, reads content, and hands you a comparison table
-- **Desktop Automation** — Batch file processing, auto-form filling, screenshot archiving
-- **Cross-Platform Chat Bot** — Connect Encre Agent to WeChat, Telegram, Slack, or DingTalk all at once, talk to it from any platform
-- **Data Analysis** — "Read this PDF/Excel, summarize it, and tell me the key numbers"
-- **Long-term Task Scheduling** — "Check my server every hour and alert me on WeChat if CPU > 80%"
-- **Multi-Agent Collaboration** — Tell an architect Agent to plan a feature, a coder Agent to implement, and a critic Agent to review — they share a blackboard and work together
+- **Code assistant** — point at a bug; it reads the code, runs LSP diagnostics, applies a patch, runs the tests and explains the fix
+- **Browser research** — one prompt; it opens a browser, searches, reads the pages and returns a comparison table
+- **Desktop automation** — batch file work, form filling, screenshot archiving
+- **Cross-platform bot** — bridge WeChat, Telegram, Slack and DingTalk at once and talk to one Agent from every platform
+- **Document work** — "read this PDF and spreadsheet, summarise the numbers that matter"
+- **Scheduled jobs** — "check the server every hour and message me on WeChat if CPU goes above 80%"
+- **Multi-agent projects** — an architect plans, a coder implements, a critic reviews, all on one blackboard
 
 <h2 align="center">⭐ Key Features</h2>
 
-#### 🧠 51 AI Backends, Choose Freely
+#### 🧱 Architecture
 
-Supports **51 mainstream AI providers** including OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Alibaba Qwen, Tencent Hunyuan, Xiaomi MiMo, Moonshot Kimi, Zhipu GLM, MiniMax, and more.
+Four layers, each replaceable on its own:
 
-- **Global Leaders**: OpenAI, Anthropic, Google, Groq, AWS Bedrock, GitHub Copilot
-- **Chinese Providers**: Alibaba Qwen, Tencent, Xiaomi MiMo, Moonshot, Zhipu, MiniMax
-- **Self-hosted**: Ollama, LM Studio, HuggingFace Transformers
-- **Aggregation Services**: OpenRouter, AI Gateway, Kilocode, OpenCode
-- **Advanced Features**: Automatic failover, cost-based routing, transparent retry
+| Layer | Technology | Role |
+|:------|:------|:------|
+| **Encre Agent Core** | Rust | Async engine: file I/O, search, diff, token counting, permission verdicts, sandboxed shell, LSP framing |
+| **Encre Agent Harness** | Python | The agent itself: turn loop, backends, tools, skills, memory, delegation, plugin API |
+| **Encre Agent** | Python | The runtime itself: WS/HTTP server, IM adapters, settings, market catalog. Runs as `python -m encre.server.app --port 7110` |
+| **Encre Agent Desktop** | Electron + TypeScript | Chat UI, Monaco editor, terminal, settings, tray |
 
-#### 🤖 6 Built-in Agent Roles
+The dependency arrow only points down: desktop → runtime → harness → native engine. `desktop/` holds no agent logic; `harness/` holds no UI or IM code.
 
-Encre Agent comes with specialized roles, each with dedicated prompts and capabilities:
+#### 📂 Repository Layout
 
-- **General Mode**: `coder`, `researcher`, `critic`
-- **Workspace Mode**: `architect`, `planner`
-- **Plan/Spec Mode**: `spec-writer`
+| Path | Component | Language |
+|:------|:------|:------|
+| `native/crates/encre-core` | Encre Agent Core — the native engine | Rust |
+| `native/crates/encre-py` | PyO3 bindings, extension `_native` | Rust |
+| `harness/encre` | Encre Agent Harness — loop, tools, memory | Python |
+| `core/encre` | Encre Agent runtime — WS/HTTP protocol, IM gateway, settings | Python |
+| `core/ea_tools` | 256 bundled plugin packages | Python |
+| `desktop` | Encre Agent Desktop | TypeScript / Electron |
+| `sdk` | Plugin UI SDK | TypeScript |
+| `cli/ea_plugin_cli` | `encre-plugin` toolchain | Python |
+| `ea-cwh` | Offline plugin registry | Python |
+| `backend/tests`, `harness/tests` | Test suites | Python |
 
-#### 🛠️ 74 Ready-to-use Tools
+#### 🧠 53 AI Providers
+
+The provider catalog (`core/encre/provider_catalog.py`) ships **53 verified entries**, each with its own context and output token limits:
+
+- **Global**: OpenAI, Anthropic, Google, Groq, AWS Bedrock, GitHub Copilot
+- **China and region**: Alibaba Qwen, Tencent, Volcengine, Xiaomi MiMo, Moonshot Kimi, Zhipu GLM, MiniMax, DeepSeek
+- **Self-hosted**: Ollama, LM Studio, HuggingFace, local runtimes
+- **Aggregators**: OpenRouter, AI Gateway, Kilocode, OpenCode, Novita, GMI, Arcee
+- **Resilience**: streaming adapters, backoff retry, connection health monitoring, automatic failover, cost-aware routing
+
+Any OpenAI-compatible endpoint joins through the same compatibility adapter.
+
+#### 💬 28 Chat Platforms
+
+Every platform is a first-class `Platform` member (`harness/encre/contracts/gateway.py`) with its own adapter:
+
+**International**: Telegram, Discord, Slack, WhatsApp, Signal, Matrix, Microsoft Teams (MSGraph), Google Chat, Mattermost, Line, IRC, ntfy, SimpleX, Photon, Raft, Home Assistant
+
+**China**: DingTalk, Feishu, WeCom, WeChat, QQ Bot
+
+**Universal**: Email (IMAP + SMTP), SMS, Webhook, iMessage (BlueBubbles), API Server, Relay bridge
+
+Each platform ships as an `ea-connector-*` plugin and self-registers through `PlatformRegistry`. Heavy SDKs load lazily, so gateway startup stays fast and a new platform never touches the core.
+
+#### 🛠️ 47 Capability Tools
 
 | Category | Tools |
 |:------|:------|
-| **Files** | Read, write, edit, patch, search, PDF/Excel processing |
-| **Terminal** | Shell commands, background tasks, Docker, deployment |
-| **Web** | Page fetching, web search (MCP-powered), browser automation (CDP — Chrome DevTools Protocol) |
-| **Dev Aid** | LSP diagnostics, IPython notebook, database queries |
-| **Tasks** | Create/get/list/update/stop tasks with bash/agent/workflow executors |
-| **Schedule & Memory** | Cron jobs, todo list, memory management |
-| **Desktop** | Desktop control (pyautogui), image recognition (OCR), browser automation (CDP) |
-| **Integration** | Git, REST API, MCP external protocols |
+| **Files** | `glob`, `grep`, `apply-patch`, `diff`, `archive` |
+| **Terminal and env** | `ssh`, `env-manager`, `docker`, `deploy`, `test-runner`, `lint-format` |
+| **Web and browser** | `web-fetch`, `browser`, `github`, `rest-client` |
+| **Data** | `database`, `spreadsheet`, `json-tool`, `hash-crypto` |
+| **Documents and media** | `document`, `pdf`, `presentation`, `image`, `media`, `media-api`, `generate-image`, `chart`, `diagram`, `qr-code` |
+| **Dev aid** | `lsp`, `notebook`, `git-tool`, `skill`, `workflow`, `task`, `todo`, `cron`, `question`, `info`, `notify`, `agent`, `cloud-storage`, `device`, `computer-use`, `email`, `translation`, `platform-api` |
 
-#### 💬 24 Chat Platform Integrations
+A further 8 tool packages ship inside the harness (`file_read`, `file_write`, `file_edit`, `terminal`, `web_search`, `memory`, `manage`, `plugin_api`), plus 2 loop-control tools.
 
-Connect Encre Agent to your favorite messaging platforms:
-
-**International**: Discord, Slack, Telegram, WhatsApp, Signal, Matrix, Microsoft Teams, Google Chat, Mattermost, Line, IRC, ntfy, SimpleX, Photon, Raft, Home Assistant
-
-**China**: DingTalk, WeCom, WeChat, QQ Bot
-
-**Universal**: Email (IMAP+SMTP), SMS, Webhook, iMessage (BlueBubbles)
-
-Each platform has a dedicated adapter that normalizes messages before sending them to the Agent.
-
-#### 🛡️ 7-Level Safety Control
+#### 🛡️ 9-Level Permission Control
 
 | Mode | Description |
 |:------|:------|
 | `bypass` | No checks (fully open) |
-| `dont_ask` | Auto-allow (no confirmation needed) |
+| `dont_ask` | Auto-allow, no confirmation |
 | `accept_edits` | Auto-allow file edits |
-| `plan` | Plan before executing |
+| `goal` | Goal-driven autonomous execution |
 | `spec` | Write a structured spec before implementing |
 | `auto` | AI smart judgment |
-| `default` | **Recommended** — asks you every time |
+| `blacklist` | Deny-list restricted operations |
+| `custom` | User-defined permission rules |
+| `default` | **Recommended** — asks every time |
 
 Additional protections:
-- **SSRF Guard**: DNS resolution + CIDR blocklist
-- **Sandbox Isolation**: Docker container sandbox + Linux Landlock kernel-level restrictions
-- **AI Safety Classifier**: Agent autonomously assesses operation risk level
-- **Rate Limiting**: Prevents runaway API calls
 
-#### 💾 Persistent Agent Memory
+- **SSRF guard** — DNS resolution plus a CIDR blocklist
+- **Sandbox isolation** — Docker container sandbox and Linux Landlock kernel restrictions
+- **AI risk classifier** — the Agent grades operation risk before acting
+- **Rate limiting** — caps runaway API calls
 
-Encre Agent has its own memory system — it gets to know you better over time:
+Every verdict is computed in Rust (`encre.native`); Python only asks.
 
-- Memories stored as a weighted knowledge graph — episodes, facts, preferences, decisions, and lessons, each with a confidence score
-- **Confidence Decay & Reinforcement**: unused memories fade over time; task outcomes reinforce or correct existing beliefs
-- **Semantic Search**: Quickly find relevant memories through semantic understanding
-- **Entity Hubs & Cross-links**: Related memories are wired by co-occurrence and semantic similarity for one-hop recall
+#### 💾 Persistent Memory
 
-#### 🎯 9 Professional Skills
+A weighted knowledge graph, not a message log:
 
-Agent has 9 callable skills:
+- Nodes cover episodes, facts, preferences, decisions and lessons, each with a confidence value
+- **Decay and reinforcement** — unused memories fade; task outcomes strengthen or correct existing beliefs
+- **Semantic retrieval** — one lexical scorer over the layer store
+- **Entity hubs and cross-links** — related memories are wired by co-occurrence for one-hop recall
+- **Idle consolidation** — merges and prunes run between turns, not during them
 
-`debug`, `loop`, `stuck`, `code-review`, `refactor`, `gen-test`, `verify`, `write-docs`, `chart-visualization`
+#### 🎯 Skills and Roles
 
-**Priority Override**: Managed > User > Project > Bundled — meets your personalization needs.
+The plugin set ships 185 `ea-skill-*` packages. Eight first-party skills cover the everyday development loop:
+
+`debug`, `stuck`, `code-review`, `refactor`, `gen-test`, `verify`, `write-docs`, `chart-visualization`
+
+**Priority override**: managed > user > project > bundled.
+
+Eleven built-in sub-agents — `coder`, `researcher`, `critic`, `architect`, `planner`, `spec-writer`, `automation`, `monitor`, `executor`, `scheduler`, `general-purpose` — each ships its own prompt and tool set. The swarm role registry adds `architect`, `coder`, `reviewer`, `tester`, `researcher`, `debugger` and `general` with per-role tool allowlists.
 
 #### 🤝 Multi-Agent Collaboration
 
-- **Swarm System**: Multiple Agents work concurrently without interference
-- **Shared Blackboard**: All Agents share state with full transparency
-- **Consensus Protocol**: Multiple Agents vote on proposals to select the best solution
-- **Task Planner**: Automatically decomposes complex tasks into sub-task trees
-- **6 Built-in Roles**: Each role has dedicated prompts and capabilities
-
-#### 🧱 Encre Agent Core (Rust Native)
-
-Encre Agent Core — performance-critical modules written in Rust for blazing speed and memory safety:
-
-- Blazing fast file I/O with offset/limit support
-- Regex search & Glob for quick content finding
-- SIMD-accelerated text matching (hardware-level)
-- Unified Diff for precise code difference calculation
-- Sandboxed shell execution in secure environments
-- Kernel-level filesystem restrictions via Linux Landlock
-- Smart Token counting (English/Chinese/numbers/code)
-- Semantic similarity for text comparison
-- LSP protocol parsing (JSON-RPC 2.0)
+- **Swarm system** — several Agents run concurrently without interfering
+- **Shared blackboard** — all Agents read and write one state surface
+- **Consensus protocol** — Agents vote on proposals
+- **Task planner** — complex work decomposes into a DAG of sub-tasks
+- **Isolation** — sub-agents get their own worktree and cache context
 
 #### 🖥️ Encre Agent Desktop
 
-A full-featured AI chat desktop application built with Electron + React 19:
+An Electron + TypeScript application:
 
-- **Chat Interface**: Markdown rendering, syntax highlighting, file attachments
-- **Multi-session**: Concurrent chats with branching and fuzzy search
-- **Settings Panel**: Model config, gateway, agent, MCP servers, skills, rules, memory
-- **iClaw Mode**: Automation runner with batch operations
-- **Embedded Terminal**: xterm.js + node-pty with working directory browser
-- **Code Editor**: Monaco Editor with 16+ language support (TypeScript, JavaScript, Python, Rust, Go, Java, C/C++, PHP, Ruby, Swift, Kotlin, SQL, etc.)
-- **11 UI Languages**: English, Simplified/Traditional Chinese, Japanese, Korean, German, Spanish, Portuguese, Turkish, Arabic, Hebrew — with runtime switching
-- **Git Integration**: Status and diff with caching
-- **System Tray**: Notifications + voice input support
-- **Encrypted Storage**: AES-256-GCM encrypted browser cookies
-- **Cross-platform**: Windows (NSIS), macOS (.pkg), Linux (.deb/.rpm)
+- **Chat** — Markdown rendering, syntax highlighting, file attachments
+- **Multi-session** — concurrent chats with branching and fuzzy search
+- **Settings** — models, gateway, agent, MCP servers, skills, rules, memory
+- **iClaw mode** — automation runner with batch operations
+- **Embedded terminal** — xterm.js and node-pty with a working-directory browser
+- **Code editor** — Monaco with 16+ languages (TypeScript, JavaScript, Python, Rust, Go, Java, C/C++, PHP, Ruby, Swift, Kotlin, SQL and more)
+- **11 UI languages** — English, Simplified and Traditional Chinese, Japanese, Korean, German, Spanish, Portuguese, Turkish, Arabic, Hebrew, switchable at runtime
+- **Git integration** — status and diff with caching
+- **System tray** — notifications and voice input
+- **Encrypted storage** — AES-256-GCM for browser cookies
+- **Packaging** — Windows (NSIS), macOS (.pkg), Linux (.deb / .rpm)
 
-#### 🧩 Plugin Market & Central Registry
+#### 🧩 Plugin Market
 
-An open plugin ecosystem backed by a PyPI-based central registry — install skills and tools directly from the built-in market:
+The market is offline by design: the desktop reads the installed catalog, never the network.
 
-- **One Wheel, Any Python**: Every market package is a universal pure-Python wheel supporting **Python 3.11+** — build once, install anywhere
-- **ea-plugin-cli**: The unified toolchain that scaffolds, builds, verifies, and publishes plugins — [ea-plugin-cli](https://github.com/mf2023/ea-plugin-cli)
-- **ea-cwh Central Registry**: The authoritative plugin catalog shipped as a PyPI data package; the market UI reads it fully offline — [ea-cwh](https://github.com/mf2023/ea-cwh)
-- **256 Official Packages**: `ea-skill-*` / `ea-tool-*` / `ea-connector-*` packages covering data, media, web, dev, travel, finance, and messaging platforms
-- **Verified Lifecycle**: sha256 digest verification, sandboxed install verification, and CI-gated catalog merges — a plugin can only reach the market through validated pipelines
+- **One wheel, any Python** — every market package is a pure-Python wheel supporting **Python 3.11+**
+- **ea-plugin-cli** — scaffolds, builds, verifies and publishes plugins: [ea-plugin-cli](https://github.com/mf2023/ea-plugin-cli)
+- **ea-cwh registry** — the authoritative catalog, shipped as a data package: [ea-cwh](https://github.com/mf2023/ea-cwh)
+- **256 official packages** — `ea-skill-*`, `ea-tool-*` and `ea-connector-*` cover data, media, web, development, travel, finance and messaging
+- **Verified lifecycle** — sha256 digest checks, sandboxed install verification and CI-gated catalog merges
 
 #### ⚙️ Developer Toolchain
 
-- **Context Compaction**: 9 strategies to intelligently manage conversation context
-- **LSP Client**: 16+ language servers auto-discovered for real-time code diagnostics
-- **Evolution System**: Meta-cognition, reflex loop, strategy optimizer
-- **Feedback Learner**: Jaccard similarity-based error correction
-- **Interactive Notebook**: IPython kernel for live code execution
-- **Plugin System**: Extensible architecture with plugin registry
-- **User Profile**: Persona inference and soul system
-- **Spec Engine**: Structured specification document management
-- **WebSocket Server**: Real-time communication + admin HTTP API
+- **Context compaction** — a four-stage pipeline: autocompact decision, tool-result budget, context collapse, microcompact
+- **LSP client** — 16+ language servers discovered automatically for live diagnostics
+- **Evolution system** — meta-cognition, reflex loop, strategy optimiser, one governed heartbeat
+- **Feedback learner** — Jaccard-similarity correction matching
+- **Notebook** — IPython kernel for live code execution
+- **User profile** — persona inference and soul system
+- **Spec engine** — structured specification management
+- **WebSocket server** — real-time transport plus an admin HTTP API
 
 <h2 align="center">🚀 Quick Start</h2>
 
@@ -223,86 +238,69 @@ cd encre-agent
 python build.py
 ```
 
-This builds the Rust extension, installs the Python package, and bundles the Encre Agent Desktop — all in one command.
+One command builds the Rust extension, installs the Python packages and bundles Encre Agent Desktop.
 
 **Step 3: Launch**
 
 ```bash
 # Encre Agent Desktop
 cd desktop && npm start
-
-# Or use the CLI (iClaw mode)
-python -m encre.iclaw --help
 ```
+
+### Requirements
+
+**Python 3.14+**, **Rust 1.65+** and **Node 20** for a full source build. The desktop talks to the gateway at `ws://127.0.0.1:7110/ws`; start the gateway on its own with `python -m encre.server.app --port 7110`.
 
 ### Basic Usage
 
-Start chatting with your Agent through the Encre Agent Desktop, or connect it to your preferred chat platform. Configure your AI model provider, set the permission mode, and you're ready to go.
+Open Encre Agent Desktop, pick a model provider and a permission mode, and start. To reach the same Agent from a chat platform, enable the matching connector in settings and supply its credentials.
 
 ### Configuration
 
-Configuration is stored as encrypted JSON files under the data directory (`~/.dunimd/encre/config/`) and is normally managed from the Encre Agent Desktop settings panel:
+The Agent starts **only** through Encre Agent Desktop; there is no CLI entry point. Configuration lives as **encrypted** JSON files under the data directory (`~/.dunimd/encre/config/`) and is managed only from the settings panel — the files are not meant to be edited by hand:
 
-```json
-{
-  "providers": [
-    {
-      "backend_type": "openai",
-      "name": "OpenAI",
-      "api_key": "<your-api-key>",
-      "models": [
-        { "name": "GPT-6 Astra", "model_id": "gpt-6-astra", "enabled": true },
-        { "name": "GPT-6 Luna", "model_id": "gpt-6-luna", "enabled": true },
-        { "name": "GPT-6 Sol", "model_id": "gpt-6-sol", "enabled": true }
-      ]
-    }
-  ]
-}
-```
+- `models.json` — model endpoints, active model, failover
+- `agents.json` — personas, sub-agents, system prompt, skills
+- `adapters.json` — platform adapter credentials
+- `mcp.json` — MCP server definitions
+- `ui.json` — presentation preferences
+- `runtime.json` — behaviour flags, permissions and other runtime fields
 
-Config files under `<data_dir>/config/`:
-1. `models.json` — model endpoints, active model, failover
-2. `agents.json` — agent personas, sub-agents, system prompt, skills
-3. `adapters.json` — platform adapter credentials
-4. `mcp.json` — MCP server definitions
-5. `ui.json` — presentation preferences
-6. `runtime.json` — behaviour flags, permissions, and other runtime fields
-
-Environment variables use the `ENCRE_` prefix (e.g. `ENCRE_DATA_DIR`, `ENCRE_PROFILE`) and override data-directory and profile selection.
+Environment variables use the `ENCRE_` prefix (`ENCRE_DATA_DIR`, `ENCRE_PROFILE`) and override data-directory and profile selection. API keys stay in the local encrypted data directory — never commit them.
 
 <h2 align="center">❓ Frequently Asked Questions</h2>
 
 **Q: Which AI models does Encre Agent support?**
 
-A: **51 providers** including OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Alibaba Qwen, Tencent Hunyuan, Xiaomi MiMo, Moonshot Kimi, Zhipu GLM, MiniMax, Ollama, LM Studio, HuggingFace, AWS Bedrock, OpenRouter, and more. Encre Agent is built from scratch — not a fork of Codex or any other project.
+A: **53 providers** from the built-in catalog, including OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Alibaba Qwen, Tencent Hunyuan, Volcengine, Xiaomi MiMo, Moonshot Kimi, Zhipu GLM, MiniMax, Ollama, LM Studio, HuggingFace, AWS Bedrock and OpenRouter. Any OpenAI-compatible endpoint works through the compatibility adapter. Encre Agent is built from scratch — not a fork of Codex or any other project.
 
 **Q: What can Encre Agent do?**
 
-A: Everything a skilled assistant can do — read/write/edit code, run shell commands, open a browser to do research, automate your desktop, manage files, schedule tasks, collaborate with other Agents, and much more. It has **74 built-in tools** and **185 skill packages** to handle almost any task.
+A: Read, write and edit code, run shell commands, drive a browser for research, automate the desktop, manage files, schedule jobs and collaborate with other Agents. **47 capability tools**, **185 skill packages** and **24 chat connectors** cover the rest.
 
-**Q: Can I use Encre Agent with my favorite chat platform?**
+**Q: Can I use Encre Agent with my chat platform?**
 
-A: Yes! Encre Agent supports **24 chat platforms** including Telegram, Discord, Slack, DingTalk, WeCom, WeChat, WhatsApp, QQ Bot, Email, Matrix, and more. Each platform has a dedicated adapter.
+A: Yes. **28 platform integrations** including Telegram, Discord, Slack, DingTalk, Feishu, WeCom, WeChat, WhatsApp, QQ Bot, Email, Matrix and Microsoft Teams. Each has a dedicated adapter shipped as an `ea-connector-*` plugin.
 
 **Q: Is Encre Agent safe to use?**
 
-A: Safety is a top priority. Encre Agent offers **7 permission modes** ranging from fully open to asking for confirmation on every action. Additional protections include SSRF guards, Docker sandboxing, Landlock kernel restrictions, and AI-powered risk classification.
+A: **9 permission modes** run from fully open (`bypass`) to confirm-every-action (`default`), with `blacklist` and `custom` for fine-grained rules. On top of that: SSRF guard, Docker sandbox, Landlock kernel restrictions and AI risk classification.
 
 **Q: Does Encre Agent remember things between sessions?**
 
-A: Yes. Encre Agent has a **persistent memory system** that stores important information, learns your preferences, and maintains context across conversations. Over time, it gets smarter and more personalized.
+A: Yes. A **persistent memory system** stores a weighted knowledge graph with confidence decay, learns your preferences and keeps context across conversations.
 
 **Q: Can multiple Agents work together?**
 
-A: Absolutely. Encre Agent supports **multi-agent collaboration** through its Swarm system. You can spawn multiple Agents with different roles (coder, researcher, critic, etc.) that share information and cooperate on complex tasks.
+A: Yes. The Swarm system spawns multiple role-specialised Agents that share a blackboard, vote on proposals and cooperate on complex tasks.
 
-**Q: Is there an Encre Agent Desktop?**
+**Q: Is there a desktop app?**
 
-A: Yes! **Encre Agent Desktop** is a full-featured Electron + React application with chat interface, code editor (Monaco), embedded terminal, file browser, settings panel, and more. Available for Windows, macOS, and Linux.
+A: Yes. **Encre Agent Desktop** is an Electron + TypeScript application with chat, Monaco editor, embedded terminal, file browser and settings panel, for Windows, macOS and Linux.
 
-**Q: Can I use my own AI models?**
+**Q: Can I use my own models?**
 
-A: Yes. You can use any OpenAI-compatible API, self-host models via Ollama/LM Studio, or integrate custom backends. Encre Agent is designed to be backend-agnostic.
+A: Yes. Point it at any OpenAI-compatible API, self-host through Ollama or LM Studio, or register a custom backend. The agent layer is backend-agnostic.
 
 <h2 align="center">🌏 Community & License</h2>
 
@@ -327,50 +325,73 @@ This project uses **Apache License 2.0**. See [LICENSE](LICENSE) for the full te
 
 ### Dependency Licenses
 
-The dependency license list below reflects the packages used by the **Python gateway**, **Encre Agent Core** (Rust native engine), and **Encre Agent Desktop** (Electron app). Versions and exact license texts are not pinned here; consult each upstream project for the authoritative license.
+The table lists the principal dependencies of **Encre Agent** (runtime), **Encre Agent Harness**, **Encre Agent Core** (Rust engine) and **Encre Agent Desktop**. Versions and exact license texts are not pinned here; consult each upstream project.
 
 <div align="center">
 
 | Package | License | Package | License |
 |:-----------|:-----------|:-----------|:-----------|
-| httpx | BSD-3-Clause | pydantic | MIT |
-| beautifulsoup4 | MIT | markdownify | MIT |
-| lxml | BSD-3-Clause | tomli | MIT |
-| tomli-w | MIT | pyyaml | MIT |
-| cryptography | Apache-2.0 / BSD | zero-api-key-web-search | Apache-2.0 |
-| pathspec | MPL-2.0 | websockets | BSD-3-Clause |
-| Pillow | Historical | (built-in) | CDP-based browser engine |
-| tiktoken | MIT | numpy | BSD-3-Clause |
-| loguru | MIT | openai | Apache-2.0 |
-| anthropic | MIT | google-generativeai | Apache-2.0 |
-| ollama | MIT | groq | MIT |
-| aiohttp | Apache-2.0 | discord.py | MIT |
-| slack_bolt | MIT | slack_sdk | MIT |
-| python-telegram-bot | GPL-3.0 | dingtalk-stream | MIT |
-| aioimaplib | BSD-3-Clause | aiosmtplib | MIT |
+| httpx | BSD-3-Clause | httpx-ws | MIT |
+| websockets | BSD-3-Clause | certifi | MPL-2.0 |
+| tomli | MIT | tomli-w | MIT |
+| pyyaml | MIT | pathspec | MPL-2.0 |
+| cryptography | Apache-2.0 / BSD | beautifulsoup4 | MIT |
+| markdownify | MIT | lxml | BSD-3-Clause |
+| pydantic | MIT | tiktoken | MIT |
+| loguru | MIT | numpy | BSD-3-Clause |
+| Pillow | HPND | pillow-heif | BSD-3-Clause |
+| pytesseract | Apache-2.0 | mss | MIT |
+| pyautogui | BSD-3-Clause | uiautomation | Apache-2.0 |
+| pyperclip | BSD-3-Clause | pyzbar | MIT |
+| qrcode | BSD-3-Clause | imageio | BSD-2-Clause |
+| openai | Apache-2.0 | anthropic | MIT |
+| google-genai | Apache-2.0 | ollama | MIT |
+| groq | MIT | boto3 | Apache-2.0 |
+| aiohttp | Apache-2.0 | aiohttp-socks | Apache-2.0 |
+| discord.py | MIT | slack_bolt | MIT |
+| slack_sdk | MIT | python-telegram-bot | GPL-3.0 |
+| dingtalk-stream | MIT | mautrix | AGPL-3.0 |
+| twilio | MIT | aioimaplib | BSD-3-Clause |
+| aiosmtplib | BSD-3-Clause | google-api-python-client | Apache-2.0 |
+| google-auth | Apache-2.0 | httplib2 | MIT |
+| google-cloud-pubsub | Apache-2.0 | google-cloud-storage | Apache-2.0 |
+| azure-storage-blob | MIT | requests | Apache-2.0 |
+| python-dotenv | BSD-3-Clause | tqdm | MIT |
+| markdown | BSD-3-Clause | python-docx | MIT |
+| python-pptx | MIT | openpyxl | MIT |
+| xlsx (SheetJS) | Apache-2.0 | pdfplumber | MIT |
+| pypdf | BSD-3-Clause | PyPDF2 | BSD-3-Clause |
+| playwright | Apache-2.0 | plyer | MIT |
+| aiosqlite | MIT | asyncpg | Apache-2.0 |
+| aiomysql | MIT | pymssql | LGPL-2.1 |
+| oracledb | Apache-2.0 / UPL | duckdb | MIT |
+| clickhouse-driver | MIT | motor | Apache-2.0 |
+| pymongo | Apache-2.0 | redis | MIT |
+| PyNaCl | Apache-2.0 | winrt-* | MIT |
+| pywin32 | PSF-2.0 | pyobjc-* | MIT |
 | torch | BSD-3-Clause | transformers | Apache-2.0 |
-| boto3 | Apache-2.0 | pytest | MIT |
+| deep-translator | MIT | youtube-transcript-api | MIT |
+| librosa | ISC | soundfile | BSD-3-Clause |
+| opentelemetry-* | Apache-2.0 | pytest | MIT |
 | pytest-asyncio | Apache-2.0 | ruff | MIT |
 | mypy | MIT | pre-commit | MIT |
-| mss | MIT | openpyxl | MIT |
-| pdfplumber | MIT | pyautogui | BSD-3-Clause |
-| pypdf | BSD-3-Clause | PyPDF2 | BSD-3-Clause |
-| pytesseract | Apache-2.0 | uiautomation | MIT |
-| watchfiles | MIT | | |
+| watchfiles | MIT | pyinstaller | GPL-2.0 with exception |
 | serde | MIT/Apache-2.0 | serde_json | MIT/Apache-2.0 |
 | regex | MIT/Apache-2.0 | walkdir | MIT/Apache-2.0 |
 | similar | MIT | glob | MIT/Apache-2.0 |
 | tempfile | MIT/Apache-2.0 | candle-core | Apache-2.0 |
 | tokenizers | Apache-2.0 | wide | MIT/Apache-2.0 |
-| pyo3 | MIT/Apache-2.0 | | |
+| pyo3 | MIT/Apache-2.0 | landlock | MIT/Apache-2.0 |
 | electron | MIT | electron-builder | MIT |
 | esbuild | MIT | typescript | Apache-2.0 |
 | @xterm/xterm | MIT | @xterm/addon-fit | MIT |
 | @xterm/addon-webgl | MIT | node-pty | MIT |
-| markdown-it | MIT | highlight.js | BSD-3-Clause |
-| minisearch | MIT | monaco-editor | MIT |
-| react | MIT | react-dom | MIT |
-| simple-icons | CC0-1.0 | | |
+| monaco-editor | MIT | codemirror 6 (+ language packs) | MIT |
+| highlight.js | BSD-3-Clause | markdown-it | MIT |
+| minisearch | MIT | chart.js | MIT |
+| mammoth | BSD-2-Clause | ws | MIT |
+| devicon | MIT | @vscode/codicons | CC-BY-4.0 |
+| simple-icons | CC0-1.0 | @baybreezy/file-extension-icon | MIT |
 
 </div>
 

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,14 +23,14 @@
 
 from __future__ import annotations
 
-"""Agent channel over raw HTTP: REST endpoints plus NDJSON streaming.
+"""Agent channel over raw HTTP with REST endpoints and NDJSON streaming.
 
-Implements :class:`HTTPChannel`, one of the concrete
-:class:`encre.channels.base.Channel` surfaces.  It exists so that clients that
-cannot keep a long-lived WebSocket open -- shell scripts, CI jobs, the
-backend benchmark runners -- still have a first-class way into the same agent
-runtime that the Electron renderer uses.  Nothing here talks to IM vendors;
-those are :mod:`encre.gateway.platforms`.
+Implements :class:`HTTPChannel`, a concrete
+:class:`encre.channels.base.Channel` surface.  It serves clients that cannot
+hold a long-lived WebSocket open, such as shell scripts, CI jobs, and the
+backend benchmark runners, while still giving them a first-class path into
+the same agent runtime that the Electron renderer uses. Nothing here talks to
+IM vendors; those are :mod:`encre.gateway.platforms`.
 
 The transport is hand-rolled on top of :func:`asyncio.start_server` rather
 than ``aiohttp`` or ``http.server``.  The request path reads a single request
@@ -73,21 +73,22 @@ from typing import Any
 
 from encre.channels.base import Channel
 from encre.protocol.session_router import EventRouter
-from encre.utils.types import Finish, TextDelta, ToolResult
+from encre import TextDelta, ToolResult
+from encre import Finish
 
 logger = logging.getLogger("encre.channels.http")
 
 
 class HTTPChannel(Channel):
-    """HTTP channel exposing the agent as a REST API with session management.
+    """HTTP channel exposing the agent as a REST API with its own session management.
 
-    One instance is one listening socket serving many independent clients.
+    One instance owns one listening socket serving many independent clients.
     Sessions are NOT owned by the connection: an HTTP client has no persistent
     identity, so a request names the session explicitly via ``session_id`` and
     the channel defers all session policy to the shared
     :class:`encre.protocol.session_router.EventRouter` handed in by
-    :meth:`start`.
-    socket; this class is the opposite extreme of that design.
+    :meth:`start`.  This is the opposite extreme of the WebSocket channel,
+    which keeps one agent session per connection.
 
     Endpoints:
       GET  /health          -- health check plus active session count
@@ -129,10 +130,10 @@ class HTTPChannel(Channel):
     name = "http_api"
 
     def __init__(self, host: str = "127.0.0.1", port: int = 18792) -> None:
-        """Create a channel without binding a socket.
+        """Construct a channel without binding a socket.
 
-        Construction stores only the listen address; no listening socket, no
-        accept loop and no router exist until :meth:`start` runs.  This keeps
+        Construction records only the listen address; no listening socket,
+        accept loop or router exist until :meth:`start` runs.  This keeps
         the class cheap to build during server composition, where
         :class:`encre.server.app.EncreServer` constructs every channel first
         and starts them in turn.
@@ -155,13 +156,13 @@ class HTTPChannel(Channel):
 
         Unlike the WebSocket channel, which keeps its accept loop alive for the
         channel's whole lifetime, this method returns as soon as the socket is
-        bound: the loop is the event loop's own, and every connection becomes
+        bound: the accept loop is the event loop's own, and every connection becomes
         an independent task running :meth:`_handle_client`.  :meth:`stop` is
         therefore required to release the port.
 
         Args:
             router: The shared :class:`encre.protocol.session_router.EventRouter`.
-                Held as ``_router`` and passed to every request; also the
+                Stored as ``_router`` and passed to every request; also the
                 source of the active-session count reported by ``/health``.
         """
         self._router = router
@@ -189,7 +190,7 @@ class HTTPChannel(Channel):
         Safe to call before :meth:`start` (nothing to close) and to call twice
         (the second call finds ``_server`` still bound to a closed object and
         re-closes it), which is the contract :class:`Channel` requires so
-        teardown code can call it unconditionally.
+        teardown code may call it unconditionally.
         """
         if self._server:
             self._server.close()
@@ -200,7 +201,7 @@ class HTTPChannel(Channel):
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
-        """Read and answer one HTTP transaction on a fresh TCP connection.
+        """Handle one HTTP transaction on a fresh TCP connection.
 
         Called once per accepted connection by the event loop, with no shared
         state between invocations beyond ``_router`` and ``_host``/``_port``.
@@ -208,7 +209,7 @@ class HTTPChannel(Channel):
         everything after it works with an already-parsed request.
 
         A connection that closes before sending anything is treated as a silent
-        probe (load balancer health checks, port scanners) and closed without a
+        probe (load-balancer health checks, port scanners) and closed without a
         response rather than with an error status, since there is nothing to
         report on and replying would double the noise on a busy port.
 
@@ -234,11 +235,11 @@ class HTTPChannel(Channel):
                 return
             method, path = parts[0], parts[1]
 
-            # Header block: CRLF-terminated "Key: Value" lines terminated by a
+            # Header block: CRLF-terminated "Key: Value" lines ending in a
             # blank line.  Keys are lower-cased so "Content-Length" and
-            # "content-length" read identically below; splitting on the first
-            # ":" only keeps values that legitimately contain colons (dates,
-            # auth schemes) intact.
+            # "content-length" match below; splitting on the first
+            # ":" only keeps values that legitimately contain colons, such as
+            # dates and auth schemes, intact.
             headers: dict[str, str] = {}
             while True:
                 header_line = await reader.readline()
@@ -249,13 +250,13 @@ class HTTPChannel(Channel):
                     key, value = header_str.split(":", 1)
                     headers[key.strip().lower()] = value.strip()
 
-            # Body: read exactly the declared length and silently drop bodies
-            # over 10 MiB by treating them as empty.  The cap stops a hostile or
-            # misconfigured client from pinning one readexactly() task for a
-            # large upload; legitimate prompts are tiny, and a silently-ignored
-            # body surfaces downstream as an "empty prompt" 400 rather than a
-            # memory spike.  A missing Content-Length means an empty body, which
-            # matches every endpoint except POST /chat.
+            # Body: read exactly the declared length, silently treating bodies
+            # over 10 MiB as empty.  The cap keeps a hostile or misconfigured
+            # client from pinning one readexactly() task on a large upload;
+            # legitimate prompts are tiny, and a silently ignored body surfaces
+            # downstream as an "empty prompt" 400 rather than a memory spike.  A
+            # missing Content-Length means an empty body, which matches every
+            # endpoint except POST /chat.
             content_length = int(headers.get("content-length", "0"))
             body = ""
             if content_length > 0 and content_length < 10 * 1024 * 1024:
@@ -305,8 +306,8 @@ class HTTPChannel(Channel):
         router = self._router
 
         # Liveness probe.  No router guard here on purpose: even while the
-        # channel is still warming up, an operator wants a 200 to know the
-        # socket is alive, so the active count degrades to 0 instead of a 503.
+        # channel is still warming up, an operator wants a 200 to confirm the
+        # socket is alive, so the active count reads 0 rather than 503.
         if method == "GET" and path == "/health":
             self._respond(writer, 200, {
                 "status": "ok",
@@ -314,9 +315,9 @@ class HTTPChannel(Channel):
             })
             return
 
-        # Session index read, served from the file-backed store rather than
+        # Session index read, taken from the file-backed store rather than
         # from memory so the HTTP client sees the same record set the desktop
-        # renderer lists.  Returns the raw index rows unchanged.
+        # renderer lists. The raw index rows are returned unchanged.
         if method == "GET" and path == "/sessions":
             if router is None:
                 self._respond(writer, 503, {"error": "Not ready"})
@@ -325,12 +326,12 @@ class HTTPChannel(Channel):
             self._respond(writer, 200, {"sessions": sessions})
             return
 
-        # Delete a session.  The id is everything after the first "/sessions/"
-        # (split with maxsplit=1, so ids containing "/" are not mangled).  The
-        # cancel happens BEFORE the disk delete: an in-flight run would keep
+        # Delete a session. The id is everything after the first "/sessions/"
+        # (split with maxsplit=1, so ids containing "/" survive intact). The
+        # cancel runs BEFORE the disk delete: an in-flight run would keep
         # writing its transcript back into a directory that has just been
         # removed, and would keep holding a concurrency slot after the record
-        # is gone.  The router's cancel is best-effort and returns False for
+        # is gone. The router's cancel is best-effort and returns False for
         # already-idle ids, which is the expected case for a stale session.
         if method == "DELETE" and path.startswith("/sessions/"):
             if router is None:
@@ -345,12 +346,12 @@ class HTTPChannel(Channel):
                 self._respond(writer, 404, {"error": "Session not found"})
             return
 
-        # Cancel without deleting.  The route is matched on a suffix so it can
-        # be reached without changing the DELETE handler above; the id is
+        # Cancel without deleting. The route is matched on a suffix so it can
+        # be reached without touching the DELETE handler above; the id is
         # recovered by splitting on "/sessions/" and then chopping the
-        # trailing "/cancel" segment.  The router's return value is what decides
-        # the answer here: it reports whether anything was actually running, so
-        # an unknown or already-idle id answers 404 instead of a false success.
+        # trailing "/cancel" segment. The router's return value decides the
+        # answer here: it reports whether anything was actually running, so an
+        # unknown or already-idle id answers 404 instead of a false success.
         if method == "POST" and path.endswith("/cancel") and "/sessions/" in path:
             if router is None:
                 self._respond(writer, 503, {"error": "Not ready"})
@@ -362,8 +363,8 @@ class HTTPChannel(Channel):
                 self._respond(writer, 404, {"error": "Session not found or not running"})
             return
 
-        # The work endpoint.  Exact path match, so any typos or extra path
-        # segments fall through to the 404 below.
+        # The work endpoint. Exact path match, so typos or extra path
+        # segments fall through to the 404 handler below.
         if method == "POST" and path == "/chat":
             if router is None:
                 self._respond(writer, 503, {"error": "Not ready"})
@@ -379,7 +380,7 @@ class HTTPChannel(Channel):
         _headers: dict[str, str],
         writer: asyncio.StreamWriter,
     ) -> None:
-        """Submit one prompt and answer either with a full reply or a stream.
+        """Submit one prompt and answer with either a full reply or a stream.
 
         The request body is ``{"prompt": str, "session_id": str?,
         "system_prompt": str?, "stream": bool?}``.  There is no authentication
@@ -433,8 +434,8 @@ class HTTPChannel(Channel):
         system_prompt = data.get("system_prompt")
         stream = data.get("stream", False)
 
-        # Streamed mode: the status line goes out BEFORE the first event so the
-        # client can start reading immediately.  From here on this connection
+        # Streamed mode: the status line goes out before the first event so the
+        # client can begin reading immediately. From here on this connection
         # can no longer carry an HTTP error status -- the only feedback left is
         # a stream that ends short.
         if stream:
@@ -442,9 +443,9 @@ class HTTPChannel(Channel):
             try:
                 # The agent emits many event types (thinking deltas, tool-call
                 # framing, permission requests, engine prompts).  Only three
-                # cross the HTTP wire: prose, tool outcomes, and the terminal
+                # cross the wire: prose, tool outcomes, and the terminal
                 # marker.  Everything else is silently dropped, which is the
-                # correct default -- NDJSON consumers have no UI to render the
+                # right default: NDJSON consumers have no UI to render the
                 # fine-grained framing the desktop client does.
                 async for event in router.submit_stream(
                     self.name, prompt,
@@ -457,8 +458,9 @@ class HTTPChannel(Channel):
                     elif isinstance(event, ToolResult):
                         # Tool output can be arbitrarily large (a full file
                         # read).  Truncating at 500 chars keeps one NDJSON
-                        # frame small enough to not stall the socket; the full
-                        # result is still in the session transcript on disk.
+                        # frame small enough that it does not stall the socket;
+                        # the full result stays in the session transcript on
+                        # disk.
                         line = json.dumps({
                             "type": "tool_result",
                             "id": event.id,
@@ -474,13 +476,13 @@ class HTTPChannel(Channel):
                         line = json.dumps(payload, ensure_ascii=False) + "\n"
                         writer.write(line.encode("utf-8"))
                 # One drain for the whole run: the socket send buffer absorbs
-                # the bursts, and a single drain is what applies backpressure
-                # to the agent when a consumer stops reading.
+                # the bursts, and that single drain applies backpressure to the
+                # agent when a consumer stops reading.
                 await writer.drain()
             except Exception as e:
                 # Status is already on the wire, so this can only be logged;
-                # the client observes a stream that ends without a "finish"
-                # line, which is its signal that the run failed.
+                # the client sees a stream that ends without a "finish" line,
+                # which signals that the run failed.
                 logger.error("HTTP stream error: %s", e)
         else:
             result = await router.submit(
@@ -488,12 +490,12 @@ class HTTPChannel(Channel):
                 session_id=session_id,
                 system_prompt=system_prompt,
             )
-            # Submit() decides the effective session id itself when the client
-            # did not send one, so the reply cannot be filled in from the
-            # request alone.  A throwaway session is created and removed right
-            # away so the on-disk index never gains a record for a session no
-            # one can reach; ``info`` is otherwise unused below.  The echoed id
-            # is still the caller-supplied one, so a headless client that omits
+            # Submit() picks the effective session id itself when the client
+            # sent none, so the reply cannot be filled in from the request
+            # alone.  A throwaway session is created and removed immediately so
+            # the on-disk index never gains a record for a session no one can
+            # reach; ``info`` is otherwise unused later.  The echoed id is
+            # still the caller-supplied one, so a headless client that omits
             # "session_id" gets None back and cannot resume that run over HTTP.
             info = router.session_manager.create_session()
             await router.session_manager.remove_session(info.session_id)
@@ -502,13 +504,13 @@ class HTTPChannel(Channel):
                 "session_id": session_id,
             })
 
-    # --- Response writers, shared by every endpoint above ---
+    # --- Response writers shared by all of the endpoints above ---
 
     @staticmethod
     def _respond(writer: asyncio.StreamWriter, status: int, data: dict[str, Any]) -> None:
         """Write one complete JSON response with its status line.
 
-        The single answer helper for every non-streamed endpoint.  It writes the
+        The one answer helper for every non-streamed endpoint.  It writes the
         header block and the body without draining, relying on the ``finally``
         in :meth:`_handle_client` to close the writer -- closing a writer
         flushes the pending buffer, so an explicit drain here would only add a
@@ -533,7 +535,7 @@ class HTTPChannel(Channel):
 
     @staticmethod
     def _write_status(writer: asyncio.StreamWriter, status: int, content_type: str) -> None:
-        """Write the response start line and the fixed header set.
+        """Write the status line and the fixed header set for a response.
 
         Shared by :meth:`_respond` (``application/json``) and directly by the
         streaming path in :meth:`_handle_chat` (``application/x-ndjson``), which
@@ -558,13 +560,13 @@ class HTTPChannel(Channel):
             content_type: MIME type for the ``Content-Type`` header.
 
         Note:
-            An unknown code degrades to ``200 OK`` instead of raising, so a new
+            An unknown code degrades to ``200 OK`` rather than raising, so a new
             status introduced in a caller cannot break the response path.  The
             cost is a misleading status line, so the map below should be
-            extended whenever a new code appears in a caller.
+            extended whenever a caller introduces a new code.
         """
         # Canonical status phrases for the codes this channel can produce.
-        # Add entries here whenever a caller introduces a new code.
+        # Extend this map when a caller introduces a new code.
         status_map = {
             200: b"200 OK",
             400: b"400 Bad Request",

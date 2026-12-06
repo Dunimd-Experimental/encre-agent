@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,6 +23,12 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from encre.crypto import decrypt, encrypt
+
 """Typed wire model for the Encre client protocol.
 
 This module is the framing layer of the Python ``encre`` package: it defines the
@@ -36,8 +42,8 @@ dataclass, looks the result up in
 method from :mod:`encre.protocol.handlers`, and serialises the reply with
 :func:`encode_server_message` (or one of the :func:`encode_*` helpers below)
 back through the same connection.  :mod:`encre.transport.http.openai_api`
-reuses the server-side encoders
-reuses the client-side types for its driver-facing surface.
+reuses the server-side encoders and the client-side types for its
+driver surface.
 
 The protocol contract:
 
@@ -48,11 +54,12 @@ The protocol contract:
   AES-256-GCM encrypted at the frame level (see
   :func:`_parse_client_encrypted` and :func:`encode_server_encrypted`); when
   encryption is in play the wire text is base64 ciphertext instead of JSON.
-- Version negotiation happens through an optional ``protocol_version`` field
+- Version negotiation happens via an optional ``protocol_version`` field
   that either side may include.  Clients that omit it are treated as current
   (backwards compatible); a client declaring a newer version than
   :data:`PROTOCOL_VERSION` is accepted with a logged warning, because unknown
-  fields are ignored by the older peer rather than rejected.
+  fields are ignored by the peer that speaks the older revision rather than
+  rejected.
 - Unknown or malformed frames are dropped rather than raising.  This module
   never raises on untrusted input: :func:`parse_client_message` returns
   ``None`` for anything it cannot decode, and the handler decides how to
@@ -69,7 +76,7 @@ The protocol contract:
 
 Public API:
 
-- :data:`PROTOCOL_VERSION` -- the version this server speaks.
+- :data:`PROTOCOL_VERSION` -- the revision this server speaks.
 - :data:`ClientMessageType`, :data:`ServerMessageType` -- the frame-name
   vocabularies, used as ``Literal`` annotations for the dispatch tables.
 - ``Client*`` dataclasses -- one per inbound frame, each with a
@@ -84,19 +91,14 @@ Public API:
   frame is ever emitted as plaintext.
 """
 
-import json
-from dataclasses import dataclass, field
-from typing import Any, Literal
-
-from encre.crypto import decrypt, encrypt
-
-# The protocol revision this server speaks.  Both sides may announce the value
-# in a ``protocol_version`` JSON field; the handler latches the first value it
-# sees so later frames in the same connection do not re-negotiate.
+# The protocol revision this server speaks.  Either side may advertise the value
+# in a ``protocol_version`` JSON field; the handler adopts the first value it
+# sees so later frames on the same connection do not renegotiate it.
 PROTOCOL_VERSION = 1
 
 
-# ── Frame-level transport encryption ─────────────────────────────────────────
+# ── Frame-level encryption: plaintext JSON <-> base64 AES-256-GCM ciphertext ──
+
 
 def _parse_client_encrypted(
     raw: str | bytes,
@@ -111,16 +113,17 @@ def _parse_client_encrypted(
     connection because a client's crypto capability is only known after its
     first frame is decoded.
 
-    Once the connection's first frame has proven encryption
+    Once the connection's first frame proves encryption
     (``require_encryption=True``), plaintext and undecryptable frames are
     rejected instead of being parsed.  Otherwise the "encryption is mandatory"
     handshake could be bypassed by simply sending plaintext on the second
     frame.
 
-    The plaintext probe is ``str.strip().startswith("{")`` -- a JSON object
-    always opens with that character.  base64 ciphertext opens with a random
-    alphabet entry, so a collision with ``"{"`` costs one frame that the JSON
-    decoder then rejects; it never turns a real message into the wrong shape.
+    A frame is treated as plaintext when ``str.strip().startswith("{")`` -- a
+    JSON object always opens with that character.  base64 ciphertext opens
+    with a random alphabet entry, so a collision with ``"{"`` costs one frame
+    that the JSON decoder then rejects; it never turns a real message into
+    the wrong shape.
 
     Args:
         raw: The frame as delivered by the WebSocket layer.  ``str`` for text
@@ -128,24 +131,25 @@ def _parse_client_encrypted(
 
     Returns:
         The plaintext JSON text when decryption succeeded, the decoded input
-        when it was already plaintext, the original ``raw`` unchanged when it is
-        empty or contains no valid UTF-8, and ``None`` when the input is ``None``.
+        when it was already plaintext, the original ``raw`` unchanged when it
+        is empty or contains no valid UTF-8, and ``None`` when the input is
+        ``None``.
     """
     if not raw:
         return raw
     try:
         decoded = raw.decode("utf-8") if isinstance(raw, bytes) else raw
     except UnicodeDecodeError:
-        # Undecodable bytes are handed back untouched so the caller can log the
-        # frame size and drop it, instead of losing the failure here.
+        # Undecodable bytes are returned untouched so the caller can log the
+        # frame size and drop it, rather than losing the diagnosis here.
         return raw
 
-    # A JSON frame always opens with "{", so that character after stripping is
-    # treated as plaintext.  base64 ciphertext is nonce (12) + ciphertext (>=1)
-    # + tag (16) = at least 29 bytes, and its first character is a random base64
-    # alphabet entry; it matches "{" about once in 64.  When it does, the frame
-    # is misread as plaintext and the JSON decoder downstream rejects it, which
-    # the handler reports rather than silently dropping.
+    # A JSON object always opens with "{", so a stripped frame starting with it
+    # is treated as plaintext.  base64 ciphertext is nonce (12) + ciphertext
+    # (>=1) + tag (16) = at least 29 bytes, and its first character is a random
+    # base64 alphabet entry, matching "{" about once in 64.  On that collision
+    # the frame is misread as plaintext and the JSON decoder downstream rejects
+    # it, which the handler reports rather than silently dropping.
     stripped = decoded.strip()
     if not stripped:
         return decoded
@@ -157,9 +161,9 @@ def _parse_client_encrypted(
     try:
         return decrypt(stripped)
     except Exception:
-        # A decrypt failure means the frame was not ciphertext after all (or the
-        # key rotated mid-connection).  Return the text and let the JSON decoder
-        # downstream decide; it will raise and the handler will report the frame.
+        # A decrypt failure means the frame was not ciphertext after all, or the
+        # key rotated mid-connection.  Return the text and let the JSON decoder
+        # downstream decide; it will raise and the handler reports the frame.
         if require_encryption:
             raise
         return decoded
@@ -170,20 +174,23 @@ def serialize_server_message(msg_type: str, **kwargs: Any) -> str:
 
     Kept separate from encryption so the producer can snapshot the payload
     cheaply and hand it to the connection's writer task, which encrypts and
-    writes it.  The returned string never leaves the transport layer.
+    writes it.  The returned string stays within the transport layer.
 
     Args:
         msg_type: The value written to the ``type`` field.
         **kwargs: Payload fields merged into the same object.
 
     Returns:
-        The JSON text of the frame.
+        The JSON text of the frame, ready for the writer task to encrypt.
     """
     return json.dumps({"type": msg_type, **kwargs}, ensure_ascii=False)
 
 
 def encode_server_encrypted(msg_type: str, **kwargs: Any) -> str:
-    """Serialise and AES-256-GCM-encrypt one server frame.
+    """Serialise and AES-256-GCM-encrypt one server frame in a single step.
+
+    The caller receives a base64 ciphertext string ready to be sent as a
+    WebSocket text frame; the plaintext stays inside this function.
 
     Args:
         msg_type: The value written to the ``type`` field.
@@ -195,23 +202,51 @@ def encode_server_encrypted(msg_type: str, **kwargs: Any) -> str:
     return encrypt(serialize_server_message(msg_type, **kwargs))
 
 
-# ── Client -> Server message types ───────────────────────────────────────────
+# ── Inbound wire frames: client -> server, one ``Client*`` dataclass each ─────
 
 ClientMessageType = Literal[
-    "run", "respond_permission", "cancel", "resume", "configure", "ping",
-    "list_models", "list_sessions", "new_session",
-    "get_config", "update_providers", "set_active_model", "delete_model",
+    "run",
+    "respond_permission",
+    "cancel",
+    "resume",
+    "configure",
+    "ping",
+    "list_models",
+    "list_sessions",
+    "new_session",
+    "get_config",
+    "update_providers",
+    "set_active_model",
+    "delete_model",
     "fetch_models",
-    "update_skills", "install_skill", "uninstall_skill", "update_skill", "get_skill_detail",
+    "update_skills",
+    "install_skill",
+    "uninstall_skill",
+    "update_skill",
+    "get_skill_detail",
     "get_skill_file",
-    "update_mcp", "update_agent",
+    "get_plugin_readme",
+    "update_mcp",
+    "update_agent",
+    "plugin_config_get",
+    "plugin_config_set",
     "search",
-    "rollback_log", "rollback_checkout",
+    "rollback_log",
+    "rollback_checkout",
     "validate_model",
-    "edit_message", "delete_message",
-    "delete_session", "export_session", "rename_session",
-    "archive_session", "unarchive_session", "list_archived_sessions",
-    "agent_create", "agent_delete", "agent_update", "agent_list", "agent_set_active",
+    "edit_message",
+    "delete_message",
+    "delete_session",
+    "export_session",
+    "rename_session",
+    "archive_session",
+    "unarchive_session",
+    "list_archived_sessions",
+    "agent_create",
+    "agent_delete",
+    "agent_update",
+    "agent_list",
+    "agent_set_active",
     "update_sub_agents",
     "get_memory_list",
     "get_memory_detail",
@@ -239,27 +274,31 @@ ClientMessageType = Literal[
     "steer",
     "spec_approve",
     "spec_reject",
-    "plan_approve",
-    "plan_reject",
     "set_mode",
+    "mode_run_state",
     "browser_cdp_url",
     "export_data",
     "import_data",
     "plugin_install",
     "plugin_uninstall",
     "market_install",
+    "datacenter_survey",
+    "datacenter_module",
+    "datacenter_session",
+    "eok_status",
+    "eok_veto",
 ]
 
 
 @dataclass
 class ClientSteer:
-    """Inject an instruction into a turn that is already running.
+    """Redirect an in-flight run with a follow-up instruction.
 
-    Unlike :class:`ClientRun`, this does not open a new turn.  The instruction
-    is pushed into the steering queue on the agent's loop and is picked up
-    before the next model call, so it can redirect an in-flight run without
-    cancelling and resubmitting it.  Emitted by the chat composer when the send
-    button is pressed again while a turn is active.
+    This is the mid-run companion to :class:`ClientRun`: instead of opening a
+    new turn it enqueues the text on the agent loop's steering queue, which is
+    consumed before the next model call.  A running turn can therefore be
+    nudged in a new direction without cancelling and resubmitting it.  The
+    composer emits this when Send is pressed while a turn is already active.
 
     Attributes:
         session_id: The turn to steer.  ``None`` lets the handler resolve the
@@ -272,8 +311,8 @@ class ClientSteer:
     prompt: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientSteer":
-        """Build a :class:`ClientSteer` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientSteer:
+        """Build a :class:`ClientSteer` from a decoded wire frame."""
         return cls(
             type="steer",
             session_id=d.get("session_id"),
@@ -287,8 +326,8 @@ class ClientSpecApprove:
 
     The spec mode (:class:`ClientSetMode` with ``mode="spec"``) makes the agent
     describe the change before implementing it.  The handler blocks on this
-    frame; receiving an approval releases the gate and lets the run continue
-    into implementation.  Consumed by
+    frame; receiving approval releases the gate and lets the run move into
+    implementation.  Consumed by
     :class:`~encre.protocol.handlers.permissions.PermissionHandlers`.
     """
 
@@ -296,8 +335,8 @@ class ClientSpecApprove:
     session_id: str | None = None
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientSpecApprove":
-        """Build a :class:`ClientSpecApprove` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientSpecApprove:
+        """Build a :class:`ClientSpecApprove` from a decoded wire frame."""
         return cls(type="spec_approve", session_id=d.get("session_id"))
 
 
@@ -306,7 +345,7 @@ class ClientSpecReject:
     """Reject the spec on the table and send it back for revision.
 
     The ``feedback`` text is folded into the session so the agent can revise
-    the spec instead of guessing, and the gate keeps blocking rather than
+    the spec instead of guessing, and the gate stays blocking instead of
     releasing.
     """
 
@@ -315,8 +354,8 @@ class ClientSpecReject:
     feedback: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientSpecReject":
-        """Build a :class:`ClientSpecReject` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientSpecReject:
+        """Build a :class:`ClientSpecReject` from a decoded wire frame."""
         return cls(
             type="spec_reject",
             session_id=d.get("session_id"),
@@ -325,56 +364,12 @@ class ClientSpecReject:
 
 
 @dataclass
-class ClientPlanApprove:
-    """Approve the execution plan currently under review.
-
-    The plan gate is distinct from the spec gate: it covers the step-by-step
-    work plan the agent produced for a multi-step task, and it is addressed by
-    :attr:`review_id` rather than by session, because one session can have
-    several overlapping plan reviews.
-    """
-
-    type: str = "plan_approve"
-    session_id: str | None = None
-    review_id: str = ""
-
-    @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientPlanApprove":
-        """Build a :class:`ClientPlanApprove` from decoded wire JSON."""
-        return cls(
-            type="plan_approve",
-            session_id=d.get("session_id"),
-            review_id=d.get("review_id", "") or "",
-        )
-
-
-@dataclass
-class ClientPlanReject:
-    """Reject the plan under review, requesting a revision with feedback."""
-
-    type: str = "plan_reject"
-    session_id: str | None = None
-    review_id: str = ""
-    feedback: str = ""
-
-    @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientPlanReject":
-        """Build a :class:`ClientPlanReject` from decoded wire JSON."""
-        return cls(
-            type="plan_reject",
-            session_id=d.get("session_id"),
-            review_id=d.get("review_id", "") or "",
-            feedback=d.get("feedback", "") or "",
-        )
-
-
-@dataclass
 class ClientRun:
-    """Submit a prompt to the agent; the primary user action.
+    """Submit a prompt to the agent, the primary user action.
 
     Starts one turn of the agent loop.  The handler creates or reuses the
-    target session, runs the turn through the Encre Agent Core agent loop, and streams
-    the resulting ``text_delta`` / ``tool_call_*`` frames back to this
+    target session, runs the turn through the Encre Agent Core agent loop and
+    streams the resulting ``text_delta`` / ``tool_call_*`` frames back to this
     connection.  Consumed by :class:`~encre.protocol.handlers.run.RunHandlers`.
 
     Attributes:
@@ -382,7 +377,7 @@ class ClientRun:
             and the reply carries the new id in ``session_ready``.
         specialty: Named persona variant; selects which of the configured
             agents is bound to the turn.
-        mode: Slash-command mode for this turn only (``"plan"`` or ``"spec"``).
+        mode: Slash-command mode for this turn only (``"goal"`` or ``"spec"``).
             Distinct from the persisted mode set by :class:`ClientSetMode`.
         mode_prompt: Extra prompt body appended to the selected mode for this
             single turn, so a run can carry a one-off instruction without
@@ -401,12 +396,13 @@ class ClientRun:
     attachments: list[dict[str, Any]] | None = None
     mode: str | None = None
     mode_prompt: str | None = None
-    channel: str | None = None  # "iclaw" when in iClaw mode
-    temp_chat: bool = False  # True = ephemeral, never persist to disk
+    channel: str | None = None  # "iclaw" routes the run through the iClaw bridge
+    temp_chat: bool = False  # True = ephemeral, never written to disk
+    synthetic: bool = False  # state-machine continuation, not a user prompt
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientRun":
-        """Build a :class:`ClientRun` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientRun:
+        """Build a :class:`ClientRun` from a decoded wire frame."""
         return cls(
             type="run",
             prompt=d.get("prompt", ""),
@@ -418,12 +414,13 @@ class ClientRun:
             mode_prompt=d.get("mode_prompt"),
             channel=d.get("channel"),
             temp_chat=bool(d.get("temp_chat", False)),
+            synthetic=bool(d.get("synthetic", False)),
         )
 
 
 @dataclass
 class ClientQueueList:
-    """Request one conversation's queued prompts (queue panel refresh).
+    """Fetch the pending prompt queue for one conversation's queue panel.
 
     Attributes:
         session_id: The conversation whose queue to report.
@@ -433,16 +430,17 @@ class ClientQueueList:
     session_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientQueueList":
-        """Build a :class:`ClientQueueList` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientQueueList:
+        """Build a :class:`ClientQueueList` from a decoded wire frame."""
         return cls(type="queue_list", session_id=d.get("session_id", ""))
 
 
 @dataclass
 class ClientQueuePop:
-    """Pop the head of one conversation's queue and run it immediately.
+    """Take the head of one conversation's queue and start it right away.
 
-    Backs the queue panel's "send now" action.
+    Backs the queue panel's Send Now action: the pending prompt is removed
+    from the queue and run as a fresh turn.
 
     Attributes:
         session_id: The conversation whose queue head to take.
@@ -452,18 +450,18 @@ class ClientQueuePop:
     session_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientQueuePop":
-        """Build a :class:`ClientQueuePop` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientQueuePop:
+        """Build a :class:`ClientQueuePop` from a decoded wire frame."""
         return cls(type="queue_pop", session_id=d.get("session_id", ""))
 
 
 @dataclass
 class ClientQueueRemove:
-    """Delete one queued prompt by index.
+    """Drop one queued prompt by its position.
 
     Attributes:
         session_id: The conversation whose queue to edit.
-        index: Zero-based position of the entry to drop.
+        index: Zero-based position of the entry to remove.
     """
 
     type: str = "queue_remove"
@@ -471,20 +469,19 @@ class ClientQueueRemove:
     index: int = 0
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientQueueRemove":
-        """Build a :class:`ClientQueueRemove` from decoded wire JSON."""
-        return cls(type="queue_remove", session_id=d.get("session_id", ""),
-                   index=int(d.get("index", 0)))
+    def from_dict(cls, d: dict[str, Any]) -> ClientQueueRemove:
+        """Build a :class:`ClientQueueRemove` from a decoded wire frame."""
+        return cls(type="queue_remove", session_id=d.get("session_id", ""), index=int(d.get("index", 0)))
 
 
 @dataclass
 class ClientQueueMove:
-    """Reorder one queued prompt (drag-and-drop support).
+    """Move one queued prompt to a new position (drag-and-drop support).
 
     Attributes:
         session_id: The conversation whose queue to edit.
         from_index: Zero-based position of the entry to relocate.
-        to_index: Target position; clamped into range server-side.
+        to_index: Target position; clamped into range by the server.
     """
 
     type: str = "queue_move"
@@ -493,22 +490,25 @@ class ClientQueueMove:
     to_index: int = 0
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientQueueMove":
-        """Build a :class:`ClientQueueMove` from decoded wire JSON."""
-        return cls(type="queue_move", session_id=d.get("session_id", ""),
-                   from_index=int(d.get("from_index", 0)),
-                   to_index=int(d.get("to_index", 0)))
+    def from_dict(cls, d: dict[str, Any]) -> ClientQueueMove:
+        """Build a :class:`ClientQueueMove` from a decoded wire frame."""
+        return cls(
+            type="queue_move",
+            session_id=d.get("session_id", ""),
+            from_index=int(d.get("from_index", 0)),
+            to_index=int(d.get("to_index", 0)),
+        )
 
 
 @dataclass
 class ClientQueueSteer:
-    """Turn a queued prompt into a mid-run steer instruction.
+    """Convert a queued prompt into a mid-run steering instruction.
 
-    Backs the queue panel's "guide" action: the entry is popped from the
-    queue and pushed into the running loop's steer queue so it lands as
-    the next model call's context injection rather than as a new turn.
-    When no loop is live the entry is dropped but the queue is still
-    rebroadcast so the panel stays in sync.
+    Backs the queue panel's Guide action: the entry is popped from the
+    queue and pushed onto the running loop's steer queue so it becomes the
+    next model call's context injection instead of a new turn.  When no loop
+    is live the entry is dropped, but the queue is still rebroadcast so the
+    panel stays in sync.
 
     Attributes:
         session_id: The conversation whose queue entry to guide.
@@ -520,36 +520,36 @@ class ClientQueueSteer:
     index: int = 0
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientQueueSteer":
-        """Build a :class:`ClientQueueSteer` from decoded wire JSON."""
-        return cls(type="queue_steer", session_id=d.get("session_id", ""),
-                   index=int(d.get("index", 0)))
+    def from_dict(cls, d: dict[str, Any]) -> ClientQueueSteer:
+        """Build a :class:`ClientQueueSteer` from a decoded wire frame."""
+        return cls(type="queue_steer", session_id=d.get("session_id", ""), index=int(d.get("index", 0)))
 
 
 @dataclass
 class ClientRespondPermission:
-    """Answer a permission request the agent raised while running a tool.
+    """Reply to a permission request the agent raised while running a tool.
 
-    The handler pairs this with the outstanding ``permission_request`` frame
-    and resumes the blocked tool call.  ``tool_name`` addresses the request and
-    ``decision`` carries the boolean answer.
+    The handler matches this to the outstanding ``permission_request`` frame
+    and resumes the blocked tool call.  ``tool_name`` addresses the request
+    and ``decision`` carries the boolean answer.
 
     Attributes:
         remember: When true the decision is persisted to the session's policy
             table so the same tool is never asked again in this session.
-            Without it the choice applies to this single call only.
+            Without it the choice applies to this one call only.
     """
 
     type: str = "respond_permission"
     tool_name: str = ""
     decision: bool = False
-    # When True the decision is persisted into the session policy table so
-    # the same tool is not asked again during this session ("always allow").
+    # When True the decision is written into the session policy table so the
+    # same tool is not asked again in this session ("always allow").
     remember: bool = False
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientRespondPermission":
-        """Build a :class:`ClientRespondPermission` from decoded wire JSON.
+    def from_dict(cls, d: dict[str, Any]) -> ClientRespondPermission:
+        """Build a :class:`ClientRespondPermission` from a decoded wire
+        frame.
 
         The decision is coerced with ``bool`` because a renderer may send a
         string such as ``"true"`` and a non-empty string is truthy.
@@ -563,36 +563,13 @@ class ClientRespondPermission:
 
 
 @dataclass
-class ClientRespondPlan:
-    """Answer a plan approval request by proposal id.
-
-    ``proposal_id`` addresses the outstanding proposal and ``approved`` carries
-    the decision, so a client can acknowledge an older proposal after a newer
-    one has already superseded it without creating ambiguity.
-    """
-
-    type: str = "respond_plan"
-    proposal_id: str = ""
-    approved: bool = False
-
-    @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientRespondPlan":
-        """Build a :class:`ClientRespondPlan` from decoded wire JSON."""
-        return cls(
-            type="respond_plan",
-            proposal_id=str(d.get("proposal_id", "")),
-            approved=bool(d.get("approved", False)),
-        )
-
-
-@dataclass
 class ClientPluginConfirm:
-    """User decision on a pending third-party plugin (dynamic authorisation).
+    """User verdict on a pending third-party plugin (dynamic authorisation).
 
-    Sent by the frontend after the activation-confirmation popup.  ``name``
-    identifies the pending plugin; ``approved`` selects confirm (import +
-    activate) versus deny (drop the inert shell — the plugin's code is
-    never imported).
+    Sent by the frontend after the activation confirmation popup is shown.
+    ``name`` identifies the pending plugin; ``approved`` selects confirm
+    (import + activate) versus deny (drop the inert shell -- the plugin's
+    code is never imported).
     """
 
     type: str = "plugin_confirm"
@@ -600,8 +577,8 @@ class ClientPluginConfirm:
     approved: bool = False
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientPluginConfirm":
-        """Build a :class:`ClientPluginConfirm` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientPluginConfirm:
+        """Build a :class:`ClientPluginConfirm` from a decoded wire frame."""
         return cls(
             type="plugin_confirm",
             name=str(d.get("name", "")),
@@ -610,77 +587,84 @@ class ClientPluginConfirm:
 
 
 @dataclass
-class ClientSetPlanMode:
-    """Toggle the session-level plan gate.
-
-    Legacy boolean form of :class:`ClientSetMode`.  The handler maps
-    ``active`` onto the unified mode string (``"plan"`` or ``""``) and routes
-    it through the same entry point, so config, the session metadata mirror,
-    and the ``mode_changed`` / ``plan_mode_changed`` broadcasts all agree
-    instead of drifting.  ``reason`` is carried for the wire but is not read
-    by the handler.
-    """
-
-    type: str = "set_plan_mode"
-    active: bool = False
-    reason: str = ""
-
-    @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientSetPlanMode":
-        """Build a :class:`ClientSetPlanMode` from decoded wire JSON."""
-        return cls(
-            type="set_plan_mode",
-            active=bool(d.get("active", False)),
-            reason=str(d.get("reason", "")),
-        )
-
-
-@dataclass
 class ClientSetMode:
-    """Set or clear the persistent slash-command mode (plan/spec).
+    """Set or clear the persistent slash-command mode (goal/spec).
 
-    Unlike ``ClientRun.mode`` which is per-run, this persists the mode
-    in session metadata so it stays active across multiple runs.
-    The frontend sends this when the user clicks the mode chip's X button
-    or activates a mode via shortcut.
+    Unlike ``ClientRun.mode``, which applies to a single run, this persists
+    the mode in session metadata so it stays active across runs.  The
+    frontend sends it when the user exits the persistent mode (the dock bar's
+    X).  A mode chosen before sending is a draft chip; it travels with the
+    next ``ClientRun.mode`` and is persisted by that run.
+
+    The drive is fixed by the mode (goal: one-sentence auto drive, spec:
+    file drive); the client does not carry or choose it.
     """
 
     type: str = "set_mode"
     session_id: str | None = None
-    mode: str = ""  # "plan", "spec", or "" to clear
+    mode: str = ""  # "goal", "spec", or "" to clear the mode
+    prompt: str | None = None  # replacement goal-mode drive sentence (edit button)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientSetMode":
-        """Build a :class:`ClientSetMode` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientSetMode:
+        """Build a :class:`ClientSetMode` from a decoded wire frame."""
         return cls(
             type="set_mode",
             session_id=str(d.get("session_id", "")) or None,
             mode=str(d.get("mode", "")),
+            prompt=str(d.get("prompt") or "") or None,
+        )
+
+
+@dataclass
+class ClientSetModeRunState:
+    """Pause or resume the goal/spec mode's drive state machine.
+
+    Pausing never aborts the turn already running: it only stops the loop
+    from pushing the NEXT automatic round.  ``paused`` is persisted in
+    session metadata (like the mode itself), so a session switch restores the
+    exact run state instead of silently resuming.  Resuming from an idle turn
+    is followed by a normal ``run`` frame from the desktop: file drive asks
+    the agent to finish the checklist, and auto drive sends the user's drive
+    sentence verbatim.
+    """
+
+    type: str = "mode_run_state"
+    session_id: str | None = None
+    paused: bool = False
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ClientSetModeRunState:
+        """Build a :class:`ClientSetModeRunState` from a decoded wire frame."""
+        return cls(
+            type="mode_run_state",
+            session_id=str(d.get("session_id", "")) or None,
+            paused=bool(d.get("paused", False)),
         )
 
 
 @dataclass
 class ClientExportData:
-    """Request a full plaintext zip of the entire data directory.
+    """Ask for a full plaintext zip of the entire data directory.
 
     The server builds the archive on disk and returns its path (plus progress
     via ``data_export_progress`` events) through a ``data_exported_zip`` event.
-    ``request_id`` lets the caller correlate the response with the original
-    request.
+    ``request_id`` lets the caller correlate the response with the request
+    that produced it.
     """
 
     type: str = "export_data"
     request_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientExportData":
-        """Build a :class:`ClientExportData` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientExportData:
+        """Build a :class:`ClientExportData` from a decoded wire frame."""
         return cls(type="export_data", request_id=str(d.get("request_id", "")))
 
 
 @dataclass
 class ClientImportData:
-    """Import a plaintext backup zip into this machine's data directory.
+    """Restore a plaintext backup zip into this machine's data directory.
 
     ``zip_path`` is a local filesystem path to the archive produced by
     :func:`encre.migration.export_all` (the desktop renderer passes the path
@@ -689,8 +673,9 @@ class ClientImportData:
     ``data_import_progress`` events, then ``data_import_done``.
 
     ``mode`` controls how imported files interact with data already on this
-    machine: ``"overwrite"`` (merge, default), ``"replace"`` (wipe the data dir
-    first for a faithful clone) or ``"skip"`` (never overwrite existing files).
+    machine: ``"overwrite"`` (merge, default), ``"replace"`` (wipe the data
+    dir first for a faithful clone) or ``"skip"`` (never overwrite existing
+    files).
     """
 
     type: str = "import_data"
@@ -698,12 +683,124 @@ class ClientImportData:
     mode: str = "overwrite"
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientImportData":
-        """Build a :class:`ClientImportData` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientImportData:
+        """Build a :class:`ClientImportData` from a decoded wire frame."""
         return cls(
             type="import_data",
             zip_path=str(d.get("zip_path", "")),
             mode=str(d.get("mode", "overwrite")),
+        )
+
+
+@dataclass
+class ClientDataCenterSurvey:
+    """Request the data-center survey (per-category / per-module statistics).
+
+    This is the landing view of the data-center page: file and byte counts
+    grouped by category and module, observed directly on the data root.
+    Encrypted stores are never decrypted for this count.  Answered once with a
+    ``datacenter_survey`` frame.
+    """
+
+    type: str = "datacenter_survey"
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ClientDataCenterSurvey:
+        """Build a :class:`ClientDataCenterSurvey` from a decoded wire frame."""
+        return cls(type="datacenter_survey")
+
+
+@dataclass
+class ClientDataCenterModule:
+    """Request one data-center module's records for its inspection table.
+
+    ``module_id`` is a registry id joined by string against the renderer's
+    registry and used to locate stores on disk, so the handler rejects
+    anything other than alphanumerics and underscores outright.  Answered
+    once with a ``datacenter_rows`` frame.
+    """
+
+    type: str = "datacenter_module"
+    module_id: str = ""
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ClientDataCenterModule:
+        """Build a :class:`ClientDataCenterModule` from a decoded wire frame."""
+        return cls(type="datacenter_module", module_id=str(d.get("module_id", "")))
+
+
+@dataclass
+class ClientDataCenterSession:
+    """Request one session's read-only conversation trace.
+
+    Without a ``turn`` the server answers with the overview (meta + one summary
+    per turn file + the flat event stream); with ``turn`` it answers with that
+    single turn's full messages.  ``turn`` is bounds-checked by the handler,
+    and the session id is uuid-shaped under the same contract the HTTP route
+    enforces.  Answered once with a ``datacenter_trace`` frame.
+    """
+
+    type: str = "datacenter_session"
+    session_id: str = ""
+    turn: int | None = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ClientDataCenterSession:
+        """Build a :class:`ClientDataCenterSession` from a decoded wire frame."""
+        raw_turn = d.get("turn")
+        turn: int | None = None
+        if isinstance(raw_turn, (int, float)) and not isinstance(raw_turn, bool):
+            turn = int(raw_turn)
+        return cls(
+            type="datacenter_session",
+            session_id=str(d.get("session_id", "")),
+            turn=turn,
+        )
+
+
+@dataclass
+class ClientEokStatus:
+    """Request the Eok self-evolution status snapshot.
+
+    The desktop Eok card's data source: engine liveness, the Eok governor's
+    heartbeat, the user's authorization package, the queued Eok duties and
+    the arbitration tasks still pending -- each pending task carries the
+    ``task_id`` a :class:`ClientEokVeto` aims at.  Answered once with an
+    ``eok_status`` frame.
+    """
+
+    type: str = "eok_status"
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ClientEokStatus:
+        """Build a :class:`ClientEokStatus` from a decoded wire frame."""
+        return cls(type="eok_status")
+
+
+@dataclass
+class ClientEokVeto:
+    """Apply the user's veto over one self-evolution decision.
+
+    ``task_id`` targets a pending/landed arbitration task (preferred, from
+    the ``eok_status`` pending list); ``entry_id`` vetoes one memory node
+    directly when no task id is known.  The veto is a real graph operation
+    executed by the shared evolution engine -- never a chat message.
+    Answered once with an ``eok_veto`` frame.
+    """
+
+    type: str = "eok_veto"
+    task_id: str = ""
+    entry_id: str = ""
+    reason: str = ""
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ClientEokVeto:
+        """Build a :class:`ClientEokVeto` from a decoded wire frame."""
+        return cls(
+            type="eok_veto",
+            task_id=str(d.get("task_id", "")),
+            entry_id=str(d.get("entry_id", "")),
+            reason=str(d.get("reason", "")),
         )
 
 
@@ -713,8 +810,8 @@ class ClientSetCdpUrl:
 
     The agent's browser skill drives a Chromium page over the Chrome DevTools
     Protocol.  Instead of spawning its own browser, it can attach to one the
-    Encre Agent Desktop already started and expose here, which keeps cookies and login
-    state alive across agent runs.
+    Encre Agent Desktop already started and expose here, which keeps cookies
+    and login state alive across agent runs.
     """
 
     type: str = "browser_cdp_url"
@@ -722,8 +819,8 @@ class ClientSetCdpUrl:
     session_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientSetCdpUrl":
-        """Build a :class:`ClientSetCdpUrl` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientSetCdpUrl:
+        """Build a :class:`ClientSetCdpUrl` from a decoded wire frame."""
         return cls(
             type="browser_cdp_url",
             url=str(d.get("url", "")),
@@ -739,20 +836,20 @@ class ClientSetCommand:
     active but triggers no tool interception and no spec gate.  Unlike
     ``ClientRun.mode_prompt`` (one-shot, per-run), this persists the command
     in session metadata so it stays active across runs until cleared.
-    The frontend sends this when the user activates a command chip (built-in
+    The frontend sends it when the user activates a command chip (built-in
     action or user-defined).  An empty ``name`` clears the active command.
     """
 
     type: str = "set_command"
     session_id: str | None = None
     name: str = ""
-    prompt: str = ""  # rendered prompt body ({{args}} already substituted)
+    prompt: str = ""  # rendered prompt body ({{args}} already expanded)
     icon: str = ""
     title: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientSetCommand":
-        """Build a :class:`ClientSetCommand` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientSetCommand:
+        """Build a :class:`ClientSetCommand` from a decoded wire frame."""
         return cls(
             type="set_command",
             session_id=str(d.get("session_id", "")) or None,
@@ -765,7 +862,7 @@ class ClientSetCommand:
 
 @dataclass
 class ClientRespondQuestion:
-    """Answer a question an interactive tool asked on its behalf.
+    """Reply to a question an interactive tool asked on its behalf.
 
     Pairs with a tool call that used the ask-question behaviour: the tool is
     suspended with an outstanding question, and this frame supplies the user's
@@ -780,8 +877,8 @@ class ClientRespondQuestion:
     answers: str | list[str] = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientRespondQuestion":
-        """Build a :class:`ClientRespondQuestion` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientRespondQuestion:
+        """Build a :class:`ClientRespondQuestion` from a decoded wire frame."""
         raw = d.get("answers", "")
         if isinstance(raw, list):
             answers: str | list[str] = [str(a) for a in raw]
@@ -796,7 +893,7 @@ class ClientRespondQuestion:
 
 @dataclass
 class ClientEngineInstallResponse:
-    """User decision for a pending runtime-engine install prompt.
+    """User verdict for a pending runtime-engine install prompt.
 
     The handler waits for this frame before attempting to install an optional
     engine dependency, so the install never happens without consent.  ``choice``
@@ -809,8 +906,8 @@ class ClientEngineInstallResponse:
     choice: str = "cancelled"
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientEngineInstallResponse":
-        """Build a :class:`ClientEngineInstallResponse` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientEngineInstallResponse:
+        """Build a :class:`ClientEngineInstallResponse` from a decoded wire frame."""
         return cls(
             type="engine_install_response",
             request_id=d.get("request_id", ""),
@@ -820,20 +917,21 @@ class ClientEngineInstallResponse:
 
 @dataclass
 class ClientCancel:
-    """Cancel the turn currently running in a session.
+    """Abort the turn currently running in a session.
 
-    The handler marks the run as cancelled; the agent loop observes the flag at
-    its next checkpoint and stops, so the in-flight tool call finishes cleanly
-    rather than being killed mid-write.  An empty ``session_id`` addresses the
-    connection's current session.
+    The handler cancels the agent task, signals the loop's cancel flag and
+    the running terminal command's abort event, and reports ``finish``
+    immediately -- a running shell is killed rather than allowed to run to
+    completion.  An empty ``session_id`` addresses the connection's current
+    session.
     """
 
     type: str = "cancel"
     session_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientCancel":
-        """Build a :class:`ClientCancel` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientCancel:
+        """Build a :class:`ClientCancel` from a decoded wire frame."""
         return cls(
             type="cancel",
             session_id=d.get("session_id", ""),
@@ -846,15 +944,15 @@ class ClientToolStop:
 
     Narrower than :class:`ClientCancel`: the surrounding turn keeps running and
     the agent continues past the aborted tool call, which is what a user wants
-    when one long-running command hangs but the rest of the plan is sound.
+    when one long-running command hangs while the rest of the plan is sound.
     """
 
     type: str = "tool_stop"
     session_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientToolStop":
-        """Build a :class:`ClientToolStop` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientToolStop:
+        """Build a :class:`ClientToolStop` from a decoded wire frame."""
         return cls(
             type="tool_stop",
             session_id=d.get("session_id", ""),
@@ -863,12 +961,13 @@ class ClientToolStop:
 
 @dataclass
 class ClientResume:
-    """Resume a session that was suspended waiting for user input.
+    """Continue a session that was parked waiting for user input.
 
     The handler re-enters the session at the point where it parked (after a
-    permission prompt, a question, or a plan/spec gate) and continues the run.
+    permission prompt, a question, or the spec gate) and continues the run.
     ``request_id`` correlates the resume with the request that parked the
-    session, which lets the renderer discard a stale resume.
+    session, which lets the renderer discard a resume that is no longer
+    current.
     """
 
     type: str = "resume"
@@ -876,8 +975,8 @@ class ClientResume:
     request_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientResume":
-        """Build a :class:`ClientResume` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientResume:
+        """Build a :class:`ClientResume` from a decoded wire frame."""
         return cls(
             type="resume",
             session_id=d.get("session_id", ""),
@@ -887,13 +986,13 @@ class ClientResume:
 
 @dataclass
 class ClientConfigure:
-    """Push a settings update to the running server.
+    """Apply a settings update to the running server.
 
     ``config`` is a partial patch, not a full settings dump: the handler routes
     each key to its real sink (live session config, runtime tool state, gateway
     adapter configs, persistence).  Empty-string and ``None`` values are
     skipped, so a partially filled form cannot zero out working settings.
-    One persistence call runs at the end, so a half-applied patch never
+    One persistence call runs at the end, so a partially applied patch never
     reaches disk.
     """
 
@@ -901,8 +1000,8 @@ class ClientConfigure:
     config: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientConfigure":
-        """Build a :class:`ClientConfigure` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientConfigure:
+        """Build a :class:`ClientConfigure` from a decoded wire frame."""
         return cls(
             type="configure",
             config=d.get("config", {}),
@@ -911,26 +1010,26 @@ class ClientConfigure:
 
 @dataclass
 class ClientWechatScan:
-    """Request the QR-code login flow for a scan-login platform adapter.
+    """Start the QR-code login flow for a scan-login platform adapter.
 
     Covers every adapter implementing the QR handshake (``weixin`` via iLink,
     ``qqbot`` via the official bind-task flow).  The handler asks the adapter
     for a fresh code and relays it as a ``wechat_scan_result`` frame.  A QR
     URL can be fetched without a live, fully connected adapter, so if no
     matching instance is running the handler builds a temporary one from
-    stored config.  Every failure mode replies with ``success=False`` rather
+    stored config.  Every failure path replies with ``success=False`` rather
     than raising, so the login dialog always gets a usable answer.
 
     ``adapter_id`` selects the target platform; it defaults to ``weixin`` for
-    backward compatibility with older clients.
+    compatibility with clients that omit it.
     """
 
     type: str = "wechat_scan"
     adapter_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientWechatScan":
-        """Build a :class:`ClientWechatScan` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientWechatScan:
+        """Build a :class:`ClientWechatScan` from a decoded wire frame."""
         return cls(
             type="wechat_scan",
             adapter_id=d.get("adapter_id", "weixin"),
@@ -942,73 +1041,73 @@ class ClientPing:
     """Application-level keepalive probe.
 
     Independent of the WebSocket protocol's own ping/pong, because some proxies
-    terminate at the transport level and never forward them.  The handler
-    replies with ``pong`` so a client can measure round-trip latency.
+    terminate the transport and never forward those.  The handler answers with
+    ``pong`` so a client can measure round-trip latency.
     """
 
     type: str = "ping"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientPing":
-        """Build a :class:`ClientPing` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientPing:
+        """Build a :class:`ClientPing` from a decoded wire frame."""
         return cls(type="ping")
 
 
 @dataclass
 class ClientListModels:
-    """Request the configured model list.
+    """Fetch the configured model list.
 
     The handler answers with ``models_list`` so a renderer that connected
     without a cached model list can repopulate its picker from the server's
-    view rather than guessing.
+    view instead of guessing.
     """
 
     type: str = "list_models"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientListModels":
-        """Build a :class:`ClientListModels` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientListModels:
+        """Build a :class:`ClientListModels` from a decoded wire frame."""
         return cls(type="list_models")
 
 
 @dataclass
 class ClientListSessions:
-    """Request the session list for the current channel view.
+    """Fetch the session list for the current channel view.
 
     The reply carries a ``channel`` field (``"normal"`` or ``"iwork"``) so the
     renderer knows which view it is drawing; use
-    :class:`ClientListAllSessions` when both channels are needed at once.
+    :class:`ClientListAllSessions` when both channels are needed together.
     """
 
     type: str = "list_sessions"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientListSessions":
-        """Build a :class:`ClientListSessions` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientListSessions:
+        """Build a :class:`ClientListSessions` from a decoded wire frame."""
         return cls(type="list_sessions")
 
 
 @dataclass
 class ClientListAllSessions:
-    """List sessions across ALL channels (normal + iwork), unfiltered.
+    """List sessions across every channel (normal + iwork), unfiltered.
 
-    Used by the tray popup which needs both mode's sessions at once.
+    Used by the tray popup, which needs both channels' sessions at once.
     Returns a ``sessions_all`` event with ``{normal: [...], iwork: [...]}``.
     """
 
     type: str = "list_all_sessions"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientListAllSessions":
-        """Build a :class:`ClientListAllSessions` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientListAllSessions:
+        """Build a :class:`ClientListAllSessions` from a decoded wire frame."""
         return cls(type="list_all_sessions")
 
 
 @dataclass
 class ClientNewSession:
-    """Create an empty session without running anything in it.
+    """Make a fresh empty session without running anything in it.
 
-    The reply ``session_ready`` frame carries the new id.  ``request_id`` is
+    The ``session_ready`` reply frame carries the new id.  ``request_id`` is
     echoed back so the caller can tell which creation produced it when several
     are in flight.
     """
@@ -1017,29 +1116,52 @@ class ClientNewSession:
     request_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientNewSession":
-        """Build a :class:`ClientNewSession` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientNewSession:
+        """Build a :class:`ClientNewSession` from a decoded wire frame."""
         return cls(type="new_session", request_id=d.get("request_id", ""))
 
 
 @dataclass
 class ClientGetConfig:
-    """Request the effective runtime configuration.
+    """Fetch the effective runtime configuration.
 
-    The handler builds ``config_data`` on a worker thread because it does disk
-    and file-system work, and falls back to serialising the live config object
-    if the builder fails.  The reply also carries ``available_skills``, the
-    workspace mode and path, and the per-session files directory, so the
-    settings panel wires all of its views up in a single round trip rather
-    than issuing one request per field.
+    The reply also carries ``available_skills``, the workspace mode and path,
+    and the per-session files directory, so the settings panel wires all its
+    views up in one round trip rather than one request per field.
+
+    ``session_id`` optionally targets a specific session: when present the
+    handler resolves the snapshot (and the files directory) for that session
+    instead of the connection-bound one, so a client asking about the session
+    it is VIEWING always gets that session's data.
     """
 
     type: str = "get_config"
+    session_id: str = ""
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientGetConfig":
-        """Build a :class:`ClientGetConfig` from decoded wire JSON."""
-        return cls(type="get_config")
+    def from_dict(cls, d: dict[str, Any]) -> ClientGetConfig:
+        """Build a :class:`ClientGetConfig` from a decoded wire frame."""
+        return cls(type="get_config", session_id=d.get("session_id") or "")
+
+
+@dataclass
+class ClientGetSessionFilesDir:
+    """Ask for ONE session's files directory, nothing else.
+
+    The explorer tree in the renderer needs a single absolute path to root at;
+    routing that need through the full config snapshot dragged it across every
+    snapshot filter and connection-binding rule, and a dropped snapshot left
+    the general-mode tree empty indefinitely.  This dedicated round trip has no
+    intermediate layers: the reply is addressed to the asked-about session.
+    """
+
+    type: str = "get_session_files_dir"
+    session_id: str = ""
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ClientGetSessionFilesDir:
+        """Build a :class:`ClientGetSessionFilesDir` from a decoded wire frame."""
+        return cls(type="get_session_files_dir", session_id=d.get("session_id") or "")
 
 
 @dataclass
@@ -1047,20 +1169,20 @@ class ClientUpdateProviders:
     """Replace the model provider list wholesale.
 
     ``providers`` is a full replacement of the provider table rather than a
-    diff, because providers are cheap and a merge would have to decide how to
-    reconcile removed entries.  ``active_model_index`` names the flattened
-    index into the concatenated model lists that the next run should use.
+    diff, because providers are cheap and a merge would need to reconcile
+    removed entries.  ``active_model_index`` names the flattened index into
+    the concatenated model lists that the next run should use.
     """
 
     type: str = "update_providers"
-    # Full provider list (canonical replace, same semantics as update_mcp):
-    # each entry = {backend_type, api_key, base_url, models: [{model_id, ...}]}.
+    # Complete provider list (canonical replacement, the same semantics as update_mcp):
+    # one entry = {backend_type, api_key, base_url, models: [{model_id, ...}]}.
     providers: list[dict[str, Any]] = field(default_factory=list)
     active_model_index: int = 0
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientUpdateProviders":
-        """Build a :class:`ClientUpdateProviders` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientUpdateProviders:
+        """Build a :class:`ClientUpdateProviders` from a decoded wire frame."""
         return cls(
             type="update_providers",
             providers=d.get("providers", []),
@@ -1070,14 +1192,14 @@ class ClientUpdateProviders:
 
 @dataclass
 class ClientSetActiveModel:
-    """Switch which model the next run uses, by flattened index."""
+    """Select, by flattened index, which model the next run uses."""
 
     type: str = "set_active_model"
     model_index: int = 0
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientSetActiveModel":
-        """Build a :class:`ClientSetActiveModel` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientSetActiveModel:
+        """Build a :class:`ClientSetActiveModel` from a decoded wire frame."""
         return cls(
             type="set_active_model",
             model_index=d.get("model_index", 0),
@@ -1086,19 +1208,19 @@ class ClientSetActiveModel:
 
 @dataclass
 class ClientDeleteModel:
-    """Remove a model from the flattened provider table by index.
+    """Delete a model from the flattened provider table by index.
 
     Indexes are positional over the concatenated model lists, so a deletion
     shifts every later index; the reply ``models_updated`` frame re-sends the
-    whole table so a client never has to compute the shift itself.
+    whole table so a client never computes the shift itself.
     """
 
     type: str = "delete_model"
     model_index: int = 0
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientDeleteModel":
-        """Build a :class:`ClientDeleteModel` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientDeleteModel:
+        """Build a :class:`ClientDeleteModel` from a decoded wire frame."""
         return cls(
             type="delete_model",
             model_index=d.get("model_index", 0),
@@ -1107,11 +1229,11 @@ class ClientDeleteModel:
 
 @dataclass
 class ClientFetchModels:
-    """Probe a model backend for its advertised model list.
+    """Ask a model backend to advertise its available model list.
 
     Used by the settings panel to populate a provider before the user has added
     any models by hand.  ``headers`` carries extra authentication such as a
-    bearer token or an organisation header that some gateways require.
+    bearer token or an organisation header that certain gateways require.
     """
 
     type: str = "fetch_models"
@@ -1121,32 +1243,31 @@ class ClientFetchModels:
     headers: dict[str, str] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientFetchModels":
-        """Build a :class:`ClientFetchModels` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientFetchModels:
+        """Build a :class:`ClientFetchModels` from a decoded wire frame."""
         return cls(
             type="fetch_models",
             backend_type=d.get("backend_type", ""),
             api_key=d.get("api_key", ""),
             base_url=d.get("base_url", ""),
-            headers={str(k): str(v) for k, v in (d.get("headers") or {}).items()}
-            if isinstance(d.get("headers"), dict) else {},
+            headers={str(k): str(v) for k, v in (d.get("headers") or {}).items()} if isinstance(d.get("headers"), dict) else {},
         )
 
 
 @dataclass
 class ClientUninstallSkill:
-    """Remove a user-installed skill by name.
+    """Uninstall a user-installed skill by name.
 
     The reply ``skill_uninstalled`` frame carries the surviving availability
-    table so the renderer can redraw without a second round trip.
+    table so the renderer can redraw without another round trip.
     """
 
     type: str = "uninstall_skill"
     name: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientUninstallSkill":
-        """Build a :class:`ClientUninstallSkill` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientUninstallSkill:
+        """Build a :class:`ClientUninstallSkill` from a decoded wire frame."""
         return cls(
             type="uninstall_skill",
             name=d.get("name", ""),
@@ -1155,15 +1276,15 @@ class ClientUninstallSkill:
 
 @dataclass
 class ClientUpdateSkill:
-    """Replace the contents of an installed skill by name."""
+    """Overwrite the contents of an installed skill by name."""
 
     type: str = "update_skill"
     name: str = ""
     content: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientUpdateSkill":
-        """Build a :class:`ClientUpdateSkill` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientUpdateSkill:
+        """Build a :class:`ClientUpdateSkill` from a decoded wire frame."""
         return cls(
             type="update_skill",
             name=d.get("name", ""),
@@ -1173,7 +1294,7 @@ class ClientUpdateSkill:
 
 @dataclass
 class ClientGetSkillDetail:
-    """Read one skill's own description and ``SKILL.md`` body by name.
+    """Fetch one skill's own description and ``SKILL.md`` body by name.
 
     The market's plugin page lists the skills a package provides and opens
     their bodies on demand; the boot-time ``available_skills`` catalogue
@@ -1185,14 +1306,14 @@ class ClientGetSkillDetail:
     name: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientGetSkillDetail":
-        """Build a :class:`ClientGetSkillDetail` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientGetSkillDetail:
+        """Build a :class:`ClientGetSkillDetail` from a decoded wire frame."""
         return cls(type="get_skill_detail", name=d.get("name", ""))
 
 
 @dataclass
 class ClientGetSkillFile:
-    """Read one file that lives inside a skill's own directory.
+    """Fetch one file that lives inside a skill's own directory.
 
     A ``SKILL.md`` points at sibling documents (``references/x.md``, scripts,
     templates) and those are what the skill actually consists of, so the
@@ -1205,9 +1326,27 @@ class ClientGetSkillFile:
     path: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientGetSkillFile":
-        """Build a :class:`ClientGetSkillFile` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientGetSkillFile:
+        """Build a :class:`ClientGetSkillFile` from a decoded wire frame."""
         return cls(type="get_skill_file", name=d.get("name", ""), path=d.get("path", ""))
+
+
+@dataclass
+class ClientGetPluginReadme:
+    """Read an installed plugin package's own README (its "About" sheet).
+
+    The market's plugin page shows a package README under its 介绍 tab,
+    separate from the skills/tools the package contributes (the 详情 tab).
+    One request per package, answered once with ``plugin_readme``.
+    """
+
+    type: str = "get_plugin_readme"
+    name: str = ""
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ClientGetPluginReadme:
+        """Build a :class:`ClientGetPluginReadme` from a decoded wire frame."""
+        return cls(type="get_plugin_readme", name=d.get("name", ""))
 
 
 @dataclass
@@ -1215,16 +1354,16 @@ class ClientUpdateSkills:
     """Enable or disable skills for the agent.
 
     ``enabled_skills`` is the set the user wants active; skills absent from it
-    are skipped at load time.  The handler answers with ``skills_updated``
-    carrying both the resulting enabled set and the availability table.
+    are not loaded.  The handler answers with ``skills_updated`` carrying both
+    the resulting enabled set and the availability table.
     """
 
     type: str = "update_skills"
     enabled_skills: list[str] = field(default_factory=list)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientUpdateSkills":
-        """Build a :class:`ClientUpdateSkills` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientUpdateSkills:
+        """Build a :class:`ClientUpdateSkills` from a decoded wire frame."""
         return cls(
             type="update_skills",
             enabled_skills=d.get("enabled_skills", []),
@@ -1233,10 +1372,10 @@ class ClientUpdateSkills:
 
 @dataclass
 class ClientInstallSkill:
-    """Install a skill from inline content or from a file path.
+    """Add a skill from inline content or from a file path.
 
     ``content`` is the skill body itself (for example a ``SKILL.md`` document)
-    and ``file_path`` is an alternative source to read from disk instead of
+    and ``file_path`` is an alternative source read from disk instead of
     carrying the text over the wire.  The handler writes into the user skill
     directory and answers with ``skill_installed`` on success or
     ``skill_install_error`` on failure.
@@ -1248,8 +1387,8 @@ class ClientInstallSkill:
     file_path: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientInstallSkill":
-        """Build a :class:`ClientInstallSkill` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientInstallSkill:
+        """Build a :class:`ClientInstallSkill` from a decoded wire frame."""
         return cls(
             type="install_skill",
             name=d.get("name", ""),
@@ -1260,20 +1399,21 @@ class ClientInstallSkill:
 
 @dataclass
 class ClientPluginInstall:
-    """Install a plugin package (base64 zip) into the user plugins directory.
+    """Add a plugin package (base64 zip) into the user plugins directory.
 
     The zip must contain an ``encre-plugin.json`` manifest and/or a
     ``plugin.py`` at its root.  After extraction the shared registry is
     re-scanned so the new plugin is discovered (and lazily activated like
-    any other); every client then receives a fresh lifecycle snapshot.
+    any other); every client then gets a fresh lifecycle snapshot.
     """
+
     type: str = "plugin_install"
     data_b64: str = ""
     filename: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientPluginInstall":
-        """Build a :class:`ClientPluginInstall` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientPluginInstall:
+        """Build a :class:`ClientPluginInstall` from a decoded wire frame."""
         return cls(
             type="plugin_install",
             data_b64=d.get("data_b64", ""),
@@ -1283,13 +1423,14 @@ class ClientPluginInstall:
 
 @dataclass
 class ClientPluginUninstall:
-    """Uninstall an installed plugin by name (removes its directory)."""
+    """Uninstall an installed plugin by name, deleting its directory."""
+
     type: str = "plugin_uninstall"
     name: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientPluginUninstall":
-        """Build a :class:`ClientPluginUninstall` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientPluginUninstall:
+        """Build a :class:`ClientPluginUninstall` from a decoded wire frame."""
         return cls(
             type="plugin_uninstall",
             name=d.get("name", ""),
@@ -1298,13 +1439,14 @@ class ClientPluginUninstall:
 
 @dataclass
 class ClientPluginEnable:
-    """Enable a disabled installed plugin (re-activates it live)."""
+    """Re-enable a disabled installed plugin, activating it live."""
+
     type: str = "plugin_enable"
     name: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientPluginEnable":
-        """Build a :class:`ClientPluginEnable` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientPluginEnable:
+        """Build a :class:`ClientPluginEnable` from a decoded wire frame."""
         return cls(
             type="plugin_enable",
             name=d.get("name", ""),
@@ -1313,13 +1455,14 @@ class ClientPluginEnable:
 
 @dataclass
 class ClientPluginDisable:
-    """Disable an installed plugin (persisted in installed.json)."""
+    """Disable an installed plugin; the state is recorded in ``installed.json``."""
+
     type: str = "plugin_disable"
     name: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientPluginDisable":
-        """Build a :class:`ClientPluginDisable` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientPluginDisable:
+        """Build a :class:`ClientPluginDisable` from a decoded wire frame."""
         return cls(
             type="plugin_disable",
             name=d.get("name", ""),
@@ -1328,34 +1471,42 @@ class ClientPluginDisable:
 
 @dataclass
 class ClientMarketInstall:
-    """Install a discovered plugin by name through the market.
+    """Add a discovered plugin by name through the market.
 
     The package already ships with the app (bundled ``ea_tools`` tree) or
     lives in a plugin root; installing means writing its ledger entry in
     ``installed.json`` and running the dynamic-authorisation confirm path
     so its code is imported and activated.  Replies ``market_installed``
     on success or ``market_install_error`` on failure.
+
+    ``version`` optionally pins an exact release from the index's version
+    history; empty means the index's newest pinned version (the one-click
+    install/update path).
     """
+
     type: str = "market_install"
     name: str = ""
+    version: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientMarketInstall":
-        """Build a :class:`ClientMarketInstall` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientMarketInstall:
+        """Build a :class:`ClientMarketInstall` from a decoded wire frame."""
         return cls(
             type="market_install",
             name=d.get("name", ""),
+            version=d.get("version", ""),
         )
 
 
 @dataclass
 class ClientPluginInstallMCP:
-    """Install an MCP server *as a plugin* (unified plugin pipeline).
+    """Add an MCP server *as a plugin* (unified plugin pipeline).
 
     Generates a declarative plugin package under the user plugins root
     whose manifest declares ``contributes.mcp_servers``, then runs the
-    regular plugin install flow (discovery + ledger + broadcast).
+    regular plugin install flow (discovery, ledger, broadcast).
     """
+
     type: str = "plugin_install_mcp"
     name: str = ""
     server: dict[str, Any] = None
@@ -1365,8 +1516,8 @@ class ClientPluginInstallMCP:
             self.server = {}
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientPluginInstallMCP":
-        """Build a :class:`ClientPluginInstallMCP` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientPluginInstallMCP:
+        """Build a :class:`ClientPluginInstallMCP` from a decoded wire frame."""
         server = d.get("server") or d.get("config") or {}
         return cls(
             type="plugin_install_mcp",
@@ -1377,12 +1528,13 @@ class ClientPluginInstallMCP:
 
 @dataclass
 class ClientPluginInstallAgent:
-    """Install a sub-agent *as a plugin* (unified plugin pipeline).
+    """Add a sub-agent *as a plugin* (unified plugin pipeline).
 
     Generates a declarative plugin package under the user plugins root
     whose manifest declares ``contributes.agents``, then runs the regular
-    plugin install flow (discovery + ledger + broadcast).
+    plugin install flow (discovery, ledger, broadcast).
     """
+
     type: str = "plugin_install_agent"
     agent: dict[str, Any] = None
 
@@ -1391,8 +1543,8 @@ class ClientPluginInstallAgent:
             self.agent = {}
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientPluginInstallAgent":
-        """Build a :class:`ClientPluginInstallAgent` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientPluginInstallAgent:
+        """Build a :class:`ClientPluginInstallAgent` from a decoded wire frame."""
         agent = d.get("agent") or d.get("definition") or {}
         return cls(
             type="plugin_install_agent",
@@ -1402,21 +1554,21 @@ class ClientPluginInstallAgent:
 
 @dataclass
 class ClientUpdateMCP:
-    """Replace the MCP server configuration wholesale.
+    """Replace the MCP server configuration in full.
 
     ``mcp_servers`` is a canonical replacement rather than a diff, so a client
-    can always send the full table it has in memory.  Accepting both shapes
-    keeps older renderers working: a list of server entries and a map keyed by
-    server name are both understood.
+    can always send the full table it has in memory.  Both shapes are accepted
+    so the server understands what any renderer sends: a list of server
+    entries or a map keyed by server name.
     """
 
     type: str = "update_mcp"
-    # Accept either list[dict] (old format) or dict[str, dict] (standard map format)
+    # Accepts either a list of server entries or a map keyed by server name.
     mcp_servers: Any = field(default_factory=list)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientUpdateMCP":
-        """Build a :class:`ClientUpdateMCP` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientUpdateMCP:
+        """Build a :class:`ClientUpdateMCP` from a decoded wire frame."""
         return cls(
             type="update_mcp",
             mcp_servers=d.get("mcp_servers", []),
@@ -1424,13 +1576,42 @@ class ClientUpdateMCP:
 
 
 @dataclass
+class ClientPluginConfigGet:
+    """Read one plugin-config value at ``plugin_config/<plugin>/<key>``."""
+
+    type: str = "plugin_config_get"
+    key: str = ""
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ClientPluginConfigGet:
+        return cls(type="plugin_config_get", key=str(d.get("key") or ""))
+
+
+@dataclass
+class ClientPluginConfigSet:
+    """Write one plugin-config value at ``plugin_config/<plugin>/<key>``."""
+
+    type: str = "plugin_config_set"
+    key: str = ""
+    value: Any = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ClientPluginConfigSet:
+        return cls(
+            type="plugin_config_set",
+            key=str(d.get("key") or ""),
+            value=d.get("value"),
+        )
+
+
+@dataclass
 class ClientUpdateAgent:
-    """Update the base agent configuration.
+    """Adjust the base agent configuration.
 
     Applies to the default agent rather than to a named sub-agent; use
     :class:`ClientAgentCreate` / :class:`ClientAgentUpdate` for those.  Any
     field left at its default value is left unchanged by the handler, so a
-    partial payload is safe to send.
+    partial payload is safe.
     """
 
     type: str = "update_agent"
@@ -1440,8 +1621,8 @@ class ClientUpdateAgent:
     max_turns: int = 0
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientUpdateAgent":
-        """Build a :class:`ClientUpdateAgent` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientUpdateAgent:
+        """Build a :class:`ClientUpdateAgent` from a decoded wire frame."""
         return cls(
             type="update_agent",
             system_prompt=d.get("system_prompt", ""),
@@ -1453,12 +1634,13 @@ class ClientUpdateAgent:
 
 @dataclass
 class ClientSearch:
-    """Search conversation history across sessions.
+    """Look through conversation history across sessions.
 
     ``seq`` is echoed back unchanged in the ``search_results`` reply.  The
     desktop search box fires a request per keystroke, so the client discards
     any response whose ``seq`` trails the one it is waiting on; without the
-    echo a slow older search could overwrite the results of a newer one.
+    echo a slow response for a prior query could overwrite the results of a
+    newer one.
     """
 
     type: str = "search"
@@ -1466,8 +1648,8 @@ class ClientSearch:
     seq: int = 0
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientSearch":
-        """Build a :class:`ClientSearch` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientSearch:
+        """Build a :class:`ClientSearch` from a decoded wire frame."""
         return cls(
             type="search",
             query=d.get("query", ""),
@@ -1477,14 +1659,14 @@ class ClientSearch:
 
 @dataclass
 class ClientRollbackLog:
-    """Request the list of rollback checkpoints available in a session."""
+    """Fetch the rollback checkpoints available in a session."""
 
     type: str = "rollback_log"
     session_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientRollbackLog":
-        """Build a :class:`ClientRollbackLog` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientRollbackLog:
+        """Build a :class:`ClientRollbackLog` from a decoded wire frame."""
         return cls(
             type="rollback_log",
             session_id=d.get("session_id", ""),
@@ -1493,11 +1675,11 @@ class ClientRollbackLog:
 
 @dataclass
 class ClientRollbackCheckout:
-    """Move a session back to a recorded checkpoint.
+    """Restore a session to a recorded checkpoint.
 
     The handler rewrites the session history to the state captured at
     ``commit_hash`` and answers with ``rollback_checkout`` carrying the
-    resulting message list so the renderer can redraw without reloading.
+    resulting message list so the renderer redraws without reloading.
     """
 
     type: str = "rollback_checkout"
@@ -1505,8 +1687,8 @@ class ClientRollbackCheckout:
     commit_hash: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientRollbackCheckout":
-        """Build a :class:`ClientRollbackCheckout` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientRollbackCheckout:
+        """Build a :class:`ClientRollbackCheckout` from a decoded wire frame."""
         return cls(
             type="rollback_checkout",
             session_id=d.get("session_id", ""),
@@ -1518,16 +1700,20 @@ class ClientRollbackCheckout:
 class ClientValidateModel:
     """Probe whether a candidate model configuration is usable.
 
-    The handler issues a minimal request to the backend with the supplied
+    The handler issues a minimal request to the backend using the supplied
     credentials and reports either ``model_validated`` or
-    ``model_validation_error``.  ``model_index`` of ``-1`` means "add this as a
-    new model" rather than "edit an existing one", so the same frame serves both
-    the test-connection button and the save flow.
+    ``model_validation_error``.  A ``model_index`` of ``-1`` means "add this as
+    a new model" rather than "edit an existing one", so the same frame serves
+    both the test-connection button and the save flow.
 
     Attributes:
         probe_reasoning: When true, the probe also asks the model to reason so
             the capability of the reasoning toggle is verified, not just
             connectivity.
+        save_only: When true ("Save Only"), the handler refreshes only the
+            context window and, if ``probe_reasoning`` is set, the reasoning
+            levels.  The connectivity chat and every other capability probe
+            are skipped, so saving never waits on unrelated endpoints.
         thinking_config: Reasoning parameters sent with the probe request.  The
             default enables extended thinking so a backend that rejects it is
             caught before the model is added.
@@ -1540,29 +1726,32 @@ class ClientValidateModel:
     model_id: str = ""
     max_tokens: int = 4096
     name: str = ""
-    # Index of the model being edited; -1 (default) means "add new".
+    # Index of the model being edited; -1 (the default) means "add new".
     model_index: int = -1
     multimodal: bool = False
-    # Custom HTTP headers required by gateways (merged into every probe).
+    # Custom HTTP headers required by gateways, merged into every probe.
     headers: dict[str, str] = field(default_factory=dict)
-    # Run the live reasoning-level probe (capability toggle is on).
+    # Run the live reasoning-level probe when the capability toggle is on.
     probe_reasoning: bool = False
+    # Save Only: probes context window and reasoning levels only.  Connectivity
+    # and the remaining capability probes are skipped.
+    save_only: bool = False
     thinking_config: dict[str, Any] | None = field(default_factory=lambda: {"type": "enabled", "enabled": True})
-    # Caller-supplied correlation id echoed back on model_validated /
+    # Caller-supplied correlation id mirrored back on model_validated /
     # model_validation_error.  Model ids are NOT unique across providers
     # (two providers may both list "gpt-4o"), so responses are routed by
-    # this id, falling back to model_id for legacy callers.
+    # this id, falling back to model_id when the caller supplies none.
     request_id: str = ""
     # Per-model sampling overrides from the settings sub-page.  The probes
     # stamp them onto their backends so relays that force-require these
-    # fields don't fail a perfectly usable model during "Save & Test".
+    # fields do not fail a usable model during "Save & Test".
     temperature: float | None = None
     top_p: float | None = None
     top_k: int | None = None
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientValidateModel":
-        """Build a :class:`ClientValidateModel` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientValidateModel:
+        """Build a :class:`ClientValidateModel` from a decoded wire frame."""
         return cls(
             type="validate_model",
             backend_type=d.get("backend_type", ""),
@@ -1573,9 +1762,9 @@ class ClientValidateModel:
             name=d.get("name", ""),
             model_index=d.get("model_index", -1),
             multimodal=d.get("multimodal", False),
-            headers={str(k): str(v) for k, v in (d.get("headers") or {}).items()}
-            if isinstance(d.get("headers"), dict) else {},
+            headers={str(k): str(v) for k, v in (d.get("headers") or {}).items()} if isinstance(d.get("headers"), dict) else {},
             probe_reasoning=bool(d.get("probe_reasoning", False)),
+            save_only=bool(d.get("save_only", False)),
             thinking_config=d.get("thinking_config") if d.get("thinking_config") is not None else {"type": "enabled", "enabled": True},
             request_id=str(d.get("request_id", "") or ""),
             temperature=float(d["temperature"]) if d.get("temperature") is not None else None,
@@ -1595,7 +1784,7 @@ class ClientEditMessage:
     ``message_id`` is the server message id of the target and takes priority
     over ``message_index``: ids are stable across compaction, sibling
     branches and synthetic-message injection, while a frontend-computed
-    index can misalign with the raw stored list and edit the wrong turn.
+    index can misalign with the stored list and alter the wrong turn.
     """
 
     type: str = "edit_message"
@@ -1605,8 +1794,8 @@ class ClientEditMessage:
     message_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientEditMessage":
-        """Build a :class:`ClientEditMessage` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientEditMessage:
+        """Build a :class:`ClientEditMessage` from a decoded wire frame."""
         return cls(
             type="edit_message",
             message_index=d.get("message_index", 0),
@@ -1618,7 +1807,7 @@ class ClientEditMessage:
 
 @dataclass
 class ClientDeleteMessage:
-    """Remove one message from a session by index."""
+    """Delete one message from a session by its index."""
 
     type: str = "delete_message"
     message_index: int = 0
@@ -1626,12 +1815,12 @@ class ClientDeleteMessage:
     #: Optional server message id of the target. When present it takes
     #: priority over ``message_index``: ids are stable across compaction and
     #: synthetic-message injection, while a frontend-computed index can
-    #: misalign with the raw stored list and delete the wrong turn.
+    #: misalign with the stored list and target the wrong turn.
     message_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientDeleteMessage":
-        """Build a :class:`ClientDeleteMessage` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientDeleteMessage:
+        """Build a :class:`ClientDeleteMessage` from a decoded wire frame."""
         return cls(
             type="delete_message",
             message_index=d.get("message_index", 0),
@@ -1644,17 +1833,17 @@ class ClientDeleteMessage:
 class ClientDeleteSession:
     """Delete a session and its on-disk state.
 
-    The session record is removed from ``data/sessions/``, so this is
+    The session's record is removed from ``data/sessions/``, so this is
     irreversible.  The reply ``session_deleted`` frame lets other renderers
-    drop the session from their lists.
+    drop the session from their own lists.
     """
 
     type: str = "delete_session"
     session_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientDeleteSession":
-        """Build a :class:`ClientDeleteSession` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientDeleteSession:
+        """Build a :class:`ClientDeleteSession` from a decoded wire frame."""
         return cls(
             type="delete_session",
             session_id=d.get("session_id", ""),
@@ -1665,17 +1854,17 @@ class ClientDeleteSession:
 class ClientClearAllSessions:
     """Delete every session in every store (settings → storage danger zone).
 
-    Irreversible. The reply is one ``sessions_cleared`` frame plus a fresh
+    Irreversible.  The reply is one ``sessions_cleared`` frame plus a fresh
     ``session_ready`` for a new empty conversation; the sidebar is refreshed
-    by the normal sessions-list broadcast.
+    by the regular sessions-list broadcast.
     """
 
     type: str = "clear_all_sessions"
     request_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientClearAllSessions":
-        """Build a :class:`ClientClearAllSessions` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientClearAllSessions:
+        """Build a :class:`ClientClearAllSessions` from a decoded wire frame."""
         return cls(
             type="clear_all_sessions",
             request_id=d.get("request_id", ""),
@@ -1684,14 +1873,14 @@ class ClientClearAllSessions:
 
 @dataclass
 class ClientExportSession:
-    """Render one session to markdown for sharing or archiving."""
+    """Render one session as markdown, for sharing or archiving."""
 
     type: str = "export_session"
     session_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientExportSession":
-        """Build a :class:`ClientExportSession` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientExportSession:
+        """Build a :class:`ClientExportSession` from a decoded wire frame."""
         return cls(
             type="export_session",
             session_id=d.get("session_id", ""),
@@ -1700,19 +1889,19 @@ class ClientExportSession:
 
 @dataclass
 class ClientExportSessionsBatch:
-    """Render several sessions to a single archive in one round trip.
+    """Render several sessions into a single archive in one round trip.
 
     The handler answers with ``sessions_exported_zip`` carrying the archive as
-    base64, so the renderer can trigger a download without opening each session
-    individually.
+    base64, so the renderer can trigger a download without opening each
+    session individually.
     """
 
     type: str = "export_sessions_batch"
     session_ids: list[str] = field(default_factory=list)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientExportSessionsBatch":
-        """Build a :class:`ClientExportSessionsBatch` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientExportSessionsBatch:
+        """Build a :class:`ClientExportSessionsBatch` from a decoded wire frame."""
         return cls(
             type="export_sessions_batch",
             session_ids=d.get("session_ids", []),
@@ -1721,15 +1910,15 @@ class ClientExportSessionsBatch:
 
 @dataclass
 class ClientRenameSession:
-    """Rename a session; the new title is stored in the session metadata."""
+    """Rename a session; the new title is saved in the session's metadata."""
 
     type: str = "rename_session"
     session_id: str = ""
     new_name: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientRenameSession":
-        """Build a :class:`ClientRenameSession` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientRenameSession:
+        """Build a :class:`ClientRenameSession` from a decoded wire frame."""
         return cls(
             type="rename_session",
             session_id=d.get("session_id", ""),
@@ -1739,14 +1928,14 @@ class ClientRenameSession:
 
 @dataclass
 class ClientArchiveSession:
-    """Archive a session: hide it from the normal sidebar (data untouched)."""
+    """Archive a session: hide it from the regular sidebar, leaving its data intact."""
 
     type: str = "archive_session"
     session_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientArchiveSession":
-        """Build a :class:`ClientArchiveSession` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientArchiveSession:
+        """Build a :class:`ClientArchiveSession` from a decoded wire frame."""
         return cls(
             type="archive_session",
             session_id=d.get("session_id", ""),
@@ -1755,14 +1944,14 @@ class ClientArchiveSession:
 
 @dataclass
 class ClientUnarchiveSession:
-    """Restore an archived session back into the normal session lists."""
+    """Return an archived session to the regular session lists."""
 
     type: str = "unarchive_session"
     session_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientUnarchiveSession":
-        """Build a :class:`ClientUnarchiveSession` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientUnarchiveSession:
+        """Build a :class:`ClientUnarchiveSession` from a decoded wire frame."""
         return cls(
             type="unarchive_session",
             session_id=d.get("session_id", ""),
@@ -1771,19 +1960,19 @@ class ClientUnarchiveSession:
 
 @dataclass
 class ClientListArchivedSessions:
-    """Request the list of archived sessions for the archive manager view."""
+    """Fetch the archived-session list for the archive-manager view."""
 
     type: str = "list_archived_sessions"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientListArchivedSessions":
-        """Build a :class:`ClientListArchivedSessions` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientListArchivedSessions:
+        """Build a :class:`ClientListArchivedSessions` from a decoded wire frame."""
         return cls(type="list_archived_sessions")
 
 
 @dataclass
 class ClientIclawResume:
-    """Resume the most recent iClaw session for this connection.
+    """Continue the latest iClaw session for this connection.
 
     iClaw conversations belong to the gateway's
     :class:`~encre.protocol.session_router.EventRouter` manager rather than the
@@ -1796,70 +1985,70 @@ class ClientIclawResume:
     type: str = "iclaw_resume"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientIclawResume":
-        """Build a :class:`ClientIclawResume` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientIclawResume:
+        """Build a :class:`ClientIclawResume` from a decoded wire frame."""
         return cls(type="iclaw_resume")
 
 
 @dataclass
 class ClientAgentCreate:
-    """Register a new named agent (persona) in the agent table.
+    """Add a new named agent (persona) in the agent table.
 
     ``agent`` is the full agent definition; the handler assigns it a position
-    and answers with ``agents_updated`` so the renderer can place it.
+    and answers with ``agents_updated`` so the renderer places it.
     """
 
     type: str = "agent_create"
     agent: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientAgentCreate":
-        """Build a :class:`ClientAgentCreate` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientAgentCreate:
+        """Build a :class:`ClientAgentCreate` from a decoded wire frame."""
         return cls(type="agent_create", agent=d.get("agent", {}))
 
 
 @dataclass
 class ClientAgentDelete:
-    """Delete a named agent by its position in the agent table."""
+    """Delete a named agent at its table position."""
 
     type: str = "agent_delete"
     index: int = 0
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientAgentDelete":
-        """Build a :class:`ClientAgentDelete` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientAgentDelete:
+        """Build a :class:`ClientAgentDelete` from a decoded wire frame."""
         return cls(type="agent_delete", index=d.get("index", 0))
 
 
 @dataclass
 class ClientAgentUpdate:
-    """Replace the definition of a named agent at ``index``."""
+    """Overwrite the definition of a named agent at the given ``index``."""
 
     type: str = "agent_update"
     index: int = 0
     agent: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientAgentUpdate":
-        """Build a :class:`ClientAgentUpdate` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientAgentUpdate:
+        """Build a :class:`ClientAgentUpdate` from a decoded wire frame."""
         return cls(type="agent_update", index=d.get("index", 0), agent=d.get("agent", {}))
 
 
 @dataclass
 class ClientAgentList:
-    """Request the current agent table."""
+    """Fetch the agent table as it currently stands."""
 
     type: str = "agent_list"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientAgentList":
-        """Build a :class:`ClientAgentList` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientAgentList:
+        """Build a :class:`ClientAgentList` from a decoded wire frame."""
         return cls(type="agent_list")
 
 
 @dataclass
 class ClientAgentSetActive:
-    """Select which agent the next run uses.
+    """Choose which agent the next run will use.
 
     ``index`` is the agent's position; ``-1`` clears the selection and falls
     back to the default base agent.
@@ -1869,21 +2058,21 @@ class ClientAgentSetActive:
     index: int = -1
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientAgentSetActive":
-        """Build a :class:`ClientAgentSetActive` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientAgentSetActive:
+        """Build a :class:`ClientAgentSetActive` from a decoded wire frame."""
         return cls(type="agent_set_active", index=d.get("index", -1))
 
 
 @dataclass
 class ClientUpdateSubAgents:
-    """Replace the set of sub-agents available to the active agent."""
+    """Replace the sub-agent set the active agent can use."""
 
     type: str = "update_sub_agents"
     sub_agents: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientUpdateSubAgents":
-        """Build a :class:`ClientUpdateSubAgents` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientUpdateSubAgents:
+        """Build a :class:`ClientUpdateSubAgents` from a decoded wire frame."""
         return cls(
             type="update_sub_agents",
             sub_agents=d.get("agents", d.get("sub_agents", [])),
@@ -1892,10 +2081,10 @@ class ClientUpdateSubAgents:
 
 @dataclass
 class ClientOpenWorkspace:
-    """Register a directory as the active workspace for this connection.
+    """Make a directory the active workspace for this connection.
 
     The workspace scopes the agent's file operations and its own configuration
-    overlay, so switching workspaces changes which files the agent can touch.
+    overlay, so switching workspaces changes the files the agent can touch.
     ``request_id`` is echoed in the reply so the caller can match it to the
     request that opened the workspace.
     """
@@ -1905,8 +2094,8 @@ class ClientOpenWorkspace:
     request_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientOpenWorkspace":
-        """Build a :class:`ClientOpenWorkspace` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientOpenWorkspace:
+        """Build a :class:`ClientOpenWorkspace` from a decoded wire frame."""
         return cls(
             type="open_workspace",
             path=d.get("path", ""),
@@ -1916,30 +2105,30 @@ class ClientOpenWorkspace:
 
 @dataclass
 class ClientListWorkspaces:
-    """Request the list of known workspaces."""
+    """Fetch the list of registered workspaces."""
 
     type: str = "list_workspaces"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientListWorkspaces":
-        """Build a :class:`ClientListWorkspaces` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientListWorkspaces:
+        """Build a :class:`ClientListWorkspaces` from a decoded wire frame."""
         return cls(type="list_workspaces")
 
 
 @dataclass
 class ClientRemoveWorkspace:
-    """Forget a workspace from the registry.
+    """Drop a workspace from the registry.
 
     Only the registration record is removed; the directory on disk is never
-    touched, so a workspace can be re-registered at any time.
+    touched, so a workspace can be re-registered at any later time.
     """
 
     type: str = "remove_workspace"
     path: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientRemoveWorkspace":
-        """Build a :class:`ClientRemoveWorkspace` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientRemoveWorkspace:
+        """Build a :class:`ClientRemoveWorkspace` from a decoded wire frame."""
         return cls(
             type="remove_workspace",
             path=d.get("path", ""),
@@ -1948,38 +2137,38 @@ class ClientRemoveWorkspace:
 
 @dataclass
 class ClientCloseWorkspace:
-    """Leave the active workspace without removing it from the registry.
+    """Exit the active workspace without removing it from the registry.
 
-    The next run falls back to the unscoped session, while the registration
-    survives for a later :class:`ClientOpenWorkspace`.
+    The next run falls back to the session without a workspace scope, while
+    the registration survives for a later :class:`ClientOpenWorkspace`.
     """
 
     type: str = "close_workspace"
     request_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientCloseWorkspace":
-        """Build a :class:`ClientCloseWorkspace` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientCloseWorkspace:
+        """Build a :class:`ClientCloseWorkspace` from a decoded wire frame."""
         return cls(type="close_workspace", request_id=d.get("request_id", ""))
 
 
 @dataclass
 class ClientUploadWorkspaceIcon:
-    """Attach an icon to a workspace entry.
+    """Set an icon on a workspace entry.
 
     ``icon_data`` is carried inline as a data URL rather than by path because
     the image is picked in the renderer's dialog and may live in a temporary
-    location that is not stable enough to reference later.
+    location too unstable to reference later.
     """
 
     type: str = "upload_workspace_icon"
     path: str = ""
-    # Full data URL of the picked image: "data:image/png;base64,..."
+    # Full data URL of the picked image, e.g. "data:image/png;base64,...".
     icon_data: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientUploadWorkspaceIcon":
-        """Build a :class:`ClientUploadWorkspaceIcon` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientUploadWorkspaceIcon:
+        """Build a :class:`ClientUploadWorkspaceIcon` from a decoded wire frame."""
         return cls(
             type="upload_workspace_icon",
             path=d.get("path", ""),
@@ -1989,15 +2178,15 @@ class ClientUploadWorkspaceIcon:
 
 @dataclass
 class ClientRenameWorkspace:
-    """Set a display name for a registered workspace."""
+    """Assign a display name to a registered workspace."""
 
     type: str = "rename_workspace"
     path: str = ""
     name: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientRenameWorkspace":
-        """Build a :class:`ClientRenameWorkspace` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientRenameWorkspace:
+        """Build a :class:`ClientRenameWorkspace` from a decoded wire frame."""
         return cls(
             type="rename_workspace",
             path=d.get("path", ""),
@@ -2007,14 +2196,14 @@ class ClientRenameWorkspace:
 
 @dataclass
 class ClientGetWorkspaceConfig:
-    """Request a workspace's configuration overlay."""
+    """Fetch the configuration overlay of a workspace."""
 
     type: str = "get_workspace_config"
     path: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientGetWorkspaceConfig":
-        """Build a :class:`ClientGetWorkspaceConfig` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientGetWorkspaceConfig:
+        """Build a :class:`ClientGetWorkspaceConfig` from a decoded wire frame."""
         return cls(
             type="get_workspace_config",
             path=d.get("path", ""),
@@ -2023,24 +2212,27 @@ class ClientGetWorkspaceConfig:
 
 @dataclass
 class ClientSaveWorkspaceConfig:
-    """Replace a workspace's configuration overlay.
+    """Overwrite a workspace's configuration overlay.
 
     ``config`` is the whole overlay rather than a patch, because workspace
-    config is small and a full replacement is easier to reason about than
+    config is small and a full replacement is simpler to reason about than
     merging partial updates of nested maps.
     """
 
     type: str = "save_workspace_config"
     path: str = ""
+    # Display name for a brand-new workspace, used only when this save is what
+    # registers the record (the editor opens right after the folder pick).
+    name: str = ""
     # Partial per-workspace config: {"models": [model_id,...] | null,
     #                              "permissions": {...} | null,
     #                              "mcp": {...} | null}
-    # null/absent fields mean "reuse the global config for this key".
+    # A null or absent field means "reuse the global config for that key".
     config: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientSaveWorkspaceConfig":
-        """Build a :class:`ClientSaveWorkspaceConfig` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientSaveWorkspaceConfig:
+        """Build a :class:`ClientSaveWorkspaceConfig` from a decoded wire frame."""
         return cls(
             type="save_workspace_config",
             path=d.get("path", ""),
@@ -2050,10 +2242,10 @@ class ClientSaveWorkspaceConfig:
 
 @dataclass
 class ClientGetGitignore:
-    """Request ``.encre/.gitignore`` for the active workspace.
+    """Fetch ``.encre/.gitignore`` for the active workspace.
 
     This is Encre's own project-local ignore file, keeping its generated
-    artifacts out of the user's repository.  The handler replies with
+    artifacts out of the user repository.  The handler replies with
     ``gitignore_content``; a fresh project returns an empty string because the
     directory is created on demand, and a read failure is surfaced inside
     ``content`` as a comment line so the editor's frame shape stays stable.
@@ -2062,17 +2254,17 @@ class ClientGetGitignore:
     type: str = "get_gitignore"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientGetGitignore":
-        """Build a :class:`ClientGetGitignore` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientGetGitignore:
+        """Build a :class:`ClientGetGitignore` from a decoded wire frame."""
         return cls(type="get_gitignore")
 
 
 @dataclass
 class ClientSetGitignore:
-    """Replace the content of the workspace's ``.encre/.gitignore``.
+    """Overwrite the content of the workspace's ``.encre/.gitignore``.
 
-    Written verbatim with no sanitisation, because the editor owns the
-    semantics of gitignore patterns.  The handler echoes the frame back as
+    Written verbatim with no sanitisation, because the editor owns
+    gitignore-pattern semantics.  The handler echoes the frame back as
     ``gitignore_content`` so the editor can confirm the save.
     """
 
@@ -2080,8 +2272,8 @@ class ClientSetGitignore:
     content: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientSetGitignore":
-        """Build a :class:`ClientSetGitignore` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientSetGitignore:
+        """Build a :class:`ClientSetGitignore` from a decoded wire frame."""
         return cls(
             type="set_gitignore",
             content=d.get("content", ""),
@@ -2090,24 +2282,24 @@ class ClientSetGitignore:
 
 @dataclass
 class ClientLibraryList:
-    """Request the full knowledge-library tree."""
+    """Fetch the entire knowledge-library tree."""
 
     type: str = "library_list"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientLibraryList":
-        """Build a :class:`ClientLibraryList` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientLibraryList:
+        """Build a :class:`ClientLibraryList` from a decoded wire frame."""
         return cls(type="library_list")
 
 
 @dataclass
 class ClientLibraryCreateNode:
-    """Create a node in the knowledge-library tree.
+    """Add a node in the knowledge-library tree.
 
     ``node_type`` is one of ``space`` / ``folder`` / ``doc`` / ``sheet``
     (the structural and self-contained types).  URL clips and local files
     flow through :class:`ClientLibraryAddClip` / :class:`ClientLibraryAddFile`,
-    which infer the leaf type and store the body.
+    which infer the leaf type and store its body.
     """
 
     type: str = "library_create_node"
@@ -2116,8 +2308,8 @@ class ClientLibraryCreateNode:
     name: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientLibraryCreateNode":
-        """Build a :class:`ClientLibraryCreateNode` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientLibraryCreateNode:
+        """Build a :class:`ClientLibraryCreateNode` from a decoded wire frame."""
         return cls(
             type="library_create_node",
             parent_id=d.get("parent_id", ""),
@@ -2128,7 +2320,7 @@ class ClientLibraryCreateNode:
 
 @dataclass
 class ClientLibraryAddFile:
-    """Import a local file into the library as a markdown/attachment leaf."""
+    """Add a local file to the library as a markdown or attachment leaf."""
 
     type: str = "library_add_file"
     parent_id: str = ""
@@ -2136,8 +2328,8 @@ class ClientLibraryAddFile:
     file_path: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientLibraryAddFile":
-        """Build a :class:`ClientLibraryAddFile` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientLibraryAddFile:
+        """Build a :class:`ClientLibraryAddFile` from a decoded wire frame."""
         return cls(
             type="library_add_file",
             parent_id=d.get("parent_id", ""),
@@ -2148,7 +2340,7 @@ class ClientLibraryAddFile:
 
 @dataclass
 class ClientLibraryAddClip:
-    """Add a web clip (URL) to the library; the body is crawled async."""
+    """Add a web clip (URL) to the library; its body is crawled asynchronously."""
 
     type: str = "library_add_clip"
     parent_id: str = ""
@@ -2156,8 +2348,8 @@ class ClientLibraryAddClip:
     url: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientLibraryAddClip":
-        """Build a :class:`ClientLibraryAddClip` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientLibraryAddClip:
+        """Build a :class:`ClientLibraryAddClip` from a decoded wire frame."""
         return cls(
             type="library_add_clip",
             parent_id=d.get("parent_id", ""),
@@ -2168,7 +2360,7 @@ class ClientLibraryAddClip:
 
 @dataclass
 class ClientLibraryMoveNode:
-    """Move a library tree node (with its subtree) under a new parent."""
+    """Move a library tree node and its subtree under a new parent."""
 
     type: str = "library_move_node"
     id: str = ""
@@ -2176,8 +2368,8 @@ class ClientLibraryMoveNode:
     index: int = 0
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientLibraryMoveNode":
-        """Build a :class:`ClientLibraryMoveNode` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientLibraryMoveNode:
+        """Build a :class:`ClientLibraryMoveNode` from a decoded wire frame."""
         return cls(
             type="library_move_node",
             id=d.get("id", ""),
@@ -2188,15 +2380,15 @@ class ClientLibraryMoveNode:
 
 @dataclass
 class ClientLibraryRenameNode:
-    """Rename a library tree node."""
+    """Rename one library tree node."""
 
     type: str = "library_rename_node"
     id: str = ""
     name: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientLibraryRenameNode":
-        """Build a :class:`ClientLibraryRenameNode` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientLibraryRenameNode:
+        """Build a :class:`ClientLibraryRenameNode` from a decoded wire frame."""
         return cls(
             type="library_rename_node",
             id=d.get("id", ""),
@@ -2206,14 +2398,14 @@ class ClientLibraryRenameNode:
 
 @dataclass
 class ClientLibraryDeleteNode:
-    """Delete a library tree node together with its whole subtree."""
+    """Delete a library tree node and its entire subtree."""
 
     type: str = "library_delete_node"
     id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientLibraryDeleteNode":
-        """Build a :class:`ClientLibraryDeleteNode` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientLibraryDeleteNode:
+        """Build a :class:`ClientLibraryDeleteNode` from a decoded wire frame."""
         return cls(
             type="library_delete_node",
             id=d.get("id", ""),
@@ -2222,14 +2414,14 @@ class ClientLibraryDeleteNode:
 
 @dataclass
 class ClientLibraryGetContent:
-    """Request the stored content of a library leaf node."""
+    """Fetch the stored content of a library leaf."""
 
     type: str = "library_get_content"
     id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientLibraryGetContent":
-        """Build a :class:`ClientLibraryGetContent` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientLibraryGetContent:
+        """Build a :class:`ClientLibraryGetContent` from a decoded wire frame."""
         return cls(
             type="library_get_content",
             id=d.get("id", ""),
@@ -2238,15 +2430,15 @@ class ClientLibraryGetContent:
 
 @dataclass
 class ClientLibrarySaveContent:
-    """Persist edited content back to a library leaf node."""
+    """Write edited content back to a library leaf."""
 
     type: str = "library_save_content"
     id: str = ""
     content: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientLibrarySaveContent":
-        """Build a :class:`ClientLibrarySaveContent` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientLibrarySaveContent:
+        """Build a :class:`ClientLibrarySaveContent` from a decoded wire frame."""
         return cls(
             type="library_save_content",
             id=d.get("id", ""),
@@ -2256,105 +2448,220 @@ class ClientLibrarySaveContent:
 
 @dataclass
 class ClientGetMemoryList:
-    """Request the memory tree for the session.
+    """Fetch the memory tree for the session.
 
     Memory is the persistent note store written by the memory skill; this frame
-    returns the tree so the settings panel can render it.
+    returns the tree so the settings panel renders it.
     """
 
     type: str = "get_memory_list"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientGetMemoryList":
-        """Build a :class:`ClientGetMemoryList` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientGetMemoryList:
+        """Build a :class:`ClientGetMemoryList` from a decoded wire frame."""
         return cls(type="get_memory_list")
 
 
 @dataclass
 class ClientGetProfile:
-    """Request the identity/profile document that describes the user to the agent."""
+    """Fetch the identity/profile document describing the user to the agent."""
 
     type: str = "get_profile"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientGetProfile":
-        """Build a :class:`ClientGetProfile` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientGetProfile:
+        """Build a :class:`ClientGetProfile` from a decoded wire frame."""
         return cls(type="get_profile")
 
 
 @dataclass
 class ClientGetMemoryDetail:
-    """Read one memory entry by its path in the memory tree."""
+    """Read one memory entry at its path in the tree."""
 
     type: str = "get_memory_detail"
     path: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientGetMemoryDetail":
-        """Build a :class:`ClientGetMemoryDetail` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientGetMemoryDetail:
+        """Build a :class:`ClientGetMemoryDetail` from a decoded wire frame."""
         return cls(type="get_memory_detail", path=d.get("path", ""))
 
 
 @dataclass
 class ClientGetMemoryGraph:
-    """Request the whole memory graph (nodes + typed edges) for the
-    settings relationship view."""
+    """Fetch the whole memory graph (nodes + typed edges) for the
+    settings' relationship view."""
 
     type: str = "get_memory_graph"
 
     @classmethod
     def from_dict(cls, _d: dict[str, Any]) -> ClientGetMemoryGraph:
-        """Build a :class:`ClientGetMemoryGraph` from decoded wire JSON."""
+        """Build a :class:`ClientGetMemoryGraph` from a decoded wire frame."""
         return cls(type="get_memory_graph")
 
 
 @dataclass
 class ClientListGlobalRules:
-    """Request the global rules that apply to every workspace."""
+    """Fetch the global rules applying to every workspace."""
 
     type: str = "list_global_rules"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientListGlobalRules":
-        """Build a :class:`ClientListGlobalRules` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientListGlobalRules:
+        """Build a :class:`ClientListGlobalRules` from a decoded wire frame."""
         return cls(type="list_global_rules")
 
 
 @dataclass
 class ClientListProjectRules:
-    """Request the rules scoped to the current workspace."""
+    """Fetch the rules scoped to the active workspace."""
 
     type: str = "list_project_rules"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientListProjectRules":
-        """Build a :class:`ClientListProjectRules` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientListProjectRules:
+        """Build a :class:`ClientListProjectRules` from a decoded wire frame."""
         return cls(type="list_project_rules")
 
 
 @dataclass
-class ClientListProjectHooks:
-    """Request the workspace hooks that fire around tool calls."""
+class ClientListModeHooks:
+    """Fetch every mode-scoped hook entry (general / automation).
 
-    type: str = "list_project_hooks"
+    An empty ``scope`` means "all scopes"; set it to a scope name to filter.
+    """
+
+    type: str = "list_mode_hooks"
+    scope: str = ""
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientListProjectHooks":
-        """Build a :class:`ClientListProjectHooks` from decoded wire JSON."""
-        return cls(type="list_project_hooks")
+    def from_dict(cls, d: dict[str, Any]) -> ClientListModeHooks:
+        """Build a :class:`ClientListModeHooks` from a decoded wire frame."""
+        return cls(type="list_mode_hooks", scope=str(d.get("scope") or ""))
+
+
+@dataclass
+class ClientSaveModeHook:
+    """Add or change one mode-scoped hook entry.
+
+    ``hook`` is the entry itself (event_type / matcher / command / ...); an
+    entry carrying a known ``id`` is updated in place, otherwise it is created.
+    """
+
+    type: str = "save_mode_hook"
+    scope: str = "general"
+    hook: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ClientSaveModeHook:
+        """Build a :class:`ClientSaveModeHook` from a decoded wire frame."""
+        hook = d.get("hook")
+        return cls(
+            type="save_mode_hook",
+            scope=str(d.get("scope") or "general"),
+            hook=hook if isinstance(hook, dict) else {},
+        )
+
+
+@dataclass
+class ClientDeleteModeHook:
+    """Remove one mode-scoped hook entry by id."""
+
+    type: str = "delete_mode_hook"
+    scope: str = "general"
+    hook_id: str = ""
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ClientDeleteModeHook:
+        """Build a :class:`ClientDeleteModeHook` from a decoded wire frame."""
+        return cls(
+            type="delete_mode_hook",
+            scope=str(d.get("scope") or "general"),
+            hook_id=str(d.get("hook_id") or d.get("id") or ""),
+        )
+
+
+@dataclass
+class ClientSaveWorkspaceHook:
+    """Add or change one hook inside a single workspace's bucket.
+
+    A workspace's hooks are edited on their own page (the drill-down from the
+    work-mode list), so the target workspace travels alongside the entry.
+    """
+
+    type: str = "save_workspace_hook"
+    workspace: str = ""
+    hook: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ClientSaveWorkspaceHook:
+        """Build a :class:`ClientSaveWorkspaceHook` from a decoded wire frame."""
+        hook = d.get("hook")
+        return cls(
+            type="save_workspace_hook",
+            workspace=str(d.get("workspace") or ""),
+            hook=hook if isinstance(hook, dict) else {},
+        )
+
+
+@dataclass
+class ClientDeleteWorkspaceHook:
+    """Remove one hook from a single workspace's bucket by id."""
+
+    type: str = "delete_workspace_hook"
+    workspace: str = ""
+    hook_id: str = ""
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ClientDeleteWorkspaceHook:
+        """Build a :class:`ClientDeleteWorkspaceHook` from a decoded wire frame."""
+        return cls(
+            type="delete_workspace_hook",
+            workspace=str(d.get("workspace") or ""),
+            hook_id=str(d.get("hook_id") or d.get("id") or ""),
+        )
+
+
+@dataclass
+class ClientUpdateWorkspaceHooks:
+    """Add, toggle or remove a whole workspace hook bucket.
+
+    One message covers the three row-level actions of the work-mode list, the
+    same way the provider list adds, toggles, and deletes providers.
+    """
+
+    type: str = "update_workspace_hooks"
+    workspace: str = ""
+    enabled: bool = True
+    remove: bool = False
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ClientUpdateWorkspaceHooks:
+        """Build a :class:`ClientUpdateWorkspaceHooks` from a decoded wire frame."""
+        raw_enabled = d.get("enabled")
+        if isinstance(raw_enabled, str):
+            enabled = raw_enabled.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            enabled = bool(raw_enabled) if raw_enabled is not None else True
+        return cls(
+            type="update_workspace_hooks",
+            workspace=str(d.get("workspace") or ""),
+            enabled=enabled,
+            remove=bool(d.get("remove")),
+        )
 
 
 @dataclass
 class ClientSaveGlobalRule:
-    """Create or replace a global rule by name."""
+    """Create or overwrite a global rule by its name."""
 
     type: str = "save_global_rule"
     name: str = ""
     content: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientSaveGlobalRule":
-        """Build a :class:`ClientSaveGlobalRule` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientSaveGlobalRule:
+        """Build a :class:`ClientSaveGlobalRule` from a decoded wire frame."""
         return cls(
             type="save_global_rule",
             name=d.get("name", ""),
@@ -2364,14 +2671,14 @@ class ClientSaveGlobalRule:
 
 @dataclass
 class ClientDeleteGlobalRule:
-    """Delete a global rule by name."""
+    """Remove a global rule by name."""
 
     type: str = "delete_global_rule"
     name: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientDeleteGlobalRule":
-        """Build a :class:`ClientDeleteGlobalRule` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientDeleteGlobalRule:
+        """Build a :class:`ClientDeleteGlobalRule` from a decoded wire frame."""
         return cls(
             type="delete_global_rule",
             name=d.get("name", ""),
@@ -2380,14 +2687,14 @@ class ClientDeleteGlobalRule:
 
 @dataclass
 class ClientGetGlobalRuleContent:
-    """Read one global rule's body for editing."""
+    """Read a global rule's body so it can be edited."""
 
     type: str = "get_global_rule_content"
     name: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientGetGlobalRuleContent":
-        """Build a :class:`ClientGetGlobalRuleContent` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientGetGlobalRuleContent:
+        """Build a :class:`ClientGetGlobalRuleContent` from a decoded wire frame."""
         return cls(
             type="get_global_rule_content",
             name=d.get("name", ""),
@@ -2396,11 +2703,11 @@ class ClientGetGlobalRuleContent:
 
 @dataclass
 class ClientTerminalSpawn:
-    """Open a new pseudo-terminal for interactive shell use.
+    """Start a new pseudo-terminal for interactive shell use.
 
     The reply ``terminal_spawned`` frame carries the id that later
     ``terminal_write`` / ``terminal_resize`` / ``terminal_kill`` frames address.
-    ``shell_args`` lets a caller request a specific interpreter or flags.
+    ``shell_args`` lets the caller request a specific interpreter or flags.
     """
 
     type: str = "terminal_spawn"
@@ -2408,8 +2715,8 @@ class ClientTerminalSpawn:
     shell_args: list[str] | None = None
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientTerminalSpawn":
-        """Build a :class:`ClientTerminalSpawn` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientTerminalSpawn:
+        """Build a :class:`ClientTerminalSpawn` from a decoded wire frame."""
         return cls(
             type="terminal_spawn",
             shell=d.get("shell", ""),
@@ -2419,24 +2726,24 @@ class ClientTerminalSpawn:
 
 @dataclass
 class ClientTerminalWrite:
-    """Write stdin bytes to an open terminal session."""
+    """Send bytes to an open terminal session's stdin."""
 
     type: str = "terminal_write"
     id: int = 0
     data: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientTerminalWrite":
-        """Build a :class:`ClientTerminalWrite` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientTerminalWrite:
+        """Build a :class:`ClientTerminalWrite` from a decoded wire frame."""
         return cls(type="terminal_write", id=d.get("id", 0), data=d.get("data", ""))
 
 
 @dataclass
 class ClientTerminalResize:
-    """Resize the pty of an open terminal session to match the rendered grid.
+    """Adjust the pty of an open terminal session to match the rendered grid.
 
     Sent from the renderer when the terminal panel is resized, so the shell's
-    line wrapping stays in step with the rendered grid.
+    line wrapping keeps step with the rendered grid.
     """
 
     type: str = "terminal_resize"
@@ -2445,43 +2752,43 @@ class ClientTerminalResize:
     rows: int = 24
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientTerminalResize":
-        """Build a :class:`ClientTerminalResize` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientTerminalResize:
+        """Build a :class:`ClientTerminalResize` from a decoded wire frame."""
         return cls(type="terminal_resize", id=d.get("id", 0), cols=d.get("cols", 80), rows=d.get("rows", 24))
 
 
 @dataclass
 class ClientTerminalKill:
-    """Tear down an open terminal session and its child process."""
+    """Shut down an open terminal session and its child process."""
 
     type: str = "terminal_kill"
     id: int = 0
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientTerminalKill":
-        """Build a :class:`ClientTerminalKill` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientTerminalKill:
+        """Build a :class:`ClientTerminalKill` from a decoded wire frame."""
         return cls(type="terminal_kill", id=d.get("id", 0))
 
 
 @dataclass
 class ClientTerminalListShells:
-    """List the shells available for :class:`ClientTerminalSpawn` to start.
+    """Enumerate the shells available for :class:`ClientTerminalSpawn` to start.
 
     The handler answers with ``terminal_shells`` after probing the machine, so
-    the spawn dialog offers only interpreters that are installed.
+    the spawn dialog offers only installed interpreters.
     """
 
     type: str = "terminal_list_shells"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientTerminalListShells":
-        """Build a :class:`ClientTerminalListShells` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientTerminalListShells:
+        """Build a :class:`ClientTerminalListShells` from a decoded wire frame."""
         return cls(type="terminal_list_shells")
 
 
 @dataclass
 class ClientRetry:
-    """Re-run a turn from an earlier message instead of appending a new one.
+    """Run a turn again from an earlier message instead of appending a new one.
 
     The handler calls ``retry_at_user_index`` on the underlying
     :class:`~encre.session.EncreSession`, which forks a new branch off
@@ -2491,8 +2798,8 @@ class ClientRetry:
 
     Attributes:
         mode: ``"normal"`` reuses the prompt as-is.  ``"detailed"`` and
-            ``"concise"`` fold the previous assistant reply into the prompt so
-            the model re-answers with the earlier attempt as context.
+            ``"concise"`` fold the prior assistant reply into the prompt so
+            the model re-answers with that attempt as context.
     """
 
     type: str = "retry"
@@ -2501,8 +2808,8 @@ class ClientRetry:
     mode: str = "normal"
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientRetry":
-        """Build a :class:`ClientRetry` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientRetry:
+        """Build a :class:`ClientRetry` from a decoded wire frame."""
         return cls(
             type="retry",
             user_message_index=d.get("user_message_index", 0),
@@ -2513,10 +2820,10 @@ class ClientRetry:
 
 @dataclass
 class ClientSwitchBranch:
-    """Switch a session to a different conversation branch.
+    """Move a session to a different conversation branch.
 
     A session keeps its alternative continuations as branches; switching makes
-    one of them the live tail so subsequent runs continue from it.
+    one of them the live tail so later runs continue from it.
     """
 
     type: str = "switch_branch"
@@ -2524,8 +2831,8 @@ class ClientSwitchBranch:
     session_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientSwitchBranch":
-        """Build a :class:`ClientSwitchBranch` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientSwitchBranch:
+        """Build a :class:`ClientSwitchBranch` from a decoded wire frame."""
         return cls(
             type="switch_branch",
             branch_id=d.get("branch_id", ""),
@@ -2535,12 +2842,12 @@ class ClientSwitchBranch:
 
 @dataclass
 class ClientRollbackBranch:
-    """Cut a branch back to an earlier message.
+    """Trim a branch back to an earlier message.
 
     Unlike :class:`ClientRetry`, which forks and re-executes, this truncates
     the active branch in place.  The handler cancels any running agent first:
     leaving a task alive would let its ``finally`` block write its in-memory
-    state back over the restored branch.  The result is reported as a
+    state over the restored branch.  The result is reported as a
     ``branch_switched`` frame so the client redraws without refetching.
     """
 
@@ -2550,8 +2857,8 @@ class ClientRollbackBranch:
     session_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientRollbackBranch":
-        """Build a :class:`ClientRollbackBranch` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientRollbackBranch:
+        """Build a :class:`ClientRollbackBranch` from a decoded wire frame."""
         return cls(
             type="rollback",
             branch_id=d.get("branch_id", ""),
@@ -2562,30 +2869,31 @@ class ClientRollbackBranch:
 
 @dataclass
 class ClientGetUsageStats:
-    """Request aggregate usage counters across sessions and models."""
+    """Fetch the aggregate usage counters across sessions and models."""
 
     type: str = "get_usage_stats"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientGetUsageStats":
-        """Build a :class:`ClientGetUsageStats` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientGetUsageStats:
+        """Build a :class:`ClientGetUsageStats` from a decoded wire frame."""
         return cls(type="get_usage_stats")
 
 
 @dataclass
 class ClientReplayGetSession:
-    """Request a session's recorded telemetry for replay / scrubbing.
+    """Fetch a session's recorded telemetry for replay / scrubbing.
 
     Returns the full ordered event stream plus a summary and turn-boundary
-    indices so the frontend can render a cursor-based scrubber without
-    extra round-trips.
+    indices so the frontend renders a cursor-based scrubber without extra
+    round-trips.
     """
+
     type: str = "replay_get_session"
     session_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientReplayGetSession":
-        """Build a :class:`ClientReplayGetSession` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientReplayGetSession:
+        """Build a :class:`ClientReplayGetSession` from a decoded wire frame."""
         return cls(
             type="replay_get_session",
             session_id=d.get("session_id", ""),
@@ -2594,31 +2902,32 @@ class ClientReplayGetSession:
 
 @dataclass
 class ClientAutomationListJobs:
-    """Request the scheduled automation jobs."""
+    """Fetch the list of scheduled automation jobs."""
 
     type: str = "automation_list_jobs"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientAutomationListJobs":
-        """Build a :class:`ClientAutomationListJobs` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientAutomationListJobs:
+        """Build a :class:`ClientAutomationListJobs` from a decoded wire frame."""
         return cls(type="automation_list_jobs")
 
 
 @dataclass
 class ClientAutomationCreateJob:
-    """Register a scheduled automation job.
+    """Add a scheduled automation job.
 
     ``cron`` is the schedule expression and ``prompt`` is the instruction the
-    job runs on each firing.  ``model_index`` of ``-1`` means "use whatever the
-    active model is at fire time" rather than pinning a specific model, which
-    keeps a job valid when the model table changes.  ``push_gateways`` names the
-    IM adapters the job's output should be pushed to when it is not run from
-    the desktop UI.  ``workspace`` optionally pins the job to a registered
-    workspace directory; an empty value keeps the default execution sandbox.
-    ``permission_mode`` selects the same permission preset the safety engine
-    dispatches on elsewhere (``default``/``auto``/``bypass``/``custom``);
+    job runs on each firing.  A ``model_index`` of ``-1`` means "use whatever
+    the active model is at fire time" rather than pinning a specific model,
+    which keeps a job valid as the model table changes.  ``push_gateways``
+    names the IM adapters the job's output should be pushed to when it is not
+    run from the desktop UI.  ``workspace`` optionally pins the job to a
+    registered workspace directory; an empty value keeps the default execution
+    sandbox.  ``permission_mode`` selects the same permission preset the safety
+    engine dispatches on elsewhere (``default``/``auto``/``bypass``/``custom``);
     an empty value keeps the ambient agent permission.
     """
+
     type: str = "automation_create_job"
     name: str = ""
     prompt: str = ""
@@ -2630,8 +2939,8 @@ class ClientAutomationCreateJob:
     push_gateways: list[str] = field(default_factory=list)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientAutomationCreateJob":
-        """Build a :class:`ClientAutomationCreateJob` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientAutomationCreateJob:
+        """Build a :class:`ClientAutomationCreateJob` from a decoded wire frame."""
         return cls(
             type="automation_create_job",
             name=d.get("name", ""),
@@ -2647,14 +2956,14 @@ class ClientAutomationCreateJob:
 
 @dataclass
 class ClientAutomationCancelJob:
-    """Stop a scheduled job from firing again."""
+    """Stop a scheduled job so it will not fire again."""
 
     type: str = "automation_cancel_job"
     job_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientAutomationCancelJob":
-        """Build a :class:`ClientAutomationCancelJob` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientAutomationCancelJob:
+        """Build a :class:`ClientAutomationCancelJob` from a decoded wire frame."""
         return cls(
             type="automation_cancel_job",
             job_id=d.get("job_id", ""),
@@ -2663,26 +2972,26 @@ class ClientAutomationCancelJob:
 
 @dataclass
 class ClientAutomationGetHistory:
-    """Request the execution history of the automation jobs."""
+    """Fetch the execution history for the automation jobs."""
 
     type: str = "automation_get_history"
 
     @classmethod
-    def from_dict(cls, _d: dict[str, Any]) -> "ClientAutomationGetHistory":
-        """Build a :class:`ClientAutomationGetHistory` from decoded wire JSON."""
+    def from_dict(cls, _d: dict[str, Any]) -> ClientAutomationGetHistory:
+        """Build a :class:`ClientAutomationGetHistory` from a decoded wire frame."""
         return cls(type="automation_get_history")
 
 
 @dataclass
 class ClientAutomationToggleJob:
-    """Enable or disable a job without deleting it."""
+    """Enable or disable a job while leaving it in place."""
 
     type: str = "automation_toggle_job"
     job_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientAutomationToggleJob":
-        """Build a :class:`ClientAutomationToggleJob` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientAutomationToggleJob:
+        """Build a :class:`ClientAutomationToggleJob` from a decoded wire frame."""
         return cls(
             type="automation_toggle_job",
             job_id=d.get("job_id", ""),
@@ -2691,11 +3000,12 @@ class ClientAutomationToggleJob:
 
 @dataclass
 class ClientAutomationUpdateJob:
-    """Replace a job's definition.
+    """Overwrite a job's definition.
 
-    Fields left at their defaults are replaced by the caller's values, so a
-    partial edit is expressed by sending the full row from the renderer.
+    Fields left at their defaults are replaced by the caller's values, so the
+    renderer expresses a partial edit by sending the full row.
     """
+
     type: str = "automation_update_job"
     job_id: str = ""
     name: str = ""
@@ -2708,8 +3018,8 @@ class ClientAutomationUpdateJob:
     push_gateways: list[str] = field(default_factory=list)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientAutomationUpdateJob":
-        """Build a :class:`ClientAutomationUpdateJob` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientAutomationUpdateJob:
+        """Build a :class:`ClientAutomationUpdateJob` from a decoded wire frame."""
         return cls(
             type="automation_update_job",
             job_id=d.get("job_id", ""),
@@ -2726,14 +3036,14 @@ class ClientAutomationUpdateJob:
 
 @dataclass
 class ClientAutomationDeleteJob:
-    """Delete a scheduled job and its history."""
+    """Remove a scheduled job together with its history."""
 
     type: str = "automation_delete_job"
     job_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientAutomationDeleteJob":
-        """Build a :class:`ClientAutomationDeleteJob` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientAutomationDeleteJob:
+        """Build a :class:`ClientAutomationDeleteJob` from a decoded wire frame."""
         return cls(
             type="automation_delete_job",
             job_id=d.get("job_id", ""),
@@ -2742,14 +3052,14 @@ class ClientAutomationDeleteJob:
 
 @dataclass
 class ClientAutomationDeleteExecution:
-    """Drop one execution record from a job's history."""
+    """Remove one execution record from a job's history."""
 
     type: str = "automation_delete_execution"
     entry_id: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientAutomationDeleteExecution":
-        """Build a :class:`ClientAutomationDeleteExecution` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientAutomationDeleteExecution:
+        """Build a :class:`ClientAutomationDeleteExecution` from a decoded wire frame."""
         return cls(
             type="automation_delete_execution",
             entry_id=d.get("entry_id", ""),
@@ -2758,15 +3068,15 @@ class ClientAutomationDeleteExecution:
 
 @dataclass
 class ClientAutomationRenameExecution:
-    """Rename an execution record so a history entry is easier to recognise."""
+    """Retitle an execution record so its history entry is easier to recognise."""
 
     type: str = "automation_rename_execution"
     entry_id: str = ""
     new_name: str = ""
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ClientAutomationRenameExecution":
-        """Build a :class:`ClientAutomationRenameExecution` from decoded wire JSON."""
+    def from_dict(cls, d: dict[str, Any]) -> ClientAutomationRenameExecution:
+        """Build a :class:`ClientAutomationRenameExecution` from a decoded wire frame."""
         return cls(
             type="automation_rename_execution",
             entry_id=d.get("entry_id", ""),
@@ -2774,8 +3084,8 @@ class ClientAutomationRenameExecution:
         )
 
 
-# The discriminated union of every client message type understood by the handler.
-# ``parse_client_message`` returns one of these based on the wire ``type`` field.
+# The union of every client message type the handler understands.
+# ``parse_client_message`` returns one of these selected by the wire ``type`` field.
 ClientMessage = (
     ClientRun
     | ClientRespondPermission
@@ -2789,6 +3099,7 @@ ClientMessage = (
     | ClientListAllSessions
     | ClientNewSession
     | ClientGetConfig
+    | ClientGetSessionFilesDir
     | ClientUpdateProviders
     | ClientSetActiveModel
     | ClientDeleteModel
@@ -2835,7 +3146,12 @@ ClientMessage = (
     | ClientGetMemoryDetail
     | ClientListGlobalRules
     | ClientListProjectRules
-    | ClientListProjectHooks
+    | ClientListModeHooks
+    | ClientSaveModeHook
+    | ClientDeleteModeHook
+    | ClientSaveWorkspaceHook
+    | ClientDeleteWorkspaceHook
+    | ClientUpdateWorkspaceHooks
     | ClientSaveGlobalRule
     | ClientDeleteGlobalRule
     | ClientGetGlobalRuleContent
@@ -2862,9 +3178,8 @@ ClientMessage = (
     | ClientAutomationRenameExecution
     | ClientSpecApprove
     | ClientSpecReject
-    | ClientPlanApprove
-    | ClientPlanReject
     | ClientSetMode
+    | ClientSetModeRunState
     | ClientSetCdpUrl
     | ClientExportData
     | ClientImportData
@@ -2881,8 +3196,6 @@ _CLIENT_MESSAGE_PARSERS: dict[str, type] = {
     "steer": ClientSteer,
     "respond_permission": ClientRespondPermission,
     "plugin_confirm": ClientPluginConfirm,
-    "respond_plan": ClientRespondPlan,
-    "set_plan_mode": ClientSetPlanMode,
     "set_command": ClientSetCommand,
     "respond_question": ClientRespondQuestion,
     "cancel": ClientCancel,
@@ -2895,6 +3208,7 @@ _CLIENT_MESSAGE_PARSERS: dict[str, type] = {
     "list_all_sessions": ClientListAllSessions,
     "new_session": ClientNewSession,
     "get_config": ClientGetConfig,
+    "get_session_files_dir": ClientGetSessionFilesDir,
     "wechat_scan": ClientWechatScan,
     "iclaw_resume": ClientIclawResume,
     "update_providers": ClientUpdateProviders,
@@ -2904,6 +3218,7 @@ _CLIENT_MESSAGE_PARSERS: dict[str, type] = {
     "update_skills": ClientUpdateSkills,
     "get_skill_detail": ClientGetSkillDetail,
     "get_skill_file": ClientGetSkillFile,
+    "get_plugin_readme": ClientGetPluginReadme,
     "install_skill": ClientInstallSkill,
     "plugin_install": ClientPluginInstall,
     "plugin_uninstall": ClientPluginUninstall,
@@ -2916,6 +3231,8 @@ _CLIENT_MESSAGE_PARSERS: dict[str, type] = {
     "update_skill": ClientUpdateSkill,
     "update_mcp": ClientUpdateMCP,
     "update_agent": ClientUpdateAgent,
+    "plugin_config_get": ClientPluginConfigGet,
+    "plugin_config_set": ClientPluginConfigSet,
     "search": ClientSearch,
     "rollback_log": ClientRollbackLog,
     "rollback_checkout": ClientRollbackCheckout,
@@ -2960,7 +3277,12 @@ _CLIENT_MESSAGE_PARSERS: dict[str, type] = {
     "get_memory_graph": ClientGetMemoryGraph,
     "list_global_rules": ClientListGlobalRules,
     "list_project_rules": ClientListProjectRules,
-    "list_project_hooks": ClientListProjectHooks,
+    "list_mode_hooks": ClientListModeHooks,
+    "save_mode_hook": ClientSaveModeHook,
+    "delete_mode_hook": ClientDeleteModeHook,
+    "save_workspace_hook": ClientSaveWorkspaceHook,
+    "delete_workspace_hook": ClientDeleteWorkspaceHook,
+    "update_workspace_hooks": ClientUpdateWorkspaceHooks,
     "save_global_rule": ClientSaveGlobalRule,
     "delete_global_rule": ClientDeleteGlobalRule,
     "get_global_rule_content": ClientGetGlobalRuleContent,
@@ -2987,12 +3309,16 @@ _CLIENT_MESSAGE_PARSERS: dict[str, type] = {
     "engine_install_response": ClientEngineInstallResponse,
     "spec_approve": ClientSpecApprove,
     "spec_reject": ClientSpecReject,
-    "plan_approve": ClientPlanApprove,
-    "plan_reject": ClientPlanReject,
     "set_mode": ClientSetMode,
+    "mode_run_state": ClientSetModeRunState,
     "browser_cdp_url": ClientSetCdpUrl,
     "export_data": ClientExportData,
     "import_data": ClientImportData,
+    "datacenter_survey": ClientDataCenterSurvey,
+    "datacenter_module": ClientDataCenterModule,
+    "datacenter_session": ClientDataCenterSession,
+    "eok_status": ClientEokStatus,
+    "eok_veto": ClientEokVeto,
 }
 
 
@@ -3001,7 +3327,7 @@ def parse_client_message(
     *,
     require_encryption: bool = False,
 ) -> ClientMessage | None:
-    """Decode one inbound frame into its ``Client*`` dataclass.
+    """Parse one inbound frame into its ``Client*`` dataclass.
 
     This is the single entry point from wire bytes to a typed message: it
     decrypts the frame when it is ciphertext, parses the JSON, and dispatches
@@ -3024,7 +3350,7 @@ def parse_client_message(
     Note:
         Unknown ``type`` values return ``None`` instead of raising so a badly
         behaved or mismatched client cannot crash the handler loop.  A newer
-        client that sends a frame this server does not know about is degraded
+        client that sends a frame this server does not know about degrades
         gracefully rather than being disconnected.
     """
     try:
@@ -3043,7 +3369,7 @@ def parse_client_message(
     return cls.from_dict(data)
 
 
-# ── Server -> Client message types ───────────────────────────────────────────
+# ── Outbound wire frames: server -> client, the ``encode_*`` helpers ──────────
 
 ServerMessageType = Literal[
     "text_delta",
@@ -3066,7 +3392,7 @@ ServerMessageType = Literal[
     "plan_update",
     "agent_state",
     "spec_update",
-    "plan_review",
+    "review",
     "models_list",
     "sessions_list",
     "config_data",
@@ -3099,6 +3425,8 @@ ServerMessageType = Literal[
     "memory_list",
     "memory_graph",
     "memory_detail",
+    "evolution_event",
+    "eok_message",
     "global_rules_list",
     "project_rules_list",
     "global_rule_saved",
@@ -3129,24 +3457,28 @@ ServerMessageType = Literal[
     "automation_job_update",
     "automation_stream_event",
     "mode_changed",
-    "plan_mode_changed",
     "command_changed",
     "data_exported_zip",
     "data_export_progress",
     "data_import_progress",
     "data_import_done",
+    "datacenter_survey",
+    "datacenter_rows",
+    "datacenter_trace",
+    "eok_status",
+    "eok_veto",
 ]
 
 
 def _make_message(msg_type: ServerMessageType, **kwargs: Any) -> dict[str, Any]:
-    """Assemble the payload dict for a server frame.
+    """Build the payload dict for a server frame.
 
     Args:
         msg_type: The value written to the ``type`` field.
         **kwargs: Payload fields merged into the same object.
 
     Returns:
-        The assembled frame, ready to be JSON-serialised.
+        The assembled frame, ready for JSON serialisation.
 
     Note:
         Kept separate from serialisation so the frame dict can be inspected or
@@ -3162,20 +3494,18 @@ def encode_server_message(
     msg_type: ServerMessageType,
     **kwargs: Any,
 ) -> str:
-    """Serialise one server frame, always encrypted.
+    """Encode one server frame, always encrypted.
 
     The single outbound serialiser every ``encode_*`` helper in this module
     funnels into, and the one :mod:`encre.protocol.handlers.base` uses through
     ``_send``.
 
     Encryption is mandatory and has no opt-out: every frame the server sends
-    is AES-256-GCM ciphertext, including per-token streaming deltas.  The
-    former ``encrypt=False`` escape hatch existed on the assumption that
-    encrypting each token would dominate stream latency, but a 64-byte
-    payload costs ~2.7 microseconds to encrypt and ~2.5 microseconds to
-    decrypt, which is orders of magnitude below the inter-frame gap of a
-    token stream -- so no frame is ever sent in the clear, on any client,
-    GUI or TUI alike.
+    is AES-256-GCM ciphertext, including per-token streaming deltas.  A
+    64-byte payload costs ~2.7 microseconds to encrypt and ~2.5 microseconds
+    to decrypt, which is orders of magnitude below the inter-frame gap of a
+    token stream, so no frame is ever sent in the clear, on any client, GUI
+    or TUI alike.
 
     Args:
         msg_type: The value written to the ``type`` field.
@@ -3187,16 +3517,16 @@ def encode_server_message(
     return encode_server_encrypted(msg_type, **kwargs)
 
 
-# ── Convenience encoders ─────────────────────────────────────────────────────
+# ── Concrete outbound encoders: one ``encode_*`` function per frame type ──────
 
 
 def encode_text_delta(text: str) -> str:
-    """Emit one chunk of the assistant's streamed reply text.
+    """Stream one chunk of the assistant's reply text.
 
-    Encrypted like every other frame.  This used to skip encryption on the
-    assumption that a per-token round trip would dominate stream latency, but
-    encryption of a token-sized payload costs single-digit microseconds, so the
-    saving was never worth streaming cleartext to the client.
+    Encrypted like every other frame.  Encryption of a token-sized payload
+    costs single-digit microseconds, far below the inter-frame gap of a token
+    stream, so there is no latency saving to be had from streaming cleartext
+    to the client.
 
     Args:
         text: The text chunk to append.
@@ -3208,9 +3538,9 @@ def encode_text_delta(text: str) -> str:
 
 
 def encode_thinking_delta(text: str) -> str:
-    """Emit one chunk of the model's reasoning trace.
+    """Stream one chunk of the model's reasoning trace.
 
-    Mirrors :func:`encode_text_delta` but on the reasoning channel, so a UI can
+    Mirrors :func:`encode_text_delta` on the reasoning channel, so a UI can
     render thinking separately from the final answer.
 
     Args:
@@ -3223,11 +3553,11 @@ def encode_thinking_delta(text: str) -> str:
 
 
 def encode_tool_call_start(name: str, call_id: str) -> str:
-    """Announce that a tool call is beginning.
+    """Signal that a tool call is starting.
 
     Pairs with :func:`encode_tool_call_delta` and :func:`encode_tool_call_end`
-    over the same ``call_id``, so a renderer can open a card, fill it in, and
-    close it without guessing when each phase ends.
+    over the same ``call_id``, so a renderer opens a card, fills it in, and
+    closes it without guessing when each phase ends.
 
     Args:
         name: The tool being invoked.
@@ -3240,10 +3570,10 @@ def encode_tool_call_start(name: str, call_id: str) -> str:
 
 
 def encode_tool_call_delta(call_id: str, key: str, value: str) -> str:
-    """Stream one argument of a tool call as it is assembled.
+    """Stream one argument pair of a tool call as it is assembled.
 
     Each call arrives as a series of key/value pairs rather than one final
-    payload, which lets a UI watch a large argument being built instead of
+    payload, which lets a UI watch a large argument being built rather than
     waiting for the whole call.
 
     Args:
@@ -3258,7 +3588,7 @@ def encode_tool_call_delta(call_id: str, key: str, value: str) -> str:
 
 
 def encode_tool_call_end(call_id: str) -> str:
-    """Mark the end of a streamed tool call.
+    """Signal the end of a streamed tool call.
 
     Args:
         call_id: Identifier of the call being closed.
@@ -3270,9 +3600,9 @@ def encode_tool_call_end(call_id: str) -> str:
 
 
 def encode_tool_progress(call_id: str, tool_name: str, status: str) -> str:
-    """Report intermediate progress for a long-running tool call.
+    """Report a progress tick for a long-running tool call.
 
-    Emitted between the call start and the result so a UI can show that a slow
+    Emitted between the call start and the result so a UI can show a slow
     tool is still alive rather than looking hung.
 
     Args:
@@ -3293,10 +3623,10 @@ def encode_tool_result(
     sub_agent_messages: list[dict[str, Any]] | None = None,
     sub_agent_session_id: str | None = None,
 ) -> str:
-    """Deliver the final output of a tool call.
+    """Return the final output of a tool call.
 
     ``content`` is the primary payload and ``is_error`` distinguishes a
-    non-zero exit from a genuine result so a UI can render failures distinctly
+    non-zero exit from a genuine result so a UI renders failures distinctly
     rather than treating every tool call as successful.
 
     Args:
@@ -3312,7 +3642,8 @@ def encode_tool_result(
         The encoded ``tool_result`` frame.
     """
     return encode_server_message(
-        "tool_result", id=call_id,
+        "tool_result",
+        id=call_id,
         content=content,
         is_error=is_error,
         sub_agent_messages=sub_agent_messages,
@@ -3321,11 +3652,11 @@ def encode_tool_result(
 
 
 def encode_permission_request(tool_name: str, reason: str) -> str:
-    """Ask the user to authorise a tool call before it runs.
+    """Request authorisation from the user before a tool call runs.
 
     The handler blocks on the reply :class:`ClientRespondPermission`, so the
-    ``reason`` string is what justifies the pause to a user who otherwise only
-    sees a tool they did not explicitly ask for.
+    ``reason`` string justifies the pause to a user who otherwise only sees a
+    tool they did not explicitly ask for.
 
     Args:
         tool_name: The tool that needs approval.
@@ -3338,10 +3669,10 @@ def encode_permission_request(tool_name: str, reason: str) -> str:
 
 
 def encode_finish(reason: str, usage: dict[str, Any] | None = None, error: str | None = None) -> str:
-    """Signal that a turn has completed.
+    """Announce that a turn has finished.
 
     Always the last frame of a turn, which lets a UI end its streaming spinner
-    deterministically instead of inferring completion from silence.
+    deterministically rather than inferring completion from silence.
 
     Args:
         reason: Why the turn ended, for example ``"done"`` or ``"cancelled"``.
@@ -3355,11 +3686,11 @@ def encode_finish(reason: str, usage: dict[str, Any] | None = None, error: str |
 
 
 def encode_pong() -> str:
-    """Reply to a :class:`ClientPing`.
+    """Answer a :class:`ClientPing`.
 
     Encrypted like every other frame, including the keepalive: a plaintext
     heartbeat would be a standing reminder that the transport tolerates
-    cleartext, and it is the frame a leak-detecting client would probe first.
+    cleartext, and it is the frame a leak-detecting client probes first.
 
     Returns:
         The encoded ``pong`` frame.
@@ -3368,19 +3699,19 @@ def encode_pong() -> str:
 
 
 def encode_library_tree(nodes: list[dict[str, Any]]) -> str:
-    """Push the full knowledge-library tree to the client."""
+    """Push the whole knowledge-library tree to the client."""
     return encode_server_message("library_tree", nodes=nodes)
 
 
 def encode_library_content(id: str, content: str) -> str:
-    """Answer a library content read with the leaf node's stored body."""
+    """Respond to a library content read with the leaf's stored body."""
     return encode_server_message("library_content", id=id, content=content)
 
 
 def encode_library_error(message: str) -> str:
-    """Report a knowledge-library operation failure.
+    """Report a library operation failure.
 
-    Kept separate from :func:`encode_error` so a UI can surface the failure in
+    Kept separate from :func:`encode_error` so a UI surfaces the failure in
     the library panel rather than as a global alert.
 
     Args:
@@ -3393,10 +3724,10 @@ def encode_library_error(message: str) -> str:
 
 
 def encode_error(message: str, code: str = "internal") -> str:
-    """Report a handler-level error to the client.
+    """Surface a handler-level error to the client.
 
     Sent when a frame could not be parsed or a handler raised, so the client
-    sees a controlled message instead of a dropped connection.
+    sees a controlled message rather than a dropped connection.
 
     Args:
         message: Human-readable description of the failure.
@@ -3413,11 +3744,11 @@ def encode_session_ready(
     messages: list[dict[str, Any]] | None = None,
     request_id: str = "",
 ) -> str:
-    """Announce that a session is available and deliver its current transcript.
+    """Announce an available session and deliver its current transcript.
 
     Sent both when a new session is created and when an existing one is
-    opened, which is what lets a freshly connected renderer render a whole
-    conversation with a single round trip.
+    opened, which lets a freshly connected renderer render a whole
+    conversation in a single round trip.
 
     Args:
         session_id: The session being announced.
@@ -3437,29 +3768,90 @@ def encode_session_ready(
 
 
 def encode_configured(config: dict[str, Any]) -> str:
-    """Report the resulting configuration after a :class:`ClientConfigure`."""
+    """Report the configuration that follows a :class:`ClientConfigure`."""
     return encode_server_message("configured", config=config)
 
 
 def encode_telemetry(data: dict[str, Any]) -> str:
-    """Forward a structured telemetry event for the replay view.
+    """Relay a structured telemetry event for the replay view.
 
-    Encrypted by default because the payload can contain arbitrary session
-    content, unlike the per-token delta frames.
+    Encrypted like every other frame because the payload can contain arbitrary
+    session content, unlike the per-token delta frames.
     """
     return encode_server_message("telemetry", data=data)
 
 
+def encode_eok_message(
+    *,
+    session_id: str,
+    text: str,
+    kind: str,
+    evidence: dict[str, Any] | None = None,
+    ts: str | None = None,
+) -> str:
+    """Push one proactive Eok message to the client.
+
+    Unlike the request/response frames, ``eok_message`` is a server-initiated
+    notification: the agent emits it outside any client request to surface
+    progress, follow-ups, or environment changes the user did not explicitly
+    ask about.
+
+    Args:
+        session_id: The Eok session the message belongs to.
+        text: The message body shown to the user.
+        kind: Trigger-source category (``task_progress``,
+            ``memory_followup``, ``environment_event``, or ``system``).
+        evidence: Optional structured data backing the message; omitted when
+            ``None`` so the frame stays lean.
+        ts: Optional timestamp; omitted when ``None``.
+
+    Returns:
+        The encoded ``eok_message`` frame.
+    """
+    payload: dict[str, Any] = {
+        "session_id": session_id,
+        "text": text,
+        "kind": kind,
+    }
+    if evidence is not None:
+        payload["evidence"] = evidence
+    if ts is not None:
+        payload["ts"] = ts
+    return encode_server_message("eok_message", **payload)
+
+
+def encode_eok_status(status: dict[str, Any], error: str = "") -> str:
+    """Answer an ``eok_status`` request with the self-evolution snapshot.
+
+    ``status`` carries the engine liveness, the Eok governor heartbeat, the
+    authorization package, the queued Eok duties and the pending arbitration
+    tasks (each with the ``task_id`` an ``eok_veto`` targets).  ``error`` is
+    non-empty when the snapshot failed, in which case ``status`` is ``None``.
+    """
+    return encode_server_message("eok_status", status=status, error=error)
+
+
+def encode_eok_veto(result: dict[str, Any], error: str = "") -> str:
+    """Answer an ``eok_veto`` request with the veto outcome.
+
+    ``result`` mirrors :meth:`SelfEvolutionEngine.submit_veto` -- ``ok``,
+    ``stage``, ``restored``, ``archived``, ``detail`` -- so the desktop can
+    render exactly what the veto did to the graph.  ``error`` is non-empty
+    when the veto could not be applied at all.
+    """
+    return encode_server_message("eok_veto", result=result, error=error)
+
+
 def encode_plan_update(plan_items: list[dict[str, Any]]) -> str:
-    """Push a refresh of the agent's current work plan."""
+    """Broadcast a refresh of the agent's work plan."""
     return encode_server_message("plan_update", plan_items=plan_items)
 
 
 def encode_agent_state(state: dict[str, Any]) -> str:
-    """Push the agent's state snapshot after a state-changing event.
+    """Broadcast the agent's state snapshot after a state-changing event.
 
     Sent when a session's run state changes so every renderer observing that
-    session stays in step with the live loop.
+    session stays in step with the loop.
     """
     return encode_server_message("agent_state", state=state)
 
@@ -3469,11 +3861,11 @@ def encode_spec_update(
     status: str = "",
     feedback: str = "",
 ) -> str:
-    """Encode a spec update event for the frontend.
+    """Build a spec update frame for the frontend.
 
     Mirrors the spec gate: ``status`` carries the gate state (for example
     ``"pending"`` or ``"approved"``) and ``feedback`` carries the text a user
-    sent with a rejection, so the renderer can show why the gate reopened.
+    sent with a rejection, so the renderer shows why the gate reopened.
 
     Args:
         spec: The parsed spec, or ``None`` when it is being cleared.
@@ -3486,56 +3878,55 @@ def encode_spec_update(
     return encode_server_message("spec_update", spec=spec, status=status, feedback=feedback)
 
 
-def encode_plan_review(
+def encode_review(
     review: dict[str, Any] | None,
     status: str = "review",
     feedback: str = "",
 ) -> str:
-    """Encode a plan review event for the frontend.
+    """Build a spec review frame for the frontend.
 
-    Pairs with :class:`ClientPlanApprove` / :class:`ClientPlanReject`, so the
-    ``status`` value drives whether the gate is shown as open or closed.
+    The ``status`` value drives whether the gate is shown as open or closed.
 
     Args:
-        review: The plan under review, or ``None`` when cleared.
+        review: The review under decision, or ``None`` when cleared.
         status: The review state; ``"review"`` means the gate is awaiting input.
         feedback: Reviewer text attached to the transition.
 
     Returns:
-        The encoded ``plan_review`` frame.
+        The encoded ``review`` frame.
     """
-    return encode_server_message("plan_review", review=review, status=status, feedback=feedback)
+    return encode_server_message("review", review=review, status=status, feedback=feedback)
 
 
 def encode_models_list(models: list[str]) -> str:
-    """Reply to a :class:`ClientListModels` request with the known models."""
+    """Answer a :class:`ClientListModels` request with the known model list."""
     return encode_server_message("models_list", models=models)
 
 
 def encode_sessions_list(sessions: list[dict[str, Any]]) -> str:
-    """Reply with the visible session list.
+    """Answer with the visible session list.
 
     Sent to every connection observing the session store whenever a session is
-    created, renamed, or deleted, so the lists stay in sync across windows.
+    created, renamed, or deleted, so the lists stay in sync across all windows.
     """
     return encode_server_message("sessions_list", sessions=sessions)
 
 
 def encode_archived_sessions_list(sessions: list[dict[str, Any]]) -> str:
-    """Reply with the archived session list for the archive manager view."""
+    """Answer with the archived session list for the archive-manager view."""
     return encode_server_message("archived_sessions_list", sessions=sessions)
 
 
 def encode_config_data(config: dict[str, Any]) -> str:
-    """Reply to a :class:`ClientGetConfig` request with the effective config."""
+    """Answer a :class:`ClientGetConfig` request with the effective configuration."""
     return encode_server_message("config_data", config=config)
 
 
 def encode_models_updated(models: list[dict[str, Any]], active_model_index: int) -> str:
-    """Broadcast the refreshed model table and the active selection.
+    """Broadcast the refreshed model table and the active model.
 
     Sent to every connection after a provider table change so all renderers
-    agree on the flattened indexes, which is what a stale index would break.
+    agree on the flattened indexes, which a stale index would break.
 
     Args:
         models: The flattened model table.
@@ -3548,16 +3939,16 @@ def encode_models_updated(models: list[dict[str, Any]], active_model_index: int)
 
 
 def encode_models_fetched(models: list[str]) -> str:
-    """Report the models discovered by a backend probe."""
+    """Report the models a backend probe found."""
     return encode_server_message("models_fetched", models=models)
 
 
 def encode_skills_updated(enabled_skills: list[str], available_skills: list[dict[str, Any]]) -> str:
-    """Broadcast the resulting skill state after an enable/disable change.
+    """Broadcast the resulting skill state after an enable/disable edit.
 
     Both lists travel together because a client cannot recompute availability
     from the enabled set alone: a skill may be present but unusable in the
-    current workspace.
+    active workspace.
 
     Args:
         enabled_skills: Names of the skills now active.
@@ -3570,12 +3961,12 @@ def encode_skills_updated(enabled_skills: list[str], available_skills: list[dict
 
 
 def encode_skills_list(skills: list[dict[str, Any]]) -> str:
-    """Reply with the installed skill catalogue."""
+    """Answer with the installed-skill catalogue."""
     return encode_server_message("skills_list", skills=skills)
 
 
 def encode_skill_installed(name: str, available_skills: list[dict[str, Any]]) -> str:
-    """Report a successful skill install and the resulting catalogue.
+    """Announce a successful skill install and the catalogue that follows.
 
     Args:
         name: The installed skill's name.
@@ -3589,9 +3980,9 @@ def encode_skill_installed(name: str, available_skills: list[dict[str, Any]]) ->
 
 
 def encode_skill_install_error(name: str, message: str) -> str:
-    """Report a failed skill install.
+    """Report a failed skill install attempt.
 
-    Kept distinct from :func:`encode_error` so the settings panel can show the
+    Kept distinct from :func:`encode_error` so the settings panel shows the
     failure next to the skill row that caused it rather than as a global alert.
 
     Args:
@@ -3605,7 +3996,7 @@ def encode_skill_install_error(name: str, message: str) -> str:
 
 
 def encode_skill_uninstalled(name: str, available_skills: list[dict[str, Any]]) -> str:
-    """Report a successful skill uninstall and the resulting catalogue.
+    """Announce a successful skill uninstall and the catalogue that follows.
 
     Args:
         name: The removed skill's name.
@@ -3618,22 +4009,22 @@ def encode_skill_uninstalled(name: str, available_skills: list[dict[str, Any]]) 
 
 
 def encode_mcp_updated(mcp_servers: list[dict[str, Any]]) -> str:
-    """Broadcast the refreshed MCP server configuration."""
+    """Broadcast the refreshed MCP configuration to every client."""
     return encode_server_message("mcp_updated", mcp_servers=mcp_servers)
 
 
 def encode_agent_updated(config: dict[str, Any]) -> str:
-    """Broadcast the refreshed base agent configuration."""
+    """Broadcast the updated base agent configuration to every client."""
     return encode_server_message("agent_updated", config=config)
 
 
 def encode_search_results(results: list[dict[str, Any]]) -> str:
-    """Reply to a :class:`ClientSearch` request."""
+    """Answer a :class:`ClientSearch` request with the matching results."""
     return encode_server_message("search_results", results=results)
 
 
 def encode_rollback_log(session_id: str, commits: list[dict[str, Any]]) -> str:
-    """Reply with the rollback checkpoints available in a session.
+    """Answer with the rollback checkpoints available for a session.
 
     Args:
         session_id: The session the checkpoints belong to.
@@ -3645,10 +4036,18 @@ def encode_rollback_log(session_id: str, commits: list[dict[str, Any]]) -> str:
     return encode_server_message("rollback_log", session_id=session_id, commits=commits)
 
 
-def encode_rollback_checkout(session_id: str, commit_hash: str, messages: list[dict[str, Any]], turn_count: int, plan_items: list[dict[str, Any]] | None = None, artifacts: list[dict[str, Any]] | None = None, references: list[dict[str, Any]] | None = None) -> str:
-    """Deliver the session state as it stood at a rollback checkpoint.
+def encode_rollback_checkout(
+    session_id: str,
+    commit_hash: str,
+    messages: list[dict[str, Any]],
+    turn_count: int,
+    plan_items: list[dict[str, Any]] | None = None,
+    artifacts: list[dict[str, Any]] | None = None,
+    references: list[dict[str, Any]] | None = None,
+) -> str:
+    """Send the session state as it stood at a rollback checkpoint.
 
-    Sent after a checkout so the renderer can redraw the whole transcript
+    Sent after a checkout so the renderer redraws the whole transcript
     without re-fetching it, and every field of the reconstructed state is
     included so nothing has to be re-derived.
 
@@ -3664,14 +4063,23 @@ def encode_rollback_checkout(session_id: str, commit_hash: str, messages: list[d
     Returns:
         The encoded ``rollback_checkout`` frame.
     """
-    return encode_server_message("rollback_checkout", session_id=session_id, commit_hash=commit_hash, messages=messages, turn_count=turn_count, plan_items=plan_items or [], artifacts=artifacts or [], references=references or [])
+    return encode_server_message(
+        "rollback_checkout",
+        session_id=session_id,
+        commit_hash=commit_hash,
+        messages=messages,
+        turn_count=turn_count,
+        plan_items=plan_items or [],
+        artifacts=artifacts or [],
+        references=references or [],
+    )
 
 
 def encode_messages_updated(messages: list[dict[str, Any]], session_id: str, commit_hash: str = "") -> str:
-    """Broadcast a refreshed transcript after an edit or delete.
+    """Broadcast the refreshed transcript after an edit or delete.
 
     Sent to every connection watching the session, so concurrent editors see
-    the same result rather than each keeping a divergent copy.
+    the same result instead of each keeping a divergent copy.
 
     Args:
         messages: The transcript after the change.
@@ -3686,12 +4094,12 @@ def encode_messages_updated(messages: list[dict[str, Any]], session_id: str, com
 
 
 def encode_session_deleted(session_id: str) -> str:
-    """Broadcast that a session was deleted, so other renderers drop it."""
+    """Broadcast a session deletion so other renderers drop it."""
     return encode_server_message("session_deleted", session_id=session_id)
 
 
 def encode_session_exported(session_id: str, markdown: str, filename: str) -> str:
-    """Deliver a single session's markdown export inline.
+    """Send one session's markdown export inline.
 
     Args:
         session_id: The exported session.
@@ -3705,10 +4113,10 @@ def encode_session_exported(session_id: str, markdown: str, filename: str) -> st
 
 
 def encode_sessions_exported_zip(zip_base64: str, filename: str) -> str:
-    """Deliver a multi-session export as a base64-encoded archive.
+    """Send a multi-session export as a base64-encoded archive.
 
-    Base64 keeps the archive inside the text-frame envelope of the protocol
-    rather than requiring a separate binary channel.
+    Base64 keeps the archive inside the protocol's text-frame envelope rather
+    than requiring a separate binary channel.
 
     Args:
         zip_base64: The encoded archive.
@@ -3721,12 +4129,12 @@ def encode_sessions_exported_zip(zip_base64: str, filename: str) -> str:
 
 
 def encode_data_exported_zip(zip_path: str, filename: str, request_id: str = "") -> str:
-    """Report that a full data-directory export is ready on disk.
+    """Announce a full data-directory export ready on disk.
 
     Unlike :func:`encode_sessions_exported_zip` this carries a path rather than
-    inline bytes: the payload is the entire ``data/`` tree, which is far too
-    large to ship over the wire when the desktop renderer already runs on the
-    same machine.
+    inline bytes: the payload is the entire ``data/`` tree, far too large to
+    ship over the wire when the desktop renderer already runs on the same
+    machine.
 
     Args:
         zip_path: Filesystem path of the built archive.
@@ -3740,9 +4148,9 @@ def encode_data_exported_zip(zip_path: str, filename: str, request_id: str = "")
 
 
 def encode_data_export_progress(done: int, total: int, percent: int, file: str = "") -> str:
-    """Report progress of a data-directory export.
+    """Report the progress of a data-directory export.
 
-    Emitted repeatedly while the archive is built so the renderer can show a
+    Emitted repeatedly while the archive is built so the renderer shows a
     real progress bar instead of an indeterminate spinner.
 
     Args:
@@ -3754,23 +4162,19 @@ def encode_data_export_progress(done: int, total: int, percent: int, file: str =
     Returns:
         The encoded ``data_export_progress`` frame.
     """
-    return encode_server_message(
-        "data_export_progress", done=done, total=total, percent=percent, file=file
-    )
+    return encode_server_message("data_export_progress", done=done, total=total, percent=percent, file=file)
 
 
 def encode_data_import_progress(done: int, total: int, percent: int, file: str = "") -> str:
-    """Report progress of a data-directory import."""
-    return encode_server_message(
-        "data_import_progress", done=done, total=total, percent=percent, file=file
-    )
+    """Report the progress of a data-directory import."""
+    return encode_server_message("data_import_progress", done=done, total=total, percent=percent, file=file)
 
 
 def encode_data_import_done(files: int, restored: int, skipped: int, overwritten: int = 0, kept: int = 0) -> str:
     """Report the outcome of a data-directory import.
 
-    The counters are separate because each describes a distinct user-visible
-    outcome of the merge policy: files that were restored, files left alone
+    The counters are kept separate because each describes a distinct
+    user-visible outcome of the merge policy: files restored, files left alone
     because they already existed, files replaced, and files preserved.
 
     Args:
@@ -3794,44 +4198,44 @@ def encode_data_import_done(files: int, restored: int, skipped: int, overwritten
 
 
 def encode_session_renamed(session_id: str, new_name: str) -> str:
-    """Broadcast a session rename to every connection watching it."""
+    """Broadcast a session rename to every connection observing it."""
     return encode_server_message("session_renamed", session_id=session_id, new_name=new_name)
 
 
 def encode_agents_list(agents: list[dict[str, Any]], active_index: int) -> str:
-    """Reply with the agent table and which agent is currently selected."""
+    """Answer with the agent table and the currently selected agent."""
     return encode_server_message("agents_list", agents=agents, active_index=active_index)
 
 
 def encode_agents_updated(agents: list[dict[str, Any]], active_index: int) -> str:
-    """Broadcast an agent table change so all renderers reindex together.
+    """Broadcast the agent table change so all renderers reindex together.
 
     Sent because indexes shift when an agent is added or removed, so a stale
-    index would silently point at the wrong agent.
+    index would point at the wrong agent.
     """
     return encode_server_message("agents_updated", agents=agents, active_index=active_index)
 
 
 def encode_sub_agents_updated(sub_agents: list[dict[str, Any]]) -> str:
-    """Broadcast the refreshed sub-agent set."""
+    """Broadcast the updated sub-agent set to every connection."""
     return encode_server_message("sub_agents_updated", sub_agents=sub_agents)
 
 
 def encode_artifacts_update(artifacts: list[dict[str, Any]]) -> str:
-    """Push the current artifact list for the session.
+    """Broadcast the current artifact list for the session.
 
     Artifacts are the files and links the agent produced during a turn; sending
-    the full list rather than a delta keeps every renderer's panel identical
+    the full list instead of a delta keeps every renderer's panel identical
     without tracking per-artifact events.
     """
     return encode_server_message("artifacts_update", artifacts=artifacts)
 
 
 def encode_assistant_boundary() -> str:
-    """Mark where one assistant message ends and the next begins.
+    """Mark the end of one assistant message and the start of the next.
 
     Deliberately encrypted (the default) because it is rare and small, unlike
-    the delta frames, so encryption is free here and it lets a client distinguish
+    the delta frames, so encryption is free here and it lets a client tell apart
     a real boundary from a stream artifact.
 
     Returns:

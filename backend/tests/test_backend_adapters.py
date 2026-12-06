@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,20 +23,18 @@
 
 from __future__ import annotations
 
-"""Tests for the model-adapter drop-in registry (P1.2).
+"""Tests for the model-adapter drop-in registry.
 
 The factory under test is the **real** ``create_backend`` -- the same
-public entry point the loop, autosafety and the config layer call -- now
-delegating to :class:`~encre.backends.adapter_registry.AdapterRegistry`
-instead of the former hard-coded ``backend_map``.
+public entry point the loop, autosafety and the config layer call -- which
+delegates to :class:`~encre.backends.adapter_registry.AdapterRegistry`.
 
 Covered invariants:
 
-1. every ``backend_type`` the former chain supported still resolves to the
-   SAME backend class (parametrised over the full historical list -- the
-   no-behaviour-change proof);
-2. an unknown ``backend_type`` raises the same ``ValueError`` with the
-   same message shape as before;
+1. every ``backend_type`` the default registry carries resolves to the
+   expected backend class (parametrised over the full type list);
+2. an unknown ``backend_type`` raises a ``ValueError`` whose message lists
+   the available types;
 3. same-name re-registration replaces the adapter in place and
    ``resolve()`` returns the replacement;
 4. a custom adapter registered through the public
@@ -229,12 +227,12 @@ _EXPECTED_CLASSES = {
 
 
 # ----------------------------------------------------------------------
-# 1 -- every historical backend_type resolves to the SAME backend class
+# 1 -- every default backend_type resolves to its expected backend class
 # ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("backend_type", _HISTORICAL_TYPES)
 def test_every_historical_type_resolves_to_same_class(backend_type):
-    """The adapter registry reproduces the former dispatch one-for-one."""
+    """The adapter registry reproduces the expected dispatch one-for-one."""
     be = create_backend(backend_type, **_simple_kwargs(backend_type))
     assert isinstance(be, BaseBackend)
     assert isinstance(be, _EXPECTED_CLASSES[backend_type]), (
@@ -244,16 +242,16 @@ def test_every_historical_type_resolves_to_same_class(backend_type):
 
 
 def test_builtin_registry_covers_exact_historical_set():
-    """The default registry carries exactly the former dispatch names."""
+    """The default registry carries exactly the expected dispatch names."""
     assert sorted(default_registry.names()) == _HISTORICAL_TYPES
 
 
 # ----------------------------------------------------------------------
-# 2 -- unknown backend_type: same error contract as before
+# 2 -- unknown backend_type raises the standard ValueError
 # ----------------------------------------------------------------------
 
 def test_unknown_backend_type_raises_same_valueerror():
-    """Unknown types raise ValueError with the historical message shape."""
+    """Unknown types raise ValueError listing the available backend types."""
     with pytest.raises(ValueError) as excinfo:
         create_backend("nonexistent_backend")
     message = str(excinfo.value)

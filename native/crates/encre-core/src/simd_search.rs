@@ -1,7 +1,7 @@
-//! Copyright (c) 2025-2026 Wenze Wei. All Rights Reserved.
+//! Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
 //!
-//! This file is part of Encre.
-//! The Encre project belongs to the Dunimd Team.
+//! This file is part of Encre Agent.
+//! The Encre Agent project belongs to the Dunimd Team.
 //!
 //! Licensed under the Apache License, Version 2.0 (the "License");
 //! You may not use this file except in compliance with the License.
@@ -19,8 +19,15 @@
 //! Non-compliance may result in service termination or legal liability.
 
 //! SIMD-accelerated (with scalar fallback) substring search helpers.
+//!
+//! Three operations are provided — `contains`, `find_all`, and `memmem` — in
+//! two feature-gated implementations: `simd_impl` (built when the `simd`
+//! feature is on, scanning 32-byte lanes for the needle's first byte) and
+//! `scalar_impl` (a tight byte loop used otherwise). The public functions
+//! below delegate to whichever implementation is compiled in.
+
 // ---------------------------------------------------------------------------
-// SIMD helpers (feature-gated)
+// SIMD implementation (compiled only with the `simd` feature)
 // ---------------------------------------------------------------------------
 
 /// Size of a single SIMD lane in bytes.
@@ -37,7 +44,11 @@ mod simd_impl {
         haystack[pos..].starts_with(needle)
     }
 
-    /// SIMD-accelerated substring check.
+    /// SIMD-accelerated whole-buffer containment check.
+    ///
+    /// Scans 32-byte lanes for the needle's first byte, then verifies each
+    /// candidate with a full comparison. Needles shorter than 8 bytes and any
+    /// final partial lane fall back to a scalar scan.
     pub fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         if needle.len() > haystack.len() {
             return false;
@@ -56,7 +67,8 @@ mod simd_impl {
                 return haystack[i..].windows(needle.len()).any(|w| w == needle);
             }
 
-            // Load 32 bytes and compare first byte in parallel
+            // Load 32 haystack bytes and compare each against the needle's
+            // first byte, producing one mask bit per lane position.
             let chunk = u8x32::new([
                 haystack[i], haystack[i+1], haystack[i+2], haystack[i+3],
                 haystack[i+4], haystack[i+5], haystack[i+6], haystack[i+7],
@@ -85,7 +97,11 @@ mod simd_impl {
         false
     }
 
-    /// SIMD-accelerated find-all positions.
+    /// SIMD-accelerated search returning every match offset.
+    ///
+    /// Mirrors [`memmem`] but collects all positions instead of stopping at
+    /// the first hit. Needles shorter than 8 bytes and final partial lanes
+    /// fall back to a scalar scan.
     pub fn find_all(haystack: &[u8], needle: &[u8]) -> Vec<usize> {
         let mut positions = Vec::new();
         if needle.is_empty() || needle.len() > haystack.len() {
@@ -143,7 +159,11 @@ mod simd_impl {
         positions
     }
 
-    /// SIMD-accelerated memmem (byte-level search).
+    /// SIMD-accelerated byte-level `memmem`.
+    ///
+    /// Returns the byte offset of the first occurrence of `needle`, or `None`
+    /// when it is absent. An empty needle matches at offset 0. Needles shorter
+    /// than 8 bytes and final partial lanes fall back to a scalar scan.
     pub fn memmem(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         if needle.is_empty() {
             return Some(0);
@@ -186,7 +206,7 @@ mod simd_impl {
                         return Some(pos);
                     }
                 }
-                // Check remaining bits
+                // Verify every remaining first-byte hit in this lane.
                 for j in tz+1..super::SIMD_LANE {
                     if (bits >> j) & 1 != 0 {
                         let pos = i + j;
@@ -203,14 +223,15 @@ mod simd_impl {
 }
 
 // ---------------------------------------------------------------------------
-// Scalar fallback (no SIMD feature)
+// Scalar implementation (compiled when the `simd` feature is off)
 // ---------------------------------------------------------------------------
 
 #[cfg(not(feature = "simd"))]
 mod scalar_impl {
-    /// Process 32 bytes at a time by scanning for the first byte match,
-    /// then verifying the full needle.  This is algorithmically similar to
-    /// the SIMD path but uses a tight scalar loop.
+    /// Scalar containment check.
+    ///
+    /// Mirrors the SIMD control flow but locates the first byte with a plain
+    /// loop (via [`super::find_first`]) instead of lane compares.
     #[inline]
     pub fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         if needle.len() > haystack.len() {
@@ -222,6 +243,7 @@ mod scalar_impl {
         super::find_first(haystack, needle).is_some()
     }
 
+    /// Scalar search returning every match offset.
     #[inline]
     pub fn find_all(haystack: &[u8], needle: &[u8]) -> Vec<usize> {
         let mut positions = Vec::new();
@@ -246,6 +268,7 @@ mod scalar_impl {
         positions
     }
 
+    /// Scalar byte-level `memmem`, returning the first match offset.
     #[inline]
     pub fn memmem(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         if needle.is_empty() {
@@ -276,13 +299,15 @@ fn find_first(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 // ---------------------------------------------------------------------------
-// Public API — delegates to the active implementation
+// Public API — delegates to whichever implementation is compiled in
 // ---------------------------------------------------------------------------
 
-/// Check whether `haystack` contains `needle` using SIMD-accelerated search.
+/// Check whether `haystack` contains `needle` as a substring.
 ///
-/// Falls back to scalar search when the needle is shorter than 8 bytes.
-/// Empty needle returns `true`.
+/// # Returns
+///
+/// `true` if `needle` occurs anywhere in `haystack`; an empty needle always
+/// matches, so it returns `true`.
 pub fn simd_contains(haystack: &str, needle: &str) -> bool {
     let h = haystack.as_bytes();
     let n = needle.as_bytes();
@@ -300,10 +325,11 @@ pub fn simd_contains(haystack: &str, needle: &str) -> bool {
     }
 }
 
-/// Return all byte-offset positions where `needle` occurs in `haystack`.
+/// Return every byte offset where `needle` occurs in `haystack`.
 ///
-/// Uses SIMD to scan the first byte in parallel, then verifies each
-/// candidate.  Returns an empty `Vec` when the needle is empty.
+/// Every starting position whose bytes equal `needle` is reported, including
+/// overlapping ones (e.g. `"ababab"` / `"ab"` yields `[0, 2, 4]`). An empty
+/// needle yields an empty `Vec`.
 pub fn simd_find_all(haystack: &str, needle: &str) -> Vec<usize> {
     let h = haystack.as_bytes();
     let n = needle.as_bytes();
@@ -318,10 +344,12 @@ pub fn simd_find_all(haystack: &str, needle: &str) -> Vec<usize> {
     }
 }
 
-/// Byte-level substring search (`memmem`).
+/// Byte-level `memmem` search over raw bytes.
 ///
-/// Returns `Some(offset)` of the first match or `None` when not found.
-/// An empty needle returns `Some(0)`.
+/// # Returns
+///
+/// `Some(offset)` of the first occurrence of `needle`, or `None` when it does
+/// not occur. An empty needle matches at offset 0.
 pub fn simd_memmem(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     #[cfg(feature = "simd")]
     {

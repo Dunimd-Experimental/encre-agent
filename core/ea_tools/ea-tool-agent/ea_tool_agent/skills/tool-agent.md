@@ -49,12 +49,12 @@ Delegates work to one or more sub-agents. A sub-agent is not a tool call with ex
   "tasks": [
     {
       "agent_name": "Explore",
-      "prompt": "Find every call site of `render_skill_catalogue` in D:\\encre\\harness. Return a markdown table with file path, line number, and the one-line purpose of each call. Do not modify files.",
+      "prompt": "Find every call site of `render_skill_catalogue` in /home/user/project/harness. Return a markdown table with file path, line number, and the one-line purpose of each call. Do not modify files.",
       "timeout_seconds": 300
     },
     {
       "agent_name": "coder",
-      "prompt": "In D:\\encre, add a `--check` flag to scripts/validate_docs.py that exits 1 when any doc is missing a `## Key Parameters` section. Match the existing argparse style in that file. Return the diff and the command you ran to verify it.",
+      "prompt": "In /home/user/project, add a `--check` flag to scripts/validate_docs.py that exits 1 when any doc is missing a `## Key Parameters` section. Match the existing argparse style in that file. Return the diff and the command you ran to verify it.",
       "timeout_seconds": 900
     }
   ]

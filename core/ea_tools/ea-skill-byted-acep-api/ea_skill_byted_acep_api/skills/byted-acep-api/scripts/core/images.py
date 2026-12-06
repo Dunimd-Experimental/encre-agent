@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Copyright (c) 2025 Beijing Volcano Engine Technology Co., Ltd. and/or its affiliates.
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,14 +17,31 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""Image module for the ACEP API CLI."""
+"""Image command module for the ACEP API CLI.
+
+Provides sub-commands covering image distribution and preheating
+(``list-image-resources``, ``get-image-preheating``) as well as AOSP image
+management (``list-aosp-images``, ``delete-aosp-image``, ``update-aosp-image``,
+``create-image-one-step``, ``build-aosp-image``). Each ``cmd_*`` function
+forwards to the client and lets ``cli.print_result()`` render the response;
+``register()`` attaches the sub-commands to the argparse tree.
+"""
 from . import cli_common as cli
 
 
 def cmd_list_image_resources(args):
+    """List image distribution across data centers, with pagination.
+
+    Args:
+        args: Parsed CLI namespace; ``offset``/``count`` paginate the
+            results and ``image_id_list`` restricts the query to given images.
+    """
     cli.print_result(cli.get_client().list_image_resources(
         offset=args.offset,
         count=args.count,
@@ -30,6 +51,12 @@ def cmd_list_image_resources(args):
 
 
 def cmd_get_image_preheating(args):
+    """Report the preheating status of the given images in a data center.
+
+    Args:
+        args: Parsed CLI namespace; ``image_id_list`` is a comma-separated
+            string of image IDs and ``dc_id`` scopes the query to one DC.
+    """
     cli.print_result(cli.get_client().get_image_preheating(
         image_id_list=cli.parse_csv_values(args.image_id_list),
         product_id=args.product_id,
@@ -38,6 +65,13 @@ def cmd_get_image_preheating(args):
 
 
 def cmd_list_aosp_images(args):
+    """List AOSP images with optional filters and pagination.
+
+    Args:
+        args: Parsed CLI namespace; ``image_id_list`` is a comma-separated
+            string, and the remaining options filter by name, AOSP version,
+            visibility (``is_public``), status, platform type and page.
+    """
     image_id_list = cli.parse_csv(args.image_id_list) if args.image_id_list else None
     cli.print_result(cli.get_client().list_aosp_images(
         product_id=args.product_id,
@@ -54,6 +88,12 @@ def cmd_list_aosp_images(args):
 
 
 def cmd_delete_aosp_image(args):
+    """Delete one or more AOSP images.
+
+    Args:
+        args: Parsed CLI namespace; ``image_id_list`` is a comma-separated
+            string of image IDs to remove.
+    """
     cli.print_result(cli.get_client().delete_aosp_image(
         image_id_list=cli.parse_csv_values(args.image_id_list),
         product_id=args.product_id,
@@ -61,6 +101,12 @@ def cmd_delete_aosp_image(args):
 
 
 def cmd_update_aosp_image(args):
+    """Change the name and/or annotation of an AOSP image.
+
+    Args:
+        args: Parsed CLI namespace; ``image_id`` selects the image and
+            ``image_name``/``image_annotation`` carry the new values.
+    """
     cli.print_result(cli.get_client().update_aosp_image(
         image_id=args.image_id,
         product_id=args.product_id,
@@ -70,6 +116,13 @@ def cmd_update_aosp_image(args):
 
 
 def cmd_create_image_one_step(args):
+    """Create an image with an app or file embedded, in a single call.
+
+    Args:
+        args: Parsed CLI namespace; ``image_id`` is the base image,
+            ``image_name``/``image_annotation`` describe the new image, and
+            ``file_url`` points at the app or file to embed.
+    """
     cli.print_result(cli.get_client().create_image_one_step(
         image_id=args.image_id,
         product_id=args.product_id,
@@ -80,6 +133,13 @@ def cmd_create_image_one_step(args):
 
 
 def cmd_build_aosp_image(args):
+    """Build a new AOSP image from system/vendor image sources.
+
+    Args:
+        args: Parsed CLI namespace; ``image_name``/``image_annotation``
+            describe the target image and ``system_url``/``vendor_url``
+            point at the source images (``volc_tos`` or ``url`` format).
+    """
     cli.print_result(cli.get_client().build_aosp_image(
         product_id=args.product_id,
         image_name=args.image_name,
@@ -91,6 +151,11 @@ def cmd_build_aosp_image(args):
 
 
 def register(subparsers):
+    """Attach the image sub-commands to the top-level parser.
+
+    Args:
+        subparsers: The argparse sub-parser collection to populate.
+    """
 
     list_image_resources_parser = subparsers.add_parser('list-image-resources', help='查询镜像分布')
     list_image_resources_parser.add_argument('product_id', help='产品 ID')

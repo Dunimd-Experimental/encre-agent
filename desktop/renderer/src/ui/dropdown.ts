@@ -1,12 +1,34 @@
 /**
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ * 
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
+/**
  * The app's shared "pick one" dropdown.
  *
  * Every dropdown in the desktop UI is built here: `renderDropdownImpl` returns
  * the markup (`.settings-dropdown-wrap` / `-trigger` / `.settings-dropdown` /
  * `.settings-dropdown-item`) and `bindDropdownImpl` wires it after the markup
  * is in the DOM. A feature that needs a dropdown calls these two -- it does
- * not copy the pattern, which is how the automation history panel drifted from
- * the rest of the app.
+ * not copy the pattern, so every dropdown stays visually and behaviorally
+ * identical to the rest of the app.
  *
  * An open menu is registered with the scope host as an EPHEMERAL surface, so
  * switching conversation or panel closes it through the same door as every
@@ -14,20 +36,16 @@
  */
 
 import { registerSurface, unregisterSurface } from "../core/scope.js";
+import { escapeAttr as esc } from "../core/text.js";
 
 export interface DropdownOption {
   id: string;
   label: string;
   /** Icon URL, shown before the label. */
   icon?: string;
-}
-
-function esc(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+  /** Short explanation shown to the right of the label, dimmed — the same
+   *  slot the automation model picker uses for the provider name. */
+  hint?: string;
 }
 
 const iconImg = (src: string): string =>
@@ -41,7 +59,10 @@ export function renderDropdownImpl(this: any, id: string, options: DropdownOptio
     ? Object.entries(data).map(([k, v]) => ` data-${k}="${esc(v)}"`).join("")
     : "";
   const current = options.find(o => o.id === currentId) || options[0];
-  const itemHtml = (o: DropdownOption) => `${o.icon ? iconImg(o.icon) : ""}${esc(o.label)}`;
+  // The trailing hint is a `span` (never textContent) so a caller repainting
+  // the trigger with `textContent = label` cannot wipe it.
+  const itemHtml = (o: DropdownOption) =>
+    `${o.icon ? iconImg(o.icon) : ""}${esc(o.label)}${o.hint ? `<span class="settings-dropdown-item-hint">${esc(o.hint)}</span>` : ""}`;
   const items = options.map(o =>
     `<div class="settings-dropdown-item${o.id === currentId ? " selected" : ""}" data-value="${esc(o.id)}" data-label="${esc(o.label)}"${o.icon ? ` data-icon="${esc(o.icon)}"` : ""}>${itemHtml(o)}</div>`
   ).join("");
@@ -54,11 +75,11 @@ export function renderDropdownImpl(this: any, id: string, options: DropdownOptio
         <div class="settings-dropdown" id="${id}-dropdown"></div>
       </div>`;
   }
-  const curHtml = current.icon ? iconImg(current.icon) : "";
+  const curHtml = `${current.icon ? iconImg(current.icon) : ""}${esc(current.label)}${current.hint ? `<span class="settings-dropdown-item-hint">${esc(current.hint)}</span>` : ""}`;
   return `
     <div class="settings-dropdown-wrap" id="${id}-wrap"${attrs}>
       <button class="settings-dropdown-trigger" id="${id}-trigger" type="button">
-        <span>${curHtml}${esc(current.label)}</span>
+        <span>${curHtml}</span>
         <i data-lucide="chevron-down" class="lucide settings-dropdown-chevron"></i>
       </button>
       <div class="settings-dropdown" id="${id}-dropdown">${items}</div>
@@ -187,9 +208,12 @@ export function bindDropdownImpl(this: any, id: string, onChange: (val: string) 
       // (an icon) that must not end up inside the closed trigger.
       const label = el.getAttribute("data-label") ?? el.textContent ?? "";
       const icon = el.getAttribute("data-icon") || "";
+      // The hint is a real span (not textContent), so copying it keeps the
+      // dimmed explanation readable in the closed trigger too.
+      const hintEl = el.querySelector(".settings-dropdown-item-hint");
       const span = trigger.querySelector("span");
       if (span) {
-        span.innerHTML = (icon ? iconImg(icon) : "") + esc(label);
+        span.innerHTML = (icon ? iconImg(icon) : "") + esc(label) + (hintEl ? hintEl.outerHTML : "");
       }
       closeMenu(dropdown);
       dropdown.querySelectorAll(".settings-dropdown-item").forEach((other) => other.classList.remove("selected"));

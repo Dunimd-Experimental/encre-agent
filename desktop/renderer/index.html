@@ -15,14 +15,27 @@
       var t = localStorage.getItem("encre-theme");
       document.documentElement.setAttribute("data-theme", t === "dark" ? "dark" : "light");
     } catch (e) {}
-    // Colour skin (水墨/山樱/…): the palettes live in themes/<skin>.css and
-    // ride on [data-skin]. Markup defaults to ink; only a stored, known skin
-    // overrides it before first paint. This list must stay in sync with
-    // src/core/state.ts THEME_SKINS (main.ts and tray-popup.html derive
-    // theirs from themes/*.css directly).
+    // Colour skin (水墨/松烟/靛青/朱砂): the palettes live in
+    // themes/<skin>.css and ride on [data-skin]. Markup defaults to ink; only
+    // a stored, known skin overrides it before first paint. This list must
+    // stay in sync with src/core/state.ts THEME_SKINS (main.ts and
+    // tray-popup.html derive theirs from themes/*.css directly).
     try {
       var skin = localStorage.getItem("encre-theme-skin");
-      if (["ink","spring","autumn","winter","honey","grass","sky","sunset"].indexOf(skin) >= 0) {
+      // Pre-V6 skin ids are migrated to their replacement in place, so the
+      // stale value cannot survive in localStorage after the first boot.
+      var SKIN_MIGRATION = { spring:"zhu", autumn:"zhu", sunset:"zhu", honey:"zhu", winter:"indigo", grass:"song" };
+      if (skin && SKIN_MIGRATION[skin]) {
+        skin = SKIN_MIGRATION[skin];
+        try { localStorage.setItem("encre-theme-skin", skin); } catch (e) {}
+      }
+      if (["ink","song","indigo","zhu"].indexOf(skin) < 0) {
+        // localStorage lost (hard kill): fall back to the last locale/skin the
+        // main process cached from the previous session (preload handshake).
+        var ap = window.encreInitialAppearance;
+        if (ap && ap.skin) skin = ap.skin;
+      }
+      if (["ink","song","indigo","zhu"].indexOf(skin) >= 0) {
         document.documentElement.setAttribute("data-skin", skin);
       }
     } catch (e) {}
@@ -31,6 +44,10 @@
     // i18n.ts keeps it in sync later.
     try {
       var l = localStorage.getItem("encre-locale");
+      if (l !== "ar" && l !== "he" && !l) {
+        var ap2 = window.encreInitialAppearance;
+        if (ap2 && ap2.locale) l = ap2.locale;
+      }
       if (l === "ar" || l === "he") {
         document.documentElement.dir = "rtl";
         document.documentElement.lang = l;
@@ -41,7 +58,7 @@
     } catch (e) {}
   </script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Encre Agent Desktop</title>
+  <title>Encre Agent</title>
   <script>console.log("[perf] html-head executed epoch=" + Date.now());</script>
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="design-system.css" />
@@ -117,6 +134,18 @@
     </div>
   </header>
   <script>
+    // Platform class must land before first paint so the macOS traffic-light
+    // window controls (top-left) don't flash in the Windows position (top-right).
+    // Runs in this early inline script, before the main app bundle loads.
+    if (navigator.platform && navigator.platform.indexOf("Mac") !== -1 ||
+        navigator.userAgent.indexOf("Macintosh") !== -1) {
+      document.documentElement.classList.add("platform-mac");
+    } else if (navigator.platform && navigator.platform.indexOf("Win") !== -1) {
+      document.documentElement.classList.add("platform-win");
+    } else if (navigator.platform && navigator.platform.indexOf("Linux") !== -1 ||
+        navigator.userAgent.indexOf("Linux") !== -1) {
+      document.documentElement.classList.add("platform-linux");
+    }
     // Window controls must work during the splash/boot phase, BEFORE the main
     // app bundle loads (slow cold starts can delay it by seconds). Bound here
     // at parse time; app.ts intentionally does NOT re-bind these.
@@ -160,12 +189,6 @@
             <button class="nav-item-square" id="btn-temp-chat" data-i18n-title="sidebar.tempChat" title="Temporary chat" data-shortcut="new_temp_chat">
               <i data-lucide="message-square-dashed" class="lucide"></i>
             </button>
-            <!-- Workspace entry — iWork-mode counterpart of the temp-chat
-                 button. It sits in the same header row (temp chat is hidden
-                 in iWork mode) and opens the workspace manager. -->
-            <button class="nav-item-square" id="btn-workspace-nav" data-i18n-title="sidebar.workspace" title="Workspace">
-              <i data-lucide="monitor" class="lucide"></i>
-            </button>
           </div>
         </div>
 
@@ -182,6 +205,33 @@
           <div class="sidebar-section-header">
             <button type="button" class="sidebar-entry" id="btn-sidebar-market" data-i18n-title="sidebar.pluginMarket" title="Plugin market">
               <span class="sidebar-section-title" data-i18n="sidebar.pluginMarket">Plugin market</span>
+              <i data-lucide="chevron-right" class="lucide"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Eok overlay entry: opens the Eok overlay view in the main
+             content area (same overlay pattern as Automation / plugin
+             market — single WS, shared chat instance). Shown only when the
+             General setting "eok_sidebar_launcher" is ON; sits directly
+             above the ESD quick launcher. -->
+        <div class="sidebar-section hidden" id="sidebar-eok-section">
+          <div class="sidebar-section-header">
+            <button type="button" class="sidebar-entry" id="btn-sidebar-eok" data-i18n-title="sidebar.eokLauncher" title="Eok">
+              <span class="sidebar-section-title" data-i18n="sidebar.eokLauncher">Eok</span>
+              <i data-lucide="chevron-right" class="lucide"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- ESD quick launcher: shown only when the General setting
+             "esd_sidebar_launcher" is ON. When ON it sits between the plugin
+             market and All tasks and pushes All tasks down; when OFF it is
+             removed from the flow entirely (not merely disabled). -->
+        <div class="sidebar-section hidden" id="sidebar-esd-section">
+          <div class="sidebar-section-header">
+            <button type="button" class="sidebar-entry" id="btn-sidebar-esd" data-i18n-title="sidebar.esdLauncher" title="ESD">
+              <span class="sidebar-section-title" data-i18n="sidebar.esdLauncher">ESD</span>
               <i data-lucide="chevron-right" class="lucide"></i>
             </button>
           </div>
@@ -214,73 +264,94 @@
           </button>
         </div>
 <div class="sidebar-settings-items">
-          <!-- 常规 -->
+          <!-- 基础 -->
           <button class="settings-nav-item active" data-panel="general">
             <i data-lucide="settings" class="lucide"></i>
             <span data-i18n="sidebar.general">General</span>
+          </button>
+          <button class="settings-nav-item" data-panel="personalization">
+            <i data-lucide="sliders-horizontal" class="lucide"></i>
+            <span data-i18n="sidebar.personalization">Personalization</span>
           </button>
           <button class="settings-nav-item" data-panel="usage">
             <i data-lucide="chart-column" class="lucide"></i>
             <span data-i18n="sidebar.usage">Usage</span>
           </button>
           <div class="settings-nav-divider"></div>
-          <!-- 工作 -->
-          <button class="settings-nav-item" data-panel="model">
-            <i data-lucide="cpu" class="lucide"></i>
-            <span data-i18n="sidebar.models">Models</span>
-          </button>
-          <button class="settings-nav-item" data-panel="skills">
-            <i data-lucide="wand-2" class="lucide"></i>
-            <span data-i18n="sidebar.skills">Skills &amp; Commands</span>
-          </button>
+          <!-- 核心功能 -->
           <button class="settings-nav-item" data-panel="flow">
             <i data-lucide="message-circle" class="lucide"></i>
             <span data-i18n="sidebar.flow">Flow</span>
+          </button>
+          <button class="settings-nav-item" data-panel="model">
+            <i data-lucide="cpu" class="lucide"></i>
+            <span data-i18n="sidebar.models">Models</span>
           </button>
           <button class="settings-nav-item" data-panel="agent">
             <span class="sa-loader" data-running="false"><i></i><i></i><i class="sa-chevron"></i><i></i><i class="sa-chevron"></i><i></i><i></i><i></i><i class="sa-chevron"></i></span>
             <span data-i18n="sidebar.agent">Agent</span>
           </button>
-          <button class="settings-nav-item" data-panel="library">
-            <i data-lucide="file-text" class="lucide"></i>
-            <span data-i18n="sidebar.library">Library</span>
+          <button class="settings-nav-item" data-panel="skills">
+            <i data-lucide="wand-2" class="lucide"></i>
+            <span data-i18n="sidebar.skills">Skills &amp; Commands</span>
           </button>
-          <div class="settings-nav-divider"></div>
-          <!-- 集成 -->
+          <button class="settings-nav-item" data-panel="hooks">
+            <i data-lucide="webhook" class="lucide"></i>
+            <span data-i18n="sidebar.hooks">Hooks</span>
+          </button>
           <button class="settings-nav-item" data-panel="plugins">
             <i data-lucide="layout-grid" class="lucide"></i>
             <span data-i18n="sidebar.plugins">Plugins</span>
           </button>
+          <div class="settings-nav-divider"></div>
+          <!-- 知识 / 记忆 -->
+          <button class="settings-nav-item" data-panel="library">
+            <i data-lucide="file-text" class="lucide"></i>
+            <span data-i18n="sidebar.library">Library</span>
+          </button>
+          <button class="settings-nav-item" data-panel="memory">
+            <img class="eok-mark eok-mark--dark" src="assets/Encre-dm.svg" alt="" />
+            <img class="eok-mark eok-mark--light" src="assets/Encre-lm.svg" alt="" />
+            <span data-i18n="sidebar.eok">Eok</span>
+          </button>
+          <button class="settings-nav-item" data-panel="workspace">
+            <i data-lucide="monitor" class="lucide"></i>
+            <span data-i18n="sidebar.workspaces">Workspaces</span>
+          </button>
+          <div class="settings-nav-divider"></div>
+          <!-- 连接与集成 -->
           <button class="settings-nav-item" data-panel="gateway">
             <i data-lucide="cable" class="lucide"></i>
             <span data-i18n="sidebar.gateway">Connector</span>
           </button>
           <button class="settings-nav-item" data-panel="mcp">
-            <i data-lucide="server" class="lucide"></i>
+            <svg class="lucide" viewBox="0 0 180 180" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M23.5996 85.2532L86.2021 22.6507C94.8457 14.0071 108.86 14.0071 117.503 22.6507C126.147 31.2942 126.147 45.3083 117.503 53.9519L70.2254 101.23" stroke="currentColor" stroke-width="11.0667" stroke-linecap="round"/><path d="M70.8789 100.578L117.504 53.952C126.148 45.3083 140.163 45.3083 148.806 53.952L149.132 54.278C157.776 62.9216 157.776 76.9357 149.132 85.5792L92.5139 142.198C89.6327 145.079 89.6327 149.75 92.5139 152.631L104.14 164.257" stroke="currentColor" stroke-width="11.0667" stroke-linecap="round"/><path d="M101.853 38.3013L55.553 84.6011C46.9094 93.2447 46.9094 107.258 55.553 115.902C64.1966 124.546 78.2106 124.546 86.8543 115.902L133.154 69.6025" stroke="currentColor" stroke-width="11.0667" stroke-linecap="round"/></svg>
             <span data-i18n="sidebar.mcp">MCP Server</span>
           </button>
-          <div class="settings-nav-divider"></div>
-          <!-- 工作区辅助面板（终端 / 资源管理器 / 审查 / 浏览器 合并入同一页） -->
-          <button class="settings-nav-item" data-panel="assist">
-            <i data-lucide="layout-dashboard" class="lucide"></i>
-            <span data-i18n="sidebar.assist">Assist Panels</span>
+          <button class="settings-nav-item" data-panel="git">
+            <i data-lucide="git-branch" class="lucide"></i>
+            <span data-i18n="sidebar.git">Git</span>
+          </button>
+          <button class="settings-nav-item" data-panel="worktrees">
+            <i data-lucide="git-fork" class="lucide"></i>
+            <span data-i18n="sidebar.worktrees">Worktrees</span>
           </button>
           <div class="settings-nav-divider"></div>
-          <!-- 记忆 / 快捷键 / 存储 -->
-          <button class="settings-nav-item" data-panel="memory">
-            <i data-lucide="brain" class="lucide"></i>
-            <span data-i18n="sidebar.memory">Memory</span>
+          <!-- 系统与高级 -->
+          <button class="settings-nav-item" data-panel="storage">
+            <i data-lucide="hard-drive" class="lucide"></i>
+            <span data-i18n="sidebar.storage">Storage</span>
           </button>
           <button class="settings-nav-item" data-panel="shortcuts">
             <i data-lucide="keyboard" class="lucide"></i>
             <span data-i18n="sidebar.shortcuts">Shortcuts</span>
           </button>
-          <button class="settings-nav-item" data-panel="storage">
-            <i data-lucide="hard-drive" class="lucide"></i>
-            <span data-i18n="sidebar.storage">Storage</span>
+          <button class="settings-nav-item" data-panel="assist">
+            <i data-lucide="layout-dashboard" class="lucide"></i>
+            <span data-i18n="sidebar.assist">Assist Panels</span>
           </button>
           <div class="settings-nav-divider"></div>
-          <!-- 关于（永远在最底部，开发者模式之上） -->
+          <!-- 关于永远沉底，开发者模式在其之上 -->
           <button class="settings-nav-item" data-panel="about">
             <i data-lucide="info" class="lucide"></i>
             <span data-i18n="sidebar.about">About</span>
@@ -303,6 +374,9 @@
           <div id="session-bar">
             <div id="session-bar-name" data-i18n="session.newSession">New Session</div>
             <div class="session-bar-actions">
+              <button id="btn-context-ring" class="btn-icon btn-sm" title="Context">
+                <span class="ctx-ring" aria-hidden="true"></span>
+              </button>
               <button id="btn-summary-panel" class="btn-icon btn-sm" data-i18n-title="session.toggleSummary" title="Summary">
                 <i data-lucide="list" class="lucide"></i>
               </button>
@@ -345,17 +419,22 @@
           <div id="settings-view" class="hidden">
             <div id="settings-content-wrap">
               <div class="settings-panel active" id="panel-general"></div>
+              <div class="settings-panel" id="panel-personalization"></div>
               <div class="settings-panel" id="panel-flow"></div>
               <div class="settings-panel" id="panel-memory"></div>
               <div class="settings-panel" id="panel-shortcuts"></div>
               <div class="settings-panel" id="panel-storage"></div>
               <div class="settings-panel" id="panel-usage"></div>
               <div class="settings-panel" id="panel-model"></div>
+              <div class="settings-panel" id="panel-workspace"></div>
               <div class="settings-panel" id="panel-gateway"></div>
               <div class="settings-panel" id="panel-library"></div>
               <div class="settings-panel" id="panel-skills"></div>
+              <div class="settings-panel" id="panel-hooks"></div>
               <div class="settings-panel" id="panel-plugins"></div>
               <div class="settings-panel" id="panel-mcp"></div>
+              <div class="settings-panel" id="panel-git"></div>
+              <div class="settings-panel" id="panel-worktrees"></div>
               <div class="settings-panel" id="panel-agent"></div>
               <div class="settings-panel" id="panel-about"></div>
               <div class="settings-panel" id="panel-developer"></div>
@@ -365,19 +444,14 @@
 
           <!-- Input area -->
           <div id="input-area">
-            <!-- Pending panel: the floating card above the composer.  One card,
-                 many sources (submit queue today, background shells later); the
-                 tab strip along its bottom edge switches between the sources. -->
-            <div id="pending-panel" class="pending-panel hidden">
-              <div id="pending-panel-body" class="pending-panel-body"></div>
-              <div class="pending-panel-foot">
-                <div id="pending-panel-tabs" class="pending-panel-tabs"></div>
-                <span id="pending-panel-status" class="pending-panel-status"></span>
-                <button type="button" class="pending-panel-toggle" id="pending-panel-toggle" aria-expanded="true">
-                  <i data-lucide="chevron-down" class="lucide pending-panel-toggle-icon"></i>
-                </button>
-              </div>
-            </div>
+            <!-- Dock row: two squares directly above the composer — the mode
+                 dock (left, always visible; owns the persistent mode bar once
+                 a mode is running) and the execution queue dock (right,
+                 hidden when nothing is queued).  Squares and their expanding
+                 panels are injected by features/pending-dock.ts; sources
+                 (submit queue, terminal tabs, scheduled jobs) register
+                 through registerDockSource(). -->
+            <div id="dock-root"></div>
 
             <div class="input-wrapper">
               <div class="input-row">
@@ -423,7 +497,7 @@
                             <i data-lucide="chevron-right" class="lucide" style="margin-left:auto;"></i>
                           </button>
                           <button class="mention-dropdown-item" data-action="sub-res" data-res-kind="connectors">
-                            <i data-lucide="cable" class="lucide"></i>
+                            <svg class="lucide" viewBox="0 0 180 180" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M23.5996 85.2532L86.2021 22.6507C94.8457 14.0071 108.86 14.0071 117.503 22.6507C126.147 31.2942 126.147 45.3083 117.503 53.9519L70.2254 101.23" stroke="currentColor" stroke-width="11.0667" stroke-linecap="round"/><path d="M70.8789 100.578L117.504 53.952C126.148 45.3083 140.163 45.3083 148.806 53.952L149.132 54.278C157.776 62.9216 157.776 76.9357 149.132 85.5792L92.5139 142.198C89.6327 145.079 89.6327 149.75 92.5139 152.631L104.14 164.257" stroke="currentColor" stroke-width="11.0667" stroke-linecap="round"/><path d="M101.853 38.3013L55.553 84.6011C46.9094 93.2447 46.9094 107.258 55.553 115.902C64.1966 124.546 78.2106 124.546 86.8543 115.902L133.154 69.6025" stroke="currentColor" stroke-width="11.0667" stroke-linecap="round"/></svg>
                             <span data-i18n="market.surfaceMcp">Connectors</span>
                             <i data-lucide="chevron-right" class="lucide" style="margin-left:auto;"></i>
                           </button>
@@ -468,18 +542,10 @@
                       <i data-lucide="minimize-2" class="lucide collapse-icon" style="display:none"></i>
                     </button>
                   </div>
-                  <div id="toolbar-mode-chip" class="toolbar-mode-chip hidden" data-mode="">
-                    <i data-lucide="list-checks" class="chip-icon" style="width:12px;height:12px;"></i>
-                    <span class="toolbar-mode-label"></span>
-                  </div>
-                  <div id="toolbar-command-chip" class="toolbar-command-chip hidden" data-command="">
-                    <i data-lucide="wand-2" class="chip-icon" style="width:12px;height:12px;"></i>
-                    <span class="toolbar-command-label"></span>
-                  </div>
                 </div>
                 <div class="toolbar-right">
                   <div class="settings-dropdown-wrap" id="input-model-selector-wrap">
-                    <button id="input-model-selector" class="input-selector" data-i18n-title="input.selectModel" title="Select model">
+                    <button id="input-model-selector" class="input-selector">
                       <span class="input-selector-label"></span>
                       <i data-lucide="chevron-down" class="lucide input-selector-chevron"></i>
                     </button>

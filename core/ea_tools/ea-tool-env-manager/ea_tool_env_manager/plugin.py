@@ -1,5 +1,5 @@
 """EA env_manager Plugin (system-default)."""
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_env_manager.tool import env_manager_tool
 
 
@@ -12,7 +12,7 @@ class _EnvManagerPlugin(EncrePlugin):
         name="ea-tool-env-manager",
         display_name="Env Manager",
         icon="key-round",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: env_manager.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

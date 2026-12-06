@@ -1,25 +1,21 @@
-# ea-skill-ai-code-doctor
+# AI Code Doctor
 
-EA (Encre Agent) system-default skill package.
+Performs a two-layer quality and performance audit on Python code, with special focus on code written or assisted by AI.
 
-| Field | Value |
-| --- | --- |
-| Skill | `ai-code-doctor` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A two-layer Python code auditor that turns a general assistant into a focused Python code doctor. Layer one detects **AI-specific code smells** that rule-based linters miss (over-defensive coding, verbose boilerplate, copy-paste patterns, over-engineering, hallucinated APIs, style drift). Layer two runs a **performance deep-check** on hot paths (complexity reduction, ORM N+1 queries, blocking I/O, redundant computation, inefficient data structures, string concatenation in loops), backed by hard evidence from `scripts/analyze.py` rather than guesswork.
 
-```
-ea-skill-ai-code-doctor/
-  pyproject.toml
-  ea_skill_ai_code_doctor/
-    __init__.py
-    plugin.py
-    skills/
-      ai-code-doctor/   # SKILL.md + references/assets
-```
+It outputs optimized code plus a self-contained diagnostic report explaining each problem, its impact, the proposed fix, and the expected performance gain. The workflow runs six steps in order (receive, recon, layer one, layer two, synthesize, prescribe); `recon` executes only in full-self-audit mode.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it when a user wants Python code checked, reviewed, improved, or optimized — whether they point at specific code or hand over a file/project and ask the assistant to find issues on its own. It supports both pinpoint audits (user names the location) and full self-audits (the assistant locates the problems). Apply changes to the original file only after the user explicitly confirms.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup. For Python code only.

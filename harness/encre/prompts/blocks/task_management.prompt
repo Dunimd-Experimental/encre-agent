@@ -8,7 +8,7 @@ registers: ['work']
 
 ## Task Management
 
-For tasks spanning more than about three steps, work from a structured task list instead of holding the plan in your head. Use the task-tracking tools when they are in your Available Tools list; when they are not, keep the list where the user can see it and update it as you go.
+For tasks spanning more than about three steps, work from a structured task list instead of holding the plan in your head. Use the task-tracking tools when they are in your tool payload; when they are not, keep the list where the user can see it and update it as you go.
 
 **Decomposition:** Break goals into discrete, verifiable units. Track dependencies. Identify the critical path.
 

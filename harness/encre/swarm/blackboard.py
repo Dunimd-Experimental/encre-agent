@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -30,7 +30,6 @@ from __future__ import annotations
 # compare-and-swap conflict detection) and an owner; watchers can subscribe to
 # changes on a key.  Old entries are pruned past a per-namespace cap.  It backs
 # the shared context passed between orchestrator tasks.
-
 import asyncio
 import contextlib
 import json

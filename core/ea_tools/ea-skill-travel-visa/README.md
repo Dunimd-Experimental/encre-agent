@@ -1,25 +1,19 @@
-# ea-skill-travel-visa
+# Travel Visa
 
-EA (Encre Agent) system-default skill package.
+Checks visa policy, required documents, e-visa eligibility, and passport validity.
 
-| Field | Value |
-| --- | --- |
-| Skill | `travel-visa` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A travel-research skill for entry requirements. It determines visa policy for a nationality/destination pair, lists required documents, checks e-visa eligibility, and flags passport validity issues. It uses **search + fetch** against official immigration and consular sources.
 
-```
-ea-skill-travel-visa/
-  pyproject.toml
-  ea_skill_travel_visa/
-    __init__.py
-    plugin.py
-    skills/
-      travel-visa/   # SKILL.md + references/assets
-```
+## How to use
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Trigger it when the user asks about visas or entry requirements for a trip. Run the search workflow against official sources and present the requirements clearly, including any e-visa options and document checklists.
+
+## Configuration
+
+None required; relies on the agent's web search and fetch tools.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

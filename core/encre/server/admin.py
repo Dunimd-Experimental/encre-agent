@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,19 +23,19 @@
 
 from __future__ import annotations
 
-"""HTTP admin surface for the running Encre server.
+"""HTTP admin surface for the running Encre server process.
 
 This module is the non-WebSocket half of the server.  :func:`handle_admin` is
 invoked by the ``process_request`` hook installed in
 :func:`encre.server.app.EncreServer.start`, on the same port and interface as
 the agent WebSocket, and returns an HTTP response before any upgrade happens.
 Everything here is JSON in and JSON out, and everything here is meant to be
-called by the local Encre Agent Desktop rather than by the network at large.
+consumed by the local Encre Agent Desktop rather than by the network at large.
 
 The routes fall into three groups:
 
 * read-only operational data -- ``/health``, ``/`` , ``/config``,
-  ``/sessions``, ``/stats``, ``/datacenter/*``;
+  ``/sessions``, ``/stats``;
 * server-wide control -- ``/sessions/<id>/cancel`` and ``/reload``;
 * workspace git operations -- ``/git/status``, ``/git/diff``, ``/git/commit``,
   ``/git/push``, ``/git/pull``, ``/git/behind``, ``/git/pr``.
@@ -55,7 +55,7 @@ thread via ``asyncio.to_thread`` because the git routes shell out with timeouts
 of up to 60 seconds.  Anything here that touches an asyncio primitive must
 therefore marshal back onto the loop explicitly -- see the cancel route.
 
-Public API
+Public API:
     * :func:`handle_admin` -- the single route dispatch entry point.
 
 Also imported for the handshake gate in :mod:`encre.server.app`:
@@ -63,28 +63,33 @@ Also imported for the handshake gate in :mod:`encre.server.app`:
 """
 
 import json
-import os
+import logging
 import time
 from typing import Any
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import parse_qs, urlparse
 
-from encre.server.session_manager import SessionManager, SessionState
+from encre.server.session_manager import (
+    ZOMBIE_SILENCE_SECONDS,
+    SessionManager,
+)
+
+logger = logging.getLogger(__name__)
 
 _start_time = time.time()
 
-#: Hosts considered local.  Requests whose ``Origin`` header names any other
+#: Hosts treated as local.  Requests whose ``Origin`` header names any other
 #: host come from a browser page (drive-by CSRF / CORS reading) and are
 #: rejected.  The Encre Agent Desktop calls these endpoints from the Node main
 #: process, which never sends an ``Origin`` header.
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
 
 #: Substrings (lowercase) of config keys whose values must never leave the
-#: process in plaintext via the admin API.
+#: process in plaintext through the admin API.
 _SECRET_MARKERS = ("api_key", "token", "secret", "password")
 
 
 def _redact_secrets(data: Any) -> Any:
-    """Recursively mask secret-looking values in a config dict.
+    """Recursively mask secret-shaped values in a config dict.
 
     The key name decides, not the value: any key whose lowercased name
     contains one of :data:`_SECRET_MARKERS` is treated as a credential.
@@ -126,7 +131,7 @@ def _redact_secrets(data: Any) -> Any:
 
 
 def _origin_is_local(request_headers: Any) -> bool:
-    """Return True when the request is not a cross-site browser request.
+    """Report whether the request is not a cross-site browser request.
 
     Node (Electron main) requests carry no ``Origin`` header at all; browser
     pages always do.  Any ``Origin`` that is not one of the loopback hosts is
@@ -157,20 +162,20 @@ def _origin_is_local(request_headers: Any) -> bool:
         return True
     parsed = urlparse(origin)
     if parsed.scheme not in ("http", "https"):
-        return True  # custom/desktop-app schemes
+        return True  # custom or desktop-app schemes
     return (parsed.hostname or "").lower() in _LOCAL_HOSTS
 
 
 def _json_response(data: dict[str, Any], status: int = 200) -> tuple[int, str, list[tuple[str, str]]]:
-    """Serialise *data* as a JSON HTTP response tuple.
+    """Serialize *data* as a JSON HTTP response tuple.
 
     Every route in this module returns the same ``(status, body, headers)``
-    shape so :mod:`encre.server.app` can apply one uniform normalisation
+    shape so :mod:`encre.server.app` can apply one uniform normalization
     (encoding the body, converting the header list) no matter which route
     produced it.
 
     Args:
-        data: JSON-serialisable payload.
+        data: JSON-serializable payload.
         status: HTTP status code.
 
     Returns:
@@ -191,7 +196,7 @@ def _json_response(data: dict[str, Any], status: int = 200) -> tuple[int, str, l
 
 
 def handle_admin(path: str, manager: SessionManager, request_headers: Any = None) -> tuple[int, str, list[tuple[str, str]]] | None:
-    """Dispatch one admin HTTP path to its route handler.
+    """Route one admin HTTP path to its handler.
 
     This is the entire routing table: a flat chain of ``base_path ==``
     comparisons, each returning a complete response.  A flat chain keeps the
@@ -229,7 +234,7 @@ def handle_admin(path: str, manager: SessionManager, request_headers: Any = None
     if base_path == "/health" or base_path == "/":
         # Liveness probe.  ``active_sessions`` is a snapshot, not a count of
         # in-flight turns; the desktop main process polls this to decide
-        # whether the backend it spawned is worth talking to.
+        # whether the backend it launched is worth talking to.
         uptime = time.time() - _start_time
         return _json_response({
             "status": "ok",
@@ -239,15 +244,15 @@ def handle_admin(path: str, manager: SessionManager, request_headers: Any = None
 
     if base_path == "/config":
         # The configuration is split across encrypted JSON files under
-        # <data_dir>/config/ -- read it through the store.  This endpoint
-        # used to ``tomllib.load`` the monolithic encrypted blob, which
-        # always raised and returned "{}" no matter what was configured.
+        # <data_dir>/config/ -- read it through the store.  Loading the
+        # monolithic encrypted blob directly always raised and returned "{}"
+        # no matter what was configured, so the store is the only path.
         from encre import config_store
         return _json_response(_redact_secrets(config_store.load_config()))
 
     if base_path == "/reload":
         # Write-side counterpart of ``/config``: re-read the configuration from
-        # the store and put it in force on the live sessions, without a
+        # the store and put it into force on the live sessions, without a
         # restart.  The store is what the settings UI writes, so this is the
         # "apply the settings I just saved" action.
         #
@@ -255,7 +260,7 @@ def handle_admin(path: str, manager: SessionManager, request_headers: Any = None
         # collaborators, so reloading that session would tear the stream down:
         # those sessions are skipped and reported as skipped rather than
         # silently ignored, so the caller can retry once the turn ends.
-        from encre.config import EncreConfig
+        from encre import EncreConfig
 
         try:
             fresh = EncreConfig.from_file()
@@ -268,8 +273,8 @@ def handle_admin(path: str, manager: SessionManager, request_headers: Any = None
         skipped: list[dict[str, Any]] = []
         for info in manager.iter_sessions():
             # The reload entry point lives on the session's agent loop, not on
-            # the agent itself, because it is the loop that owns the live
-            # backend and collaborator set being replaced.
+            # the agent itself, because the loop owns the live backend and
+            # collaborator set being replaced.
             reload_fn = getattr(getattr(info.agent, "loop", None), "reload", None)
             if not callable(reload_fn):
                 skipped.append({
@@ -306,7 +311,7 @@ def handle_admin(path: str, manager: SessionManager, request_headers: Any = None
 
     if base_path == "/stats":
         # "Running" means anything whose persisted state is not idle, which
-        # intentionally includes a session paused mid-turn rather than only
+        # deliberately includes a session paused mid-turn rather than only
         # one actively streaming to a model.
         sessions = manager.list_sessions()
         running = sum(1 for s in sessions if s.get("state", "idle") != "idle")
@@ -320,48 +325,160 @@ def handle_admin(path: str, manager: SessionManager, request_headers: Any = None
 
     if base_path.startswith("/sessions/") and base_path.endswith("/cancel"):
         session_id = base_path.split("/")[2]
-        info = manager.get_session(session_id)
-        if info is None:
+        # Unified strong-kill entry: a thread-safe cancel marshalled onto the
+        # task's own loop, bounded unwind wait, canceled-turn history
+        # finalization and a forced IDLE reset -- all in one place on the
+        # session manager (see :meth:`SessionManager.force_kill_session`).
+        if not manager.force_kill_session(session_id):
             return _json_response({"error": "Session not found"}, 404)
-        if info.agent_task and not info.agent_task.done():
-            # handle_admin may run in a worker thread (offloaded from the
-            # event loop by server.app); Task.cancel is not thread-safe, so
-            # marshal it back onto the task's own loop.
-            task = info.agent_task
-            loop = task.get_loop()
-            try:
-                loop.call_soon_threadsafe(task.cancel)
-            except RuntimeError:
-                task.cancel()
-        # State is force-reset to IDLE regardless of whether the cancel
-        # landed, because the task's own cleanup may not run if the loop is
-        # already shutting down; leaving it stuck as running would block the
-        # UI's retry.
-        manager.set_session_state(session_id, SessionState.IDLE)
         return _json_response({"ok": True, "session_id": session_id})
 
-    if base_path == "/datacenter/survey":
-        # Data-center page: file/byte statistics over the data root.  Pure
-        # filesystem observation -- no store is decrypted here.
-        from encre.server.datacenter import survey
-        return _json_response(survey())
+    if base_path == "/sessions/zombies":
+        # Sweep-and-report: flags newly stale RUNNING sessions (running, task
+        # alive, no agent event for ZOMBIE_SILENCE_SECONDS) and returns every
+        # unresolved stale id.  Advisory only -- killing a zombie needs an
+        # explicit POST to /sessions/<id>/cancel.
+        zombies = manager.sweep_zombie_sessions()
+        return _json_response({
+            "ok": True,
+            "zombies": zombies,
+            "threshold_seconds": ZOMBIE_SILENCE_SECONDS,
+        })
 
-    if base_path == "/datacenter/module":
-        # Data-center module page: the records behind one store.  Browser
-        # stores are decrypted here (key never leaves the process; password
-        # values are masked inside core before serialization).
-        from encre.server.datacenter import module_rows
-        module_id = query.get("id", [""])[0]
-        # Module ids are joined by string against the renderer registry and
-        # used to build filesystem paths, so anything but alphanumerics and
-        # underscores is rejected rather than sanitised.
-        if not module_id or not module_id.replace("_", "").isalnum():
-            return _json_response({"error": "bad module id"}, 400)
+    if base_path == "/evolution/config":
+        # Self-evolution panel config (dream consolidation + environment
+        # scanning).  GET reads the whole config; any recognized key present
+        # in the query merge-writes first and the updated config is returned
+        # either way -- a single round trip for both the load and each toggle.
+        # The store lives in the harness layer (memdir), imported defensively:
+        # a build without it degrades to 503 instead of a 500-class raise.
         try:
-            return _json_response(module_rows(module_id))
-        except Exception as exc:  # noqa: BLE001 - surface the failure honestly
-            logger.error("datacenter module %s failed: %s", module_id, exc)
+            from encre import load_evolution_config, save_evolution_config
+        except Exception as exc:
+            logger.error("evolution config unavailable: %s", exc)
+            return _json_response({"error": "evolution config store unavailable"}, 503)
+
+        defaults = {
+            "dream_enabled": True,
+            "dream_hour": 0,
+            "env_app_scan": False,
+            "env_file_scan": False,
+            "autonomy_enabled": True,
+            "autonomy_daily_budget": 6,
+            "autonomy_quiet_start": 0,
+            "autonomy_quiet_end": 7,
+            "autonomy_idle_after": 1800.0,
+            "evolution_model": "",
+            "evolution_longhaul_model": "",
+        }
+        cfg = {**defaults, **load_evolution_config()}
+        touched = False
+        int_keys = ("dream_hour", "autonomy_daily_budget", "autonomy_quiet_start", "autonomy_quiet_end")
+        str_keys = ("evolution_model", "evolution_longhaul_model")
+        for key in (
+            "dream_enabled", "dream_hour", "env_app_scan", "env_file_scan",
+            "autonomy_enabled", "autonomy_daily_budget",
+            "autonomy_quiet_start", "autonomy_quiet_end", "autonomy_idle_after",
+            "evolution_model", "evolution_longhaul_model",
+        ):
+            raw = query.get(key, [None])[0]
+            if raw is None:
+                continue
+            try:
+                if key in int_keys:
+                    value = int(str(raw).strip())
+                    if key == "dream_hour":
+                        value = max(0, min(23, value))
+                    elif key in ("autonomy_quiet_start", "autonomy_quiet_end"):
+                        value = max(0, min(23, value))
+                    elif key == "autonomy_daily_budget":
+                        value = max(0, min(48, value))
+                elif key == "autonomy_idle_after":
+                    value = max(60.0, min(24 * 3600.0, float(str(raw).strip())))
+                elif key in str_keys:
+                    # A designated model name; an empty value clears the override.
+                    value = str(raw).strip()[:200]
+                else:
+                    value = str(raw).strip().lower() in ("1", "true", "on", "yes")
+            except (TypeError, ValueError):
+                return _json_response({"error": f"{key} has a bad value"}, 400)
+            cfg[key] = value
+            touched = True
+        if touched:
+            save_evolution_config(cfg)
+        return _json_response(cfg)
+
+    if base_path in ("/evolution/snapshot", "/evolution/tree"):
+        # Resolve the *live* substrate: the process-wide engine owns the one
+        # memory graph and arbitration queue.  Passing them through is what
+        # makes the graph-shape section real instead of empty, and it keeps
+        # the tree in sync with unflushed in-memory state.  A build without
+        # the harness still degrades to an empty section rather than failing.
+        _live_store = None
+        _live_queue = None
+        try:
+            from encre.improve.evolution.engine import get_shared_evolution_engine
+
+            _live_engine = get_shared_evolution_engine()
+            _live_store = getattr(_live_engine, "memory_layers", None)
+            _live_queue = getattr(_live_engine, "arbitration_queue", None)
+        except Exception as exc:
+            logger.debug("evolution live substrate unavailable: %s", exc)
+
+    if base_path == "/evolution/snapshot":
+        # The evolution graph data endpoint: one read-only aggregation over
+        # the evolution state directory (competence curves, style/environment
+        # profiles, the latest dream report, arbitration funnel tally) plus
+        # the live graph-shape section when the substrate is available.
+        try:
+            from encre import evolution_snapshot
+        except Exception as exc:
+            logger.error("evolution snapshot unavailable: %s", exc)
+            return _json_response({"error": "evolution snapshot store unavailable"}, 503)
+        try:
+            return _json_response(
+                evolution_snapshot(
+                    store=_live_store, queue=_live_queue, persist=False
+                )
+            )
+        except Exception as exc:  # surface the failure plainly
+            logger.error("evolution snapshot failed: %s", exc)
             return _json_response({"error": str(exc)}, 500)
+
+    if base_path == "/evolution/tree":
+        # The evolution tree: every memory that actually evolved (supersede
+        # lineage, in-place revisions, confidence moves) as a flat parent-
+        # linked node list the settings surface renders as a forest.  The live
+        # store is preferred; an unreadable corpus degrades to an empty tree
+        # instead of a 500.
+        try:
+            from encre import evolution_tree
+        except Exception as exc:
+            logger.error("evolution tree unavailable: %s", exc)
+            return _json_response({"error": "evolution tree store unavailable"}, 503)
+        try:
+            return _json_response(evolution_tree(store=_live_store))
+        except Exception as exc:  # surface the failure plainly
+            logger.error("evolution tree failed: %s", exc)
+            return _json_response({"error": str(exc)}, 500)
+
+    if base_path == "/evolution/directives":
+        # The user's own evolution directives (plain markdown, one guidance
+        # per line).  GET returns the current text; a ``text`` query param
+        # merge-writes (an empty string clears) and echoes the stored value.
+        try:
+            from encre import load_evolution_directives, save_evolution_directives
+        except Exception as exc:
+            logger.error("evolution directives unavailable: %s", exc)
+            return _json_response({"error": "evolution directives store unavailable"}, 503)
+        try:
+            raw = query.get("text", [None])[0]
+            if raw is not None:
+                save_evolution_directives(str(raw))
+        except Exception as exc:
+            logger.error("evolution directives write failed: %s", exc)
+            return _json_response({"error": str(exc)}, 500)
+        return _json_response({"text": load_evolution_directives()})
 
     if base_path == "/git/status":
         workspace = query.get("workspace", [""])[0]
@@ -369,7 +486,7 @@ def handle_admin(path: str, manager: SessionManager, request_headers: Any = None
         if _ws_err:
             return _json_response({"error": _ws_err}, 400)
         try:
-            from encre.git.repo import EncreGitRepo
+            from encre import EncreGitRepo
             repo = EncreGitRepo(workspace=workspace)
             output = repo.get_porcelain_status()
             return _json_response({"output": output})
@@ -381,11 +498,11 @@ def handle_admin(path: str, manager: SessionManager, request_headers: Any = None
         _ws_err = _workspace_error(workspace)
         if _ws_err:
             return _json_response({"error": _ws_err}, 400)
-        # ``filter`` selects staged/working/all; ``file`` narrows to one path.
+        # ``filter`` selects staged/working/all; ``file`` narrows to a single path.
         filter_type = query.get("filter", ["all"])[0]
         file_path = query.get("file", [None])[0]
         try:
-            from encre.git.repo import EncreGitRepo
+            from encre import EncreGitRepo
             repo = EncreGitRepo(workspace=workspace)
             output = repo.get_diff_ex(filter_type=filter_type, file_path=file_path)
             return _json_response({"output": output})
@@ -399,7 +516,7 @@ def handle_admin(path: str, manager: SessionManager, request_headers: Any = None
         if _ws_err:
             return _json_response({"error": _ws_err}, 400)
         # The message arrives through a query string, so an empty value means
-        # the caller forgot it: refuse rather than letting git fail with an
+        # the caller forgot it: refuse rather than let git fail with an
         # unhelpful error.
         message = query.get("message", [""])[0]
         if not message:
@@ -423,7 +540,7 @@ def handle_admin(path: str, manager: SessionManager, request_headers: Any = None
         if _ws_err:
             return _json_response({"error": _ws_err}, 400)
         try:
-            # If no upstream tracking is set, auto-configure origin/HEAD.
+            # When no upstream tracking is set, auto-configure origin/HEAD.
             check = subprocess.run(
                 ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
                 capture_output=True, text=True, encoding="utf-8",
@@ -458,14 +575,14 @@ def handle_admin(path: str, manager: SessionManager, request_headers: Any = None
         if _ws_err:
             return _json_response({"error": _ws_err}, 400)
         try:
-            # If no upstream tracking is set, auto-configure origin/HEAD.
+            # When no upstream tracking is set, auto-configure origin/HEAD.
             check = subprocess.run(
                 ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
                 capture_output=True, text=True, encoding="utf-8",
                 errors="replace", cwd=workspace, timeout=15,
             )
             if check.returncode != 0:
-                # No upstream -> wire up branch -> origin/HEAD explicitly.
+                # No upstream: wire the branch to origin/HEAD explicitly.
                 branch = subprocess.run(
                     ["git", "branch", "--show-current"],
                     capture_output=True, text=True, encoding="utf-8",
@@ -502,8 +619,9 @@ def handle_admin(path: str, manager: SessionManager, request_headers: Any = None
             branch = branch_res.stdout.strip() if branch_res.returncode == 0 else ""
             if not branch:
                 return _json_response({"behind": -1, "error": "no branch"})
-            # ls-remote before fetch so a branch that never existed remotely
-            # fails fast, instead of spending the fetch timeout on nothing.
+            # Run ls-remote before fetch so a branch that never existed
+            # remotely fails fast, instead of spending the fetch timeout on
+            # nothing.
             remote_res = subprocess.run(
                 ["git", "ls-remote", "--heads", "origin", branch],
                 capture_output=True, text=True, encoding="utf-8",
@@ -533,13 +651,13 @@ def handle_admin(path: str, manager: SessionManager, request_headers: Any = None
         if _ws_err:
             return _json_response({"error": _ws_err}, 400)
         try:
-            # Push first so the remote branch exists.
+            # Push first so the remote branch is created.
             push_res = subprocess.run(
                 ["git", "push"],
                 capture_output=True, text=True, encoding="utf-8",
                 errors="replace", cwd=workspace, timeout=60,
             )
-            # Resolve the origin URL and current branch to build a compare link.
+            # Resolve the origin URL and the current branch to build a compare link.
             url_res = subprocess.run(
                 ["git", "remote", "get-url", "origin"],
                 capture_output=True, text=True, encoding="utf-8",
@@ -552,9 +670,9 @@ def handle_admin(path: str, manager: SessionManager, request_headers: Any = None
             )
             origin = url_res.stdout.strip() if url_res.returncode == 0 else ""
             branch = branch_res.stdout.strip() if branch_res.returncode == 0 else ""
-            # Translate an SSH/SCP-style origin into a browsable compare URL.
+            # Turn an SSH/SCP-style origin into a browsable compare URL.
             compare_url = _build_compare_url(origin, branch)
-            # The push can fail while the compare link is still valid and
+            # The push can fail even while the compare link stays valid and
             # useful (branch already pushed, message already up to date), so
             # the URL is returned in the error response as well.
             if push_res.returncode != 0 and "Everything up-to-date" not in (push_res.stderr or ""):
@@ -569,11 +687,115 @@ def handle_admin(path: str, manager: SessionManager, request_headers: Any = None
         except Exception as e:
             return _json_response({"error": str(e)})
 
+    if base_path == "/git/worktree/list":
+        import subprocess
+        workspace = query.get("workspace", [""])[0]
+        _ws_err = _workspace_error(workspace)
+        if _ws_err:
+            return _json_response({"error": _ws_err}, 400)
+        try:
+            # ``--porcelain`` gives a stable, machine-readable listing: a
+            # ``worktree <path>`` line followed by optional ``HEAD <sha>`` /
+            # ``branch <ref>`` / ``detached`` / ``bare`` lines, blank-line
+            # separated.  We parse it into dicts so the UI can render each
+            # worktree as a row without re-parsing git's human format.
+            result = subprocess.run(
+                ["git", "worktree", "list", "--porcelain"],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", cwd=workspace, timeout=15,
+            )
+            if result.returncode != 0:
+                return _json_response({"error": result.stderr.strip()})
+            worktrees: list[dict[str, object]] = []
+            entry: dict[str, object] = {}
+            for line in result.stdout.splitlines():
+                if not line.strip():
+                    # Blank line terminates the current worktree record.
+                    if entry:
+                        worktrees.append(entry)
+                    entry = {}
+                    continue
+                if line.startswith("worktree "):
+                    entry = {"path": line[len("worktree "):].strip()}
+                elif line.startswith("HEAD "):
+                    entry["head"] = line[len("HEAD "):].strip()
+                elif line.startswith("branch "):
+                    # Strip the leading ``refs/heads/`` for display.
+                    ref = line[len("branch "):].strip()
+                    entry["branch"] = ref.removeprefix("refs/heads/")
+                elif line.strip() == "detached":
+                    entry["detached"] = True
+                elif line.strip() == "bare":
+                    entry["bare"] = True
+            if entry:
+                worktrees.append(entry)
+            return _json_response({"worktrees": worktrees})
+        except Exception as e:
+            return _json_response({"error": str(e)})
+
+    if base_path == "/git/worktree/add":
+        import subprocess
+        workspace = query.get("workspace", [""])[0]
+        _ws_err = _workspace_error(workspace)
+        if _ws_err:
+            return _json_response({"error": _ws_err}, 400)
+        # ``path`` is where the new worktree is created; ``branch`` optionally
+        # names a NEW branch to create and check out there (``-b``).  Either
+        # may be empty for a detached worktree, but a path is mandatory.
+        wt_path = query.get("path", [""])[0]
+        branch = query.get("branch", [""])[0]
+        if not wt_path or not wt_path.strip():
+            return _json_response({"error": "path required"}, 400)
+        try:
+            cmd = ["git", "worktree", "add"]
+            if branch and branch.strip():
+                cmd += ["-b", branch.strip()]
+            cmd.append(wt_path.strip())
+            result = subprocess.run(
+                cmd,
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", cwd=workspace, timeout=60,
+            )
+            if result.returncode != 0:
+                return _json_response({"error": result.stderr.strip()})
+            return _json_response({"output": result.stdout or "Worktree added."})
+        except Exception as e:
+            return _json_response({"error": str(e)})
+
+    if base_path == "/git/worktree/remove":
+        import subprocess
+        workspace = query.get("workspace", [""])[0]
+        _ws_err = _workspace_error(workspace)
+        if _ws_err:
+            return _json_response({"error": _ws_err}, 400)
+        wt_path = query.get("path", [""])[0]
+        if not wt_path or not wt_path.strip():
+            return _json_response({"error": "path required"}, 400)
+        # ``force=1`` discards uncommitted changes in the target worktree.
+        # Off by default so a dirty worktree is refused rather than silently
+        # wiped — the UI must opt in explicitly.
+        force = query.get("force", [""])[0] in ("1", "true", "True")
+        try:
+            cmd = ["git", "worktree", "remove"]
+            if force:
+                cmd.append("--force")
+            cmd.append(wt_path.strip())
+            result = subprocess.run(
+                cmd,
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", cwd=workspace, timeout=30,
+            )
+            if result.returncode != 0:
+                return _json_response({"error": result.stderr.strip()})
+            return _json_response({"output": result.stdout or "Worktree removed."})
+        except Exception as e:
+            return _json_response({"error": str(e)})
+
     return None
 
 
 def _workspace_error(workspace: str | None) -> str | None:
-    """Basic sanity checks for the user-supplied workspace path.
+    """Minimal sanity checks for the user-supplied workspace path.
 
     Every git route takes its working directory from a query string, i.e. it
     is caller-controlled and goes straight into ``subprocess.run(cwd=...)``.
@@ -596,10 +818,10 @@ def _workspace_error(workspace: str | None) -> str | None:
 
 
 def _build_compare_url(origin: str, branch: str) -> str:
-    """Turn a git origin URL + branch into a web compare/pull-request URL.
+    """Build a web compare/pull-request URL from a git origin URL + branch.
 
     ``/git/pr`` only pushes; opening the PR must happen in the user's
-    browser.  The URL is synthesised rather than read from git config so it
+    browser.  The URL is synthesized rather than read from git config so it
     works for a fresh clone with no remote metadata beyond ``origin``.
 
     Args:

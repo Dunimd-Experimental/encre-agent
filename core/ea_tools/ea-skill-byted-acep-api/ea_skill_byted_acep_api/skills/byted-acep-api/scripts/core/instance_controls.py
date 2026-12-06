@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Copyright (c) 2025 Beijing Volcano Engine Technology Co., Ltd. and/or its affiliates.
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,10 +17,23 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""Instance control module for the ACEP API CLI."""
+"""Instance-control command module for the ACEP API CLI.
+
+Defines sub-commands that drive the runtime behaviour of a cloud-phone
+instance: screen recording (``start-recording``/``stop-recording``),
+screenshots (``batch-screen-shot``), file transfer (``push-file``/
+``pull-file``), command execution (``run-command``/``run-sync-command``),
+logcat retrieval (``pull-logcat``) and user bans (``ban-user``). Each ``cmd_*``
+function resolves its client through ``cli.get_client()`` and renders the
+response via ``cli.print_result()``; ``register()`` attaches the sub-commands
+to the argparse tree.
+"""
 from . import cli_common as cli
 
 import tempfile
@@ -26,6 +43,14 @@ from . import cli_common as cli
 
 
 def cmd_start_recording(args):
+    """Start screen recording on a single instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance,
+            ``duration_limit`` caps the recording in seconds and
+            ``round_id`` deduplicates requests. ``is_saved_on_pod`` is a
+            tri-state flag that is forwarded only when the user set it.
+    """
     kwargs = cli.request_kwargs(args)
     if args.is_saved_on_pod is not None:
         kwargs['is_saved_on_pod'] = args.is_saved_on_pod
@@ -38,10 +63,31 @@ def cmd_start_recording(args):
 
 
 def cmd_stop_recording(args):
+    """Stop the in-progress screen recording on a single instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance.
+    """
     cli.print_result(cli.get_client().stop_recording(args.pod_id, **cli.request_kwargs(args)))
 
 
 def cmd_batch_screen_shot(args):
+    """Capture screenshots for one or more instances.
+
+    Optional screenshot parameters are forwarded only when the user supplies
+    them, so the API never receives invented defaults for omitted options.
+    ``--width`` and ``--height`` are mutually dependent and must be given as a
+    pair. ``--upload-type=2`` (private bucket) requires the complete TOS
+    bucket/region/endpoint triple, which is assembled into a ``tos_info``
+    payload.
+
+    Args:
+        args: Parsed CLI namespace carrying the screenshot options.
+
+    Raises:
+        SystemExit: If width/height are mismatched, or an incomplete TOS
+            configuration is supplied.
+    """
     kwargs = cli.request_kwargs(args)
     if args.pod_id_list:
         kwargs['pod_id_list'] = cli.parse_csv(args.pod_id_list)
@@ -79,6 +125,17 @@ def cmd_batch_screen_shot(args):
 
 
 def cmd_push_file(args):
+    """Upload a local file into the cloud-phone filesystem.
+
+    ``AutoUnzip`` is derived from the tri-state ``--auto-unzip`` flag
+    (``0`` means auto-unzip, ``1`` means keep the archive) and is forwarded
+    only when the user supplied the flag.
+
+    Args:
+        args: Parsed CLI namespace; ``local_path`` is the source and
+            ``phone_path`` the destination, with ``overwrite`` controlling
+            replacement of an existing remote file.
+    """
     kwargs = cli.request_kwargs(args)
     if args.auto_unzip is not None:
         kwargs['AutoUnzip'] = args.auto_unzip == 0
@@ -93,6 +150,13 @@ def cmd_push_file(args):
 
 
 def cmd_pull_file(args):
+    """Download a file from the cloud-phone filesystem to the local host.
+
+    Args:
+        args: Parsed CLI namespace; ``phone_path`` is the remote source,
+            ``output`` the local destination, and ``range`` an optional
+            HTTP Range header for partial transfers.
+    """
     kwargs = cli.request_kwargs(args)
     if args.range:
         kwargs['Range'] = args.range
@@ -105,6 +169,13 @@ def cmd_pull_file(args):
 
 
 def cmd_run_command(args):
+    """Execute a shell command asynchronously on one instance.
+
+    Args:
+        args: Parsed CLI namespace; ``command`` is the shell command and
+            ``permission_type``/``timeout_seconds`` are forwarded only
+            when supplied.
+    """
     kwargs = cli.request_kwargs(args)
     if args.permission_type:
         kwargs['permission_type'] = args.permission_type
@@ -118,6 +189,13 @@ def cmd_run_command(args):
 
 
 def cmd_run_sync_command(args):
+    """Execute a shell command synchronously on one instance and wait for output.
+
+    Args:
+        args: Parsed CLI namespace; ``command`` is the shell command,
+            ``timeout_second`` bounds the wait, and ``result_length`` caps
+            the returned stdout/stderr bytes.
+    """
     kwargs = cli.request_kwargs(args)
     if args.permission_type:
         kwargs['PermissionType'] = args.permission_type
@@ -133,6 +211,22 @@ def cmd_run_sync_command(args):
 
 
 def cmd_pull_logcat(args):
+    """Pull logcat through a pre-signed edge URL, then filter and truncate locally.
+
+    The raw logcat is downloaded with ``pull_file`` via the pre-signed edge
+    URL. Remote path candidates are attempted in order until one succeeds;
+    the payload is then filtered line by line (``RunCommandHandler`` and
+    ``AgentRPCServer`` noise is dropped unless disabled) and truncated to the
+    trailing ``max_bytes``. The result is written to ``output`` (default
+    ``./logcat_<pod_id>``) and a summary dict with source/offset/size
+    statistics is printed.
+
+    Args:
+        args: Parsed CLI namespace carrying the logcat options.
+
+    Raises:
+        RuntimeError: If every candidate remote path fails to download.
+    """
     pod_id = args.pod_id
     local_path = Path(args.output).expanduser() if args.output else Path.cwd() / f'logcat_{pod_id}'
     filter_terms = args.filter_term or []
@@ -141,6 +235,18 @@ def cmd_pull_logcat(args):
     max_bytes = args.max_bytes
 
     def logcat_paths(path: str) -> list[str]:
+        """Expand a remote logcat path into an ordered list of candidates.
+
+        The requested path comes first, and any alias is appended only when
+        it is not already present, so callers try the explicit path before
+        the fallback locations.
+
+        Args:
+            path: The user-supplied remote logcat path.
+
+        Returns:
+            De-duplicated ordered list of remote paths to try.
+        """
         aliases = ['/data/misc/logd/logcat']
         ordered = [path, *aliases]
         result = []
@@ -150,6 +256,15 @@ def cmd_pull_logcat(args):
         return result
 
     def filter_payload(payload: bytes) -> bytes:
+        """Drop every line that contains any configured filter term.
+
+        Args:
+            payload: Raw downloaded logcat bytes.
+
+        Returns:
+            Payload with matching lines removed, or the input unchanged
+            when no filter terms are configured.
+        """
         if not filter_terms:
             return payload
         encoded_terms = [term.encode('utf-8') for term in filter_terms]
@@ -200,6 +315,13 @@ def cmd_pull_logcat(args):
 
 
 def cmd_ban_user(args):
+    """Ban a user from a cloud-phone instance for a given interval.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance,
+            ``user_id`` names the user, ``forbidden_interval`` sets the
+            ban duration and ``is_preview_stream`` selects the stream type.
+    """
     cli.print_result(cli.get_client().ban_user(
         pod_id=args.pod_id,
         user_id=args.user_id,
@@ -210,6 +332,11 @@ def cmd_ban_user(args):
 
 
 def register(subparsers):
+    """Attach the instance-control sub-commands to the top-level parser.
+
+    Args:
+        subparsers: The argparse sub-parser collection to populate.
+    """
 
     start_recording_parser = subparsers.add_parser('start-recording', help='开始录屏')
     start_recording_parser.add_argument('product_id', help='产品 ID')

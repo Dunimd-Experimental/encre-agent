@@ -42,7 +42,6 @@ The app ships several golden permission modes that you can switch per session:
 | Bypass | No confirmation at all — highest risk |
 | Don't ask | Records and auto-allows |
 | Accept edits | Auto-allows file-edit type operations |
-| Plan | Makes a plan first, executes after confirmation |
 | Auto | Lets the AI decide whether to ask |
 
 > [!WARNING]

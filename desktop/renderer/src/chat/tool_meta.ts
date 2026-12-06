@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
@@ -39,11 +39,10 @@
  * name and no glyph: the icon that marks a tool belongs to whoever declares
  * it, and the catalog above is this app's own declaration for its core tools.
  *
- * The six file-mutation tools stay hardcoded below, on purpose: they are the
- * core agent's contract with the user, they must render correctly before the
- * first sync arrives, and no plugin may restyle them.
+ * Nothing here is keyed by tool name: every card shape comes from the synced
+ * declaration, and an unknown tool degrades to the neutral strip until its
+ * declaration arrives.
  */
-
 import type {
   PluginToolUiBody,
   PluginToolUiCard,
@@ -64,38 +63,6 @@ export type ToolUiEntry = {
   name?: string;
   meta?: PluginToolUiMeta;
   source?: string;
-};
-
-// === Core tools the renderer must never lose ================================
-
-/** Shared declaration for the write/edit tools: strip card, diff body. */
-const FILE_UI: Pick<PluginToolUiMeta, "icon" | "card" | "body" | "result"> = {
-  icon: "pencil-line",
-  card: "strip",
-  body: "diff",
-  result: "file",
-};
-
-/**
- * The six file-mutation tools, plus their provider aliases.
- *
- * `apply_patch` is one of the six but deliberately keeps the item card and a
- * plain body: it is not treated as a direct file write/edit, so it never gets
- * the diff strip. `delete_file` is the only one that renders as a file card.
- */
-export const HARD_CODED_TOOL_UI: Record<string, ToolUiMeta> = {
-  // Interactive ask-the-user tool. `card: "question"` routes every live state
-  // to the dedicated question card; answered asks re-render through
-  // renderQuestionDoneCard (same card shell, folded like the thinking strip).
-  question: { icon: "circle-help", label: "Question", card: "question", body: "pre", result: "text" },
-  write: { ...FILE_UI, label: "Write File" },
-  file_write: { ...FILE_UI, label: "Write File" },
-  write_file: { ...FILE_UI, label: "Write File" },
-  edit: { ...FILE_UI, label: "Edit File" },
-  file_edit: { ...FILE_UI, label: "Edit File" },
-  edit_file: { ...FILE_UI, label: "Edit File" },
-  apply_patch: { icon: "git-merge", label: "Apply Patch", card: "item", body: "pre", result: "file" },
-  delete_file: { icon: "trash-2", label: "Delete File", card: "file", body: "pre", result: "file" },
 };
 
 /**
@@ -170,27 +137,8 @@ function titleCase(name: string): string {
 }
 
 /**
- * Matches provider aliases of the core write/edit/delete tools, e.g.
- * `file_write_v2`. These are part of the hardcoded six, not catalog data.
- */
-function isFileMutationAlias(name: string): boolean {
-  return /(write|edit|delete)/i.test(name) && /file/i.test(name);
-}
-
-/**
- * Last resort for a name nobody declared. An alias of one of the six core
- * file-mutation tools keeps the diff strip so it still reads as a file change;
- * anything else gets a neutral strip card, so an unknown tool never renders blank.
- */
-function aliasOrNeutral(name: string): ResolvedToolMeta {
-  if (isFileMutationAlias(name)) return normalize({ ...FILE_UI, label: titleCase(name) });
-  return normalize(undefined);
-}
-
-/**
  * Replaces the whole table. Called once per `plugin_ui_sync`; idempotent and
- * safe with an empty list, which simply falls back to the hardcoded core and
- * the neutral glyph.
+ * safe with an empty list, which simply falls back to the neutral glyph.
  *
  * Returns true only when the catalog actually changed. A client connecting
  * during backend plugin warmup receives an empty sync first and the real
@@ -225,7 +173,7 @@ export function toolMetaCount(): number {
 /**
  * The origin of a tool entry, as declared by the backend: `builtin-catalog` /
  * `builtin-tool` for core tools, an arbitrary plugin id otherwise. Missing when
- * the entry had no source (including the hardcoded six).
+ * the entry had no source.
  */
 export function toolSource(name: string): string | undefined {
   const cached = _sources.get(name);
@@ -258,17 +206,17 @@ export function isPluginTool(name: string): boolean {
 const MAX_EXTENDS_DEPTH = 4;
 
 /**
- * Resolves `extends` chains: the named base (any table entry or hardcoded
- * declaration) is resolved first, then this meta's own fields are merged on
- * top. Lets a plugin declare a terminal-shaped tool with just an icon and
- * `extends: "terminal"` instead of restating the whole card shape.
+ * Resolves `extends` chains: the named table entry is resolved first, then
+ * this meta's own fields are merged on top. Lets a plugin declare a
+ * terminal-shaped tool with just an icon and `extends: "terminal"` instead of
+ * restating the whole card shape.
  */
 function resolveExtends(meta: ToolUiMeta | undefined, depth: number): ResolvedToolMeta {
   const own = normalize(meta);
   if (!meta || depth >= MAX_EXTENDS_DEPTH) return own;
   const baseName = meta.extends;
   if (!baseName) return own;
-  const baseMeta = _table.get(baseName) || HARD_CODED_TOOL_UI[baseName];
+  const baseMeta = _table.get(baseName);
   if (!baseMeta) return own;
   const base = resolveExtends(baseMeta, depth + 1);
   return mergeResolved(base, meta);
@@ -277,34 +225,26 @@ function resolveExtends(meta: ToolUiMeta | undefined, depth: number): ResolvedTo
 /**
  * Resolves the UI declaration for a tool name.
  *
- * Order: hardcoded core (unoverridable) -> exact catalog entry -> longest
- * prefix family -> file-mutation alias -> neutral fallback. Exact and prefix
- * entries additionally resolve their `extends` chain. The result is cached per
- * name until the next sync, so repeated renders of the same call are a Map
- * lookup.
+ * Order: exact catalog entry -> longest prefix family -> neutral fallback.
+ * Exact and prefix entries additionally resolve their `extends` chain. The
+ * result is cached per name until the next sync, so repeated renders of the
+ * same call are a Map lookup.
  */
 export function metaFor(name: string): ResolvedToolMeta {
   const cached = _cache.get(name);
   if (cached) return cached;
-  const hardcoded = HARD_CODED_TOOL_UI[name];
-  let resolved: ResolvedToolMeta;
-  if (hardcoded) {
-    // Hardcoded core is checked before the table, so no sync can restyle it.
-    resolved = normalize(hardcoded);
+  let raw: ToolUiMeta | undefined;
+  if (_table.has(name)) {
+    raw = _table.get(name);
   } else {
-    let raw: ToolUiMeta | undefined;
-    if (_table.has(name)) {
-      raw = _table.get(name);
-    } else {
-      let bestLen = 0;
-      for (const [key, meta] of _table) {
-        if (!meta.prefix || !name.startsWith(key) || key.length <= bestLen) continue;
-        raw = meta;
-        bestLen = key.length;
-      }
+    let bestLen = 0;
+    for (const [key, meta] of _table) {
+      if (!meta.prefix || !name.startsWith(key) || key.length <= bestLen) continue;
+      raw = meta;
+      bestLen = key.length;
     }
-    resolved = raw ? resolveExtends(raw, 0) : aliasOrNeutral(name);
   }
+  const resolved = raw ? resolveExtends(raw, 0) : normalize(undefined);
   _cache.set(name, resolved);
   return resolved;
 }
@@ -360,6 +300,5 @@ export function labelFor(name: string, terminal?: string): string {
   }
   if (meta.label) return meta.label;
   if (name.startsWith("mcp__")) return "MCP";
-  if (name === "agent") return "Agent";
   return titleCase(name);
 }

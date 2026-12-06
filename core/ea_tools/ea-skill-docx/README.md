@@ -1,25 +1,25 @@
-# ea-skill-docx
+# DOCX
 
-EA (Encre Agent) system-default skill package.
+Reads, creates, and edits Word documents with python-docx — headings, bullets, tables, metadata — plus conversion to `.txt` or `.md`.
 
-| Field | Value |
-| --- | --- |
-| Skill | `docx` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+The `document` tool manipulates Word files through python-docx: read in formatted or plain form, report metadata, create a new file, append text and tables, preview tables, and convert to `.txt` or `.md`. It works at paragraph and table level — it is not a layout engine.
 
-```
-ea-skill-docx/
-  pyproject.toml
-  ea_skill_docx/
-    __init__.py
-    plugin.py
-    skills/
-      docx/   # SKILL.md + references/assets
-```
+- **info** — report scale and authorship.
+- **read** — preserve headings and tables; **extract_text** — plain text for downstream content.
+- **create** — build a report from a `#`/`##` skeleton with bullets.
+- **add_text / add_table** — append content and tables with uniform rows.
+- **list_tables / convert** — preview tables and convert to Markdown/text.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Read: `action=info` first, then `action=read` when headings/tables matter (or `extract_text` when feeding content downstream). For large documents, read section by section and summarize as you go. Create: outline it first (title, sections, where each table goes), `action=create`, append results with `action=add_table`, then verify with `read`/`list_tables` and give the user the path.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; `python-docx>=1.1` is installed on demand.

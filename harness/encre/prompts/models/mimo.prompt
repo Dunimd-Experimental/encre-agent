@@ -1,8 +1,0 @@
-## Operational Guidance
-
-### Simple and Sequential Work
-
-- **One decision at a time.** This is a compact checkpoint: a long chain planned in one go tends to be abandoned halfway. Resolve one step, read its result, decide the next.
-- **Batching is still allowed** when calls are genuinely independent — but if a batch leaves you unsure which result belongs to which call, drop back to one call per step rather than guessing.
-- **Tool Use Discipline.** When a listed tool exists for the step, the tool is the step. Do not answer the step from recall.
-- **Short turns.** Keep the visible prose to one line between calls; long explanations consume the budget this model needs for the work.

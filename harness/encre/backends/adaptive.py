@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -50,12 +50,8 @@ see exactly what was turned off and why.
 from dataclasses import dataclass, field
 from typing import Any
 
+from encre.backends.multimodal import IMAGE_PART_TYPES as _IMAGE_PART_TYPES
 from encre.backends.registry import ModelInfo
-
-
-# Type markers for image-bearing content parts: OpenAI-style ``image_url``,
-# Anthropic-style ``image``, and the OpenAI Responses API's ``input_image``.
-_IMAGE_PART_TYPES: frozenset[str] = frozenset({"image_url", "image", "input_image"})
 
 # Placeholder text written into a message when an image part has been stripped.
 _IMAGE_OMITTED_TEXT = "[图片已省略：当前模型不支持图像输入]"
@@ -204,6 +200,24 @@ def compute_plan(
         if plan.use_caching:
             plan.use_caching = False
             plan.reasons["caching"] = "prompt caching disabled by config"
+
+    # Explicit user enablement wins over a stale or absent capability table:
+    # relays and self-hosted aliases routinely carry a vision model under a
+    # name the registry has never seen, and validation already recorded
+    # whether the endpoint accepted an image block.  Only a definitive probe
+    # negative ("unsupported") vetoes here -- otherwise the user's toggle is
+    # authoritative and stripping their images would be a silent downgrade.
+    try:
+        active_model = config.get_active_model() if config is not None else None
+    except Exception:
+        active_model = None
+    if active_model is not None and bool(getattr(active_model, "multimodal", False)):
+        probe_state = str(
+            getattr(active_model, "multimodal_support", "unknown") or "unknown"
+        )
+        if probe_state != "unsupported" and not plan.use_vision:
+            plan.use_vision = True
+            plan.reasons.pop("vision", None)
 
     return plan
 

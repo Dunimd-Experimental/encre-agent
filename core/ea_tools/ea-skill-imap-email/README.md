@@ -1,25 +1,27 @@
-# ea-skill-imap-email
+# IMAP Email
 
-EA (Encre Agent) system-default skill package.
+Reads, searches, and manages email over any standard IMAP server.
 
-| Field | Value |
-| --- | --- |
-| Skill | `imap-email` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+An IMAP email reader supporting ProtonMail Bridge, Gmail, or any standard IMAP account. Commands:
 
-```
-ea-skill-imap-email/
-  pyproject.toml
-  ea_skill_imap_email/
-    __init__.py
-    plugin.py
-    skills/
-      imap-email/   # SKILL.md + references/assets
-```
+- **check** — verify the connection.
+- **fetch** — list recent messages (returns JSON array of uid/from/subject/date/snippet/flags).
+- **search** — search by query.
+- **mark-read / mark-unread** — change flags.
+- **list-mailboxes** — list folders.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Options include `--limit <n>` (default 10), `--mailbox` (default `INBOX`), and `--recent <time>` (`30m`/`2h`/`7d`).
+
+## How to use
+
+Configure the IMAP host and credentials, then run the commands with the desired flags. Use `--recent` to scope fetches to a time window.
+
+## Configuration
+
+Requires IMAP host, port, username, and password (or app password) configured for the skill.
+
+## Requirements
+
+Bundled with Encre Agent; requires an IMAP-enabled mailbox (or ProtonMail Bridge for Proton accounts).

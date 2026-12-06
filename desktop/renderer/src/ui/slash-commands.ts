@@ -1,7 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre. The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -23,7 +24,7 @@
  * Slash command registry.
  *
  * Defines the built-in and user/project-defined slash commands available in the
- * composer (e.g. `/plan`, `/spec`, `/new`). Commands can originate
+ * composer (e.g. `/goal`, `/spec`, `/new`). Commands can originate
  * from three layers — bundled, custom settings, and project-level config — and
  * are merged so that later layers override earlier ones.
  */
@@ -56,13 +57,12 @@ export interface SlashCommand {
 
 const BUILTIN_SLASH_COMMANDS: SlashCommand[] = [
   {
-    id: "plan",
-    name: "plan",
-    title: t("slashCommands.planTitle"),
-    description: t("slashCommands.planDesc"),
-    // Same glyph the session review panel uses (three dots, each paired
-    // with a rule) — one icon vocabulary across the app.
-    icon: "list",
+    id: "goal",
+    name: "goal",
+    title: t("slashCommands.goalTitle"),
+    description: t("slashCommands.goalDesc"),
+    // Goal glyph: a flag planted on the finished objective.
+    icon: "goal",
     kind: "mode",
   },
   {
@@ -70,7 +70,8 @@ const BUILTIN_SLASH_COMMANDS: SlashCommand[] = [
     name: "spec",
     title: t("slashCommands.specTitle"),
     description: t("slashCommands.specDesc"),
-    icon: "list",
+    // Spec sheet/checklist glyph — deliberately unlike goal's target.
+    icon: "clipboard-list",
     kind: "mode",
   },
   {
@@ -201,7 +202,7 @@ function normalizeServerCommand(s: ServerSlashCommand): SlashCommand {
     name: s.name,
     title: s.title,
     description: s.description,
-    icon: "wand-2",
+    icon: s.icon || "wand-2",
     kind,
     prompt: s.prompt,
     source: s.source || "user",
@@ -213,6 +214,10 @@ function normalizeServerCommand(s: ServerSlashCommand): SlashCommand {
  *  already covers them (e.g. the new-session button).  The gateway/CLI keep
  *  them; the backend registry dump must not resurrect them here. */
 const DESKTOP_UNSUPPORTED = new Set(["new"]);
+
+/** Built-in mode commands are reserved: custom/project definitions with these
+ *  names are ignored so the mode's icon and behaviour cannot be swapped. */
+const RESERVED_MODE_IDS = new Set(["goal", "spec"]);
 
 /** Rebuild the active slash command list from builtins, custom settings commands,
  *  and project-level commands. Each source layer overrides the previous one. */
@@ -226,11 +231,17 @@ function rebuildSlashCommands(
   }
   for (const s of customCmds) {
     if (DESKTOP_UNSUPPORTED.has(s.name)) continue;
+    if (RESERVED_MODE_IDS.has(s.name)) continue;
+    // A server dump of the built-ins must not overwrite the local built-in
+    // definitions (their icons/titles are part of the shipped contract).
+    if (s.source === "bundled") continue;
     const cmd = normalizeServerCommand(s);
     merged.set(cmd.id, cmd);
   }
   for (const s of projectCmds) {
     if (DESKTOP_UNSUPPORTED.has(s.name)) continue;
+    if (RESERVED_MODE_IDS.has(s.name)) continue;
+    if (s.source === "bundled") continue;
     const cmd = normalizeServerCommand(s);
     merged.set(cmd.id, cmd);
   }

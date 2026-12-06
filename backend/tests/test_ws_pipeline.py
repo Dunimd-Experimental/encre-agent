@@ -1,11 +1,35 @@
-"""Outbound WebSocket pipeline: producers enqueue, one writer drains.
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 
-The pipeline exists so the agent loop never waits on socket I/O: `_send`
-serialises and enqueues, a per-connection writer encrypts and writes in order.
-These tests pin those two properties.
-"""
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
+
+"""Outbound WebSocket pipeline: producers enqueue, one writer drains.
+
+The pipeline exists so the agent loop never waits on socket I/O: ``_send``
+serialises and enqueues, and a per-connection writer encrypts and writes in
+order.  These tests pin those two properties, plus the failure handling that
+closes a broken connection and the ciphertext requirement for inbound frames.
+"""
 
 import asyncio
 import json
@@ -14,9 +38,12 @@ from encre.crypto import decrypt, encrypt
 from encre.protocol.handlers.base import HandlerBase
 from encre.protocol.handlers.connection import ConnectionState
 from encre.server.protocol import _CLIENT_MESSAGE_PARSERS, ClientPing, parse_client_message
+from encre.server.session_manager import EOK_SESSION_ID
 
 
 class _FakeWs:
+    """In-memory socket double that records frames and can simulate a slow or failing peer."""
+
     def __init__(self, delay: float = 0.0, fail: bool = False) -> None:
         self.frames: list[str] = []
         self.delay = delay
@@ -30,7 +57,7 @@ class _FakeWs:
 
 
 class _StubHandler(HandlerBase):
-    """Binds just enough of HandlerBase to exercise `_send`/_writer_loop."""
+    """Binds just enough of HandlerBase to exercise ``_send`` and the writer loop."""
 
     def __init__(self, ws: _FakeWs) -> None:
         self.state = ConnectionState(ws=ws, ws_id="test")
@@ -44,6 +71,8 @@ class _StubHandler(HandlerBase):
 
 
 def test_send_does_not_wait_for_socket_writes_and_preserves_order():
+    """Enqueueing must return immediately and the writer must emit frames in order."""
+
     async def scenario() -> None:
         ws = _FakeWs(delay=0.2)
         stub = _StubHandler(ws)
@@ -75,6 +104,8 @@ def test_send_does_not_wait_for_socket_writes_and_preserves_order():
 
 
 def test_writer_failure_closes_connection_and_cancels_run():
+    """A writer error must close the connection, cancel the run, and reject further frames."""
+
     async def scenario() -> None:
         ws = _FakeWs(fail=True)
         stub = _StubHandler(ws)
@@ -87,6 +118,41 @@ def test_writer_failure_closes_connection_and_cancels_run():
         assert stub.cancelled == 1
         await stub._send(ws, "text_delta", text="ignored")
         assert stub.state.outbox.empty(), "a closed connection must not accept more frames"
+
+    asyncio.run(scenario())
+
+
+def test_eok_run_frames_are_suppressed_but_proactive_messages_pass():
+    """Eok is direct-send: model output/state never returns to the client."""
+
+    async def scenario() -> None:
+        ws = _FakeWs()
+        stub = _StubHandler(ws)
+        stub.state.writer_task = asyncio.create_task(stub._writer_loop(stub.state))
+
+        await stub._send(ws, "text_delta", session_id=EOK_SESSION_ID, text="hidden answer")
+        await stub._send(ws, "finish", session_id=EOK_SESSION_ID, reason="stop")
+        await stub._send(
+            ws,
+            "eok_message",
+            session_id=EOK_SESSION_ID,
+            text="visible proactive note",
+            kind="system",
+        )
+        await stub._send(ws, "text_delta", session_id="ordinary", text="visible answer")
+
+        deadline = asyncio.get_running_loop().time() + 3.0
+        while len(ws.frames) < 2 and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.01)
+
+        decoded = [json.loads(decrypt(frame)) for frame in ws.frames]
+        assert [item["type"] for item in decoded] == ["eok_message", "text_delta"]
+        assert decoded[0]["text"] == "visible proactive note"
+        assert decoded[1]["session_id"] == "ordinary"
+
+        stub.state.closed = True
+        stub.state.writer_task.cancel()
+        await asyncio.gather(stub.state.writer_task, return_exceptions=True)
 
     asyncio.run(scenario())
 
@@ -105,7 +171,7 @@ def test_inbound_frames_require_ciphertext_after_handshake():
 
 
 def test_client_parser_table_is_built_once():
-    """`parse_client_message` must not rebuild the ~120-entry map per frame."""
+    """``parse_client_message`` must not rebuild the ~120-entry map per frame."""
 
     assert isinstance(_CLIENT_MESSAGE_PARSERS, dict)
     assert _CLIENT_MESSAGE_PARSERS["ping"] is ClientPing

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,33 +23,31 @@
 
 from __future__ import annotations
 
-"""Profile domain handlers: memory, rules, hooks, the knowledge library and usage stats.
+"""Profile domain handlers: memory, rules, profile and the knowledge library.
 
-Owned client-message domain for the settings-panel data planes: the memory
-graph, global and project rules, project hooks, the knowledge library, the
-user profile, and aggregated usage statistics. :class:`ProfileHandlers` is
-mixed into :class:`encre.transport.ws.EncreWSHandler` and backs the
-``ClientGetMemory*`` / ``Client*GlobalRule*`` / ``ClientListProject*`` /
-``ClientGetProfile`` / ``ClientLibrary*`` entries of that handler's
-``_DISPATCH`` table.
+Owns the client-message domain for the settings-panel data planes: the memory
+graph, global and project rules, the user profile and the knowledge library.
+:class:`ProfileHandlers` is mixed into
+:class:`encre.transport.ws.EncreWSHandler` and backs the ``ClientGetMemory*``
+/ ``Client*GlobalRule*`` / ``ClientListProject*`` / ``ClientGetProfile`` /
+``ClientLibrary*`` entries of that handler's ``_DISPATCH`` table.
 
-The structure is snapshot builder + thin handler. Every builder
+The structure is a snapshot builder plus a thin responder. Every builder
 (:meth:`_build_memory_list`, :meth:`_build_global_rules_list`,
-:meth:`_build_project_rules_list`, :meth:`_build_project_hooks_list`,
-:meth:`_build_library_tree`, :meth:`_build_usage_stats`) has two callers:
-the on-demand response handler and the unified full-data snapshot push in
+:meth:`_build_project_rules_list`, :meth:`_build_library_tree`,
+:meth:`_build_usage_stats`) is shared between the on-demand response handler
+and the unified full-data snapshot push in
 :class:`encre.protocol.handlers.base.HandlerBase`, which pushes config,
-sessions, workspaces and models on connect. Sharing the builders is what keeps
-a settings refresh and the connection-time snapshot from disagreeing about the
-same memory entry, and it means a builder that gains a field automatically
-appears in both.
+sessions, workspaces and models on connect. Sharing the builders keeps a
+settings refresh and the connection-time snapshot consistent about the same
+memory entry, and means a builder that gains a field automatically appears in
+both.
 
 Backends these handlers read from:
 
 - :class:`encre.memdir.layers.MemoryLayerStore` -- the single durable memory
   store; the settings panel lists the graph rather than scanning files again.
-- ``<data_dir>/rules/*.md`` -- global rules, encrypted at rest like soul and
-  memory.
+- ``<data_dir>/rules/*.md`` -- global rules, encrypted at rest.
 - the workspace directory -- project rules from the convention files of other
   assistants (cursor, windsurf, cline, claude, copilot, codex) which Encre
   reads at a declared priority.
@@ -91,7 +89,6 @@ from encre.server.protocol import (
     ClientLibraryRenameNode,
     ClientLibrarySaveContent,
     ClientListGlobalRules,
-    ClientListProjectHooks,
     ClientListProjectRules,
     ClientSaveGlobalRule,
 )
@@ -100,7 +97,7 @@ logger = logging.getLogger("encre.transport.ws")
 
 
 class ProfileHandlers:
-    """Settings-panel data planes and their shared snapshot builders.
+    """Data planes for the settings panel and their shared snapshot builders.
 
     Mixed into :class:`encre.transport.ws.EncreWSHandler`; holds no state of
     its own and reads ``_default_config``, ``_workspace_path``, ``_info`` and
@@ -118,7 +115,7 @@ class ProfileHandlers:
       :meth:`_h_library_delete_node`) rebuild the affected list through the same
       builder and push it, so the settings panel refreshes without a manual
       reload.
-    - Only long-term memory nodes are listed. Working snapshots, archived
+    - Only visible memory nodes are listed. Working snapshots, archived
       nodes and superseded nodes are excluded from the UI on purpose.
 
     Args:
@@ -129,14 +126,14 @@ class ProfileHandlers:
 
     @staticmethod
     def _parse_memory_frontmatter(content: str) -> dict[str, Any] | None:
-        """Parse the YAML-like frontmatter block of a memory markdown file.
+        """Extract the YAML frontmatter block of a memory markdown file.
 
         Memory files carry metadata as a ``---`` fenced block before the body.
         Only the small subset of YAML that this project writes is understood:
         scalar ``key: value`` pairs and simple ``- item`` lists under a key.
 
         Args:
-            content: The full file text.
+            content: The complete file text.
 
         Returns:
             The parsed fields, or ``None`` when there is no frontmatter block.
@@ -144,13 +141,14 @@ class ProfileHandlers:
         Note:
             This is a deliberately tiny hand-rolled parser rather than a YAML
             import, because memory files are an internal format that Encre
-            writes itself and adding a parser dependency for it is not worth
-            the cost. Quotes around scalar values are stripped, and a
+            writes itself and pulling in a parser dependency for it is not
+            worth the cost. Quotes around scalar values are stripped, and a
             comment-only line is ignored. List values are only emitted when the
             key has at least one item, so an empty list is omitted rather than
             reported as ``[]``.
         """
         import re
+
         pattern = r"^---\s*\n(.*?)\n---"
         match = re.search(pattern, content, re.DOTALL)
         if not match:
@@ -186,43 +184,45 @@ class ProfileHandlers:
         return result
 
     def _build_global_rules_list(self) -> list[dict[str, Any]]:
-        """List every global rule as a settings-panel row.
+        """Enumerate every global rule as a settings-panel row.
 
-        Scans ``<data_dir>/rules/*.md`` and reports the newest first.
+        Scans ``<data_dir>/rules/*.md`` and returns them newest-first.
 
         Returns:
             One dict per rule with ``name`` (the file stem), ``path`` relative
             to the rules directory, ``size`` and ``modified`` timestamps.
 
         Note:
-            Shared by ``global_rules_list`` responses and by the full-data
+            Shared by the ``global_rules_list`` responses and by the full-data
             snapshot push. Unreadable files are skipped rather than failing the
             whole listing.
         """
-        from encre.config import get_data_dir
+        from encre import get_data_dir
+
         rules_dir = get_data_dir() / "rules"
         rules_list: list[dict[str, Any]] = []
         if rules_dir.is_dir():
-            for fpath in sorted(rules_dir.glob("*.md"), key=lambda p:
-                p.stat().st_mtime, reverse=True):
+            for fpath in sorted(rules_dir.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True):
                 try:
-                    rules_list.append({
-                        "name": fpath.stem,
-                        "path": str(fpath.relative_to(rules_dir)),
-                        "size": fpath.stat().st_size,
-                        "modified": fpath.stat().st_mtime,
-                    })
+                    rules_list.append(
+                        {
+                            "name": fpath.stem,
+                            "path": str(fpath.relative_to(rules_dir)),
+                            "size": fpath.stat().st_size,
+                            "modified": fpath.stat().st_mtime,
+                        }
+                    )
                 except Exception:
                     continue
         return rules_list
 
     def _visible_memory_nodes(self, store: Any) -> list[Any]:
-        """Return the memory nodes visible to the settings panel.
+        """Return the memory nodes the settings panel may show.
 
         Resolved through the store's canonical visibility rule
         (``visible_entries``): long-term plus buffered nodes, archived nodes
         excluded, and tombstoned nodes hidden only while their replacement
-        lineage is alive.  A dangling ``superseded_by`` pointer -- successor
+        lineage is alive. A dangling ``superseded_by`` pointer -- successor
         missing or its chain dead-ending -- is healed, so an interrupted
         arbitration can no longer make panel content silently vanish.
         Working snapshots stay excluded everywhere (transient scratch).
@@ -236,18 +236,16 @@ class ProfileHandlers:
         try:
             visible = list(store.visible_entries())
         except AttributeError:
-            # Older store without the canonical rule: keep the legacy filter.
+            # Without ``visible_entries``, fall back to long-term plus buffered
+            # nodes and drop archived and superseded ones.
             entries: list[Any] = list(store.long_term())
             with contextlib.suppress(Exception):
                 entries.extend(store.buffer())
-            visible = [
-                e for e in entries
-                if not e.decay.archived and not e.superseded_by
-            ]
+            visible = [e for e in entries if not e.decay.archived and not e.superseded_by]
         return [e for e in visible if e.memory_type.value != "working"]
 
     def _build_memory_list(self, store: Any = None) -> list[dict[str, Any]]:
-        """List the memory graph nodes visible in the settings panel.
+        """Enumerate the memory graph nodes visible in the settings panel.
 
         The memory graph (:class:`encre.memdir.layers.MemoryLayerStore`) is the
         single durable store. Judged candidates and ingested ``.md`` files both
@@ -257,7 +255,7 @@ class ProfileHandlers:
 
         Args:
             store: An already-loaded :class:`encre.memdir.layers.MemoryLayerStore`
-                to read from.  ``None`` (the default) loads a fresh store, which
+                to read from. ``None`` (the default) loads a fresh store, which
                 keeps the on-demand handler behaviour unchanged; the unified
                 snapshot push passes one shared store so the list and graph
                 planes never load the memory graph twice per push.
@@ -277,38 +275,37 @@ class ProfileHandlers:
         entries: list[dict[str, Any]] = []
         if store is None:
             try:
-                from encre.memdir.layers import MemoryLayerStore
+                from encre import MemoryLayerStore
+
                 store = MemoryLayerStore()
             except Exception:
                 return entries
         for entry in self._visible_memory_nodes(store):
             source = str(entry.source or "")
-            name = (
-                source[3:].removesuffix(".md")
-                if source.startswith("md:") else entry.id[:12]
-            )
+            name = source[3:].removesuffix(".md") if source.startswith("md:") else entry.id[:12]
             meta = entry.metadata or {}
             modified = float(entry.decay.last_access or entry.created_at)
-            entries.append({
-                "name": name,
-                "path": str(meta.get("path", "") or ""),
-                "size": len(entry.content.encode("utf-8")),
-                "modified": modified,
-                "preview": entry.content[:200].replace("\n", " ").strip(),
-                "title": str(meta.get("description", "") or ""),
-                "tags": [str(t) for t in (meta.get("tags") or [])]
-                    if isinstance(meta.get("tags"), list | tuple) else [],
-                "type": entry.type,
-                "confidence": round(float(entry.confidence), 4),
-                "importance": round(float(entry.importance), 4),
-                "uses": int(entry.decay.access_count),
-                "superseded": False,
-            })
+            entries.append(
+                {
+                    "name": name,
+                    "path": str(meta.get("path", "") or ""),
+                    "size": len(entry.content.encode("utf-8")),
+                    "modified": modified,
+                    "preview": entry.content[:200].replace("\n", " ").strip(),
+                    "title": str(meta.get("description", "") or ""),
+                    "tags": [str(t) for t in (meta.get("tags") or [])] if isinstance(meta.get("tags"), list | tuple) else [],
+                    "type": entry.type,
+                    "confidence": round(float(entry.confidence), 4),
+                    "importance": round(float(entry.importance), 4),
+                    "uses": int(entry.decay.access_count),
+                    "superseded": False,
+                }
+            )
         entries.sort(key=lambda e: e["modified"], reverse=True)
         return entries
 
     def _build_memory_graph(self, store: Any = None) -> dict[str, Any]:
-        """Build the semantic memory graph for the settings relationship view.
+        """Build the semantic memory graph for the relationship view.
 
         Args:
             store: An already-loaded memory store (see
@@ -319,7 +316,7 @@ class ProfileHandlers:
             title, preview, confidence, use count and the evolution flags the
             graph control needs (weakened / skill_candidate); edges are the
             store's typed links (mentions / co_occurs / contradicts / ...)
-            restricted to visible endpoints.
+            limited to visible endpoints.
 
         Note:
             Same visibility rules as the list: the working snapshot, archived
@@ -330,7 +327,8 @@ class ProfileHandlers:
         edges: list[dict[str, Any]] = []
         if store is None:
             try:
-                from encre.memdir.layers import MemoryLayerStore
+                from encre import MemoryLayerStore
+
                 store = MemoryLayerStore()
             except Exception:
                 return {"nodes": nodes, "edges": edges}
@@ -343,10 +341,10 @@ class ProfileHandlers:
             if not title and source.startswith("md:"):
                 title = source[3:].removesuffix(".md")
             if not title:
-                # Fall back to the first meaningful content line so every
-                # node shows something human-readable instead of a raw id
-                # (entity hubs carry their token as content, so they show
-                # the subject word itself).
+                # Fall back to the first meaningful content line so each node
+                # shows something readable rather than a raw id; entity hubs
+                # carry their token as content, so they surface the subject
+                # word itself.
                 for line in entry.content.splitlines():
                     stripped = line.strip().lstrip("#-*> ").strip()
                     if stripped:
@@ -354,17 +352,19 @@ class ProfileHandlers:
                         break
             if not title:
                 title = entry.id[:8]
-            nodes.append({
-                "id": entry.id,
-                "type": entry.type,
-                "title": title,
-                "preview": entry.content[:160].replace("\n", " ").strip(),
-                "confidence": round(float(entry.confidence), 4),
-                "uses": int(entry.decay.access_count),
-                "updated": float(entry.decay.last_access or entry.created_at),
-                "weakened": float(entry.confidence) < 0.45,
-                "skill_candidate": bool(meta.get("skill_candidate")),
-            })
+            nodes.append(
+                {
+                    "id": entry.id,
+                    "type": entry.type,
+                    "title": title,
+                    "preview": entry.content[:160].replace("\n", " ").strip(),
+                    "confidence": round(float(entry.confidence), 4),
+                    "uses": int(entry.decay.access_count),
+                    "updated": float(entry.decay.last_access or entry.created_at),
+                    "weakened": float(entry.confidence) < 0.45,
+                    "skill_candidate": bool(meta.get("skill_candidate")),
+                }
+            )
             visible[entry.id] = nodes[-1]
         id_set = set(visible)
         for entry in entries:
@@ -374,60 +374,62 @@ class ProfileHandlers:
                 target = str(link.target_id)
                 if target not in id_set:
                     continue
-                edges.append({
-                    "from": entry.id,
-                    "to": target,
-                    "relation": str(link.relation),
-                    "weight": round(float(link.weight), 3),
-                })
+                edges.append(
+                    {
+                        "from": entry.id,
+                        "to": target,
+                        "relation": str(link.relation),
+                        "weight": round(float(link.weight), 3),
+                    }
+                )
         return {"nodes": nodes, "edges": edges}
 
     def _build_library_tree(self) -> list[dict[str, Any]]:
-        """List the whole knowledge-library tree.
+        """Enumerate the whole knowledge-library tree.
 
         Returns:
             Every tree node known to the library manager, straight from the
             manifest.
 
         Note:
-            Shared by ``library_tree`` responses and by the full-data
+            Shared by the ``library_tree`` responses and by the full-data
             snapshot push, so any tree change in one client is reflected in
             every other immediately.
         """
-        from encre.capabilities.document_manager import EncreLibraryManager
+        from encre import EncreLibraryManager
+        from encre import get_data_dir
 
-        from encre.config import get_data_dir
         mgr = EncreLibraryManager(str(get_data_dir()))
         return mgr.nodes()
 
     def _library_manager(self) -> Any:
-        """Build a fresh :class:`EncreLibraryManager` for the data dir."""
-        from encre.capabilities.document_manager import EncreLibraryManager
+        """Construct a fresh library manager bound to the current data dir."""
+        from encre import EncreLibraryManager
+        from encre import get_data_dir
 
-        from encre.config import get_data_dir
         return EncreLibraryManager(str(get_data_dir()))
 
-    # Usage-stats cache: the telemetry aggregate re-reads every
-    # ``data/telemetry/*.jsonl`` on each call, which used to run once per
-    # full-data push.  The cache is keyed on the newest file mtime under the
-    # telemetry directory, so a finished run (which appends to a jsonl)
-    # invalidates it immediately while repeated pushes within the same
-    # activity window reuse one aggregation.  Guarded by a lock because
-    # parallel plane pushes now run the builder concurrently.
+    # The telemetry aggregate re-parses every ``data/telemetry/*.jsonl`` on
+    # each call, so the result is cached. The key is the newest file mtime
+    # under the telemetry directory: a finished run appends to a jsonl and
+    # therefore invalidates at once, while repeated pushes inside one activity
+    # window reuse a single aggregation. A lock guards the cache because
+    # parallel plane pushes run this builder concurrently.
     _usage_stats_cache: dict[str, Any] | None = None
     _usage_stats_cache_key: tuple | None = None
     _usage_stats_lock = threading.Lock()
 
     @staticmethod
     def _telemetry_fingerprint() -> tuple:
-        """Fingerprint the telemetry inputs cheaply (dir mtimes only).
+        """Fingerprint the telemetry inputs cheaply (directory mtimes only).
 
         Returns:
             A ``(max_jsonl_mtime, cumulative_mtime)`` tuple, or ``()`` when
-            the telemetry directory does not exist.  Reading one mtime per
+            the telemetry directory does not exist. Reading one mtime per
             file costs orders of magnitude less than re-parsing the files.
         """
-        from encre.config import get_data_dir
+        from encre import get_data_dir
+
         telemetry_dir = get_data_dir() / "telemetry"
         if not telemetry_dir.is_dir():
             return ()
@@ -450,9 +452,9 @@ class ProfileHandlers:
         return (newest, cumulative)
 
     def _build_usage_stats(self) -> dict[str, Any]:
-        """Aggregate usage statistics, resolving raw model ids to display names.
+        """Aggregate usage statistics and resolve raw model ids to display names.
 
-        Telemetry records what the model actually was at run time as a raw
+        Telemetry records the model that actually ran at run time as a raw
         model id. Users see friendlier names in config, and they also delete
         and rename models, so this method reconciles the three states the
         settings panel needs to distinguish:
@@ -475,13 +477,12 @@ class ProfileHandlers:
             zeroed shape rather than ``{}``, because the usage panel expects
             every field to be present.
         """
-        # Cache check: a matching fingerprint returns the previously
-        # aggregated (and name-resolved) stats without touching the jsonl
-        # files.  The configured display-name mapping is part of the key so
-        # renaming a model invalidates immediately instead of waiting for
-        # the next telemetry write.  The lock only guards the check-and-store
-        # pair; a worst case race re-computes the same aggregate, which is
-        # harmless.
+        # A matching fingerprint short-circuits to the already aggregated and
+        # name-resolved stats, leaving the jsonl files untouched. The
+        # configured display-name mapping is part of the key, so renaming a
+        # model invalidates right away instead of at the next telemetry write.
+        # The lock guards only the check-and-store pair; a worst-case race
+        # merely recomputes the same aggregate.
         model_names: dict[str, str] = {}
         if self._default_config:
             for mc in self._default_config.models:
@@ -493,13 +494,11 @@ class ProfileHandlers:
             tuple(sorted(model_names.items())),
         )
         with self._usage_stats_lock:
-            if (
-                self._usage_stats_cache is not None
-                and self._usage_stats_cache_key == fingerprint
-            ):
+            if self._usage_stats_cache is not None and self._usage_stats_cache_key == fingerprint:
                 return self._usage_stats_cache
         try:
-            from encre.telemetry import EncreTelemetry
+            from encre import EncreTelemetry
+
             stats = EncreTelemetry.get_all_sessions_usage()
             if stats.get("sessions"):
                 for s in stats["sessions"]:
@@ -511,8 +510,8 @@ class ProfileHandlers:
                         s["model"] = model_names[raw]
                         s["model_status"] = "active"
                     else:
-                        # Model is no longer in the user's config: keep the
-                        # raw id so the historical record is preserved.
+                        # The model left the user's config: keep the raw id so
+                        # the historical record survives.
                         s["model"] = raw
                         s["model_status"] = "deleted"
             if stats.get("model_breakdown"):
@@ -536,8 +535,10 @@ class ProfileHandlers:
             return stats
         except Exception:
             return {
-                "total_sessions": 0, "total_tokens": 0,
-                "total_input_tokens": 0, "total_output_tokens": 0,
+                "total_sessions": 0,
+                "total_tokens": 0,
+                "total_input_tokens": 0,
+                "total_output_tokens": 0,
                 "total_tool_calls": 0,
                 "tool_call_breakdown": {},
                 "model_breakdown": {},
@@ -545,10 +546,10 @@ class ProfileHandlers:
             }
 
     def _build_project_rules_list(self) -> list[dict[str, Any]]:
-        """List the project rule files found in the active workspace.
+        """Enumerate the project rule files found in the active workspace.
 
-        Encre reads the convention files of other assistants so a project does
-        not have to duplicate its instructions. Each source is declared with a
+        Encre reads the convention files of other assistants so a project need
+        not duplicate its instructions. Each source is declared with a
         priority: Encre's own ``.encre/rules.md`` wins, then cursor, windsurf,
         cline, claude and copilot in decreasing order. Codex-style
         instructions (the ``AGENTS.md`` chain plus
@@ -582,18 +583,22 @@ class ProfileHandlers:
                 if os.path.isfile(full_path):
                     try:
                         st = os.stat(full_path)
-                        rules_list.append({
-                            "name": name,
-                            "path": rel_path,
-                            "priority": priority,
-                            "modified": st.st_mtime,
-                        })
+                        rules_list.append(
+                            {
+                                "name": name,
+                                "path": rel_path,
+                                "priority": priority,
+                                "modified": st.st_mtime,
+                            }
+                        )
                     except Exception:
                         continue
-            # Codex instructions: AGENTS.md chain, .codex/config.toml
-            # developer_instructions, and model_instructions_file.
+            # Codex instructions span the AGENTS.md chain, the
+            # .codex/config.toml developer_instructions, and the
+            # model_instructions_file declared by the project.
             try:
-                from encre.codex_compat import build_codex_context
+                from encre import build_codex_context
+
                 ctx = build_codex_context(ws_path)
                 seen_codex: set[str] = set()
                 for path, _ in ctx.instructions:
@@ -602,64 +607,30 @@ class ProfileHandlers:
                     seen_codex.add(path)
                     rel = path
                     if rel.startswith(ws_path + os.sep):
-                        rel = rel[len(ws_path) + len(os.sep):]
+                        rel = rel[len(ws_path) + len(os.sep) :]
                     try:
                         mtime = os.path.getmtime(path)
                     except OSError:
                         mtime = 0.0
-                    rules_list.append({
-                        "name": "codex",
-                        "path": rel,
-                        "priority": 65,
-                        "modified": mtime,
-                    })
+                    rules_list.append(
+                        {
+                            "name": "codex",
+                            "path": rel,
+                            "priority": 65,
+                            "modified": mtime,
+                        }
+                    )
             except Exception:
                 pass
             rules_list.sort(key=lambda r: -r["priority"])
         return rules_list
 
-    def _build_project_hooks_list(self) -> list[dict[str, Any]]:
-        """List the hooks attached to the connection's current agent.
-
-        Hooks are read from the hook system owned by the session's agent, so
-        this reflects exactly what the loop would actually fire -- not the
-        files on disk, which may not all be enabled for this agent.
-
-        Returns:
-            One row per registered handler with its id, event type, source
-            file, matcher, command, hook type and timeout in milliseconds.
-            Empty when there is no session or it has no hook system yet.
-
-        Note:
-            ``self._info`` may be ``None`` before the first session is created,
-            hence the chained ``getattr`` guards rather than direct attribute
-            access.
-        """
-        from encre.hooks import EncreHookSystem
-        info = self._info
-        hook_system: EncreHookSystem | None = (
-            getattr(getattr(info, "agent", None), "hook_system", None)
-        )
-        hooks_list: list[dict[str, Any]] = []
-        if hook_system is not None:
-            for h in hook_system.list_handlers():
-                hooks_list.append({
-                    "handler_id": h.get("handler_id", ""),
-                    "event_type": h.get("event_type", ""),
-                    "source_path": h.get("source_path", ""),
-                    "matcher": h.get("matcher", ""),
-                    "command": h.get("command", ""),
-                    "hook_type": h.get("hook_type", "command"),
-                    "timeout_ms": int(h.get("timeout_ms", 0) or 0),
-                })
-        return hooks_list
-
-    # ---- Client message handlers -----------------------------------------
-    # Thin responders over the builders above. Each one names the response
-    # frame the desktop panel subscribes to.
+    # ==== Client message responders =======================================
+    # Thin responders over the builders above; each names the response frame
+    # the desktop panel subscribes to.
 
     async def _h_get_memory_list(self, ws: Any, msg: ClientGetMemoryList) -> None:
-        """Reply with every visible memory node.
+        """Answer with every memory node visible in the settings panel.
 
         Args:
             ws: The connection to answer.
@@ -671,7 +642,7 @@ class ProfileHandlers:
         await self._send(ws, "memory_list", entries=self._build_memory_list())
 
     async def _h_get_memory_graph(self, ws: Any, _msg: ClientGetMemoryGraph) -> None:
-        """Reply with the whole memory graph (nodes + typed edges).
+        """Answer with the whole memory graph (nodes plus typed edges).
 
         Args:
             ws: The connection to answer.
@@ -683,7 +654,7 @@ class ProfileHandlers:
         await self._send(ws, "memory_graph", graph=self._build_memory_graph())
 
     async def _h_get_memory_detail(self, ws: Any, msg: ClientGetMemoryDetail) -> None:
-        """Return the decrypted content of one memory file.
+        """Return the decrypted content of a single memory file.
 
         Args:
             ws: The connection to answer.
@@ -701,20 +672,22 @@ class ProfileHandlers:
             being compared against the resolved root. That check is what stops
             a ``..`` traversal in the client-supplied path from reading files
             elsewhere on disk. Plaintext files are returned as-is; anything
-            that is not obviously frontmatter-plaintext is decrypted best-effort,
-            and a decrypt failure degrades to empty content rather than an
-            error frame.
+            that is not obviously frontmatter-plaintext is decrypted
+            best-effort, and a decrypt failure degrades to empty content
+            rather than an error frame.
         """
-        from encre.config import get_data_dir
+        from encre import get_data_dir
+
         mem_dir = get_data_dir() / "memory"
-        # ``node:<id>`` paths fetch the detail-layer full text of one memory
-        # graph node (used by the settings relationship view), bypassing the
-        # file-path resolution below.
+        # A ``node:<id>`` path fetches the detail-layer full text of one memory
+        # graph node for the settings relationship view, so the file-path
+        # resolution below is skipped.
         if msg.path.startswith("node:"):
-            node_id = msg.path[len("node:"):]
+            node_id = msg.path[len("node:") :]
             content = ""
             try:
-                from encre.memdir.layers import MemoryLayerStore
+                from encre import MemoryLayerStore
+
                 store = MemoryLayerStore()
                 entry = store.get(node_id)
                 if entry is not None:
@@ -732,6 +705,7 @@ class ProfileHandlers:
                 raw = file_path.read_text("utf-8")
                 content = raw
                 from encre.crypto import decrypt
+
                 if not raw.startswith("---"):
                     with contextlib.suppress(Exception):
                         content = decrypt(raw)
@@ -740,7 +714,7 @@ class ProfileHandlers:
             await self._send(ws, "memory_detail", path=msg.path, content=content)
 
     async def _h_list_global_rules(self, ws: Any, msg: ClientListGlobalRules) -> None:
-        """Reply with every global rule.
+        """Answer with every global rule in the rules directory.
 
         Args:
             ws: The connection to answer.
@@ -752,7 +726,7 @@ class ProfileHandlers:
         await self._send(ws, "global_rules_list", rules=self._build_global_rules_list())
 
     async def _h_list_project_rules(self, ws: Any, msg: ClientListProjectRules) -> None:
-        """Reply with the project rules for the active workspace.
+        """Answer with the project rules for the active workspace.
 
         Args:
             ws: The connection to answer.
@@ -763,20 +737,8 @@ class ProfileHandlers:
         """
         await self._send(ws, "project_rules_list", rules=self._build_project_rules_list())
 
-    async def _h_list_project_hooks(self, ws: Any, msg: ClientListProjectHooks) -> None:
-        """Reply with the hooks registered on the current agent.
-
-        Args:
-            ws: The connection to answer.
-            msg: ``ClientListProjectHooks``; carries no payload.
-
-        Returns:
-            None. Sends ``project_hooks_list``.
-        """
-        await self._send(ws, "project_hooks_list", hooks=self._build_project_hooks_list())
-
     async def _h_save_global_rule(self, ws: Any, msg: ClientSaveGlobalRule) -> None:
-        """Write a global rule to disk encrypted, then push the refreshed list.
+        """Persist a global rule to disk encrypted, then push the refreshed list.
 
         Args:
             ws: The connection to answer.
@@ -793,22 +755,23 @@ class ProfileHandlers:
             Re-pushing the whole list from the shared builder means the panel
             never holds a stale view after an edit.
         """
-        from encre.config import get_data_dir
+        from encre import get_data_dir
         from encre.crypto import encrypt
+
         rules_dir = get_data_dir() / "rules"
         rules_dir.mkdir(parents=True, exist_ok=True)
         rule_path = rules_dir / f"{msg.name}.md"
         try:
             rule_path.write_text(encrypt(msg.content), encoding="utf-8")
             await self._send(ws, "global_rule_saved", name=msg.name)
-            # Rebuild the list from the shared builder so this write is
-            # reflected immediately rather than on the next snapshot.
+            # Rebuild the list through the shared builder so this write is
+            # reflected at once rather than at the next snapshot.
             await self._send(ws, "global_rules_list", rules=self._build_global_rules_list())
         except Exception as e:
             await self._send(ws, "error", message=f"Failed to save global rule: {e}")
 
     async def _h_delete_global_rule(self, ws: Any, msg: ClientDeleteGlobalRule) -> None:
-        """Remove a global rule file and push the refreshed list.
+        """Delete a global rule file and push the refreshed list.
 
         Args:
             ws: The connection to answer.
@@ -825,21 +788,22 @@ class ProfileHandlers:
             save path, otherwise the deleted rule would stay visible until the
             next full snapshot.
         """
-        from encre.config import get_data_dir
+        from encre import get_data_dir
+
         rules_dir = get_data_dir() / "rules"
         rule_path = rules_dir / f"{msg.name}.md"
         try:
             if rule_path.is_file():
                 rule_path.unlink()
             await self._send(ws, "global_rule_deleted", name=msg.name)
-            # Push the full list so every settings window refreshes without a
-            # manual reload, matching the save path.
+            # Push the whole list so every settings window refreshes without a
+            # manual reload, mirroring the save path.
             await self._send(ws, "global_rules_list", rules=self._build_global_rules_list())
         except Exception as e:
             await self._send(ws, "error", message=f"Failed to delete global rule: {e}")
 
     async def _h_get_global_rule_content(self, ws: Any, msg: ClientGetGlobalRuleContent) -> None:
-        """Return the decrypted content of one global rule.
+        """Return the decrypted content of a single global rule.
 
         Args:
             ws: The connection to answer.
@@ -856,36 +820,39 @@ class ProfileHandlers:
             duplicated here, so the prompt loader and this endpoint can never
             disagree about what a rule file contains.
         """
-        from encre.config import get_data_dir
+        from encre import get_data_dir
+
         rules_dir = get_data_dir() / "rules"
         rule_path = (rules_dir / f"{msg.name}.md").resolve()
         if not str(rule_path).startswith(str(rules_dir.resolve())) or not rule_path.is_file():
             await self._send(ws, "global_rule_content", name=msg.name, content="", error="File not found")
         else:
             try:
-                # Single reader shared with the prompt loader, so at-rest
-                # decryption stays in one place.
-                from encre.rules.loader import read_global_rule_text
+                # One reader shared with the prompt loader, so at-rest
+                # decryption stays in a single place.
+                from encre import read_global_rule_text
+
                 content = read_global_rule_text(str(rule_path))
                 await self._send(ws, "global_rule_content", name=msg.name, content=content)
             except Exception as e:
                 await self._send(ws, "global_rule_content", name=msg.name, content="", error=str(e))
 
     def _build_profile_data(self) -> dict[str, Any]:
-        """Return the current user profile as a payload dict.
+        """Return the current user profile as a payload dictionary.
 
         Shared by the ``get_profile`` handler and by the file-backed plane
         pushers (``memory_graph`` / ``profile_data`` frames), so the profile
-        is never rebuilt twice with subtly different code.  The profile
+        is never rebuilt twice with subtly different code. The profile
         system is instantiated against the memory directory and loaded on
         demand rather than kept in server state, so an edit made through the
-        memory panel is always reflected.  An unreadable profile degrades to
+        memory panel is always reflected. An unreadable profile degrades to
         an empty dict, since a settings panel is more useful than an error
         frame.
         """
         try:
-            from encre.config import get_data_dir
+            from encre import get_data_dir
             from encre.profile.system import EncreProfileSystem
+
             mem_dir = str(get_data_dir() / "memory")
             ps = EncreProfileSystem(mem_dir)
             ps.load()
@@ -895,7 +862,7 @@ class ProfileHandlers:
             return {}
 
     async def _h_get_profile(self, ws: Any, msg: ClientGetProfile) -> None:
-        """Return the current user profile.
+        """Return the current user profile payload.
 
         Args:
             ws: The connection to answer.
@@ -907,7 +874,7 @@ class ProfileHandlers:
         await self._send(ws, "profile_data", profile=self._build_profile_data())
 
     async def _h_library_list(self, ws: Any, msg: ClientLibraryList) -> None:
-        """Reply with the whole knowledge-library tree.
+        """Answer with the whole knowledge-library tree.
 
         Args:
             ws: The connection to answer.
@@ -928,7 +895,7 @@ class ProfileHandlers:
             await self._send(ws, "library_error", message=str(e))
 
     async def _h_library_create_node(self, ws: Any, msg: ClientLibraryCreateNode) -> None:
-        """Create a structural or self-contained node in the library tree.
+        """Create a structural or self-contained library-tree node.
 
         Args:
             ws: The connection to answer.
@@ -946,7 +913,7 @@ class ProfileHandlers:
             await self._send(ws, "library_error", message=str(e))
 
     async def _h_library_add_file(self, ws: Any, msg: ClientLibraryAddFile) -> None:
-        """Import a local file into the library as a markdown/attachment leaf.
+        """Import a local file into the library as a leaf (markdown/attachment).
 
         Args:
             ws: The connection to answer.
@@ -964,7 +931,7 @@ class ProfileHandlers:
             await self._send(ws, "library_error", message=str(e))
 
     async def _h_library_add_clip(self, ws: Any, msg: ClientLibraryAddClip) -> None:
-        """Add a web clip (URL) to the library.
+        """Add a web clip (a URL) to the library.
 
         Args:
             ws: The connection to answer.
@@ -992,7 +959,7 @@ class ProfileHandlers:
             await self._send(ws, "library_error", message=str(e))
 
     async def _h_library_move_node(self, ws: Any, msg: ClientLibraryMoveNode) -> None:
-        """Move a library node (with its subtree) under a new parent.
+        """Move a library node and its subtree under a new parent.
 
         Args:
             ws: The connection to answer.
@@ -1010,7 +977,7 @@ class ProfileHandlers:
             await self._send(ws, "library_error", message=str(e))
 
     async def _h_library_rename_node(self, ws: Any, msg: ClientLibraryRenameNode) -> None:
-        """Rename a library tree node.
+        """Rename a node in the library tree.
 
         Args:
             ws: The connection to answer.
@@ -1027,7 +994,7 @@ class ProfileHandlers:
             await self._send(ws, "library_error", message=str(e))
 
     async def _h_library_delete_node(self, ws: Any, msg: ClientLibraryDeleteNode) -> None:
-        """Delete a library node together with its whole subtree.
+        """Delete a library node along with its entire subtree.
 
         Args:
             ws: The connection to answer.
@@ -1048,7 +1015,7 @@ class ProfileHandlers:
             await self._send(ws, "library_error", message=str(e))
 
     async def _h_library_get_content(self, ws: Any, msg: ClientLibraryGetContent) -> None:
-        """Read a leaf node's stored body.
+        """Load a leaf node's stored body.
 
         Args:
             ws: The connection to answer.
@@ -1066,7 +1033,7 @@ class ProfileHandlers:
             await self._send(ws, "library_error", message=str(e))
 
     async def _h_library_save_content(self, ws: Any, msg: ClientLibrarySaveContent) -> None:
-        """Persist edited content back to a leaf node.
+        """Persist edited content back into a leaf node.
 
         Args:
             ws: The connection to answer.
@@ -1085,7 +1052,7 @@ class ProfileHandlers:
             await self._send(ws, "library_error", message=str(e))
 
     async def _crawl_clip(self, ws: Any, mgr: Any, node_id: str, name: str, url: str) -> None:
-        """Background crawl of a URL into a pending web-clip leaf.
+        """Crawl a URL in the background into a pending web-clip leaf.
 
         Spawned by :meth:`_h_library_add_clip` and tracked in ``self._tasks``
         so the server can await or discard it on shutdown.
@@ -1109,7 +1076,8 @@ class ProfileHandlers:
             frame sending degrades to ``_send`` returning silently, which is
             acceptable here.
         """
-        from encre.capabilities.document_manager import crawl_url_to_text
+        from encre import crawl_url_to_text
+
         try:
             loop = asyncio.get_event_loop()
             full_text = await loop.run_in_executor(None, crawl_url_to_text, name, url)

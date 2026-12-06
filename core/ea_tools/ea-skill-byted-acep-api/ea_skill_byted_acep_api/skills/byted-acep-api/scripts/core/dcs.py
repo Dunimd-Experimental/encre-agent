@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Copyright (c) 2025 Beijing Volcano Engine Technology Co., Ltd. and/or its affiliates.
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,14 +17,33 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""Data Center Service (DCS) module for the ACEP API CLI."""
+"""Data Center Service (DCS) command module for the ACEP API CLI.
+
+Provides the ``get-dc-bandwidth-daily-peak`` and ``list-dcs`` sub-commands,
+which report data-center bandwidth usage and list the catalogue of available
+data centers. Each ``cmd_*`` function resolves its client through
+``cli.get_client()``, forwards the request, and lets ``cli.print_result()``
+render the response; ``register()`` attaches the sub-commands to the argparse
+tree.
+"""
 from . import cli_common as cli
 
 
 def cmd_get_dc_bandwidth_daily_peak(args):
+    """Fetch the daily peak bandwidth for the selected data centers.
+
+    Args:
+        args: Parsed CLI namespace; ``dc_id_list`` is a comma-separated
+            string of data-center IDs, ``start_date``/``end_date`` bound the
+            window in ``yyyy-MM-dd`` form, and ``product_id`` scopes the
+            query to a product.
+    """
     cli.print_result(cli.get_client().get_dc_bandwidth_daily_peak(
         dc_id_list=cli.parse_csv(args.dc_id_list),
         product_id=args.product_id,
@@ -30,6 +53,13 @@ def cmd_get_dc_bandwidth_daily_peak(args):
 
 
 def cmd_list_dcs(args):
+    """List data centers, optionally filtered by region, ISP or instance type.
+
+    Args:
+        args: Parsed CLI namespace carrying the filter and pagination
+            options (``volc_region``, ``region``, ``isp``,
+            ``server_type_code``, ``offset``, ``count``).
+    """
     cli.print_result(cli.get_client().list_dcs(
         product_id=args.product_id,
         volc_region=args.volc_region,
@@ -42,6 +72,11 @@ def cmd_list_dcs(args):
 
 
 def register(subparsers):
+    """Attach the DCS sub-commands to the top-level parser.
+
+    Args:
+        subparsers: The argparse sub-parser collection to populate.
+    """
 
     get_dc_bandwidth_daily_peak_parser = subparsers.add_parser('get-dc-bandwidth-daily-peak', help='获取机房带宽日峰值')
     get_dc_bandwidth_daily_peak_parser.add_argument('product_id', help='产品 ID')

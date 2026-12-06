@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -21,12 +21,24 @@
  */
 
 /**
- * Global type ambient declarations for the renderer.
+ * Ambient type declarations for the renderer.
  *
- * Declares the shapes exposed on `window` by the Electron preload bridge
- * (`electronAPI`) and the `lucide` icon runtime, plus ambient interfaces used
- * across the renderer and a module shim for `markdown-it`.
+ * Declares the `window` surface the Electron preload bridge exposes
+ * (`electronAPI`), the boot-time appearance payload, the `lucide` icon runtime,
+ * shared renderer interfaces, and a module shim for `markdown-it`.
  */
+
+/** A single git worktree as reported by `git worktree list --porcelain`.
+ *  `path` is the worktree's absolute directory; `branch` is the checked-out
+ *  branch with the `refs/heads/` prefix stripped (absent when detached);
+ *  `head` is the commit SHA; `detached`/`bare` are the porcelain flags. */
+interface WorktreeEntry {
+  path: string;
+  head?: string;
+  branch?: string;
+  detached?: boolean;
+  bare?: boolean;
+}
 
 interface DirEntry {
   name: string;
@@ -47,6 +59,8 @@ interface ElectronAPI {
   getServerPort(): Promise<number>;
   pickFiles(): Promise<string[]>;
   pickDirectory(): Promise<string | null>;
+  getDownloadsPath(): Promise<string>;
+  getPathForFile(file: File): string;
   readFile(filePath: string): Promise<FileReadResult>;
   statFile(filePath: string): Promise<{ size: number; mtime: number; isDirectory: boolean } | null>;
   readFileBase64(filePath: string): Promise<{ data: string; mime_type: string } | null>;
@@ -58,6 +72,9 @@ interface ElectronAPI {
   createFile(parentDir: string, name: string): Promise<{ success: boolean; error?: string; path?: string; name?: string }>;
   createFolder(parentDir: string, name: string): Promise<{ success: boolean; error?: string; path?: string; name?: string }>;
   deletePath(targetPath: string): Promise<{ success: boolean; error?: string }>;
+  renamePath(targetPath: string, newName: string): Promise<{ success: boolean; error?: string; path?: string; name?: string }>;
+  movePath(sourcePath: string, targetDir: string): Promise<{ success: boolean; error?: string; path?: string }>;
+  revealPath(targetPath: string): Promise<{ success: boolean; error?: string }>;
   readKeyfile(): Promise<ArrayBuffer>;
   readKeyWrapMaterial(): Promise<{ fingerprint: string; appSecret: string }>;
   adminFetch(urlPath: string): Promise<{ ok: boolean; status: number; body?: string; error?: string }>;
@@ -85,7 +102,10 @@ interface ElectronAPI {
   gitCreatePr(repoPath: string): Promise<{ output?: string; error?: string; compare_url?: string }>;
   gitPull(repoPath: string): Promise<{ output?: string; error?: string }>;
   gitBehind(repoPath: string): Promise<{ behind: number; error?: string }>;
-  getServiceStatus(): Promise<{ running: boolean; pid: number | null; port: number; error: string | null }>;
+  gitWorktreeList(repoPath: string): Promise<{ worktrees?: WorktreeEntry[]; error?: string }>;
+  gitWorktreeAdd(repoPath: string, wtPath: string, branch?: string): Promise<{ output?: string; error?: string }>;
+  gitWorktreeRemove(repoPath: string, wtPath: string, force?: boolean): Promise<{ output?: string; error?: string }>;
+  getServiceStatus(): Promise<{ running: boolean; pid: number | null; port: number; scheme: string; error: string | null }>;
   getAutoStart(): Promise<boolean>;
   setAutoStart(enabled: boolean): Promise<{ success: boolean; error?: string }>;
   trayLocaleUpdate(locale: string): void;
@@ -96,6 +116,8 @@ interface ElectronAPI {
   browserSaveCredential(entry: { origin: string; username: string; password: string; kind: string; url?: string; created_at?: number }): Promise<{ success: boolean; error?: string }>;
   trayThemeUpdate(themePreference: string): void;
   traySkinUpdate(skin: string): void;
+  /** Switch the host interface size: "medium" (0.85) or "large" (0.95). */
+  appearanceInterfaceSize(size: "medium" | "large"): void;
   trayPopupAction(action: string | null, sessionId: string | null): void;
   traySessionsUpdate(sessions: any[]): void;
   traySessionsBothUpdate(payload: { normal: any[]; iwork: any[]; workspaces?: any[] }): void;
@@ -115,19 +137,28 @@ interface ElectronAPI {
   browserClearData(): Promise<{ success: boolean; error?: string }>;
   getBookmarks(): Promise<any>;
   setBookmarks(data: any): Promise<{ success: boolean }>;
-  addBookmark(entry: { url: string; title: string }): Promise<{ success: boolean }>;
+  addBookmark(entry: { url: string; title: string; faviconUrl?: string }): Promise<{ success: boolean }>;
   removeBookmark(url: string): Promise<{ success: boolean }>;
   getHistory(): Promise<any[]>;
   addHistoryEntry(entry: { url: string; title: string }): Promise<{ success: boolean }>;
   clearHistory(): Promise<{ success: boolean }>;
+  getBrowserDownloads(): Promise<any[]>;
+  browserDownloadOpen(id: string): Promise<{ success: boolean; error?: string }>;
+  browserDownloadShow(id: string): Promise<{ success: boolean }>;
+  browserDownloadRemove(id: string): Promise<{ success: boolean }>;
+  browserDownloadPause(id: string): Promise<{ success: boolean; error?: string }>;
+  browserDownloadResume(id: string): Promise<{ success: boolean; error?: string }>;
+  browserDownloadRetry(id: string): Promise<{ success: boolean; error?: string }>;
+  backfillBookmarkIcon(url: string): Promise<string | null>;
+  onBrowserDownloadProgress(callback: (rec: any) => void): () => void;
   exportFile(options: { content: string; defaultName: string; filters: Array<{ name: string; extensions: string[] }> }): Promise<{ success: boolean; canceled?: boolean; filePath?: string; error?: string }>;
   exportBinary(options: { base64: string; defaultName: string; filters: Array<{ name: string; extensions: string[] }> }): Promise<{ success: boolean; canceled?: boolean; filePath?: string; error?: string }>;
   copyFileTo(options: { sourcePath: string; defaultName: string; filters: Array<{ name: string; extensions: string[] }> }): Promise<{ success: boolean; canceled?: boolean; filePath?: string; error?: string }>;
 
   // Browser import/export
-  detectBrowsers(): Promise<Array<{ id: string; name: string; profilePath: string; hasBookmarks: boolean; hasCookies: boolean; hasHistory: boolean }>>;
+  detectBrowsers(): Promise<Array<{ id: string; name: string; profilePath: string; hasBookmarks: boolean; hasCookies: boolean; hasHistory: boolean; hasPasswords: boolean }>>;
   importBrowserData(browserId: string, profilePath: string): Promise<{ success: boolean; data?: any; error?: string }>;
-  saveImportedBrowserData(data: { bookmarks?: any; history?: any[]; cookies?: any[] }): Promise<{ success: boolean; error?: string }>;
+  saveImportedBrowserData(data: { bookmarks?: any; history?: any[]; cookies?: any[]; passwords?: any[] }): Promise<{ success: boolean; error?: string }>;
   exportAllBrowserData(): Promise<{ success: boolean; error?: string }>;
   openExternal(url: string): Promise<boolean>;
   getAppVersions(): Promise<{ desktop: string; agent: string }>;
@@ -164,6 +195,7 @@ interface ElectronAPI {
   getLogFileInfo(): Promise<{ exists: boolean; size: number; mtimeMs: number }>;
   clearLogs(): Promise<{ success: boolean }>;
   setWinKeyCapture(enabled: boolean): Promise<void>;
+  setPreventSleep(enabled: boolean): Promise<{ success: boolean; error?: string }>;
   onRestartProgress(callback: (data: { progress: number }) => void): () => void;
   restartService(): Promise<{ success: boolean; error?: string }>;
   openFolder(folderPath: string): Promise<boolean>;
@@ -176,6 +208,8 @@ interface ElectronAPI {
   // Agent control overlay broadcast (shared by browser / computer tools)
   agentControlUpdate(active: boolean): void;
   setAgentTakeover(taken: boolean): void;
+  /** Task-completion OS notification with the platform default sound. */
+  taskCompleteNotify(title: string, body: string): void;
   respondAgentControlRequest(granted: boolean): void;
   onAgentControl(callback: (state: { active: boolean; webContentsId: number | null; takenOver?: boolean; request?: string | null }) => void): () => void;
 
@@ -190,6 +224,11 @@ interface ElectronAPI {
 /** Global `Window` augmentation exposing the Electron bridge and icon runtime. */
 interface Window {
   electronAPI?: ElectronAPI;
+  /** Appearance the preload script injects before any page script runs: the
+   *  locale and skin the main process has on record. `localeKnown` is false when
+   *  no session has reported a locale yet, so the value is a default rather than
+   *  observed user data. */
+  encreInitialAppearance?: { locale: string; skin: string; localeKnown?: boolean; interfaceSize?: "medium" | "large" };
   lucide?: any;
   __initMediaCards?: (scope?: HTMLElement) => void;
   __initInfoCardMedia?: (elOrId: HTMLElement | string) => void;

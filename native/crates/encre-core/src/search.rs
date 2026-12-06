@@ -1,7 +1,7 @@
 //! Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
 //!
-//! This file is part of Encre.
-//! The Encre project belongs to the Dunimd Team.
+//! This file is part of Encre Agent.
+//! The Encre Agent project belongs to the Dunimd Team.
 //!
 //! Licensed under the Apache License, Version 2.0 (the "License");
 //! You may not use this file except in compliance with the License.
@@ -18,7 +18,9 @@
 //! DISCLAIMER: Users must comply with applicable AI regulations.
 //! Non-compliance may result in service termination or legal liability.
 
-//! Recursive codebase search: substring, regex, and glob utilities.
+//! Recursive codebase search over a workspace: multi-term substring ranking,
+//! regex `grep` with context capture, and glob file listing.
+
 use serde::{Deserialize, Serialize};
 
 /// Directories to skip entirely during codebase search.
@@ -255,7 +257,7 @@ pub fn grep(
         } else {
             for (i, line) in lines.iter().enumerate() {
                 if re.is_match(line) {
-                    // Capture context before
+                    // Slice out the context window preceding the match.
                     let lo = i.saturating_sub(context_before);
                     let before: Vec<(usize, String)> = lines[lo..i]
                         .iter()
@@ -263,7 +265,7 @@ pub fn grep(
                         .map(|(j, l)| (lo + j + 1, l.to_string()))
                         .collect();
 
-                    // Capture context after
+                    // Slice out the context window following the match.
                     let hi = lines.len().min(i + 1 + context_after);
                     let after: Vec<(usize, String)> = lines[i + 1..hi]
                         .iter()

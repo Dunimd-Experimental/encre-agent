@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -44,19 +44,8 @@ import { MediaViewer } from "../chat/media-viewer.js";
 import { t } from "../features/i18n.js";
 import { TransitionHelper } from "./transition-helper.js";
 import type { NotificationItem } from "../core/types.js";
-
-/** Formats a timestamp as a localized relative time ("just now", "3m ago", …). */
-function relativeTime(ts: number): string {
-  const diff = Date.now() - ts;
-  const secs = Math.floor(diff / 1000);
-  if (secs < 60) return t("notifications.justNow");
-  const mins = Math.floor(secs / 60);
-  if (mins < 60) return t("notifications.minutesAgo", { n: mins });
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return t("notifications.hoursAgo", { n: hours });
-  const days = Math.floor(hours / 24);
-  return t("notifications.daysAgo", { n: days });
-}
+import { relativeTime } from "../core/format.js";
+import { emptyState, lucideIcon } from "./primitives.js";
 
 /** Returns the lucide icon name for a notification type. */
 function typeIcon(type: string): string {
@@ -214,10 +203,10 @@ export class Notifications {
       ${sourceHtml}
       <div class="notification-toast-actions">
         <button class="notification-toast-copy" data-tooltip="${t("notifications.copy")}">
-          <i data-lucide="copy" class="lucide lucide-sm"></i>
+          ${lucideIcon("copy", "lucide lucide-sm")}
         </button>
         <button class="notification-toast-collapse" data-tooltip="${t("notifications.dismiss")}">
-          <i data-lucide="chevron-down" class="lucide lucide-sm"></i>
+          ${lucideIcon("chevron-down", "lucide lucide-sm")}
         </button>
       </div>
     `;
@@ -251,8 +240,9 @@ export class Notifications {
       setTimeout(() => oldest.remove(), 300);
     }
 
-    // Every toast owns its own dismissal timer — a single shared timer meant
-    // only the newest toast ever expired and older ones stayed on screen.
+    // Every toast owns its own dismissal timer, so each toast expires
+    // independently of the others (a shared timer would dismiss only the
+    // newest toast and leave the rest on screen).
     let dismissTimer: ReturnType<typeof setTimeout> | null = null;
     const scheduleDismiss = (): void => {
       if (dismissTimer) clearTimeout(dismissTimer);
@@ -313,19 +303,19 @@ export class Notifications {
     const read = all.filter((n) => n.read);
 
     const empty = all.length === 0
-      ? `<div class="si-empty-center"><i data-lucide="bell" class="lucide"></i><span class="si-empty-title">${t("notifications.empty")}</span></div>`
+      ? emptyState("bell", t("notifications.empty"))
       : "";
 
     const inMenu = this.host.closest(".encre-menu-dropdown") !== null;
     const header = `<div class="notification-panel-header">
       <div class="notification-panel-header-left">
         <button class="notification-panel-back" id="notif-list-back" data-tooltip="${t("notifications.back")}">
-          <i data-lucide="arrow-left" class="lucide"></i>
+          ${lucideIcon("arrow-left")}
         </button>
         ${inMenu ? "" : `<span class="notification-panel-title">${t("notifications.title")}</span>`}
       </div>
       ${all.length > 0 ? `<button class="notification-panel-clear" data-tooltip="${t("notifications.clearAll")}">
-        <i data-lucide="trash-2" class="lucide"></i>
+        ${lucideIcon("trash-2")}
       </button>` : ""}
     </div>`;
 
@@ -429,10 +419,10 @@ export class Notifications {
       <div class="notification-detail">
         <div class="notification-detail-header">
           <button class="notification-detail-back" id="notif-detail-back" data-tooltip="${t("notifications.back")}">
-            <i data-lucide="arrow-left" class="lucide"></i>
+            ${lucideIcon("arrow-left")}
           </button>
           <button class="notification-detail-copy" data-tooltip="${t("notifications.copy")}">
-            <i data-lucide="copy" class="lucide lucide-sm"></i>
+            ${lucideIcon("copy", "lucide lucide-sm")}
           </button>
         </div>
         ${n.media ? `<div class="notification-detail-media" id="notif-detail-media"></div>` : ""}
@@ -476,7 +466,7 @@ export class Notifications {
   private renderItems(items: NotificationItem[]): string {
     return items.map((n) => `
       <div class="notification-panel-item ${n.type}${n.read ? "" : " unread"}" data-id="${n.id}">
-        <i data-lucide="${typeIcon(n.type)}" class="lucide notification-panel-icon"></i>
+        ${lucideIcon(typeIcon(n.type), "lucide notification-panel-icon")}
         <div class="notification-panel-body">
           <div class="notification-panel-item-title">${this.esc(n.title)}</div>
           <div class="notification-panel-item-msg">${this.esc(n.message || "")}</div>
@@ -487,7 +477,7 @@ export class Notifications {
         </div>
         <div class="notification-panel-actions">
           <button class="notification-panel-dismiss" data-tooltip="${t("notifications.dismiss")}">
-            <i data-lucide="x" class="lucide lucide-sm"></i>
+            ${lucideIcon("x", "lucide lucide-sm")}
           </button>
         </div>
       </div>

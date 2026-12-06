@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -27,10 +27,10 @@ from __future__ import annotations
 
 The production loop calls ``memory_system.refresh()`` after a successful
 compaction so that the next turn can see the memories written during the
-current one.  Because ``EncreMemorySystem`` is now pure file I/O, ``refresh``
-is the ingestion trigger itself: it feeds the ``.md`` memory directory into the
-single :class:`MemoryLayerStore`, after which retrieval flows through the single
-:class:`RecallEngine` over that store.
+current one.  Because ``EncreMemorySystem`` is a pure file-I/O facade,
+``refresh`` is the ingestion trigger itself: it feeds the ``.md`` memory
+directory into the single :class:`MemoryLayerStore`, after which retrieval
+flows through the single :class:`RecallEngine` over that store.
 
 Every component is real and nothing is stubbed: a memory file written to disk
 after the store was constructed only becomes retrievable once ``refresh()`` has

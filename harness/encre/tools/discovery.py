@@ -20,20 +20,27 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-"""Tool discovery -- a pure information index over the active tool set.
+"""Tool discovery, visibility and activation for the model-facing tool surface.
 
 Architecture
 ============
 
-Registration IS activation: the model-facing tools array contains EVERY
-registered tool (harness builtins + all activated plugins + connected MCP
-servers) on every turn.  There is no deferred zone and no unlock flow.
+The model sees a small **default surface** plus whatever has been activated
+for the session:
 
-The discovery index exists only to *inform*: the ``manage`` tool's discover
-action searches it so the model can find the right tool name and parameter
-card among hundreds of schemas without reading them all.  The index is
-built lazily from the global ToolRegistry on first search.  It refreshes
-when the registry changes (e.g. MCP servers connect).
+- ``BASE_TOOLS`` -- every tool shipped by the eight built-in plugin groups
+  (file I/O, shell, web search, ``manage``, Plugin API, memory).  Always
+  visible.
+- Everything else -- optional ``ea-tool-*`` plugins, connectors, the skill
+  activation tool, and connected MCP servers -- stays registered but hidden.
+  The ``manage`` tool's ``discover`` action finds it by keyword and its
+  ``activate`` action unlocks the matching tool or plugin for the session.
+- Each turn the loop auto-activates the best-matching plugin groups (at most
+  two) so common requests do not need a discovery round-trip.
+
+The BM25 index powers keyword search and the per-turn group ranking; the
+visibility state lives here because this class is the single owner of the
+model-facing payload.  Registration is no longer activation.
 """
 
 from __future__ import annotations
@@ -42,7 +49,7 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterable
 
 from encre.tools.registry import tool_to_anthropic_format, tool_to_openai_format
 
@@ -178,10 +185,6 @@ _TOOL_HINTS: dict[str, dict[str, Any]] = {
     "memory_update": {
         "category": "memory",
         "triggers": ["update memory", "edit note"],
-    },
-    "memory_delete": {
-        "category": "memory",
-        "triggers": ["forget", "delete memory"],
     },
     "memory_search": {
         "category": "memory",
@@ -425,19 +428,32 @@ _TOOL_HINTS: dict[str, dict[str, Any]] = {
 }
 
 
-# -- Hardcoded core tool set ---------------------------------------------------
-# The harness-builtin tools (file/shell/web primitives + manage + memory).
-# Informational only -- everything in the registry is active anyway; this
-# constant names the subset that ships with the harness itself.
+# -- Default visible tool set --------------------------------------------------
+# Every tool of the eight built-in plugin groups: file read/write/edit, the
+# terminal primitives, web search, manage, the Plugin API and memory.  This is
+# the whole model-facing surface until something else is activated; optional
+# plugins, connectors, skills and MCP tools stay hidden behind manage.
 
 BASE_TOOLS: frozenset[str] = frozenset(
     {
+        # ea-tool-file-read / -file-write / -file-edit
         "file_read",
         "file_write",
         "file_edit",
+        # ea-tool-terminal
         "bash",
+        "bash_output",
+        "bash_kill",
+        "bash_list",
+        "process_list",
+        "process_kill",
+        # ea-tool-web-search
         "web_search",
+        # ea-tool-manage
         "manage",
+        # ea-tool-plugin-api
+        "plugin_api",
+        # ea-tool-memory
         "memory_create",
         "memory_read",
         "memory_update",
@@ -454,7 +470,7 @@ BASE_TOOLS: frozenset[str] = frozenset(
 _TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 
 
-def _tokenize(text: str) -> list[str]:
+def _bm25_tokenize(text: str) -> list[str]:
     """Split text into lowercase alphanumeric tokens for BM25 indexing."""
     return [t.lower() for t in _TOKEN_RE.findall(text)]
 
@@ -471,15 +487,58 @@ class _IndexEntry:
     length: int
 
 
-class ToolDiscovery:
-    """Pure information index over the active tool set.
+@dataclass(frozen=True)
+class _PluginGroup:
+    """One activated plugin reduced to what group ranking needs."""
 
-    Registration IS activation: every registered tool is already active and
-    visible to the model on every turn.  A single ToolDiscovery instance is
-    shared across sessions (the index is pure data derived from the global
-    ToolRegistry); it exists only so the ``manage`` tool's discover action
-    can *inform* the model WHAT exists (name, category, parameter card) --
-    it never gates execution or visibility.
+    name: str
+    label: str
+    tools: tuple[str, ...]
+    tokens: frozenset[str]
+
+
+def _bm25_scores(query_tokens: list[str], docs: list[frozenset[str]]) -> list[float]:
+    """Score free-form documents against a tokenized query with BM25.
+
+    Args:
+        query_tokens: Tokenized query terms.
+        docs: One token set per document.
+
+    Returns:
+        One score per document, in input order.
+    """
+    if not query_tokens or not docs:
+        return [0.0] * len(docs)
+    n = len(docs)
+    df: Counter[str] = Counter()
+    for doc in docs:
+        for term in doc:
+            df[term] += 1
+    avgdl = sum(len(doc) for doc in docs) / max(n, 1)
+    k1, b = 1.2, 0.75
+    scores: list[float] = []
+    for doc in docs:
+        length = max(len(doc), 1)
+        norm = (1.0 - b) + b * (length / max(avgdl, 1.0))
+        score = 0.0
+        for term in query_tokens:
+            if term not in doc:
+                continue
+            df_t = df.get(term, 0)
+            idf = math.log(1.0 + (n - df_t + 0.5) / (df_t + 0.5))
+            score += idf * ((k1 + 1.0) / (1.0 + k1 * norm))
+        scores.append(score)
+    return scores
+
+
+class ToolDiscovery:
+    """Model-facing tool surface: search, per-session visibility, activation.
+
+    ``BASE_TOOLS`` is always visible.  Optional plugins, connectors, skills and
+    MCP tools stay hidden until the session activates them through ``manage``
+    or the per-turn plugin-group pre-activation.  Visibility only: every
+    registered tool remains executable, so a hidden tool can never be called
+    by mistake and a visible one keeps its normal permission path.
     """
 
     def __init__(self, registry: ToolRegistry) -> None:
@@ -493,7 +552,9 @@ class ToolDiscovery:
         self._avgdl: float = 1.0
         self._df: Counter[str] = Counter()
         self._signature: int = -1  # changes when registry changes; triggers rebuild
-        self._payload_cache: dict[tuple[int, str, str], list[dict[str, Any]]] = {}
+        self._payload_cache: dict[tuple[int, str, str, int], list[dict[str, Any]]] = {}
+        #: session_id -> tool names unlocked on top of ``BASE_TOOLS``.
+        self._session_tools: dict[str, set[str]] = {}
 
     # -- Index lifecycle -------------------------------------------------------
 
@@ -527,7 +588,7 @@ class ToolDiscovery:
             triggers = list(getattr(tool, "triggers", []) or []) + list(hint.get("triggers", []))
             desc = (getattr(tool, "description", "") or "").strip()
             corpus = " ".join([name, name.replace("_", " "), category, desc, " ".join(triggers)])
-            toks = _tokenize(corpus)
+            toks = _bm25_tokenize(corpus)
             tok_counter = Counter(toks)
             entries.append(
                 _IndexEntry(
@@ -597,12 +658,12 @@ class ToolDiscovery:
             parameters, and score.
         """
         self._ensure_built()
-        qtokens = _tokenize(query)
+        qtokens = _bm25_tokenize(query)
         if not qtokens:
             return []
         exclude = set(exclude or set())
-        # No automatic exclusions: every registered tool is active, so any
-        # match (builtin, plugin, or MCP) is directly callable by the model.
+        # Search spans every registered tool, hidden or visible: discovery is
+        # how the model finds what it cannot see yet.
         scored: list[tuple[float, _IndexEntry]] = []
         for entry in self._entries:
             if entry.name in exclude:
@@ -639,18 +700,198 @@ class ToolDiscovery:
         return out
 
     def get_active_tool_names(self, session_id: str) -> list[str]:
-        """Tool names the model should see this turn.
+        """Tool names the model may see this turn.
 
-        Registration IS activation: the payload contains every registered
-        tool -- harness builtins, all activated plugins, and connected MCP
-        servers.  There is no per-session unlock state.
+        The default surface (``BASE_TOOLS``) plus every tool this session has
+        activated through ``manage`` or per-turn plugin pre-activation.
 
         Args:
-            session_id: Kept for call-site compatibility; unused.
+            session_id: Session whose activation state applies.
         """
-        del session_id  # no per-session state: the active set is global
         self._ensure_built()
-        return sorted(self.registry.list_tools().keys())
+        known = set(self.registry.list_tools())
+        visible = set(BASE_TOOLS) | self._session_tools.get(session_id, set())
+        return sorted(visible & known)
+
+    # -- Per-session activation ------------------------------------------------
+
+    def activate_tools(self, session_id: str, names: Iterable[str]) -> list[str]:
+        """Make registered tools visible to one session.
+
+        Visibility only: nothing is registered or executed.  Names outside
+        ``BASE_TOOLS`` that exist in the registry are added; unknown and
+        already-visible names are ignored.
+
+        Args:
+            session_id: Session to unlock the tools for.
+            names: Tool names to expose.
+
+        Returns:
+            The names that were newly unlocked, sorted.
+        """
+        self._ensure_built()
+        known = self.registry.list_tools()
+        extra = self._session_tools.setdefault(session_id, set())
+        added = sorted(
+            name
+            for name in dict.fromkeys(names)
+            if name in known and name not in BASE_TOOLS and name not in extra
+        )
+        if added:
+            extra.update(added)
+            self._payload_cache.clear()
+        return added
+
+    def reset_session(self, session_id: str) -> None:
+        """Drop a session's activation state (session reset / rollback)."""
+        if self._session_tools.pop(session_id, None) is not None:
+            self._payload_cache.clear()
+
+    def search_plugins(self, query: str, *, top_k: int = 5) -> list[dict[str, Any]]:
+        """Search installed plugins (activated or dormant) by manifest text.
+
+        Args:
+            query: Natural-language description of the capability.
+            top_k: Maximum results.
+
+        Returns:
+            Cards with name, display_name, description, tools, ``installed``
+            (always ``True`` -- every listed plugin is already installed),
+            active and score.  Nothing here installs anything; a dormant
+            plugin only needs activation to expose its tools.
+        """
+        try:
+            from encre.pluginapi.plugin_manage import get_shared_plugin_registry
+
+            registry = get_shared_plugin_registry()
+        except Exception:
+            return []
+        if registry is None:
+            return []
+        qtokens = _bm25_tokenize(query)
+        if not qtokens:
+            return []
+        manifests = registry.list_all()
+        active = set(registry.list_activated())
+        docs: list[frozenset[str]] = []
+        for manifest in manifests:
+            tools = [str(t) for t in (getattr(manifest, "provides_tools", None) or [])]
+            corpus = " ".join(
+                (
+                    manifest.name,
+                    manifest.name.replace("-", " "),
+                    str(getattr(manifest, "display_name", "") or ""),
+                    str(getattr(manifest, "description", "") or ""),
+                    " ".join(str(t) for t in (getattr(manifest, "tags", None) or [])),
+                    " ".join(tools),
+                )
+            )
+            docs.append(frozenset(_bm25_tokenize(corpus)))
+        scores = _bm25_scores(qtokens, docs)
+        ranked = sorted(
+            ((score, manifest) for score, manifest in zip(scores, manifests, strict=True) if score > 0),
+            key=lambda item: item[0],
+            reverse=True,
+        )[:top_k]
+        return [
+            {
+                "name": manifest.name,
+                "display_name": str(getattr(manifest, "display_name", "") or ""),
+                "description": str(getattr(manifest, "description", "") or ""),
+                "tools": [str(t) for t in (getattr(manifest, "provides_tools", None) or [])],
+                "installed": True,
+                "active": manifest.name in active,
+                "score": round(score, 3),
+            }
+            for score, manifest in ranked
+        ]
+
+    def auto_activate_plugins(
+        self,
+        session_id: str,
+        prompt: str,
+        *,
+        top_k: int = 2,
+        min_score: float = 2.0,
+    ) -> list[str]:
+        """Pre-activate the best-matching plugin groups for one turn.
+
+        Only plugins whose tools are currently hidden participate, so the
+        default surface never re-activates.  Best-effort: a missing plugin
+        registry simply yields no pre-activation.
+
+        Args:
+            session_id: Session to unlock the tools for.
+            prompt: This turn's user text, used as the ranking query.
+            top_k: Maximum plugin groups to activate.
+            min_score: BM25 floor; below it the turn stays on the default surface.
+
+        Returns:
+            The names newly unlocked, sorted.
+        """
+        groups = self._plugin_groups()
+        qtokens = _bm25_tokenize(prompt)
+        if not groups or not qtokens:
+            return []
+        scores = _bm25_scores(qtokens, [group.tokens for group in groups])
+        ranked = sorted(
+            (
+                (score, group)
+                for score, group in zip(scores, groups, strict=True)
+                if score >= min_score
+            ),
+            key=lambda item: item[0],
+            reverse=True,
+        )
+        names: list[str] = []
+        for _score, group in ranked[:top_k]:
+            names.extend(group.tools)
+        return self.activate_tools(session_id, names)
+
+    def _plugin_groups(self) -> list[_PluginGroup]:
+        """Activated plugins with their currently registered tools."""
+        try:
+            from encre.pluginapi.plugin_manage import get_shared_plugin_registry
+
+            registry = get_shared_plugin_registry()
+        except Exception:
+            return []
+        if registry is None:
+            return []
+        owners: dict[str, list[str]] = {}
+        for name in self.registry.list_tools():
+            try:
+                owner = registry.tool_owner(name)
+            except Exception:
+                owner = None
+            if owner:
+                owners.setdefault(owner, []).append(name)
+        groups: list[_PluginGroup] = []
+        for owner in sorted(owners):
+            tools = tuple(sorted(owners[owner]))
+            if all(tool in BASE_TOOLS for tool in tools):
+                continue
+            manifest = registry.get_manifest(owner)
+            label = str(getattr(manifest, "display_name", "") or owner)
+            corpus = " ".join(
+                (
+                    owner,
+                    owner.replace("-", " "),
+                    label,
+                    str(getattr(manifest, "description", "") or ""),
+                    " ".join(str(t) for t in (getattr(manifest, "tags", None) or [])),
+                    " ".join(tools),
+                )
+            )
+            groups.append(
+                _PluginGroup(
+                    name=owner,
+                    label=label,
+                    tools=tools,
+                    tokens=frozenset(_bm25_tokenize(corpus)),
+                )
+            )
+        return groups
 
     def get_active_tools_payload(
         self,
@@ -658,17 +899,16 @@ class ToolDiscovery:
         fmt: str = "openai",
         profile: Any = None,
     ) -> list[dict[str, Any]]:
-        """Materialize the active tool list as backend-format dicts.
+        """Materialize the visible tool list as backend-format dicts.
 
         ``profile`` (a resolved :class:`~encre.backends.model_profiles.ModelProfile`)
-        optionally restricts which tools are *visible* to the model -- weak
-        models see a small core surface instead of the whole registry.
-        Visibility only: filtered-out tools remain registered and executable.
-        ``None`` keeps the historical full payload.
+        can further restrict visibility for weak models.  Filtering never
+        affects execution: a tool simply is not offered to this model.
         """
         self._ensure_built()
         profile_key = profile.cache_key if profile is not None else None
-        cache_key = (self._signature, session_id, fmt, profile_key)
+        visible_key = hash(frozenset(self._session_tools.get(session_id, set())))
+        cache_key = (self._signature, session_id, fmt, profile_key, visible_key)
         cached = self._payload_cache.get(cache_key)
         if cached is not None:
             return cached

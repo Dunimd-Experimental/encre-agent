@@ -1,25 +1,25 @@
-# ea-skill-byted-music-generate
+# Byted Music Generate
 
-EA (Encre Agent) system-default skill package.
+Generates music using the Volcengine Imagination API — vocal songs, instrumental BGM, and AI lyrics generation.
 
-| Field | Value |
-| --- | --- |
-| Skill | `byted-music-generate` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A music-generation skill with three modes:
 
-```
-ea-skill-byted-music-generate/
-  pyproject.toml
-  ea_skill_byted_music_generate/
-    __init__.py
-    plugin.py
-    skills/
-      byted-music-generate/   # SKILL.md + references/assets
-```
+- **song** — vocal songs, driven either by a text prompt or by provided lyrics.
+- **bgm** — instrumental background music / soundtracks, with optional song-structure segments.
+- **lyrics** — AI-generated lyrics on their own.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+It supports both a text-prompt path and a lyrics path, and handles the full generate → poll → retrieve result flow against the Volcengine Music Generation API.
+
+## How to use
+
+Trigger it when the user wants to create a song (with lyrics or a text prompt), needs background music / instrumental tracks / soundtracks, wants AI-generated lyrics, or mentions "write a song", "music generation", "BGM", "background music", or "lyrics".
+
+## Configuration
+
+Two authentication methods are supported — the gateway takes priority, with the API key as fallback. Set the Volcengine credentials accordingly.
+
+## Requirements
+
+Bundled with Encre Agent; requires Volcengine Music Generation API credentials.

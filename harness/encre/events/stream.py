@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -58,7 +58,8 @@ Design notes:
 """
 
 import asyncio
-from typing import TYPE_CHECKING, AsyncIterator, Generic, TypeVar
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Generic, TypeVar
 
 from encre.events.lifecycle import (
     CheckpointCreated,
@@ -111,7 +112,7 @@ class _Subscription(Generic[T]):
 
     __slots__ = ("_queue", "_stream")
 
-    def __init__(self, stream: "EventStream[T]") -> None:
+    def __init__(self, stream: EventStream[T]) -> None:
         self._stream = stream
         self._queue: asyncio.Queue[T | None] = asyncio.Queue(
             maxsize=stream.buffer_size,
@@ -138,7 +139,7 @@ class _Subscription(Generic[T]):
                 self._queue.put_nowait(None)
             except asyncio.QueueFull:
                 logger.debug("exception suppressed", exc_info=True)
-    def __aiter__(self) -> "_Subscription[T]":
+    def __aiter__(self) -> _Subscription[T]:
         return self
 
     async def __anext__(self) -> T:
@@ -168,7 +169,7 @@ class EventStream(Generic[T]):
         name: str = "events",
         buffer_size: int = 4096,
         *,
-        bus: "EventSourcedBus | None" = None,
+        bus: EventSourcedBus | None = None,
         session_id: str = "",
     ) -> None:
         self.name = name
@@ -176,6 +177,10 @@ class EventStream(Generic[T]):
         self.session_id = session_id
         self._bus = bus
         self._subs: list[_Subscription[T]] = []
+        # Synchronous inline observers (taps).  Unlike queue subscribers they
+        # run in the publisher's frame, preserving the historical behaviour of
+        # sync-callback buses (e.g. the hook system) without pumps or tasks.
+        self._taps: list[Callable[[T], None]] = []
         self._closed = False
         self._lock = asyncio.Lock()
         if self._bus is not None:
@@ -191,7 +196,7 @@ class EventStream(Generic[T]):
         """Number of active subscriptions (diagnostics)."""
         return len(self._subs)
 
-    def _on_backbone(self, ledger_event: "LedgerEvent") -> None:
+    def _on_backbone(self, ledger_event: LedgerEvent) -> None:
         """Project a backbone event back to this stream's subscribers.
 
         Only events carrying a typed object under ``payload["event"]`` are
@@ -207,6 +212,18 @@ class EventStream(Generic[T]):
         """Deliver ``event`` to every subscriber without blocking."""
         if self._closed:
             return False
+        # Taps fire inline, in registration order, before queued subscribers
+        # are filled -- a slow or crashing tap never affects the others.
+        for tap in list(self._taps):
+            try:
+                tap(event)
+            except Exception:
+                logger.warning(
+                    "[event_stream:%s] tap raised -- observer skipped (type=%s)",
+                    self.name,
+                    type(event).__name__,
+                    exc_info=True,
+                )
         if not self._subs:
             return True
         for sub in list(self._subs):
@@ -217,6 +234,33 @@ class EventStream(Generic[T]):
                     self.name, type(event).__name__,
                 )
         return True
+
+    def add_tap(self, callback: Callable[[T], None]) -> Callable[[], None]:
+        """Register a synchronous inline observer (tap).
+
+        The callback runs inline inside :meth:`publish` / :meth:`_fanout`,
+        in registration order.  Exceptions are suppressed and logged so one
+        bad observer cannot break the publisher or other taps.  This is the
+        sanctioned way for sync code to observe a stream without spawning a
+        pump task.
+
+        Args:
+            callback: Callable invoked with every published event.
+
+        Returns:
+            An unsubscribe callable that detaches the tap.
+        """
+        if self._closed:
+            raise RuntimeError(f"event stream '{self.name}' is closed")
+        self._taps.append(callback)
+
+        def _unsubscribe() -> None:
+            try:
+                self._taps.remove(callback)
+            except ValueError:
+                logger.debug("exception suppressed", exc_info=True)
+
+        return _unsubscribe
 
     def publish(self, event: T) -> bool:
         """Publish ``event`` through the backbone (or fan out directly).
@@ -278,3 +322,4 @@ class EventStream(Generic[T]):
             for sub in list(self._subs):
                 sub._seal()
             self._subs.clear()
+            self._taps.clear()

@@ -49,7 +49,7 @@ Manipulates Microsoft Word `.docx` files through python-docx. It reads documents
 ## Example
 
 ```json
-{ "action": "extract_text", "file_path": "D:\\encre\\docs\\report.docx" }
+{ "action": "extract_text", "file_path": "/home/user/project/docs/report.docx" }
 ```
 
 ```json

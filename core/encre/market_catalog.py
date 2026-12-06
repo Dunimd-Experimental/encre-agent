@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,29 +21,29 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-from __future__ import annotations
+"""Market catalog service — local reader and refresher for the central plugin index.
 
-"""Market catalog service — the local face of the central repository.
+The central plugin index is published as the ``ea-cwh`` data package: a
+validated ``catalog.json`` describing every published plugin (display fields,
+pinned version, sha256 artifacts). This module is the only gateway reader of
+that index, and it is also what keeps the index current at runtime.
 
-The central repository index ships as the ``ea-cwh`` data package: a
-validated ``catalog.json`` describing every published plugin (display
-fields, pinned version, sha256 artifacts).  This module is the ONLY
-reader the rest of the gateway uses.
-
-Read order (never blocks the market first paint on the network):
+Reads never block the market's first paint on the network. The payload is
+resolved in this order:
 
 1. the ``ea-cwh`` package installed in this environment (authoritative);
 2. the last known-good cache at ``<data>/market_catalog.json``, written
    whenever a read from (1) succeeded;
-3. an empty catalog (the market then shows only locally-discovered
-   plugins, exactly as before the central repository existed).
+3. an empty catalog, so the market shows only locally-discovered plugins.
 
-A daily background refresher upgrades ``ea-cwh`` via pip and broadcasts
-the new payload to connected clients only when the index fingerprint
-(version + generation stamp) actually changed.  In frozen (packaged)
-builds the pip step is skipped — the bundled environment is immutable,
-so the index stays at whatever version shipped with the app.
+A daily background refresher upgrades ``ea-cwh`` via pip and broadcasts the
+new payload to connected clients only when the index fingerprint (version +
+generation stamp) actually changed. In frozen (packaged) builds the pip step
+is skipped — the bundled environment is immutable, so the index stays at
+whatever version shipped with the app.
 """
+
+from __future__ import annotations
 
 import asyncio
 import contextlib
@@ -54,43 +54,58 @@ import logging
 import re
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from encre.paths import get_data_dir
+from encre import get_data_dir
 
 INDEX_PACKAGE_DIST = "ea-cwh"
 INDEX_PACKAGE_MODULE = "ea_cwh"
 REFRESH_INTERVAL_SECONDS = 24 * 3600
 
-#: Reserved PyPI namespaces the installer will unpack/pip-install from.
-#: Matches ``ea_cwh.RESERVED_PREFIXES`` — community ``ea-plugin-`` plus the
-#: vendor ``ea-tool-`` / ``ea-skill-`` namespaces.
+#: Package-name prefixes accepted as installable market plugins. The
+#: installer only unpacks or pip-installs names that start with one of
+#: these; anything else is rejected before any download. The set mirrors
+#: ``ea_cwh.RESERVED_PREFIXES``: community ``ea-plugin-`` plus the vendor
+#: ``ea-tool-`` / ``ea-skill-`` namespaces.
 RESERVED_PREFIXES = ("ea-plugin-", "ea-tool-", "ea-skill-")
 
 logger = logging.getLogger("encre.market_catalog")
 
-#: Last catalog payload + the cache-file stamp it was built from. Reading and
-#: validating the ea-cwh document costs real time (import + schema check) and
-#: happens on every connect, install and update probe; the file only changes
-#: when a refresh writes it, so a stamp-keyed memo is safe.
+#: Memo of the last catalog payload plus the cache-file stamp it was built
+#: from. Reading and validating the ea-cwh document costs real time (import
+#: plus schema check) and happens on every connect, install and update probe;
+#: the cache file only changes when a refresh writes it, so a stamp-keyed
+#: memo is safe to reuse across those calls.
 _CATALOG_CACHE: dict[str, Any] | None = None
 _CATALOG_CACHE_KEY: tuple[Any, ...] | None = None
+_CATALOG_BY_NAME: dict[str, dict[str, Any]] = {}
+_CATALOG_LOCK = threading.RLock()
 
-#: When the last central-index check ran (persisted across restarts, so a
-#: fresh launch does not re-run pip/PyPI just because the process restarted).
+#: Filename of the persisted last-check stamp. Keeping it on disk means a
+#: fresh launch does not re-run pip/PyPI just because the process restarted.
 _CHECK_STAMP_FILENAME = "market_index_checked.json"
 
 
 def _cache_file() -> Path:
-    """Path of the last known-good catalog cache under the data tree."""
+    """Return the path of the last known-good catalog cache file."""
     return get_data_dir("market_catalog.json", ensure=False)
 
 
 def _cache_stamp() -> tuple[int, int]:
-    """Cheap identity of the catalog cache file (mtime, size)."""
+    """Return a cheap identity of the catalog cache file (mtime, size).
+
+    Used as part of the memo key in :func:`load_catalog`: two reads with the
+    same stamp are guaranteed to see the same file content, so the memo stays
+    valid until the file is rewritten.
+
+    Returns:
+        ``(st_mtime_ns, st_size)``, or ``(0, 0)`` when the file is missing or
+        unreadable.
+    """
     try:
         stat = _cache_file().stat()
         return (stat.st_mtime_ns, stat.st_size)
@@ -99,19 +114,31 @@ def _cache_stamp() -> tuple[int, int]:
 
 
 def invalidate_catalog_cache() -> None:
-    """Drop the memo after an index refresh wrote new content."""
-    global _CATALOG_CACHE, _CATALOG_CACHE_KEY
-    _CATALOG_CACHE = None
-    _CATALOG_CACHE_KEY = None
+    """Drop the memo after an index refresh wrote new content.
+
+    Call this whenever the index (either the installed ``ea-cwh`` module or
+    the cache file) may have changed, so the next :func:`load_catalog` read
+    rebuilds the payload from disk instead of returning a stale snapshot.
+    """
+    global _CATALOG_CACHE, _CATALOG_CACHE_KEY, _CATALOG_BY_NAME
+    with _CATALOG_LOCK:
+        _CATALOG_CACHE = None
+        _CATALOG_CACHE_KEY = None
+        _CATALOG_BY_NAME = {}
 
 
 def _check_stamp_file() -> Path:
-    """Path of the persisted last-check timestamp."""
+    """Return the path of the persisted last-check timestamp file."""
     return get_data_dir(_CHECK_STAMP_FILENAME, ensure=False)
 
 
 def read_last_check() -> float:
-    """Unix timestamp of the last central-index check (0 when unknown)."""
+    """Return the Unix timestamp of the last central-index check (0 if unknown).
+
+    Returns:
+        The persisted ``checked_at`` value as a float, or ``0.0`` when no stamp
+        was written yet or the stamp file is missing/corrupt.
+    """
     try:
         data = json.loads(_check_stamp_file().read_text(encoding="utf-8"))
         return float(data.get("checked_at", 0.0)) if isinstance(data, dict) else 0.0
@@ -120,7 +147,15 @@ def read_last_check() -> float:
 
 
 def write_last_check(timestamp: float) -> None:
-    """Persist the last-check timestamp atomically (best effort)."""
+    """Persist the last-check timestamp atomically (best effort).
+
+    Writes to a temporary sibling file and renames it into place so a crash
+    mid-write cannot leave a truncated stamp behind. Failures are logged and
+    swallowed — a stale stamp only costs an extra refresh probe later.
+
+    Args:
+        timestamp: The Unix timestamp of the check to record.
+    """
     try:
         target = _check_stamp_file()
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -134,13 +169,18 @@ def write_last_check(timestamp: float) -> None:
 def read_index() -> dict[str, Any] | None:
     """Read the catalog straight from the installed ``ea-cwh`` package.
 
+    Imports the package, asks it for a schema-validated document and extracts
+    the three fields the market cares about. Any failure — package absent,
+    import error, schema violation, or a malformed field — is logged and
+    reported as ``None`` so callers can fall back to the cache.
+
     Returns:
-        ``{"index_version", "generated_at", "plugins"}`` or ``None`` when
-        the package is absent or its document fails schema validation.
+        ``{"index_version", "generated_at", "plugins"}``, or ``None`` when the
+        package is absent or its document fails schema validation.
     """
     try:
         ea_cwh = importlib.import_module(INDEX_PACKAGE_MODULE)
-        doc = ea_cwh.catalog()  # validates; raises ValueError on violations
+        doc = ea_cwh.catalog()  # schema-validated; raises ValueError on violations
         return {
             "index_version": ea_cwh.index_version(),
             "generated_at": doc.get("generated_at", ""),
@@ -154,54 +194,100 @@ def read_index() -> dict[str, Any] | None:
 def load_catalog() -> dict[str, Any]:
     """Return the market catalog payload (index → cache → empty).
 
-    A successful index read is mirrored into the cache file so the next
-    boot — or a broken upgrade — can still render the store offline.
+    A successful index read is mirrored into the cache file so the next boot —
+    or a broken upgrade — can still render the store offline.
 
     Frozen (packaged) builds invert the order: the bundled ``ea-cwh`` is a
     build-time snapshot that can never be pip-upgraded, while the cache is
-    what the daily HTTPS refresh keeps current (see
-    :func:`refresh_index`) — so the refreshed cache wins there.
+    what the daily HTTPS refresh keeps current (see :func:`refresh_index`) —
+    so the refreshed cache wins there.
+
+    The result is memoised against ``(frozen, cache stamp)`` so repeated
+    connects, installs and update probes in the same run do not re-import and
+    re-validate the document.
 
     Returns:
         ``{"source": "index"|"cache"|"none", "index_version": str,
         "generated_at": str, "plugins": list[dict]}``, shaped for the
         ``market_catalog`` WebSocket frame.
     """
-    global _CATALOG_CACHE, _CATALOG_CACHE_KEY
-    frozen = bool(getattr(sys, "frozen", False))
-    key = (frozen, *_cache_stamp())
-    if _CATALOG_CACHE is not None and _CATALOG_CACHE_KEY == key:
-        return _CATALOG_CACHE
+    global _CATALOG_CACHE, _CATALOG_CACHE_KEY, _CATALOG_BY_NAME
+    with _CATALOG_LOCK:
+        frozen = bool(getattr(sys, "frozen", False))
+        key = (frozen, *_cache_stamp())
+        if _CATALOG_CACHE is not None and key == _CATALOG_CACHE_KEY:
+            return _CATALOG_CACHE
 
-    empty = {"source": "none", "index_version": "", "generated_at": "", "plugins": []}
-    if frozen:
-        cached = _read_cache()
-        if cached is not None:
-            payload: dict[str, Any] = {"source": "cache", **cached}
+        empty = {"source": "none", "index_version": "", "generated_at": "", "plugins": []}
+        if frozen:
+            cached = _read_cache()
+            if cached is not None:
+                payload: dict[str, Any] = {"source": "cache", **cached}
+            else:
+                index = read_index()
+                payload = {"source": "index", **index} if index is not None else empty
         else:
             index = read_index()
-            payload = {"source": "index", **index} if index is not None else empty
-    else:
-        index = read_index()
-        if index is not None:
-            _write_cache(index)
-            payload = {"source": "index", **index}
-        else:
-            cached = _read_cache()
-            payload = {"source": "cache", **cached} if cached is not None else empty
+            if index is not None:
+                _write_cache(index)
+                payload = {"source": "index", **index}
+            else:
+                cached = _read_cache()
+                payload = {"source": "cache", **cached} if cached is not None else empty
 
-    _CATALOG_CACHE = payload
-    _CATALOG_CACHE_KEY = (frozen, *_cache_stamp())
-    return payload
+        by_name: dict[str, dict[str, Any]] = {}
+        for entry in payload.get("plugins") or []:
+            if isinstance(entry, dict):
+                by_name.setdefault(str(entry.get("name", "")), entry)
+        _CATALOG_BY_NAME = by_name
+        _CATALOG_CACHE = payload
+        _CATALOG_CACHE_KEY = (frozen, *_cache_stamp())
+        return payload
+
+
+def catalog_entry(name: str) -> dict[str, Any] | None:
+    """Return one catalog entry by plugin name without scanning the list.
+
+    Args:
+        name: The plugin name to look up.
+
+    Returns:
+        The matching entry dict, or ``None`` when the index does not contain it.
+    """
+    with _CATALOG_LOCK:
+        load_catalog()
+        return _CATALOG_BY_NAME.get(name)
 
 
 def _fingerprint(payload: dict[str, Any]) -> tuple[str, str]:
-    """Identity of a catalog state: (index version, generation stamp)."""
+    """Identity of a catalog state: (index version, generation stamp).
+
+    Two payloads with the same fingerprint are the same index content; this is
+    what the refresher compares to decide whether a change is worth
+    broadcasting to connected clients.
+
+    Args:
+        payload: A catalog payload from :func:`load_catalog`.
+
+    Returns:
+        ``(index_version, generated_at)`` as strings, empty when absent.
+    """
     return (str(payload.get("index_version", "")), str(payload.get("generated_at", "")))
 
 
 def _http_get_json(url: str) -> dict[str, Any]:
-    """GET a JSON document over HTTPS (PyPI's public API)."""
+    """GET a JSON document over HTTPS (PyPI's public API).
+
+    Args:
+        url: The HTTPS URL to fetch.
+
+    Returns:
+        The decoded JSON object.
+
+    Raises:
+        URLError: Network failure or a non-2xx HTTP response.
+        ValueError: The response body is not valid JSON.
+    """
     import urllib.request
 
     with urllib.request.urlopen(url, timeout=60) as resp:
@@ -209,7 +295,17 @@ def _http_get_json(url: str) -> dict[str, Any]:
 
 
 def _http_get_bytes(url: str) -> bytes:
-    """GET a binary artifact (PyPI file download)."""
+    """GET a binary artifact (PyPI file download).
+
+    Args:
+        url: The HTTPS URL to fetch.
+
+    Returns:
+        The raw response bytes.
+
+    Raises:
+        URLError: Network failure or a non-2xx HTTP response.
+    """
     import urllib.request
 
     with urllib.request.urlopen(url, timeout=300) as resp:
@@ -219,11 +315,18 @@ def _http_get_bytes(url: str) -> bytes:
 def version_gt(candidate: str, current: str) -> bool:
     """True when dotted version ``candidate`` is newer than ``current``.
 
-    Compares dot-separated segments numerically where both sides are
-    digits, lexically otherwise; missing trailing segments count as "0"
-    (so ``1.2`` equals ``1.2.0``).  Deliberately a heuristic, not full
-    PEP440 — the index pins one plain version per plugin and this only
-    needs to decide "update available?".
+    Compares dot-separated segments numerically where both sides are digits,
+    lexically otherwise; missing trailing segments count as "0" (so ``1.2``
+    equals ``1.2.0``). Deliberately a heuristic, not full PEP440 — the index
+    pins one plain version per plugin and this only needs to decide "update
+    available?".
+
+    Args:
+        candidate: The version being tested as newer.
+        current: The installed version to compare against.
+
+    Returns:
+        ``True`` when ``candidate`` sorts strictly above ``current``.
     """
     a = re.split(r"[._+-]", str(candidate or "").strip())
     b = re.split(r"[._+-]", str(current or "").strip())
@@ -241,14 +344,19 @@ def version_gt(candidate: str, current: str) -> bool:
 def has_update(name: str, installed_version: str) -> dict[str, Any] | None:
     """The index entry when it pins a strictly newer version for ``name``.
 
-    Used by the market install path so clicking an updatable plugin
-    actually pulls the new wheel instead of re-activating the old one.
-    Yanked entries never count as an update.
+    Used by the market install path so clicking an updatable plugin actually
+    pulls the new wheel instead of re-activating the currently installed
+    version. Yanked entries never count as an update.
+
+    Args:
+        name: The plugin name to look up.
+        installed_version: The version currently installed.
+
+    Returns:
+        The matching catalog entry dict, or ``None`` when the plugin is
+        unknown, yanked, or already at the newest version.
     """
-    entry = next(
-        (e for e in load_catalog().get("plugins") or [] if e.get("name") == name),
-        None,
-    )
+    entry = catalog_entry(name)
     if entry is None or entry.get("yanked"):
         return None
     if version_gt(str(entry.get("version", "")), installed_version):
@@ -259,20 +367,20 @@ def has_update(name: str, installed_version: str) -> dict[str, Any] | None:
 def refresh_index() -> bool:
     """Bring the local catalog up to date with the central index.
 
-    Frozen (packaged) builds have no pip: they refresh through PyPI's JSON
-    API instead, downloading the newest ``ea-cwh`` wheel, verifying it
-    against PyPI's attested sha256, extracting its ``catalog.json`` (schema
-    validated) and writing the cache that :func:`load_catalog` prefers in
-    that mode.  Dev builds simply pip-upgrade the installed package.
+    Frozen (packaged) builds have no pip: they refresh through PyPI's JSON API
+    instead, downloading the newest ``ea-cwh`` wheel, verifying it against
+    PyPI's attested sha256, extracting its ``catalog.json`` (schema validated)
+    and writing the cache that :func:`load_catalog` prefers in that mode. Dev
+    builds simply pip-upgrade the installed package.
 
     Returns:
-        ``True`` when a newer index was fetched successfully (the caller
-        re-reads and compares fingerprints to tell whether to broadcast).
+        ``True`` when a newer index was fetched successfully; the caller
+        re-reads and compares fingerprints to decide whether to broadcast.
     """
     if getattr(sys, "frozen", False):
         return _refresh_index_frozen()
 
-    # Ask PyPI for the published version first: `pip install --upgrade`
+    # Probe PyPI for the published version first: `pip install --upgrade`
     # contacts the index, resolves and may build metadata even when nothing
     # changed. The JSON probe is one small request and lets an unchanged
     # index return without spawning pip at all.
@@ -292,13 +400,13 @@ def refresh_index() -> bool:
     cmd = [sys.executable, "-m", "pip", "install", "--upgrade", "--quiet", INDEX_PACKAGE_DIST]
     kwargs: dict[str, Any] = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     if sys.platform == "win32":
-        kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+        kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW: hide pip's console window.
     try:
         subprocess.run(cmd, check=True, timeout=300, **kwargs)
     except (subprocess.SubprocessError, OSError) as exc:
         logger.warning("market_catalog: index upgrade failed: %s", exc)
         return False
-    # Make the freshly installed module shadow the cached import.
+    # Drop the cached import so the freshly installed module is used.
     importlib.invalidate_caches()
     sys.modules.pop(INDEX_PACKAGE_MODULE, None)
     invalidate_catalog_cache()
@@ -308,11 +416,14 @@ def refresh_index() -> bool:
 def _refresh_index_frozen() -> bool:
     """HTTPS-only index refresh for packaged builds (no pip available).
 
-    Fetches the newest ``ea-cwh`` distribution metadata from PyPI's JSON
-    API, downloads its wheel only when the version is newer than what we
-    have, verifies the bytes against PyPI's attested sha256 (transport
-    integrity), schema-validates the extracted ``catalog.json`` and writes
-    the cache :func:`load_catalog` prefers in frozen mode.
+    Fetches the newest ``ea-cwh`` distribution metadata from PyPI's JSON API,
+    downloads its wheel only when the version is newer than what we have,
+    verifies the bytes against PyPI's attested sha256 (transport integrity),
+    schema-validates the extracted ``catalog.json`` and writes the cache
+    :func:`load_catalog` prefers in frozen mode.
+
+    Returns:
+        ``True`` when the index was refreshed and the cache rewritten.
     """
     import hashlib
     import io
@@ -327,7 +438,7 @@ def _refresh_index_frozen() -> bool:
         cached = _read_cache()
         current = (cached or read_index() or {}).get("index_version", "")
         if version == current:
-            return False  # already fresh — skip the download
+            return False  # already fresh — skip the download.
         attested = str((wheel.get("digests") or {}).get("sha256", "")).lower()
         raw = _http_get_bytes(str(wheel.get("url", "")))
         digest = hashlib.sha256(raw).hexdigest()
@@ -354,25 +465,25 @@ def _refresh_index_frozen() -> bool:
 def install_from_index(entry: dict[str, Any]) -> None:
     """Install one catalogued plugin, pinned and hash-verified.
 
-    Downloads exactly the version the index names, verifies the wheel's
-    sha256 against the index artifacts BEFORE anything is installed (so a
-    squatted or tampered distribution file can never reach the import
-    step), then installs the verified local file.  Raises on any failure;
-    the caller turns it into a ``market_install_error`` frame.
+    Downloads exactly the version the index names, verifies the wheel's sha256
+    against the index artifacts BEFORE anything is installed (so a squatted or
+    tampered distribution file can never reach the import step), then installs
+    the verified local file. Raises on any failure; the caller turns it into a
+    ``market_install_error`` frame.
 
-    Frozen (packaged) builds have no pip and no writable site-packages —
-    the same pinned+digest-verified wheel is instead unpacked into the
-    plugin install directory (see :func:`_unpack_install_from_index`),
-    where the runtime scanner picks it up as a PENDING package; dynamic
-    authorisation (:meth:`PluginRegistry.confirm_activation`, driven by
-    the market's Install click) remains the last security line either way.
+    Frozen (packaged) builds have no pip and no writable site-packages — the
+    same pinned+digest-verified wheel is instead unpacked into the plugin
+    install directory (see :func:`_unpack_install_from_index`), where the
+    runtime scanner picks it up as a PENDING package; dynamic authorisation
+    (:meth:`PluginRegistry.confirm_activation`, driven by the market's Install
+    click) remains the last security line either way.
 
     Args:
-        entry: A validated catalog entry (``pypi_package``, ``version``
-            and ``artifacts`` with per-file ``sha256``).
+        entry: A validated catalog entry (``pypi_package``, ``version`` and
+            ``artifacts`` with per-file ``sha256``).
 
     Raises:
-        RuntimeError: digest/availability failure or a pip step failing.
+        RuntimeError: Digest/availability failure or a pip step failing.
     """
     import hashlib
     import shutil
@@ -395,7 +506,7 @@ def install_from_index(entry: dict[str, Any]) -> None:
 
     kwargs: dict[str, Any] = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     if sys.platform == "win32":
-        kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+        kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW: hide pip's console window.
     tmp = Path(tempfile.mkdtemp(prefix="ea-market-"))
     try:
         try:
@@ -428,19 +539,19 @@ def install_from_index(entry: dict[str, Any]) -> None:
 def _unpack_install_from_index(entry: dict[str, Any]) -> str:
     """Pip-free central install for packaged builds: download, verify, unpack.
 
-    The wheel is fetched pinned-by-version, its bytes are matched against
-    BOTH PyPI's attested digest and the digest the curated index promised,
-    then it is unpacked into ``<data>/plugins/ea-plugin-<name>/`` together
-    with a ``pyproject.toml`` re-rendered from the catalog entry — exactly
-    the source layout the runtime plugin scanner reads, so the package
-    lands in the same PENDING → confirm flow as every third-party plugin.
+    The wheel is fetched pinned-by-version, its bytes are matched against BOTH
+    PyPI's attested digest and the digest the curated index promised, then it
+    is unpacked into ``<data>/plugins/ea-plugin-<name>/`` together with a
+    ``pyproject.toml`` re-rendered from the catalog entry — exactly the source
+    layout the runtime plugin scanner reads, so the package lands in the same
+    PENDING → confirm flow as every third-party plugin.
 
     Returns:
-        The install directory path.
+        The install directory path as a string.
 
     Raises:
-        RuntimeError: missing digests, unavailable artifact, digest
-            mismatch, a non-plugin wheel, or unsafe paths inside it.
+        RuntimeError: Missing digests, unavailable artifact, digest mismatch,
+            a non-plugin wheel, or unsafe paths inside it.
     """
     import configparser
     import hashlib
@@ -519,15 +630,22 @@ def _gen_pyproject(entry: dict[str, Any], name: str, factory_target: str) -> str
     """Render the ``pyproject.toml`` a pip-less install leaves beside code.
 
     ``pyproject.toml`` is the directory scanner's single source of metadata
-    truth; wheels don't carry one, but the catalog entry holds the very
-    curated fields the author published, so they are re-emitted here —
-    including the tier.  A community plugin is ``user`` (so it keeps the
-    dynamic-authorisation gate); a vendor package published by the Encre
-    build pipeline carries ``system-default`` in the index and auto-activates
-    exactly like its bundled copy.  Anything unexpected falls back to
-    ``user`` — the index can only ever relax, never escalate to mandatory.
-    JSON string literals are valid TOML basic strings, which is why
-    ``json.dumps`` doubles as the escaper.
+    truth; wheels don't carry one, but the catalog entry holds the very curated
+    fields the author published, so they are re-emitted here — including the
+    tier. A community plugin is ``user`` (so it keeps the dynamic-authorisation
+    gate); a vendor package published by the Encre build pipeline carries
+    ``system-default`` in the index and auto-activates exactly like its bundled
+    copy. Anything unexpected falls back to ``user`` — the index can only ever
+    relax, never escalate to mandatory. JSON string literals are valid TOML
+    basic strings, which is why ``json.dumps`` doubles as the escaper.
+
+    Args:
+        entry: The validated catalog entry being materialised.
+        name: The plugin name (also the entry-point key).
+        factory_target: The ``module:factory`` plugin entry point.
+
+    Returns:
+        The TOML document as a string.
     """
 
     def s(v: object) -> str:
@@ -570,10 +688,13 @@ class MarketCatalogRefresher:
             fingerprint changes after a refresh.
         interval: Seconds between refresh attempts.
         initial_delay: Seconds before the FIRST refresh attempt (default
-            :attr:`FIRST_REFRESH_DELAY_SECONDS`, 30s).  Long enough to keep
-            the pip subprocess out of the boot sequence, short enough that a
-            dev environment without ``ea-cwh`` preinstalled does not wait a
-            full day before the market can show anything.
+            :attr:`FIRST_REFRESH_DELAY_SECONDS`, 30s). Long enough to keep the
+            pip subprocess out of the boot sequence, short enough that a dev
+            environment without ``ea-cwh`` preinstalled does not wait a full
+            day before the market can show anything.
+
+    Attributes:
+        FIRST_REFRESH_DELAY_SECONDS: Default seconds before the first cycle.
     """
 
     FIRST_REFRESH_DELAY_SECONDS = 30.0
@@ -593,7 +714,12 @@ class MarketCatalogRefresher:
         self._last_fingerprint: tuple[str, str] | None = None
 
     async def start(self) -> None:
-        """Start the refresh loop (idempotent)."""
+        """Start the refresh loop (idempotent; no-op when already running).
+
+        Loads the catalog once to seed the fingerprint before the loop starts,
+        so the first broadcast compares against a real baseline rather than an
+        empty one.
+        """
         if self._task is not None:
             return
         # Reading/validating the catalog is disk + CPU work; do it off the
@@ -617,18 +743,18 @@ class MarketCatalogRefresher:
         The first cycle fires ``initial_delay`` (default
         :attr:`FIRST_REFRESH_DELAY_SECONDS`) after start instead of waiting a
         full interval: a dev environment without ``ea-cwh`` preinstalled must
-        not wait 24h before the market can show anything at all.  The
-        short delay keeps the boot sequence (heavy plugin imports,
-        adapter startup) free of the pip subprocess.
+        not wait 24h before the market can show anything at all. The short
+        delay keeps the boot sequence (heavy plugin imports, adapter startup)
+        free of the pip subprocess.
         """
         first = True
         while True:
             await asyncio.sleep(self._initial_delay if first else self._interval)
             first = False
-            # Persisted across restarts: relaunching the app is not a reason
-            # to re-check PyPI/pip when the last check is still fresh.  A
-            # zero initial delay is the explicit "check now" mode used by
-            # tests/manual callers, so it bypasses the throttle entirely.
+            # Relaunching the app is not a reason to re-check PyPI/pip when
+            # the last check is still fresh. A zero initial delay is the
+            # explicit "check now" mode used by tests and manual callers, so
+            # it bypasses the throttle entirely.
             if self._initial_delay > 0:
                 try:
                     last = await asyncio.to_thread(read_last_check)
@@ -641,7 +767,7 @@ class MarketCatalogRefresher:
                 upgraded = await asyncio.to_thread(refresh_index)
                 if not upgraded:
                     continue
-                # The upgrade may have replaced the ea-cwh module (dev) or the
+                # The upgrade replaced either the ea-cwh module (dev) or the
                 # cache file (frozen); drop the memo before re-reading so the
                 # fingerprint reflects the new index.
                 invalidate_catalog_cache()
@@ -654,22 +780,48 @@ class MarketCatalogRefresher:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                # A failed cycle must not kill the daily schedule.
+                # A failed cycle must never kill the daily schedule.
                 logger.warning("market_catalog: refresh cycle failed: %s", exc)
 
 
 def _write_cache(index: dict[str, Any]) -> None:
-    """Mirror a good index read into the data-dir cache (best effort)."""
+    """Mirror a good index read into the data-dir cache (best effort).
+
+    Writes atomically via a temporary sibling file so a crash cannot leave a
+    truncated cache behind. Failures are logged and swallowed — a stale cache
+    only degrades to an empty catalog.
+
+    Args:
+        index: The ``{"index_version", "generated_at", "plugins"}`` payload
+            just read from the installed package.
+    """
+    tmp: Path | None = None
     try:
         target = _cache_file()
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(index, ensure_ascii=False), encoding="utf-8")
+        if _read_cache() == index:
+            return
+        tmp = target.with_name(f".{target.name}.{id(index)}.{threading.get_ident()}.tmp")
+        tmp.write_text(
+            json.dumps(index, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        tmp.replace(target)
     except OSError as exc:
         logger.debug("market_catalog: cache write failed: %s", exc)
+    finally:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
 
 
 def _read_cache() -> dict[str, Any] | None:
-    """Load the cached catalog document (None when absent/corrupt)."""
+    """Load the cached catalog document (None when absent/corrupt).
+
+    Returns:
+        ``{"index_version", "generated_at", "plugins"}``, or ``None`` when the
+        cache file is missing, unreadable, or malformed.
+    """
     try:
         data = json.loads(_cache_file().read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("plugins"), list):

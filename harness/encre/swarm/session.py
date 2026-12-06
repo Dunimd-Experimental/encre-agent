@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -135,14 +135,20 @@ class EncreSwarmSession:
         max_concurrent: int = 5,
         enable_reviewer: bool = True,
         timeout_seconds: float = 3600.0,
-        sub_agent_runner: Callable | None = None,
+        delegate: Callable | None = None,
     ) -> None:
         self._agent = agent
         self._goal = goal
         self._max_concurrent = max_concurrent
         self._enable_reviewer = enable_reviewer
         self._timeout = timeout_seconds
-        self._sub_agent_runner = sub_agent_runner
+        # The swarm is an orchestration layer: it never spawns an agent
+        # itself.  It calls the host loop's public ``delegate`` entry, which
+        # submits to the single delegation engine.  When the caller does not
+        # pass it explicitly, resolve it from the agent's loop.
+        self._delegate = delegate
+        if self._delegate is None:
+            self._delegate = getattr(getattr(agent, "loop", None), "delegate", None)
 
     async def execute(
         self,
@@ -457,13 +463,14 @@ class EncreSwarmSession:
                          progress_callback: Any = None) -> str:
         """Execute a single node's prompt.
 
-        When a ``sub_agent_runner`` is configured (the normal case when the
-        swarm is driven from the host loop), the node runs through the loop's
-        ``_run_sub_agent`` so it inherits depth fencing (no
+        When a ``delegate`` callable is available (the normal case when the
+        swarm is driven from the host loop), the node runs through
+        ``EncreLoop.delegate`` so it inherits depth fencing (no
         swarm-inside-swarm recursion), live progress streaming to the
         frontend, transcript persistence under ``sub_agents/<id>/``, and the
-        safety / tool-policy hooks.  Otherwise a fresh role-configured
-        ``EncreAgent`` is spawned directly (the unit-test / standalone path).
+        safety / tool-policy hooks.  There is no standalone spawn fallback:
+        a swarm without a delegation entry returns an explicit error instead
+        of building a second agent path.
 
         ``progress_callback`` (when given) receives the sub-agent's live
         message snapshots so the host can stream the teammate's activity.
@@ -471,7 +478,8 @@ class EncreSwarmSession:
         Returns the concatenated text output.  A ``Finish`` with reason
         ``"error"`` appends a marker so the caller knows the agent aborted.
         """
-        from encre.utils.types import Finish, TextDelta
+        if self._delegate is None:
+            return "[Error: delegation is unavailable (no host loop delegate)]"
 
         system_prompt = role.system_prompt_override or ""
         full_prompt = (
@@ -483,40 +491,18 @@ class EncreSwarmSession:
             "Report completion status explicitly."
         )
 
-        if self._sub_agent_runner is not None:
-            try:
-                result = await self._sub_agent_runner(
-                    full_prompt,
-                    system_prompt=system_prompt,
-                    max_turns=NODE_MAX_TURNS,
-                    progress_callback=progress_callback,
-                )
-            except Exception as exc:
-                return f"[Error during execution: {exc}]"
-            if isinstance(result, dict):
-                return result.get("content", "") or ""
-            return str(result)
-
-        # Fallback: spawn a fresh role-configured EncreAgent directly.
-        from encre.agent import EncreAgent
-        from encre.config import EncreConfig
-
-        config = EncreConfig(
-            max_turns=NODE_MAX_TURNS,
-            permission_mode=role.permission_mode,
-        )
-        if role.model_override:
-            config.model = role.model_override
-        if role.backend_type_override:
-            config.backend_type = role.backend_type_override
-        agent = EncreAgent(config=config)
-        parts: list[str] = []
-        async for event in agent.run(full_prompt, system_prompt=system_prompt or None):
-            if isinstance(event, TextDelta) and event.text:
-                parts.append(event.text)
-            elif isinstance(event, Finish) and event.reason == "error":
-                parts.append("\n[Error during execution]")
-        return "".join(parts)
+        try:
+            result = await self._delegate(
+                full_prompt,
+                system_prompt=system_prompt,
+                max_turns=NODE_MAX_TURNS,
+                progress_callback=progress_callback,
+            )
+        except Exception as exc:
+            return f"[Error during execution: {exc}]"
+        if isinstance(result, dict):
+            return result.get("content", "") or ""
+        return str(result)
 
     async def _reviewer_check(
         self,
@@ -546,27 +532,17 @@ class EncreSwarmSession:
     async def _run_simple_agent(self, role: Any, prompt: str) -> str:
         """Run a brief one-shot agent for the reviewer gate."""
         system_prompt = role.system_prompt_override or ""
-        if self._sub_agent_runner is not None:
-            try:
-                result = await self._sub_agent_runner(
-                    prompt, system_prompt=system_prompt, max_turns=5,
-                )
-            except Exception as exc:
-                return f"[Error: {exc}]"
-            if isinstance(result, dict):
-                return result.get("content", "") or ""
-            return str(result)
-        from encre.agent import EncreAgent
-        from encre.config import EncreConfig
-        from encre.utils.types import TextDelta
-
-        config = EncreConfig(max_turns=5, permission_mode="auto")
-        agent = EncreAgent(config=config)
-        parts: list[str] = []
-        async for event in agent.run(prompt, system_prompt=system_prompt or None):
-            if isinstance(event, TextDelta) and event.text:
-                parts.append(event.text)
-        return "".join(parts)
+        if self._delegate is None:
+            return "[Error: delegation is unavailable (no host loop delegate)]"
+        try:
+            result = await self._delegate(
+                prompt, system_prompt=system_prompt, max_turns=5,
+            )
+        except Exception as exc:
+            return f"[Error: {exc}]"
+        if isinstance(result, dict):
+            return result.get("content", "") or ""
+        return str(result)
 
     def _build_context(
         self,

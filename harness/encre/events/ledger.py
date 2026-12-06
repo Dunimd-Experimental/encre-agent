@@ -79,9 +79,19 @@ from typing import Any
 
 from encre.contracts.version import EVENT_SCHEMA_VERSION
 from encre.logging_config import get_logger
-from encre.secure_io import append_jsonl, read_jsonl
+from encre.storage.io import append_jsonl, read_jsonl_lines
 
 logger = get_logger(__name__)
+
+# ----------------------------------------------------------------------
+# Native ledger scan (Encre Agent Core, via the _native extension)
+# ----------------------------------------------------------------------
+
+#: The compiled extension is mandatory: the replay scan is the native
+#: implementation (import-time reexport; missing symbols raise on call).
+from encre import native as _native_bridge
+
+_LEDGER_SCAN = _native_bridge.ledger_scan_events
 
 __all__ = [
     "KIND_CONFIG_RELOADED",
@@ -213,6 +223,11 @@ class LedgerEvent:
         trace_id: Correlation id shared by every event of one causal chain.
             Empty for events created before the field existed.
         turn: Turn number within the session; ``0`` when not turn-scoped.
+        domain: Which subsystem produced the event.  ``"kernel"`` covers the
+            turn loop, tools and state; ``"evolution"`` covers memory,
+            learning and consolidation.  One ledger, two domains, so the
+            evolution side stops keeping a second JSONL file of its own while
+            kernel consumers keep filtering on the same stream.
         schema_version: Envelope schema version, so an older reader can
             migrate a newer record instead of guessing.
     """
@@ -226,6 +241,7 @@ class LedgerEvent:
     event_id: str = field(default_factory=lambda: secrets.token_hex(8))
     trace_id: str = ""
     turn: int = 0
+    domain: str = "kernel"
     schema_version: int = EVENT_SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
@@ -241,6 +257,7 @@ class LedgerEvent:
             "event_id": self.event_id,
             "trace_id": self.trace_id,
             "turn": self.turn,
+            "domain": self.domain,
         }
 
     @classmethod
@@ -248,7 +265,8 @@ class LedgerEvent:
         """Build an event from a dict produced by :meth:`to_dict`.
 
         Records written by older harness versions have no ``trace_id``,
-        ``turn``, or ``schema_version``; they are filled with defaults.
+        ``turn``, ``domain``, or ``schema_version``; they are filled with
+        defaults (``domain`` defaults to ``"kernel"``).
         """
         return cls(
             seq=int(data["seq"]),
@@ -260,6 +278,7 @@ class LedgerEvent:
             event_id=str(data.get("event_id", "")),
             trace_id=str(data.get("trace_id", "") or ""),
             turn=int(data.get("turn", 0) or 0),
+            domain=str(data.get("domain", "") or "kernel"),
             schema_version=int(data.get("schema_version", 1) or 1),
         )
 
@@ -481,6 +500,29 @@ class EventSourcedBus:
         """Whether any phase-style handler is registered for ``phase``."""
         return bool(self._handler_entries.get(phase))
 
+    def window(self, session_id: str = "") -> list[LedgerEvent]:
+        """Return the retained in-memory events, optionally session-filtered.
+
+        This is the RAM view of the same append-only ledger :meth:`replay`
+        reads from disk.  It exists for callers that need the events recorded
+        on a bus without a persisted ``ledger_path`` (unit-sized embeddings)
+        and for crash-recovery reads that must see the newest records even
+        before a flush.  Events evicted from the window remain replayable from
+        disk, so this is never the authoritative history.
+
+        Args:
+            session_id: When non-empty, only events owned by that session.
+
+        Returns:
+            The retained events in publish (seq) order.
+        """
+        with self._lock:
+            return [
+                event
+                for event in self._events
+                if not session_id or event.session_id == session_id
+            ]
+
     # ------------------------------------------------------------------
     # Publishing core
     # ------------------------------------------------------------------
@@ -492,6 +534,7 @@ class EventSourcedBus:
         session_id: str = "",
         payload: dict[str, Any] | None = None,
         refs: list[str] | None = None,
+        domain: str = "kernel",
     ) -> LedgerEvent | None:
         """Record, persist and fan out a new event.
 
@@ -501,6 +544,10 @@ class EventSourcedBus:
             payload: Event load; non-serialisable values are downgraded to
                 their ``repr`` so persistence never raises.
             refs: Related references.
+            domain: Producing subsystem, ``"kernel"`` (default) or
+                ``"evolution"``.  Optional so every existing publisher keeps
+                working, while the evolution side rides the same ledger instead
+                of writing a second file.
 
         Returns:
             The created :class:`LedgerEvent`, or ``None`` if the bus is closed.
@@ -524,6 +571,7 @@ class EventSourcedBus:
                 # degrades non-serialisable leaves to ``repr`` for persistence.
                 payload=dict(payload or {}),
                 refs=[str(r) for r in (refs or [])],
+                domain=domain,
             )
             self._events.append(event)
             self._total += 1
@@ -923,7 +971,7 @@ class EventSourcedBus:
         """Flush the ledger without blocking the event loop."""
         await asyncio.to_thread(self.flush)
 
-    def replay(self, session_id: str) -> list[LedgerEvent]:
+    def replay(self, session_id: str, *, domain: str | None = None) -> list[LedgerEvent]:
         """Replay the persisted ledger for ``session_id`` from disk.
 
         Events are returned in ascending ``seq`` order, filtered to the given
@@ -933,6 +981,10 @@ class EventSourcedBus:
         Args:
             session_id: The session to replay.  An empty ``session_id``
                 matches only events with an empty session (global events).
+            domain: Optional domain filter, ``"kernel"`` or ``"evolution"``.
+                ``None`` (default) returns every domain, which is what an
+                existing caller expects; the evolution side passes
+                ``"evolution"`` to read its own slice of the same ledger.
 
         Returns:
             A list of :class:`LedgerEvent` in ``seq`` order.  Empty when no
@@ -944,7 +996,7 @@ class EventSourcedBus:
             return []
         events: list[LedgerEvent] = []
         seen: set[str] = set()
-        for record in read_jsonl(self._ledger_path):
+        for record in self._replay_records(session_id):
             if not isinstance(record, dict):
                 continue
             try:
@@ -955,10 +1007,36 @@ class EventSourcedBus:
             if event.event_id in seen:
                 continue
             seen.add(event.event_id)
-            if event.session_id == session_id:
-                events.append(event)
+            if event.session_id != session_id:
+                continue
+            if domain is not None and event.domain != domain:
+                continue
+            events.append(event)
         events.sort(key=lambda e: e.seq)
         return events
+
+    def _replay_records(self, session_id: str) -> list[Any]:
+        """Read the candidate replay records off disk.
+
+        The native scanner (Encre Agent Core) parses the decrypted JSONL
+        lines and pre-filters by session, reporting the line indices its
+        strict parser rejected so Python can re-parse them with
+        ``json.loads`` tolerance at their original position, so the Python
+        post-filter (:meth:`replay`) always sees the same candidate set.
+        """
+        lines = read_jsonl_lines(self._ledger_path)
+        records, failed = _LEDGER_SCAN(lines, session_id, None)
+        failed_set = set(failed)
+        out: list[Any] = []
+        for idx, record in enumerate(records):
+            if record is not None:
+                out.append(record)
+            elif idx in failed_set:
+                try:
+                    out.append(json.loads(lines[idx]))
+                except (ValueError, TypeError):
+                    continue
+        return out
 
     def project(self, session_id: str) -> dict[str, Any]:
         """Fold the persisted event history into a queryable read-model.

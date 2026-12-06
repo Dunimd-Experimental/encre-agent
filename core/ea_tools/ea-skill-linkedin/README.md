@@ -1,25 +1,24 @@
-# ea-skill-linkedin
+# LinkedIn
 
-EA (Encre Agent) system-default skill package.
+Automates LinkedIn via a browser relay or an isolated browser — messaging, profile viewing, and network actions.
 
-| Field | Value |
-| --- | --- |
-| Skill | `linkedin` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A LinkedIn automation skill with two connection methods:
 
-```
-ea-skill-linkedin/
-  pyproject.toml
-  ea_skill_linkedin/
-    __init__.py
-    plugin.py
-    skills/
-      linkedin/   # SKILL.md + references/assets
-```
+- **Option 1 — Chrome Extension Relay** (recommended): a browser extension relays your logged-in session.
+- **Option 2 — Isolated Browser**: uses a separate browser profile with your cookies.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Common operations: check connection status, view notifications and messages, search people, view profiles, and send messages (always confirm with the user first).
+
+## How to use
+
+Set up the relay (or isolated browser) with your LinkedIn session, then invoke the operations. Confirm before sending any message or taking a network action.
+
+## Configuration
+
+Requires a LinkedIn session via the extension relay or isolated browser cookies.
+
+## Requirements
+
+Bundled with Encre Agent; requires a LinkedIn account and the chosen browser connection method.

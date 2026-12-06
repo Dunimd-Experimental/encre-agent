@@ -1,5 +1,5 @@
 """EA theme-factory skill plugin."""
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 
 
 def create_plugin() -> EncrePlugin:
@@ -11,7 +11,7 @@ class _SkillPlugin(EncrePlugin):
         name="ea-skill-theme-factory",
         display_name="Theme Factory",
         icon="paintbrush",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default skill: theme-factory.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

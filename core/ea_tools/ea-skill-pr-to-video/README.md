@@ -1,25 +1,25 @@
-# ea-skill-pr-to-video
+# PR to Video
 
-EA (Encre Agent) system-default skill package.
+Turns a GitHub pull request into a code-change explainer video.
 
-| Field | Value |
-| --- | --- |
-| Skill | `pr-to-video` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A video-production skill whose input is a **code change** (not a URL capture). It builds an explainer video from the PR's diff and files, showing only contributor avatars rather than screen recordings.
 
-```
-ea-skill-pr-to-video/
-  pyproject.toml
-  ea_skill_pr_to_video/
-    __init__.py
-    plugin.py
-    skills/
-      pr-to-video/   # SKILL.md + references/assets
-```
+- **Step 1 (ingest):** run `gh` for the PR, then a paginated `gh api` files list (avoids the ~100-file truncation); writes `capture/pr.json` and `capture/diff.patch`; fails fast on missing `gh` auth, PR not found, or a private repo.
+- **Offline transform:** produces `capture/extracted/{tokens.json, visible-text.txt, people.json}` and downloads contributor avatars to `assets/<login>.png`.
+- **Steps 0/3/6 are user-gated** (setup, fill plan, verify+render); **Step 5** uses a bounded frame-worker pool with one sub-agent per frame.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Work happens in a resolved external `PROJECT_DIR` — never the caller's repo by default. This is not `/product-launch-video` or `/faceless-explainer`.
+
+## How to use
+
+Trigger it when the user wants an explainer video for a GitHub PR. Work through the pipeline steps in order, pausing at the user gates.
+
+## Configuration
+
+None required beyond `gh` authentication.
+
+## Requirements
+
+Bundled with Encre Agent; requires the GitHub CLI (`gh`) authenticated with access to the PR.

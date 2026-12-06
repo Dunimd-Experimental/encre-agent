@@ -1,0 +1,7 @@
+# Build-time artifacts only.
+#
+# `_vendor/` is populated by .github/workflows/computer-use-binaries.yml — it
+# holds compiled agent-desktop binaries plus the generated `artifacts.json`
+# hash index. Never commit them: the workflow rebuilds from the pinned
+# upstream tag, and a checked-in binary would silently drift from that tag.
+_vendor/

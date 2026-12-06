@@ -1,22 +1,26 @@
-# ea-connector-slack
+# Slack
 
-System-default Slack connector plugin for Encre Agent.
+Bridges Encre conversations to Slack using slack-bolt (Python) in Socket Mode.
 
-Bridges Slack (Socket Mode via slack-bolt) and the Slack Web API into the
-Encre Agent gateway as a first-class platform adapter. Ships as a plugin so
-the connector lifecycle (registration, start/stop, teardown) follows the
-plugin system instead of being compiled into the core gateway.
+## What it does
+
+A Slack gateway adapter with these responsibilities:
+
+- **Receive** messages from channels and direct messages over the Socket Mode connection.
+- **Send** agent responses back as Block Kit messages.
+- **Slash commands** — handle Slack slash commands, matching the invoking user via a `contextvars.ContextVar` so concurrent commands on the same channel resolve to the correct `response_url`.
+- **Threaded conversations** — support replies in threads, including fetching upstream thread context for agent grounding.
+
+The adapter depends on `slack-bolt` / `slack-sdk` / `aiohttp`, imported lazily so the plugin is discoverable even before the dependencies are installed; `check_slack_requirements` triggers their lazy installation and rebinds the module globals on success.
+
+## How to use
+
+Enable the Slack connector in the gateway config and supply the bot token and app token. The adapter then handles Socket Mode events and sends replies back to the originating channel/thread.
 
 ## Configuration
 
-Required environment variables (or per-adapter settings):
+Required environment variables: `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`. Optional dependency group `all`: `slack_bolt>=1.18`, `slack_sdk>=3.27`, `aiohttp>=3.9`.
 
-- `SLACK_BOT_TOKEN` — Slack bot token (`xoxb-...`)
-- `SLACK_APP_TOKEN` — Slack app-level token for Socket Mode (`xapp-...`)
+## Requirements
 
-Optional extras (via `SLACK_*` environment variables or the `slack:` section
-of `config.yaml`): `require_mention`, `strict_mention`, `allow_bots`,
-`free_response_channels`, `reactions`, `allowed_channels`, `allowed_users`,
-`home_channel`, and rich Block Kit rendering (`slack.extra.rich_blocks`).
-
-Reference: https://docs.slack.dev/
+Bundled with Encre Agent; the `slack-bolt` / `slack-sdk` / `aiohttp` packages are installed on demand when the connector is first activated.

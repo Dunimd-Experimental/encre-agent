@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -65,7 +65,7 @@ from encre.modes.mode_profiles import AgentMode
 from encre.session import EncreSession
 from encre.utils.types import BackendFinish, BackendText, Finish
 
-# The exact call order the runner used to hard-code in ``_run_impl``.
+# The canonical phase order the wiring registers.
 _EXPECTED_ORDER = [
     "system_prompt",
     "session_start",
@@ -218,12 +218,12 @@ class _RecordingSwap(LoopPhase):
 
 
 # ----------------------------------------------------------------------
-# 1 -- default wiring: the exact historical order, all active in GENERAL
+# 1 -- default wiring: the canonical order, all active in GENERAL
 # ----------------------------------------------------------------------
 
 
 def test_default_general_phase_order(loop):
-    """The wiring registers the built-ins in the hard-coded call order."""
+    """The wiring registers the built-ins in the canonical call order."""
     assert loop.phase_registry.names() == _EXPECTED_ORDER
     assert [p.name for p in loop.phase_registry.pipeline(AgentMode.GENERAL)] \
         == _EXPECTED_ORDER

@@ -1,31 +1,22 @@
-# ea-connector-irc
+# IRC
 
-System-default IRC connector plugin for Encre Agent.
+Connects Encre Agent to IRC channels and private messages.
 
-Bridges Encre Agent into IRC networks over RFC 1459-style sockets: the
-adapter registers a nick, joins the configured channel, answers PING with
-PONG, and routes PRIVMSG traffic to the agent. Outbound text is stripped
-of markdown, split by byte count to respect the 510-byte line limit, and
-paced to stay clear of server flood limits. Ships as a plugin so the
-connector lifecycle (registration, start/stop, teardown) follows the
-plugin system instead of being compiled into the core gateway.
+## What it does
 
-The adapter is dependency-free — the protocol is implemented directly on
-Python's standard-library asyncio sockets.
+An IRC platform adapter that is **dependency-free**: the IRC protocol is implemented directly on top of Python's standard-library asyncio sockets, so no third-party IRC client is required. It speaks RFC 1459 style messages over a single TCP (optionally TLS) socket.
+
+- **Inbound:** the receive loop reads CRLF-delimited protocol lines, answers `PING` with `PONG`, watches for the `001 RPL_WELCOME` reply that completes registration, and routes `PRIVMSG` traffic into a `MessageEvent` addressed to either the channel name or the sender's nick.
+- **Outbound:** agent text is stripped of markdown, split by byte count to respect the IRC line limit, and sent as separate `PRIVMSG`s paced to stay clear of server flood limits.
+
+## How to use
+
+Enable the IRC connector in the gateway config and set the server host/port (and optionally TLS). The adapter then joins channels and handles private messages.
 
 ## Configuration
 
-Required environment variables (or per-adapter settings):
+None required beyond the gateway platform config (`platforms.irc.extra`: host, port, nick, TLS). No extra optional dependencies.
 
-- `IRC_SERVER` — IRC server hostname (e.g. `irc.libera.chat`)
-- `IRC_CHANNEL` — channel to join (e.g. `#encre`)
+## Requirements
 
-Optional extras: `IRC_PORT` (default 6697), `IRC_NICKNAME` (default
-`encre-bot`), `IRC_USE_TLS`, `IRC_SERVER_PASSWORD`,
-`IRC_NICKSERV_PASSWORD`, `IRC_ALLOWED_USERS` / `IRC_ALLOW_ALL_USERS`,
-`IRC_HOME_CHANNEL`, `IRC_HOME_CHANNEL_NAME`, and the `max_message_length`
-key under `platforms.irc` in `config.yaml`.
-
-An empty allowlist allows every nick: IRC nicks are self-declared rather
-than authenticated, so the allowlist is the only local defence against a
-spoofed sender. Run `encre gateway setup` for the interactive wizard.
+Bundled with Encre Agent; stdlib-only, no extra pip dependencies.

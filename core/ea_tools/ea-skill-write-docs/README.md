@@ -1,25 +1,24 @@
-# ea-skill-write-docs
+# Write Docs
 
-EA (Encre Agent) system-default skill package.
+Writes technical documentation from the real source code — never from assumptions.
 
-| Field | Value |
-| --- | --- |
-| Skill | `write-docs` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A documentation skill that produces API references, READMEs, ADRs, changelogs, tutorials, and runbooks grounded in the actual code.
 
-```
-ea-skill-write-docs/
-  pyproject.toml
-  ea_skill_write_docs/
-    __init__.py
-    plugin.py
-    skills/
-      write-docs/   # SKILL.md + references/assets
-```
+- **Read the source first** — never document from assumptions or memory.
+- **Confirm signatures, defaults, parameters, and error behavior** against the code.
+- **Map the public surface** — what is exported, what callers depend on.
+- **Identify the audience** to pick the right depth and structure.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it on "document this module", "write an API reference", "add a README", or "create a changelog". Workflow: read the source, map the public surface, identify the audience, then write.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

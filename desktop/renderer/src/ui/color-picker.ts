@@ -1,4 +1,26 @@
 /**
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ * 
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
+/**
  * The app's shared "pick a color" control — a real color picker, not a list
  * of presets.
  *
@@ -18,16 +40,9 @@
 
 import { placeDropdown } from "./dropdown.js";
 import { registerSurface } from "../core/scope.js";
+import { escapeAttr as esc } from "../core/text.js";
 
 export const DEFAULT_COLOR = "#4f9eff";
-
-function esc(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
 
 /** `#abc` -> `#aabbcc`; returns null for anything that is not a hex color. */
 export function normalizeHex(raw: string): string | null {
@@ -148,7 +163,7 @@ function bindOutsideClickClose(): void {
 }
 
 /** Normalized drag helper: reports pointer position as 0..1 fractions of the
- *  element's box, from pointerdown through capture to release. */
+ * element's box, from pointerdown through capture to release. */
 function dragNormalized(el: HTMLElement, onMove: (x: number, y: number) => void): void {
   el.addEventListener("pointerdown", (e) => {
     e.preventDefault();

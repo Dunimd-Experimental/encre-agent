@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -98,21 +98,17 @@ from typing import Any, Dict, List, Optional
 
 
 import httpx
+
 HTTPX_AVAILABLE = True
 
 
-from encre.gateway.config import Platform, PlatformConfig
+from encre.pluginapi import Platform, PlatformConfig
 
-from encre.gateway.platforms.base import (
-
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
-
     MessageEvent,
-
     MessageType,
-
     SendResult,
-
 )
 
 
@@ -120,7 +116,6 @@ logger = logging.getLogger(__name__)
 
 
 class _FatalStreamError(Exception):
-
     """Terminal signal that the inbound stream cannot be fixed by retrying.
 
     Raised by :meth:`NtfyAdapter._consume_stream` when ntfy rejects the
@@ -181,13 +176,11 @@ def _build_auth_header(token: str) -> Dict[str, str]:
     """
 
     if not token:
-
         return {}
 
     token = token.strip()
 
     if not token:
-
         return {}
     # A colon marks "user:pass"; anything else is an opaque Bearer secret.
 
@@ -225,13 +218,11 @@ def _truncate_body(message: str, *, context: str) -> bytes:
     """
 
     if len(message) > MAX_MESSAGE_LENGTH:
-
         logger.warning(
-
             "%s: truncating message from %d to %d chars (ntfy limit)",
-
-            context, len(message), MAX_MESSAGE_LENGTH,
-
+            context,
+            len(message),
+            MAX_MESSAGE_LENGTH,
         )
 
     return message[:MAX_MESSAGE_LENGTH].encode("utf-8")
@@ -251,7 +242,6 @@ def check_requirements() -> bool:
     """
 
     if not HTTPX_AVAILABLE:
-
         return False
 
     topic = os.getenv("NTFY_TOPIC", "").strip()
@@ -304,7 +294,6 @@ def is_connected(config) -> bool:
 
 
 class NtfyAdapter(BasePlatformAdapter):
-
     """ntfy adapter bridging a topic into Encre's gateway session pipeline.
 
     Inbound: a background task holds one streaming
@@ -337,7 +326,6 @@ class NtfyAdapter(BasePlatformAdapter):
     MAX_MESSAGE_LENGTH = MAX_MESSAGE_LENGTH
 
     def __init__(self, config: PlatformConfig):
-
         """Bind the adapter to its config without opening any connection.
 
         Args:
@@ -358,25 +346,11 @@ class NtfyAdapter(BasePlatformAdapter):
 
         extra = config.extra or {}
 
-        self._server: str = (
-
-            extra.get("server")
-
-            or os.getenv("NTFY_SERVER_URL", DEFAULT_SERVER)
-
-        ).rstrip("/")
+        self._server: str = (extra.get("server") or os.getenv("NTFY_SERVER_URL", DEFAULT_SERVER)).rstrip("/")
 
         self._topic: str = extra.get("topic") or os.getenv("NTFY_TOPIC", "")
 
-        self._publish_topic: str = (
-
-            extra.get("publish_topic")
-
-            or os.getenv("NTFY_PUBLISH_TOPIC", "")
-
-            or self._topic
-
-        )
+        self._publish_topic: str = extra.get("publish_topic") or os.getenv("NTFY_PUBLISH_TOPIC", "") or self._topic
 
         self._token: str = extra.get("token") or os.getenv("NTFY_TOKEN", "")
 
@@ -391,7 +365,6 @@ class NtfyAdapter(BasePlatformAdapter):
     # -- Connection lifecycle -----------------------------------------------
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
-
         """Start the ntfy subscription and report readiness.
 
         Creates the shared HTTP client and spawns the background reconnection
@@ -414,13 +387,11 @@ class NtfyAdapter(BasePlatformAdapter):
         """
 
         if not HTTPX_AVAILABLE:
-
             logger.warning("[%s] httpx not installed. Run: pip install httpx", self.name)
 
             return False
 
         if not self._topic:
-
             logger.warning("[%s] NTFY_TOPIC not configured", self.name)
 
             return False
@@ -435,18 +406,16 @@ class NtfyAdapter(BasePlatformAdapter):
 
             self._mark_connected()
 
-            logger.info("[%s] Connected 鈥?subscribing to %s/%s", self.name, self._server, self._topic)
+            logger.info("[%s] Connected —subscribing to %s/%s", self.name, self._server, self._topic)
 
             return True
 
         except Exception as e:
-
             logger.error("[%s] Failed to connect: %s", self.name, e)
 
             return False
 
     async def _run_stream(self) -> None:
-
         """Background loop that keeps the ntfy subscription alive.
 
         Re-opens :meth:`_consume_stream` after every failure, sleeping the
@@ -473,9 +442,7 @@ class NtfyAdapter(BasePlatformAdapter):
         headers = self._auth_headers()
 
         while self._running:
-
             try:
-
                 logger.debug("[%s] Opening stream to %s", self.name, url)
 
                 stream_start = time.monotonic()
@@ -483,32 +450,26 @@ class NtfyAdapter(BasePlatformAdapter):
                 await self._consume_stream(url, headers)
 
             except asyncio.CancelledError:
-
                 return
 
             except _FatalStreamError:
-
                 self._running = False
 
                 return
 
             except Exception as e:
-
                 if not self._running:
-
                     return
 
                 logger.warning("[%s] Stream error: %s", self.name, e)
 
             if not self._running:
-
                 return
 
             # A stream that outlives 60s proves the link is healthy, so the
             # backoff ladder is allowed to start over from the shortest delay.
 
             if time.monotonic() - stream_start >= 60.0:
-
                 backoff_idx = 0
 
             delay = RECONNECT_BACKOFF[min(backoff_idx, len(RECONNECT_BACKOFF) - 1)]
@@ -520,7 +481,6 @@ class NtfyAdapter(BasePlatformAdapter):
             backoff_idx += 1
 
     async def _consume_stream(self, url: str, headers: Dict[str, str]) -> None:
-
         """Hold one streaming subscription and dispatch decoded messages.
 
         ``poll=false`` makes ntfy keep the response open and emit periodic
@@ -552,59 +512,37 @@ class NtfyAdapter(BasePlatformAdapter):
         params = {"poll": "false"}
 
         async with self._http_client.stream(
-
             "GET",
-
             url,
-
             headers=headers,
-
             params=params,
-
             timeout=httpx.Timeout(connect=15.0, read=STREAM_TIMEOUT_SECONDS, write=15.0, pool=15.0),
-
         ) as response:
-
             if response.status_code == 401:
-
                 logger.error(
-
-                    "[%s] Authentication failed (401) 鈥?stopping reconnect loop. Check NTFY_TOKEN.",
-
+                    "[%s] Authentication failed (401) —stopping reconnect loop. Check NTFY_TOKEN.",
                     self.name,
-
                 )
 
                 self._set_fatal_error(
-
                     "ntfy_unauthorized",
-
                     "ntfy server rejected auth (401). Check NTFY_TOKEN.",
-
                     retryable=False,
-
                 )
 
                 raise _FatalStreamError("401 Unauthorized")
 
             if response.status_code == 404:
-
                 logger.error(
-
-                    "[%s] Topic not found (404): %s 鈥?stopping reconnect loop.",
-
-                    self.name, self._topic,
-
+                    "[%s] Topic not found (404): %s —stopping reconnect loop.",
+                    self.name,
+                    self._topic,
                 )
 
                 self._set_fatal_error(
-
                     "ntfy_topic_not_found",
-
                     f"ntfy topic '{self._topic}' returned 404. Check NTFY_TOPIC.",
-
                     retryable=False,
-
                 )
 
                 raise _FatalStreamError("404 Not Found")
@@ -612,19 +550,15 @@ class NtfyAdapter(BasePlatformAdapter):
             response.raise_for_status()
 
             async for line in response.aiter_lines():
-
                 if not self._running:
-
                     return
 
                 line = line.strip()
 
                 if not line:
-
                     continue
 
                 try:
-
                     event = json.loads(line)
 
                 except json.JSONDecodeError:
@@ -634,11 +568,9 @@ class NtfyAdapter(BasePlatformAdapter):
                     continue
 
                 if event.get("event") == "message":
-
                     await self._on_message(event)
 
     async def disconnect(self) -> None:
-
         """Tear down the subscription and release the shared HTTP client.
 
         Ordering matters: ``_running`` is cleared first so the stream loop
@@ -659,21 +591,17 @@ class NtfyAdapter(BasePlatformAdapter):
         self._mark_disconnected()
 
         if self._stream_task:
-
             self._stream_task.cancel()
 
             try:
-
                 await self._stream_task
 
             except asyncio.CancelledError:
-
                 pass
 
             self._stream_task = None
 
         if self._http_client:
-
             await self._http_client.aclose()
 
             self._http_client = None
@@ -685,7 +613,6 @@ class NtfyAdapter(BasePlatformAdapter):
     # -- Inbound message processing -----------------------------------------
 
     async def _on_message(self, event: Dict[str, Any]) -> None:
-
         """Turn one ntfy ``message`` frame into a gateway ``MessageEvent``.
 
         Pipeline: dedup by ``id`` -> drop self-echoes via :data:`_ECHO_TAG` ->
@@ -708,7 +635,6 @@ class NtfyAdapter(BasePlatformAdapter):
         msg_id = event.get("id") or uuid.uuid4().hex
 
         if self._is_duplicate(msg_id):
-
             logger.debug("[%s] Duplicate message %s, skipping", self.name, msg_id)
 
             return
@@ -718,7 +644,6 @@ class NtfyAdapter(BasePlatformAdapter):
         tags = event.get("tags") or []
 
         if _ECHO_TAG in tags:
-
             logger.debug("[%s] Skipping own message (echo tag)", self.name)
 
             return
@@ -726,7 +651,6 @@ class NtfyAdapter(BasePlatformAdapter):
         text = (event.get("message") or "").strip()
 
         if not text:
-
             logger.debug("[%s] Empty message body, skipping", self.name)
 
             return
@@ -750,30 +674,17 @@ class NtfyAdapter(BasePlatformAdapter):
         user_name = topic
 
         source = self.build_source(
-
             chat_id=topic,
-
             chat_name=topic,
-
             chat_type="dm",
-
             user_id=user_id,
-
             user_name=user_name,
-
         )
 
         unix_ts = event.get("time")
 
         try:
-
-            timestamp = (
-
-                datetime.fromtimestamp(int(unix_ts), tz=timezone.utc)
-
-                if unix_ts else datetime.now(tz=timezone.utc)
-
-            )
+            timestamp = datetime.fromtimestamp(int(unix_ts), tz=timezone.utc) if unix_ts else datetime.now(tz=timezone.utc)
 
         except (ValueError, OSError, TypeError):
             # Out-of-range or non-numeric timestamps come from misconfigured
@@ -782,19 +693,12 @@ class NtfyAdapter(BasePlatformAdapter):
             timestamp = datetime.now(tz=timezone.utc)
 
         message_event = MessageEvent(
-
             text=text,
-
             message_type=MessageType.TEXT,
-
             source=source,
-
             message_id=msg_id,
-
             raw_message=event,
-
             timestamp=timestamp,
-
         )
 
         logger.debug("[%s] Message on topic %s: %s", self.name, topic, text[:80])
@@ -804,7 +708,6 @@ class NtfyAdapter(BasePlatformAdapter):
     # -- Deduplication ------------------------------------------------------
 
     def _is_duplicate(self, msg_id: str) -> bool:
-
         """Record a message id and report whether it had already been seen.
 
         ntfy redelivers on stream reconnect, so the same ``id`` can arrive
@@ -830,13 +733,11 @@ class NtfyAdapter(BasePlatformAdapter):
         now = time.time()
 
         if len(self._seen_messages) > DEDUP_MAX_SIZE:
-
             cutoff = now - DEDUP_WINDOW_SECONDS
 
             self._seen_messages = {k: v for k, v in self._seen_messages.items() if v > cutoff}
 
         if msg_id in self._seen_messages:
-
             return True
 
         self._seen_messages[msg_id] = now
@@ -846,19 +747,12 @@ class NtfyAdapter(BasePlatformAdapter):
     # -- Outbound messaging -------------------------------------------------
 
     async def send(
-
         self,
-
         chat_id: str,
-
         content: str,
-
         reply_to: Optional[str] = None,
-
         metadata: Optional[Dict[str, Any]] = None,
-
     ) -> SendResult:
-
         """Publish ``content`` to the ntfy publish topic.
 
         This is the outbound hook consumed by
@@ -892,7 +786,6 @@ class NtfyAdapter(BasePlatformAdapter):
         publish_topic = metadata.get("publish_topic") or self._publish_topic or chat_id
 
         if not self._http_client:
-
             return SendResult(success=False, error="HTTP client not initialized")
 
         url = f"{self._server}/{publish_topic}"
@@ -900,43 +793,34 @@ class NtfyAdapter(BasePlatformAdapter):
         markdown_enabled = (self.config.extra or {}).get("markdown", False)
 
         headers = {
-
             **self._auth_headers(),
-
             "Content-Type": "text/plain; charset=utf-8",
-
             "X-Tags": _ECHO_TAG,
-
         }
 
         if markdown_enabled:
-
             headers["X-Markdown"] = "true"
 
         if len(content) > self.MAX_MESSAGE_LENGTH:
-
             logger.warning(
-
                 "[%s] Message truncated from %d to %d chars (ntfy limit)",
-
-                self.name, len(content), self.MAX_MESSAGE_LENGTH,
-
+                self.name,
+                len(content),
+                self.MAX_MESSAGE_LENGTH,
             )
 
-        body = content[:self.MAX_MESSAGE_LENGTH]
+        body = content[: self.MAX_MESSAGE_LENGTH]
 
         try:
-
             resp = await self._http_client.post(
-
-                url, content=body.encode("utf-8"), headers=headers, timeout=15.0,
-
+                url,
+                content=body.encode("utf-8"),
+                headers=headers,
+                timeout=15.0,
             )
 
             if resp.status_code < 300:
-
                 try:
-
                     data = resp.json()
 
                     returned_id = data.get("id") or uuid.uuid4().hex[:12]
@@ -956,17 +840,14 @@ class NtfyAdapter(BasePlatformAdapter):
             return SendResult(success=False, error=f"HTTP {resp.status_code}: {body_text[:200]}")
 
         except httpx.TimeoutException:
-
             return SendResult(success=False, error="Timeout publishing to ntfy")
 
         except Exception as e:
-
             logger.error("[%s] Send error: %s", self.name, e)
 
             return SendResult(success=False, error=str(e))
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
-
         """No-op: ntfy has no typing indicator primitive.
 
         Kept as an explicit method so the gateway runner can call it
@@ -983,7 +864,6 @@ class NtfyAdapter(BasePlatformAdapter):
         pass
 
     async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
-
         """Describe a chat id without contacting the ntfy server.
 
         ntfy exposes no chat metadata endpoint, so the topic name is the only
@@ -1001,7 +881,6 @@ class NtfyAdapter(BasePlatformAdapter):
     # -- Helpers ------------------------------------------------------------
 
     def _auth_headers(self) -> Dict[str, str]:
-
         """Return request headers, adding ``Authorization`` when a token is set.
 
         Delegates to :func:`_build_auth_header` so the adapter and the
@@ -1023,7 +902,6 @@ class NtfyAdapter(BasePlatformAdapter):
 
 
 def _env_enablement() -> dict | None:
-
     """Seed ``PlatformConfig.extra`` from environment during config load.
 
     Called by the platform registry's env-enablement hook before adapter
@@ -1049,27 +927,21 @@ def _env_enablement() -> dict | None:
     topic = os.getenv("NTFY_TOPIC", "").strip()
 
     if not topic:
-
         return None
 
     seed: dict = {
-
         "topic": topic,
-
         "server": os.getenv("NTFY_SERVER_URL", DEFAULT_SERVER).rstrip("/"),
-
     }
 
     publish_topic = os.getenv("NTFY_PUBLISH_TOPIC", "").strip()
 
     if publish_topic:
-
         seed["publish_topic"] = publish_topic
 
     token = os.getenv("NTFY_TOKEN", "").strip()
 
     if token:
-
         seed["token"] = token
 
     markdown = os.getenv("NTFY_MARKDOWN", "").strip().lower()
@@ -1083,36 +955,23 @@ def _env_enablement() -> dict | None:
     home = os.getenv("NTFY_HOME_CHANNEL", "").strip() or topic
 
     if home:
-
         seed["home_channel"] = {
-
             "chat_id": home,
-
             "name": os.getenv("NTFY_HOME_CHANNEL_NAME", home),
-
         }
 
     return seed
 
 
 async def _standalone_send(
-
     pconfig,
-
     chat_id: str,
-
     message: str,
-
     *,
-
     thread_id: Optional[str] = None,
-
     media_files: Optional[List[str]] = None,
-
     force_document: bool = False,
-
 ) -> Dict[str, Any]:
-
     """Out-of-process publish for cron jobs and send-message tooling.
 
     Used by ``tools/send_message_tool._send_via_adapter`` and the cron
@@ -1142,35 +1001,21 @@ async def _standalone_send(
     """
 
     if not HTTPX_AVAILABLE:
-
         return {"error": "ntfy standalone send: httpx not installed"}
 
     extra = getattr(pconfig, "extra", {}) or {}
 
-    server = (
-
-        extra.get("server")
-
-        or os.getenv("NTFY_SERVER_URL", DEFAULT_SERVER)
-
-    ).rstrip("/")
+    server = (extra.get("server") or os.getenv("NTFY_SERVER_URL", DEFAULT_SERVER)).rstrip("/")
 
     publish_topic = (
-
         chat_id
-
         or extra.get("publish_topic")
-
         or os.getenv("NTFY_PUBLISH_TOPIC", "").strip()
-
         or extra.get("topic")
-
         or os.getenv("NTFY_TOPIC", "").strip()
-
     )
 
     if not publish_topic:
-
         return {"error": "ntfy standalone send: NTFY_TOPIC not configured"}
 
     token = extra.get("token") or os.getenv("NTFY_TOKEN", "")
@@ -1182,7 +1027,6 @@ async def _standalone_send(
     headers = {"Content-Type": "text/plain; charset=utf-8", "X-Tags": _ECHO_TAG, **_build_auth_header(token)}
 
     if markdown_enabled:
-
         headers["X-Markdown"] = "true"
 
     body = _truncate_body(message, context="ntfy standalone")
@@ -1190,34 +1034,27 @@ async def _standalone_send(
     url = f"{server}/{publish_topic}"
 
     try:
-
         async with httpx.AsyncClient(timeout=15.0) as client:
-
             resp = await client.post(url, content=body, headers=headers)
 
         if resp.status_code >= 300:
-
             return {"error": f"ntfy HTTP {resp.status_code}: {resp.text[:200]}"}
 
         try:
-
             data = resp.json()
 
             msg_id = data.get("id") or uuid.uuid4().hex[:12]
 
         except Exception:
-
             msg_id = uuid.uuid4().hex[:12]
 
         return {"success": True, "platform": "ntfy", "chat_id": publish_topic, "message_id": msg_id}
 
     except Exception as e:
-
         return {"error": f"ntfy standalone send failed: {e}"}
 
 
 def _build_adapter(config):
-
     """Registry factory for :class:`NtfyAdapter`.
 
     Args:
@@ -1230,4 +1067,3 @@ def _build_adapter(config):
     """
 
     return NtfyAdapter(config)
-

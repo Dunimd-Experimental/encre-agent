@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -128,7 +128,7 @@ class TestAnthropicBackend:
     def test_verify_anthropic_thinking_capability(self):
         """Validate that the Anthropic backend reports extended thinking support.
 
-        This is a focused regression check: even if create_backend succeeded, the thinking
+        This is a focused check: even if create_backend succeeded, the thinking
         capability predicate must remain True, since downstream prompt-assembler logic gates
         its behaviour on this flag.
         """
@@ -142,13 +142,13 @@ class TestAnthropicBackend:
 
 
 class TestDeepSeekBackend:
-    """Engineered to validate DeepSeek backend factory creation and deprecated-model aliasing.
+    """Engineered to validate DeepSeek backend factory creation and model-name aliasing.
 
     This test class exercises the ``create_backend("deepseek", ...)`` path across 2 scenarios
     to ensure the backend reports correct tool-calling support, the 1,048,576-token context
-    window, and that the legacy ``deepseek-chat`` model name is automatically remapped to
-    ``deepseek-v4-flash``. The aliasing behaviour is critical so that old config entries do
-    not break at runtime.
+    window, and that the ``deepseek-chat`` model name is automatically remapped to
+    ``deepseek-v4-flash``. The aliasing keeps config entries that still reference the older
+    name working without a manual edit.
     """
 
     def test_verify_deepseek_backend_creation(self):
@@ -163,14 +163,14 @@ class TestDeepSeekBackend:
         assert be.context_window_size() == 1048576, "DeepSeek context window must match the 1,048,576-token spec."
 
     def test_verify_deepseek_model_alias_resolution(self):
-        """Validate that the deprecated deepseek-chat model name resolves to deepseek-v4-flash.
+        """Validate that the deepseek-chat model name resolves to deepseek-v4-flash.
 
-        The factory applies a backward-compatibility alias so callers who supply the legacy
+        The factory applies a compatibility alias so callers who supply the older
         name receive the current model identifier. The assertion confirms the alias mapping
         is applied before the value is stored on the instance.
         """
         be = create_backend("deepseek", model="deepseek-chat", api_key="sk-fake")
-        assert be.model == "deepseek-v4-flash", "Legacy deepseek-chat must be aliased to deepseek-v4-flash."
+        assert be.model == "deepseek-v4-flash", "deepseek-chat must be aliased to deepseek-v4-flash."
 
 
 # ===========================================================================

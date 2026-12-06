@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -28,9 +28,9 @@ from __future__ import annotations
 ``submit_review`` blocks the turn until the user decides. When the turn is
 cancelled the blocked call is torn down and ``_finalize_cancelled_turn``
 tombstones the orphan tool_use, but the review record itself stayed
-``status="review"`` forever -- so the desktop card kept showing an
-"waiting for answer" badge with live 取消/执行 buttons for a decision nobody
-was waiting on any more.
+``status="review"`` forever -- so the desktop card kept showing a "waiting for
+answer" badge with live 取消/执行 buttons for a decision nobody was waiting on
+any more.
 
 These cover the three layers of the fix: the loop retires the record and
 stashes the notice the run loop echoes, the wire projection carries the
@@ -76,11 +76,11 @@ def _pending_review(status: str = "review") -> dict:
     return {
         "review_id": "abc123",
         "content": "draft plan",
-        "file_path": "/tmp/plan.md",
+        "file_path": "/tmp/review.md",
         "dir_path": "/tmp/reviews/abc123",
-        "mode": "plan",
+        "mode": "goal",
         "status": status,
-        "files": [{"path": "/tmp/plan.md", "label": "plan.md"}],
+        "files": [{"path": "/tmp/review.md", "label": "review.md"}],
         "feedback": "",
     }
 
@@ -156,18 +156,18 @@ def test_cancel_pending_review_drops_the_wakeup_handle():
 def test_artifact_label_is_the_real_file_name(tmp_path):
     """A model-supplied label is decoration -- the card titles each artifact
     with its actual file name, so "（一页）"-style suffixes never reach the UI."""
-    md = tmp_path / "plan_probe.md"
+    md = tmp_path / "review_probe.md"
     md.write_text("# plan\n", encoding="utf-8")
     loop = _make_loop()
 
     review = loop._build_review_from_args(
         {"files": [{"path": str(md), "label": "Encre Agent 项目目标计划（一页）"}], "summary": "s"},
-        "plan",
+        "goal",
         "client-7",
     )
 
     assert review is not None
-    assert review.files == [{"path": os.path.normpath(str(md)), "label": "plan_probe.md"}]
+    assert review.files == [{"path": os.path.normpath(str(md)), "label": "review_probe.md"}]
     # The card anchors on the renderer-side call id so it renders in the turn
     # that asked for the decision instead of at the transcript tail.
     assert review.call_id == "client-7"
@@ -188,7 +188,7 @@ def test_resolve_review_wakes_the_blocked_submit():
 
     loop = _make_loop()
     loop.session.metadata["reviews"] = [_pending_review("review")]
-    loop.set_mode("plan")
+    loop.set_mode("goal")
     loop._review_event = asyncio.Event()
     loop._review_decision = None
 
@@ -196,22 +196,22 @@ def test_resolve_review_wakes_the_blocked_submit():
     assert loop._review_event.is_set()
     assert loop._review_decision == (True, "")
     assert loop.session.metadata["reviews"][0]["status"] == "approved"
-    assert loop.plan_gate_released is True
-    assert loop.config.slash_command_mode == "plan"
+    assert loop.mode_gate_released is True
+    assert loop.config.slash_command_mode == "goal"
 
 
-def test_re_entering_plan_mode_rearms_the_write_gate():
+def test_re_entering_mode_mgr_rearms_the_write_gate():
     """The release authorises one implementation pass, not the mode forever."""
     loop = _make_loop()
     loop.session.metadata["reviews"] = [_pending_review("review")]
-    loop.set_mode("plan")
+    loop.set_mode("goal")
     loop.resolve_review("abc123", approved=True)
-    assert loop.plan_gate_released is True
+    assert loop.mode_gate_released is True
 
-    loop.set_mode("plan")
-    assert loop.plan_gate_released is False
+    loop.set_mode("goal")
+    assert loop.mode_gate_released is False
     loop.set_mode("")
-    assert loop.plan_gate_released is False
+    assert loop.mode_gate_released is False
 
 
 def test_resolve_review_without_a_waiter_only_records():
@@ -244,7 +244,7 @@ def test_live_pending_review_requires_a_blocked_waiter():
 
     loop._current_review = SimpleNamespace(
         review_id="abc123", status="review",
-        __dict__={"review_id": "abc123", "status": "review", "mode": "plan"},
+        __dict__={"review_id": "abc123", "status": "review", "mode": "goal"},
     )
     live = loop.live_pending_review()
     assert live is not None and live["review_id"] == "abc123"
@@ -260,11 +260,11 @@ def test_live_pending_review_requires_a_blocked_waiter():
 class _StubManager:
     """SessionManager stand-in with the real accessor contract.
 
-    ``list_sessions()`` returns renderer *dicts*; only ``get_session()``
-    yields a SessionInfo.  Both review resolvers used to iterate
-    ``list_sessions()`` and read ``.session_id`` off each row, which raised
-    ``AttributeError: 'dict' object has no attribute 'session_id'`` and made
-    every 执行/取消 click die inside the handler.
+    ``list_sessions()`` returns renderer *dicts*; only ``get_session()`` yields
+    a SessionInfo. Both review resolvers used to iterate ``list_sessions()`` and
+    read ``.session_id`` off each row, which raised ``AttributeError: 'dict'
+    object has no attribute 'session_id'`` and made every 执行/取消 click die
+    inside the handler.
     """
 
     def __init__(self, info) -> None:
@@ -298,17 +298,17 @@ def test_resolve_loop_uses_get_session_not_renderer_rows():
 # ── wire: the echo carries the real status ─────────────────────────────
 
 
-def test_plan_review_frame_projects_the_record_status():
-    """``__plan_review__`` must not hardcode "review" -- the client merges the
+def test_review_frame_projects_the_record_status():
+    """``__review__`` must not hardcode "review" -- the client merges the
     frame status over the record, so a cancelled echo has to say "cancelled"."""
     from encre.events.wire import _project_system_message
     from encre.utils.types import create_system_message
 
     record = _pending_review("cancelled")
-    frame = _project_system_message(create_system_message(f"__plan_review__:{json.dumps(record)}", kind="plan"))
+    frame = _project_system_message(create_system_message(f"__review__:{json.dumps(record)}", kind="goal"))
 
     assert frame is not None
-    assert frame.name == "plan_review"
+    assert frame.name == "review"
     assert frame.payload["status"] == "cancelled"
     assert frame.payload["review"]["review_id"] == "abc123"
 
@@ -317,16 +317,25 @@ def test_plan_review_frame_projects_the_record_status():
 
 
 class _StubPermissionHandler:
-    """Minimal stand-in for what ``_h_plan_approve`` touches on ``self``."""
+    """Minimal stand-in for what the approval handlers touch on ``self``."""
 
     def __init__(self, loop) -> None:
         from encre.protocol.handlers.permissions import PermissionHandlers
 
-        self._h_plan_approve = PermissionHandlers._h_plan_approve.__get__(self)
+        # Review approval lives on the spec surface: goal mode has no
+        # approval step and no separate plan-approval handler.
+        self._h_spec_approve = PermissionHandlers._h_spec_approve.__get__(self)
+        self._h_spec_reject = PermissionHandlers._h_spec_reject.__get__(self)
         self._review_record = staticmethod(PermissionHandlers._review_record)
         self._loop = loop
         self._current_session_id = "s1"
         self.frames: list[tuple[str, dict]] = []
+
+    def _resolve_spec_engine(self, _session_id):
+        return SimpleNamespace(approve=lambda: None, current_spec=None)
+
+    def _get_or_create_session(self):  # pragma: no cover - not reached
+        raise AssertionError("session manager must not be touched")
 
     def _resolve_loop(self, _session_id):
         return self._loop
@@ -337,22 +346,24 @@ class _StubPermissionHandler:
 
 def test_approving_a_stale_review_retires_the_card():
     """A decision on a review nobody is blocked on (record still "review"
-    after its run was cancelled, or replayed from disk into a fresh turn)
-    must retire the card instead of claiming the model was resumed."""
+    after its run was cancelled, or replayed from disk into a fresh turn) must
+    retire the card instead of claiming the model was resumed."""
     loop = _make_loop()
     loop.session.metadata["reviews"] = [_pending_review("review")]
     handler = _StubPermissionHandler(loop)
 
     import asyncio
 
-    asyncio.run(handler._h_plan_approve(None, SimpleNamespace(
+    asyncio.run(handler._h_spec_approve(None, SimpleNamespace(
         session_id="s1", review_id="abc123", type="plan_approve",
     )))
 
     assert loop.session.metadata["reviews"][0]["status"] == "review"
-    echoes = [f for f in handler.frames if f[0] == "plan_review"]
-    assert len(echoes) == 1
-    assert echoes[0][1]["review"] is None
+    # Stale-card contract (post-merge): with nobody blocked on the
+    # review there is no loop to resume, so the handler emits nothing at all.
+    # The card is retired by the next session_ready rebuild, not by an echo.
+    echoes = [f for f in handler.frames if f[0] == "review"]
+    assert echoes == []
     assert not [f for f in handler.frames if f[0] == "mode_changed"]
 
 
@@ -364,21 +375,21 @@ def test_approving_a_live_review_executes():
 
     loop = _make_loop()
     loop.session.metadata["reviews"] = [_pending_review("review")]
-    loop.set_mode("plan")
+    loop.set_mode("goal")
     loop._review_event = asyncio.Event()
     loop._current_review = SimpleNamespace(
-        review_id="abc123", status="review", mode="plan",
-        __dict__={"review_id": "abc123", "status": "review", "mode": "plan"},
+        review_id="abc123", status="review", mode="goal",
+        __dict__={"review_id": "abc123", "status": "review", "mode": "goal"},
     )
     handler = _StubPermissionHandler(loop)
 
-    asyncio.run(handler._h_plan_approve(None, SimpleNamespace(
+    asyncio.run(handler._h_spec_approve(None, SimpleNamespace(
         session_id="s1", review_id="abc123", type="plan_approve",
     )))
 
     assert loop.session.metadata["reviews"][0]["status"] == "approved"
-    echoes = [f for f in handler.frames if f[0] == "plan_review"]
+    echoes = [f for f in handler.frames if f[0] == "review"]
     assert echoes[0][1]["status"] == "approved"
     assert not [f for f in handler.frames if f[0] == "mode_changed"]
-    assert loop.config.slash_command_mode == "plan"
-    assert loop.plan_gate_released is True
+    assert loop.config.slash_command_mode == "goal"
+    assert loop.mode_gate_released is True

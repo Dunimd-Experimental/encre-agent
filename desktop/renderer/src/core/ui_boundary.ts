@@ -1,4 +1,26 @@
 /**
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
+/**
  * Application-wide UI error boundary.
  *
  * One component — first-party or plugin-provided — must never be able to take
@@ -6,10 +28,9 @@
  * is recorded in one bounded registry, logged at most once per key per window,
  * and the caller gets its fallback (usually "render nothing for this item").
  *
- * This is the same pattern plugin slots already used, promoted to every
- * surface: chat items, session rows, market cards, settings panels, side
- * panels, scheduled surface renders, async plugin mounts and window-level
- * errors all report here.
+ * Every surface reports here: chat items, session rows, market cards, settings
+ * panels, side panels, scheduled surface renders, async plugin mounts and
+ * window-level errors.
  */
 
 export interface UiFault {
@@ -145,15 +166,6 @@ export function guardHtml(kind: string, key: string, fn: () => string, fallbackH
     reportUiFault(kind, key, e);
     noteFailure(id);
     return fallbackHtml;
-  }
-}
-
-/** Run a void render (surface paint / DOM update); isolate failures. */
-export function guardRender(kind: string, key: string, fn: () => void): void {
-  try {
-    fn();
-  } catch (e) {
-    reportUiFault(kind, key, e);
   }
 }
 

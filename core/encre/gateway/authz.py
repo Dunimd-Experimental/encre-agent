@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -26,7 +26,7 @@ from __future__ import annotations
 """Gateway authorization: decide, per inbound platform message, whether the
 sender is allowed to drive the agent.
 
-This module is the security gate at the very front of the gateway pipeline.  It
+This module is the security gate at the very front of the gateway pipeline. It
 runs inside :meth:`encre.gateway.platforms.base.BasePlatformAdapter.handle_message`,
 upstream of session resolution and of the Rust agent core, so a rejected message
 costs nothing beyond a lookup and never allocates an agent session.
@@ -34,13 +34,13 @@ costs nothing beyond a lookup and never allocates an agent session.
 The decision is a first-match-wins cascade:
 
 0. **Nothing configured -> allow.** If no per-platform flag, no allowlist, no
-   global flag, and no paired users exist, every sender is authorized.  This is
+   global flag, and no paired users exist, every sender is authorized. This is
    the default so that a fresh deployment that has not configured any policy
    keeps working instead of silently locking everyone out.
 1. **Per-platform allow-all** -- ``adapter_<name>_allow_all`` or
-   ``<NAME>_ALLOW_ALL_USERS``.  Widest platform-scoped opt-in.
+   ``<NAME>_ALLOW_ALL_USERS``. Widest platform-scoped opt-in.
 2. **Platform allowlist** -- ``adapter_<name>_allowed_users`` or
-   ``<NAME>_ALLOWED_USERS``, a comma-separated list of platform user ids.  The
+   ``<NAME>_ALLOWED_USERS``, a comma-separated list of platform user ids. The
    message's ``user_id`` or ``user_id_alt`` must be present.
 3. **DM pairing** -- the sender previously redeemed a code from
    :mod:`encre.gateway.pairing`, which binds ``(platform, user_id)`` to this
@@ -51,14 +51,14 @@ The decision is a first-match-wins cascade:
 
 Config sources: ``adapter_*`` / ``gateway_*`` keys in the encrypted settings
 store (read through :func:`encre.settings_manager.load_settings`) plus
-environment variables that override settings.  The env override is implemented
+environment variables that override settings. The env override is implemented
 as an uppercase-of-the-key lookup in :meth:`AuthorizationChecker._cfg`, so the
 same key name drives both layers without a second table.
 
-Design contract: the check is stateless per call.  Settings and the pairing
+Design contract: the check is stateless per call. Settings and the pairing
 store are re-read on every :meth:`AuthorizationChecker.is_authorized`, so an
 operator flipping a flag or a user pairing a device takes effect on the next
-message with no process restart.  The tradeoff is one settings read per inbound
+message with no process restart. The tradeoff is one settings read per inbound
 message; that is acceptable because the read is a cached JSON load and is far
 cheaper than the rejected path's alternative (running an agent turn).
 """
@@ -74,11 +74,11 @@ from encre.settings_manager import load_settings
 
 logger = logging.getLogger("encre.gateway.authz")
 
-# Layer identifiers.  They are compared as opaque strings by callers (the runner
+# Layer identifiers. They are compared as opaque strings by callers (the runner
 # logs them, the adapter may surface them in a reject notice), so they must stay
-# stable even if the cascade order changes.  Note that LAYER_DEFAULT_ALLOW is
-# emitted as the literal "default_allow" at its call site rather than as the
-# constant, so both spellings must be kept in sync.
+# stable even if the cascade order changes. LAYER_DEFAULT_ALLOW is emitted as
+# the literal "default_allow" at its call site rather than as the constant, so
+# both spellings must be kept in sync.
 LAYER_PLATFORM_ALLOW_ALL = "platform_allow_all"
 LAYER_ALLOWLIST = "allowlist"
 LAYER_PAIRING = "pairing"
@@ -86,8 +86,8 @@ LAYER_GLOBAL_ALLOW_ALL = "global_allow_all"
 LAYER_DENY = "deny"
 LAYER_DEFAULT_ALLOW = "default_allow"
 
-# Accepted spellings for a boolean config value.  YAML/env booleans arrive as
-# strings in practice, so both numeric and word forms are accepted.
+# Accepted spellings for a boolean config value. Settings and env booleans
+# arrive as strings in practice, so numeric and word forms are both accepted.
 _TRUE = {"1", "true", "yes", "on"}
 
 
@@ -97,13 +97,13 @@ class AuthzResult:
 
     Frozen because results are constructed once per message and then only read
     -- by the adapter (to decide whether to reply with a reject notice) and by
-    the logger (to attribute denials to a layer).  Freezing also makes a result
+    the logger (to attribute denials to a layer). Freezing also makes a result
     safe to hand to telemetry.
 
     Attributes:
         authorized: Whether the sender may proceed to session resolution and
             agent execution.
-        reason: One-line, log-safe explanation.  Never contains user content or
+        reason: One-line, log-safe explanation. Never contains user content or
             tokens; it is safe to print at INFO/WARNING level.
         layer: The cascade step that decided, one of the ``LAYER_*`` constants.
     """
@@ -122,7 +122,7 @@ class AuthorizationChecker:
     Adapters call :meth:`is_authorized` synchronously on the incoming event.
 
     Lifecycle: construct -> call :meth:`is_authorized` on every inbound message
-    -> discard.  There is no ``close()`` because the checker owns no resources;
+    -> discard. There is no ``close()`` because the checker owns no resources;
     the settings reader and the :class:`PairingStore` it holds are owned
     elsewhere and are only referenced.
 
@@ -133,10 +133,10 @@ class AuthorizationChecker:
 
     Args:
         pairing: Optional :class:`encre.gateway.pairing.PairingStore` used by
-            the pairing layer.  ``None`` disables that layer entirely and makes
+            the pairing layer. ``None`` disables that layer entirely and makes
             the "anything configured" probe skip the paired-user count.
         config_fn: Zero-argument callable returning the raw settings mapping.
-            Defaults to :func:`encre.settings_manager.load_settings`.  Injectable
+            Defaults to :func:`encre.settings_manager.load_settings`. Injectable
             so tests and embedded deployments can supply their own source
             without monkeypatching the settings module.
     """
@@ -148,7 +148,7 @@ class AuthorizationChecker:
     ) -> None:
         """Capture the pairing store and the settings reader for later cascade steps.
 
-        Stores the collaborators as-is without normalising or validating them,
+        Keeps the collaborators as-is without normalising or validating them,
         because :class:`AuthzResult` decisions are re-evaluated per inbound
         message from whatever the settings source returns at that moment.
         ``config_fn`` falls back to :func:`encre.settings_manager.load_settings`
@@ -178,7 +178,7 @@ class AuthorizationChecker:
 
         Swallowing every exception is deliberate: authorization must never turn
         a settings-store error (corrupt file, missing key, IO failure) into a
-        crash that stops all platforms.  A failed read degrades to "no settings",
+        crash that stops all platforms. A failed read degrades to "no settings",
         which the cascade treats as an unconfigured system.
 
         Returns:
@@ -194,7 +194,7 @@ class AuthorizationChecker:
         """Return ``True`` for a config value in the accepted true spellings.
 
         ``None`` and the empty string are false even though ``bool("")`` is false
-        anyway; the explicit check keeps intent visible for the callers that
+        anyway; the explicit check keeps the intent visible for callers that
         pass settings values of unknown type.
 
         Args:
@@ -209,8 +209,8 @@ class AuthorizationChecker:
     def _split_ids(raw: str) -> list[str]:
         """Split a comma-separated allowlist into trimmed, non-empty ids.
 
-        Allows ``"a, b, c"`` and ``"a,b,,c"`` shapes from YAML or the shell
-        without a malformed entry accidentally matching a blank user id.
+        Accepts ``"a, b, c"`` and ``"a,b,,c"`` shapes from YAML or the shell,
+        so a malformed entry can never match a blank user id.
 
         Args:
             raw: The allowlist string as stored in settings or env.
@@ -226,7 +226,7 @@ class AuthorizationChecker:
         The environment key is the settings key uppercased, so
         ``adapter_telegram_allow_all`` is overridden by
         ``ADAPTER_TELEGRAM_ALLOW_ALL`` and ``gateway_allow_all_users`` by
-        ``GATEWAY_ALLOW_ALL_USERS``.  This gives operators a single deployment
+        ``GATEWAY_ALLOW_ALL_USERS``. This gives operators a single deployment
         knob style for the whole gateway.
 
         Args:
@@ -244,7 +244,7 @@ class AuthorizationChecker:
     def _any_auth_configured(self, adapter_name: str, upper: str) -> bool:
         """Return whether any authorization policy is in effect.
 
-        This is the layer-0 probe.  Without it a brand-new installation would
+        This is the layer-0 probe. Without it a brand-new installation would
         fall through the whole cascade to the deny branch and reject every user,
         which is the wrong default: no policy means no gate.
 
@@ -260,22 +260,22 @@ class AuthorizationChecker:
         Returns:
             ``True`` when at least one policy source is present.
         """
-        # Per-platform settings
+        # Settings-based per-platform flags
         if self._truthy(self._cfg(f"adapter_{adapter_name}_allow_all")):
             return True
         if self._cfg(f"adapter_{adapter_name}_allowed_users"):
             return True
-        # Per-platform env vars
+        # Env-var per-platform flags
         if self._truthy(os.environ.get(f"{upper}_ALLOW_ALL_USERS")):
             return True
         if os.environ.get(f"{upper}_ALLOWED_USERS"):
             return True
-        # Global settings/env
+        # Global flags from settings or env
         if self._truthy(self._cfg("gateway_allow_all_users")):
             return True
         if self._truthy(os.environ.get("GATEWAY_ALLOW_ALL_USERS")):
             return True
-        # Pairing store with at least one paired user
+        # Any paired user counts as a configured policy
         if self._pairing is not None and self._pairing.list_paired():
             return True
         return False
@@ -286,13 +286,13 @@ class AuthorizationChecker:
         The layers are ordered by intent specificity: the narrowest opt-in
         (a per-platform allow-all) is checked before the broadest one (global
         allow-all), so that a deployment that enables both records the reason it
-        actually matched rather than a generic one.  The global flag comes
+        actually matched rather than a generic one. The global flag comes
         before deny but after pairing, which keeps pairing observable in logs
         even in a globally-open deployment.
 
         Args:
             source: Structured origin of the message, as produced by
-                :mod:`encre.gateway.session`.  Only ``user_id``,
+                :mod:`encre.gateway.session`. Only ``user_id``,
                 ``user_id_alt`` and ``platform`` are consumed here.
             adapter_name: The adapter's ``name`` (platform id, lowercase).
 
@@ -301,7 +301,7 @@ class AuthorizationChecker:
 
         Note:
             Both ``user_id`` and ``user_id_alt`` are considered for allowlist
-            and pairing.  ``user_id_alt`` exists because several vendors expose
+            and pairing. ``user_id_alt`` exists because several vendors expose
             a second stable identifier (e.g. an internal numeric id alongside a
             visible name), and requiring only one of them to match keeps those
             adapters from having to guess which id operators will whitelist.
@@ -310,19 +310,19 @@ class AuthorizationChecker:
         user_ids = {source.user_id, source.user_id_alt}
         user_ids.discard(None)
 
-        # Layer 0: no policy anywhere -> open gate, matching the pre-authorization
-        # behaviour so existing deployments are not locked out on upgrade.
+        # Layer 0: no policy anywhere -> open gate, so an unconfigured
+        # installation authorizes everyone instead of rejecting them all.
         if not self._any_auth_configured(adapter_name, upper):
             return AuthzResult(True, "no auth configured", "default_allow")
 
-        # 1. Per-platform allow-all.
+        # 1. Per-platform allow-all (settings, then env).
         if self._truthy(self._cfg(f"adapter_{adapter_name}_allow_all")):
             return AuthzResult(True, f"platform {adapter_name} allow-all", LAYER_PLATFORM_ALLOW_ALL)
         env_allow_all = os.environ.get(f"{upper}_ALLOW_ALL_USERS")
         if self._truthy(env_allow_all):
             return AuthzResult(True, f"platform {adapter_name} allow-all (env)", LAYER_PLATFORM_ALLOW_ALL)
 
-        # 2. Platform allowlist.  Settings win over env here: the settings value
+        # 2. Platform allowlist. Settings win over env here: the settings value
         # is preferred when both are set, so an operator can narrow a broad env
         # allowlist per platform without removing the env var.
         allowed_raw = self._cfg(f"adapter_{adapter_name}_allowed_users") or os.environ.get(
@@ -334,18 +334,18 @@ class AuthorizationChecker:
             if matched is not None:
                 return AuthzResult(True, f"allowlist ({adapter_name})", LAYER_ALLOWLIST)
 
-        # 3. DM pairing.  Iterating both ids makes pairing work for adapters
+        # 3. DM pairing. Iterating both ids makes pairing work for adapters
         # that only populate one of the two user-id fields.
         if self._pairing is not None:
             for uid in user_ids:
                 if uid and self._pairing.is_paired(source.platform, uid):
                     return AuthzResult(True, "paired", LAYER_PAIRING)
 
-        # 4. Global allow-all.
+        # 4. Global allow-all (settings, then env).
         if self._truthy(self._cfg("gateway_allow_all_users")):
             return AuthzResult(True, "global allow-all", LAYER_GLOBAL_ALLOW_ALL)
         if self._truthy(os.environ.get("GATEWAY_ALLOW_ALL_USERS")):
             return AuthzResult(True, "global allow-all (env)", LAYER_GLOBAL_ALLOW_ALL)
 
-        # 5. Default: deny.
+        # 5. No layer matched: deny.
         return AuthzResult(False, "not authorized", LAYER_DENY)

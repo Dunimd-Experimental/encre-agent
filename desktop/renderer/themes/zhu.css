@@ -1,0 +1,112 @@
+/**
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre.
+ * The Encre project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
+/* Theme skin "zhu" (朱砂) — cinnabar light: the whole surface ramp carries
+ * real warm parchment pigment (Qoder-style tinted paper), text ink is warm
+ * brown-black in the same hue, and the accent is a cinnabar red. Dark mode
+ * stays on the neutral charcoal ladder (only a whisper of warmth) with a
+ * pressed vermilion as accent. One file per skin; the mode ("light" /
+ * "dark") stays on [data-theme], the skin on [data-skin]. */
+
+/* ═══ 朱砂 · 浅（暖米纸面 / 暖墨 / 朱砂）═══ */
+html[data-skin="zhu"]:not([data-theme="dark"]) {
+  --paper-primary: #ffffff;
+  --surface-chassis: #efe9e3;
+  --surface-secondary: #f8f4f0;
+  --surface-input: #ffffff;
+  --surface-tertiary: #e5dcd4;
+  --text-primary: #2b2118;
+  --text-secondary: #6f6157;
+  --text-tertiary: #8a7c72;
+  --text-muted: #97897e;
+  --tool-text: #4e4238;
+  --accent: #b44a32;
+  --accent-hover: #973c28;
+  --accent-light: rgba(180, 74, 50, 0.12);
+  --accent-contrast: #ffffff;
+  --success: #208368;
+  --error: #ce2c31;
+  --warning: #ab6400;
+  --info-accent: #3a5bc7;
+  --focus-ring-accent: rgba(180, 74, 50, 0.55);
+  --focus-ring-halo-accent: rgba(180, 74, 50, 0.22);
+  --page: var(--surface-chassis);
+  --border: #d9cfc7;
+  --border-light: #e3dbd3;
+  --card-border: #d9cfc7;
+  --card-fill: rgba(255, 255, 255, 0.66);
+  --border-control: #cbbfb6;
+  --checkbox-border: #b2a69c;
+  --selection-bg: rgba(180, 74, 50, 0.16);
+  --seg-track: #e4dbd3;
+  --seg-inactive-text: #6f6157;
+  --seg-hover-text: #2b2118;
+  --seg-active-text-color: #2b2118;
+  --elev-sm: 0 1px 2px hsl(220 15% 8% / 0.06), 0 1px 1px hsl(220 15% 8% / 0.04);
+  --elev-md: 0 2px 4px hsl(220 15% 8% / 0.05), 0 8px 24px -8px hsl(220 15% 8% / 0.12);
+  --elev-lg: 0 4px 8px hsl(220 15% 8% / 0.04), 0 20px 48px -16px hsl(220 15% 8% / 0.18);
+  --elev-xl: 0 8px 16px hsl(220 15% 8% / 0.05), 0 32px 80px -24px hsl(220 15% 8% / 0.24);
+  /* ONE tint for every pane. Tiered densities were what made neighbouring
+     surfaces come out a different shade; the backdrop is blurred, so a single
+     value stays readable everywhere. */
+  --glass-tint: rgba(248, 245, 242, 0.45);
+}
+
+/* ═══ 朱砂 · 深（朱砂调黑：色相干净的深暖阶）═══ */
+html[data-skin="zhu"][data-theme="dark"] {
+  --paper-primary: #0e0e0e;
+  --surface-chassis: #191817;
+  --surface-secondary: #201e1d;
+  --surface-input: #201e1d;
+  --surface-tertiary: #282624;
+  --text-primary: #eeeeee;
+  --text-secondary: #b4b4b4;
+  --text-tertiary: #8a8a8a;
+  --text-muted: #6e6e6e;
+  --tool-text: #eeeeee;
+  --accent: #c65a42;
+  --accent-hover: #ad4e38;
+  --accent-light: rgba(198, 90, 66, 0.15);
+  --accent-contrast: #ffffff;
+  --success: #6fbf9a;
+  --error: #e08c82;
+  --warning: #d9b36c;
+  --info-accent: #93a9d6;
+  --focus-ring-accent: rgba(198, 90, 66, 0.58);
+  --focus-ring-halo-accent: rgba(198, 90, 66, 0.23);
+  --page: var(--surface-chassis);
+  --border: #3a3836;
+  --border-light: #312f2d;
+  --card-border: #3a3836;
+  --card-fill: rgba(255, 255, 255, 0.035);
+  --border-control: #474543;
+  --checkbox-border: #5e5c5a;
+  --selection-bg: rgba(198, 90, 66, 0.20);
+  --seg-track: #252322;
+  --seg-inactive-text: #b4b4b4;
+  --seg-hover-text: #eeeeee;
+  --seg-active-text-color: #eeeeee;
+  --elev-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --elev-md: 0 2px 6px rgba(0, 0, 0, 0.35), 0 10px 28px -10px rgba(0, 0, 0, 0.55);
+  --elev-lg: 0 4px 10px rgba(0, 0, 0, 0.35), 0 22px 52px -16px rgba(0, 0, 0, 0.65);
+  --elev-xl: 0 10px 24px rgba(0, 0, 0, 0.40), 0 36px 88px -24px rgba(0, 0, 0, 0.75);
+  --glass-tint: rgba(25, 24, 23, 0.52);
+}

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,7 +25,7 @@ from __future__ import annotations
 
 """Protocol layer: multi-session event routing to the agent runtime.
 
-Hosts :class:`EventRouter`, the bridge between channels (IM adapters via
+Hosts :class:`EventRouter`, the bridge linking channels (IM adapters via
 :mod:`encre.gateway.run`, the desktop client over WebSocket, the headless
 JSONL transport) and the agent sessions owned by
 :class:`encre.server.session_manager.SessionManager`.
@@ -64,37 +64,33 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from encre.model_selection import apply_target_models
-from encre.prompts.loader import PromptLoader
+from encre import PromptLoader
 from encre.server.session_manager import SessionState
-from encre.utils.types import (
-    AgentEvent,
-    Finish,
-    TextDelta,
-    ToolResult,
-)
+from encre import AgentEvent, TextDelta, ToolResult
+from encre import Finish
 
 if TYPE_CHECKING:
-    from encre.config import EncreConfig
+    from encre import EncreConfig
     from encre.server.session_manager import SessionManager
 
 logger = logging.getLogger("encre.protocol.session_router")
 
 # Adapter name used for the router's own rows in the durable pending-message
-# queue.  Distinct from real adapters so a startup replay can tell protocol
-# backlogs (desktop/automation submits) apart from IM adapter backlogs.
+# queue.  Distinct from real adapters so a startup replay can distinguish
+# protocol backlogs (desktop/automation submits) from IM adapter backlogs.
 _ROUTER_QUEUE_ADAPTER = "router"
 
-#: Module-level prompt loader, shared by every router. Prompt files are read
-#: only, so a single instance is safe to reuse across sessions.
+#: Module-level prompt loader, shared by every router. Prompt files are
+#: read-only, so one instance is safe to reuse across sessions.
 _prompt_loader = PromptLoader()
 
 
 class SubmitBacklog:
-    """Shared FIFO busy-backlog for one submit surface.
+    """FIFO busy-backlog shared by one submit surface.
 
     One instance per submit channel: the protocol router's adapter space and
     the desktop WS run path each own one, distinguished by *adapter_name* in
-    the durable pending-message table.  Entries are JSON-serialisable dicts
+    the durable pending-message table.  Entries are JSON-serializable dicts
     (plus one private ``_owner`` reference that never persists); the owner
     supplies a ``runner`` callback that executes one drained entry
     server-side, so the backlog itself stays free of runtime details.
@@ -115,41 +111,64 @@ class SubmitBacklog:
         self,
         adapter_name: str,
         runner: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
+        blocked: Callable[[str], bool] | None = None,
     ) -> None:
-        """Store the surface name and wire the drain callback.
+        """Record the surface name and wire the drain callback.
 
         Args:
             adapter_name: Durable-table name for this backlog's rows.
             runner: Async ``(session_id, entry)`` executor for drained
                 entries, or ``None`` to defer wiring to :meth:`set_runner`.
+            blocked: Optional predicate consulted before a drain starts;
+                ``True`` keeps the queue intact (e.g. a paused mode drive).
         """
         self._adapter = adapter_name
         self._runner = runner
+        self._blocked = blocked
         # session_id -> FIFO backlog of submit requests that arrived while
-        # that conversation was running.  Drained FIFO right after the
-        # current run finishes, so a message is queued rather than dropped.
+        # that conversation was running.  Drained in FIFO order right after
+        # the current run finishes, so a message is queued rather than dropped.
         self._entries: dict[str, list[dict[str, Any]]] = {}
-        # Optional durable store (SessionStore) mirroring the backlog.
+        # Optional durable store (SessionStore) that mirrors the backlog.
         self._store: Any = None
-        # Optional async listener ``(backlog, session_id)`` fired after every
-        # mutation so owners can broadcast queue state to their UIs.
+        # Optional async listener ``(backlog, session_id)`` invoked after
+        # every mutation so owners can broadcast queue state to their UIs.
         self._listener: Callable[[SubmitBacklog, str], Awaitable[None]] | None = None
         # Strong references to drain tasks so they are not garbage-collected
-        # mid-run, plus the per-session pending timer so repeated
+        # mid-run, plus the per-session drain timer so repeated
         # schedule_drain calls cannot stack duplicate drains.
         self._tasks: set[asyncio.Task[None]] = set()
         self._drain_waiters: dict[str, asyncio.Task[None]] = {}
 
     def set_runner(self, runner: Callable[[str, dict[str, Any]], Awaitable[None]]) -> None:
-        """Install (or replace) the drained-entry executor.
+        """Set (or swap) the executor for drained entries.
 
         Args:
             runner: Async callable ``(session_id, entry)``.
         """
         self._runner = runner
 
+    def set_blocked(self, blocked: Callable[[str], bool] | None) -> None:
+        """Set (or clear) the predicate that holds a queue back."""
+        self._blocked = blocked
+
+    def cancel_drain(self, session_id: str) -> None:
+        """Cancel a pending drain while its grace window is still open.
+
+        Used when a drive is paused: a drain scheduled moments earlier must
+        not push the next queued prompt.  A drain that already popped its
+        entry is left alone -- its run owns itself now.
+        """
+        pending = self._drain_waiters.get(session_id)
+        if pending is None or pending.done():
+            return
+        if not self.entries(session_id):
+            return
+        self._drain_waiters.pop(session_id, None)
+        pending.cancel()
+
     def set_store(self, store: Any) -> None:
-        """Wire an optional durable store for the backlog.
+        """Attach an optional durable store for the backlog.
 
         When set, every mutation rewrites this backlog's rows via the
         store's ``replace_pending`` API, so a backlog that outlives the
@@ -165,7 +184,7 @@ class SubmitBacklog:
     def set_listener(
         self, listener: Callable[[SubmitBacklog, str], Awaitable[None]] | None
     ) -> None:
-        """Install (or clear) the post-mutation notify callback.
+        """Attach (or clear) the post-mutation notify callback.
 
         Args:
             listener: Async callable ``(backlog, session_id)`` invoked after
@@ -175,7 +194,7 @@ class SubmitBacklog:
 
     @property
     def adapter_name(self) -> str:
-        """Return the durable-table name this backlog owns.
+        """Report the durable-table name this backlog owns.
 
         Returns:
             The adapter name passed to the constructor.
@@ -183,7 +202,7 @@ class SubmitBacklog:
         return self._adapter
 
     def entries(self, session_id: str) -> list[dict[str, Any]]:
-        """Return a shallow copy of one conversation's ordered backlog.
+        """Provide a shallow copy of one conversation's ordered backlog.
 
         Args:
             session_id: The conversation to read.
@@ -195,7 +214,7 @@ class SubmitBacklog:
         return list(self._entries.get(session_id, ()))
 
     def count(self, session_id: str) -> int:
-        """Return how many entries wait behind the busy turn.
+        """Count how many entries wait behind the busy turn.
 
         Args:
             session_id: The conversation to count.
@@ -206,14 +225,14 @@ class SubmitBacklog:
         return len(self._entries.get(session_id, ()))
 
     def queue(self, session_id: str, entry: dict[str, Any], owner: Any = None) -> None:
-        """Append one submit request to the conversation's FIFO backlog.
+        """Enqueue one submit request on the conversation's FIFO backlog.
 
         The entry is persisted (without private keys) and the listener is
         notified so UIs repaint immediately.
 
         Args:
             session_id: The busy conversation the request waits behind.
-            entry: JSON-serialisable payload describing the submit.
+            entry: JSON-serializable payload describing the submit.
             owner: Optional private reference (e.g. the requesting socket)
                 kept for drain-time routing; never persisted.
         """
@@ -227,7 +246,7 @@ class SubmitBacklog:
         self._notify(session_id)
 
     def pop(self, session_id: str) -> dict[str, Any] | None:
-        """Take the head entry of one conversation's backlog.
+        """Pop the head entry of one conversation's backlog.
 
         Args:
             session_id: The conversation to drain.
@@ -248,7 +267,7 @@ class SubmitBacklog:
         return entry
 
     def remove_at(self, session_id: str, index: int) -> dict[str, Any] | None:
-        """Delete one backlog entry by position.
+        """Remove one backlog entry by position.
 
         Args:
             session_id: The conversation whose backlog to edit.
@@ -268,7 +287,7 @@ class SubmitBacklog:
         return entry
 
     def move(self, session_id: str, from_index: int, to_index: int) -> bool:
-        """Reorder one backlog entry (drag-and-drop support).
+        """Reposition one backlog entry (drag-and-drop support).
 
         Args:
             session_id: The conversation whose backlog to edit.
@@ -291,7 +310,7 @@ class SubmitBacklog:
         return True
 
     def schedule_drain(self, session_id: str, grace: float = 0.0) -> None:
-        """Pop the first backlog entry of *session_id* and run it.
+        """Take the first backlog entry of *session_id* and execute it.
 
         Called when a run finishes (its ``finally`` block) once the session
         is IDLE again.  *grace* delays the pop so UIs get a window to edit
@@ -306,12 +325,21 @@ class SubmitBacklog:
         """
         if self._runner is None:
             return
+        if self._blocked is not None:
+            try:
+                if self._blocked(session_id):
+                    return
+            except Exception:
+                logger.debug(
+                    "[backlog:%s] blocked predicate failed for %s",
+                    self._adapter, session_id, exc_info=True,
+                )
         pending = self._drain_waiters.get(session_id)
         if pending is not None and not pending.done():
             return
 
         async def _drain() -> None:
-            """Sleep out the grace window, then execute the head entry.
+            """Wait out the grace window, then run the head entry.
 
             Runs inside a tracked task; the drained run re-enters the
             owner's submit path, so its own completion chains the next
@@ -334,7 +362,7 @@ class SubmitBacklog:
         try:
             task = asyncio.create_task(_drain())
         except RuntimeError:
-            # No running loop (shutdown edge): drop instead of crash.
+            # No running loop (shutdown edge): drop instead of crashing.
             logger.warning("[backlog:%s] cannot drain queued submit for %s: no event loop",
                            self._adapter, session_id)
             return
@@ -343,7 +371,7 @@ class SubmitBacklog:
         task.add_done_callback(self._tasks.discard)
 
     def run_now(self, session_id: str, entry: dict[str, Any]) -> asyncio.Task[None]:
-        """Execute one already-popped entry immediately through the runner.
+        """Run one already-popped entry immediately through the runner.
 
         Unlike :meth:`schedule_drain` this takes no grace window and touches
         no queue state: the caller popped the entry (``queue_pop`` handler)
@@ -373,7 +401,7 @@ class SubmitBacklog:
         return task
 
     def replay(self) -> None:
-        """Re-run submits that were still queued when the process ended.
+        """Replay submits that were still queued when the process ended.
 
         Rows are popped from the store up front (pop semantics, so a crash
         mid-replay loses them instead of duplicating), then each entry is
@@ -404,7 +432,7 @@ class SubmitBacklog:
             task.add_done_callback(self._tasks.discard)
 
     async def _replay_one(self, session_id: str, entry: dict[str, Any]) -> None:
-        """Execute one replayed entry through the owner's runner.
+        """Run one replayed entry through the owner's runner.
 
         Args:
             session_id: The conversation to run the entry against.
@@ -417,7 +445,7 @@ class SubmitBacklog:
                          self._adapter, entry.get("channel"), session_id, e)
 
     def _durable_copy(self, entry: dict[str, Any]) -> dict[str, Any] | None:
-        """Return a JSON-safe copy of one entry, or ``None`` if unserializable.
+        """Build a JSON-safe copy of one entry, or ``None`` if unserializable.
 
         Private keys (leading underscore, e.g. the ``_owner`` socket
         reference) are stripped; the remainder must round-trip through JSON
@@ -428,7 +456,7 @@ class SubmitBacklog:
 
         Returns:
             A clean copy safe to persist, or ``None`` when the entry holds
-            non-serialisable data beyond the private keys.
+            non-serializable data beyond the private keys.
         """
         clean = {k: v for k, v in entry.items() if not k.startswith("_")}
         try:
@@ -438,7 +466,7 @@ class SubmitBacklog:
         return clean
 
     def _sync_store(self, session_id: str) -> None:
-        """Mirror the in-memory backlog into the durable store.
+        """Sync the in-memory backlog to the durable store.
 
         The whole ordered backlog for one conversation is rewritten, so the
         table always matches memory exactly after any mutation.
@@ -460,7 +488,7 @@ class SubmitBacklog:
                            self._adapter, session_id, e)
 
     def _notify(self, session_id: str) -> None:
-        """Fire the listener after a mutation (fire-and-forget, isolated).
+        """Invoke the listener after a mutation (fire-and-forget, isolated).
 
         Args:
             session_id: The conversation whose queue changed.
@@ -481,7 +509,7 @@ class SubmitBacklog:
 class EventRouter:
     """Multi-session event router backed by the :class:`SessionManager`.
 
-    Each channel connection gets its own isolated agent session with
+    Each channel connection gets its own isolated agent session with an
     independent conversation history. Concurrency is controlled by the
     SessionManager's semaphore, not by this class.
 
@@ -494,8 +522,8 @@ class EventRouter:
                 ...
 
     The router can optionally hold a reference to connected adapter names,
-    set via :meth:`set_connected_adapters`, so the AI knows which IM
-    platforms are active when operating in iClaw mode.
+    set via :meth:`set_connected_adapters`, so the agent knows which IM
+    platforms are active while operating in iClaw mode.
 
     Invariants:
 
@@ -521,7 +549,7 @@ class EventRouter:
     Args:
         session_manager: The session manager that owns sessions and the
             concurrency semaphore.
-        default_config: Default config for new sessions; a fresh
+        default_config: Config template for new sessions; a fresh
             :class:`encre.config.EncreConfig` is used when omitted.
     """
 
@@ -530,7 +558,7 @@ class EventRouter:
         session_manager: SessionManager,
         default_config: EncreConfig | None = None,
     ) -> None:
-        """Attach the session manager and initialise the router's own state.
+        """Bind the session manager and set up the router's own state.
 
         Everything the router needs to arbitrate submissions is set up here:
         the concurrency semaphore and session ownership come from the injected
@@ -551,23 +579,27 @@ class EventRouter:
             is the only thing that flips ``_running``.
         """
         if default_config is None:
-            from encre.config import EncreConfig
+            from encre import EncreConfig
             default_config = EncreConfig()
         self._manager = session_manager
         self._default_config = default_config
         self._running = True
         self._active_streams: dict[str, asyncio.Task[None]] = {}
         self._iclaw_lock = asyncio.Lock()
-        # Busy-submit backlog (FIFO per conversation), shared with the
+        # Busy-submit backlog, FIFO per conversation, shared with the
         # desktop run path via the SubmitBacklog class.  Entries that arrive
         # while a session runs are queued here, mirrored durably, and
         # drained when the run finishes.
-        self._backlog = SubmitBacklog(_ROUTER_QUEUE_ADAPTER, runner=self._run_drained_entry)
+        self._backlog = SubmitBacklog(
+            _ROUTER_QUEUE_ADAPTER,
+            runner=self._run_drained_entry,
+            blocked=self._queue_drain_blocked,
+        )
         self._connected_adapters: list[str] = []
 
     @property
     def session_manager(self) -> SessionManager:
-        """Return the underlying session manager.
+        """Expose the underlying session manager.
 
         Exposed so callers can resume sessions or inspect active counts
         directly, for example the iClaw profile's health reporting.
@@ -577,8 +609,26 @@ class EventRouter:
         """
         return self._manager
 
+    def _queue_drain_blocked(self, session_id: str) -> bool:
+        """Whether queued prompts should be held back for *session_id*.
+
+        Mirrors the desktop backlog guard: a paused mode drive must not have
+        its next prompt pushed automatically while the user holds it.
+        """
+        info = self._manager.get_session(session_id)
+        if info is None:
+            return False
+        loop = getattr(getattr(info, "agent", None), "loop", None)
+        mode_mgr = getattr(loop, "_mode_mgr", None)
+        if mode_mgr is None:
+            return False
+        try:
+            return bool(mode_mgr.mode_paused)
+        except Exception:
+            return False
+
     def set_connected_adapters(self, names: list[str]) -> None:
-        """Update the list of connected adapter names.
+        """Refresh the list of connected adapter names.
 
         Called by the WS bridge and by the gateway whenever the adapter set
         changes. The list is copied wholesale, so a caller can pass a fresh
@@ -591,7 +641,7 @@ class EventRouter:
 
     @asynccontextmanager
     async def iclaw_context(self, timeout: float | None = None) -> AsyncIterator[None]:
-        """Context manager: acquire the iClaw lock to serialize operations.
+        """Async context manager that serializes iClaw operations via the lock.
 
         Sessions are saved to the main sessions directory -- the same place
         desktop client sessions live -- so the frontend sees all
@@ -646,7 +696,7 @@ class EventRouter:
         system_prompt: str | None = None,
         target_model_ids: list[str] | None = None,
     ) -> str:
-        """Submit a prompt and collect the full text response (non-streaming).
+        """Submit a prompt and gather the full text response (non-streaming).
 
         **Must** be called inside an :meth:`iclaw_context` block.
 
@@ -684,7 +734,7 @@ class EventRouter:
         target_model_ids: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> AsyncGenerator[AgentEvent, None]:
-        """Submit a prompt and stream AgentEvent results.
+        """Submit a prompt and stream AgentEvent results as they arrive.
 
         **Must** be called inside an :meth:`iclaw_context` block so the
         SessionManager is switched to the iClaw sessions directory.
@@ -718,9 +768,9 @@ class EventRouter:
                      channel_name, session_id or "(new)", prompt,
                      "yes" if system_prompt else "no")
 
-        # Load the existing session when an id was supplied, otherwise create a
-        # fresh one. The config is copied so per-run model restrictions cannot
-        # leak into the router's template.
+        # Load the existing session when an id was supplied, otherwise create
+        # a fresh one. The config is copied so per-run model restrictions
+        # cannot leak into the router's template.
         cfg = replace(self._default_config)
         apply_target_models(cfg, target_model_ids)
         if session_id:
@@ -731,7 +781,7 @@ class EventRouter:
             info = self._manager.create_session(config=cfg)
             session_id = info.session_id
 
-        # Tag session with the originating channel so the session list
+        # Tag the session with the originating channel so the session list
         # can display a mode badge (normal / iClaw / qqbot / telegram ...).
         info.agent.session.metadata["channel"] = channel_name
         info.metadata["channel"] = channel_name
@@ -740,7 +790,7 @@ class EventRouter:
         self._manager.touch(session_id)
         logger.info("[router] session %s ready (state=%s)", session_id, info.state.value)
 
-        # Reject concurrent runs of the same conversation with a terminal
+        # Refuse concurrent runs of the same conversation with a terminal
         # Finish instead of raising, so a caller can react uniformly.  The
         # request is still remembered: the backlog drains FIFO right after
         # this session's current run finishes, so a message is queued rather
@@ -756,7 +806,7 @@ class EventRouter:
             yield Finish(reason="busy", error="Session already running")
             return
 
-        # The semaphore caps total concurrent runs across all sessions.
+        # The semaphore limits how many sessions can run at once.
         acquired = await self._manager.acquire_slot()
         if not acquired:
             logger.warning("[router] slot acquire failed for %s", session_id)
@@ -770,15 +820,17 @@ class EventRouter:
         # reads its own prior turns plus the new prompt.
         info.agent.add_message("user", prompt)
 
-        # Build channel context as custom_instructions (not system_prompt) so that
-        # the prompt builder still runs and produces the full system prompt with
-        # identity, safety, permissions, tools, etc.
-        # Always load the iClaw identity prompt -- EventRouter operates exclusively
-        # in iClaw mode (wrapped in iclaw_context()), whether called from the
-        # desktop client (channel="iclaw") or from an adapter (QQ, Telegram, etc.).
+        # Build channel context as custom_instructions (not system_prompt) so
+        # that the prompt builder still runs and produces the full system
+        # prompt with identity, safety, permissions, tools, etc.
+        # Always load the iClaw identity prompt -- EventRouter operates
+        # exclusively in iClaw mode (wrapped in iclaw_context()), whether
+        # called from the desktop client (channel="iclaw") or from an adapter
+        # (QQ, Telegram, etc.).
         custom_instructions = _prompt_loader.load("iclaw_mode")
 
-        # Append connected-adapters info so the agent knows what IM platforms are active
+        # Append connected-adapters info so the agent knows what IM platforms
+        # are active
         _connected = self._connected_adapters
         if _connected:
             adapter_list = "\n".join(f"- {name}" for name in _connected)
@@ -786,7 +838,7 @@ class EventRouter:
                 "connected_adapters", adapter_list=adapter_list,
             )
 
-        # Append channel-specific platform hints from prompt files
+        # Add channel-specific platform hints from prompt files
         if channel_name != "iclaw":
             # A per-platform prompt wins; otherwise fall back to the generic
             # template rendered with the channel name.
@@ -802,14 +854,14 @@ class EventRouter:
 
         logger.info("[router] starting agent.run for %s", session_id)
 
-        # Fire lifecycle hooks (aligns with Hermes' gateway hook points).
+        # Fire lifecycle hooks at the gateway's hook points.
         # session:start fires once per new conversation; agent:start/agent:end
         # bracket the agent run; agent:step fires on each tool result.  Hook
-        # failures are logged and swallowed inside emit(), so a misbehaving hook
-        # never aborts the run.
+        # failures are logged and swallowed inside emit(), so a misbehaving
+        # hook never aborts the run.
         hooks = None
         try:
-            from encre.gateway.hooks import get_hook_registry, SESSION_START, AGENT_START, AGENT_STEP, AGENT_END
+            from encre.gateway.hooks import AGENT_END, AGENT_START, AGENT_STEP, SESSION_START, get_hook_registry
             hooks = get_hook_registry()
         except Exception:
             hooks = None
@@ -819,7 +871,7 @@ class EventRouter:
                 await hooks.emit(SESSION_START, {"session_id": session_id, "channel": channel_name})
             except Exception:
                 pass
-            # Marked on the wrapper so a resumed session does not re-fire
+            # Recorded on the wrapper so a resumed session does not re-fire
             # session:start for every subsequent turn.
             info._hook_session_started = True  # type: ignore[attr-defined]
 
@@ -843,8 +895,8 @@ class EventRouter:
                 # Accumulate the assistant response for the agent:end hook.
                 if isinstance(event, TextDelta) and event.text:
                     _last_response_text += event.text
-                # agent:step -- approximate Hermes' per-tool-iteration point by
-                # firing on each ToolResult (a tool call completing).
+                # agent:step -- fire at the gateway's per-tool-iteration point,
+                # i.e. on each ToolResult (a tool call completing).
                 if hooks is not None and isinstance(event, ToolResult) and event.id:
                     try:
                         await hooks.emit(AGENT_STEP, {
@@ -855,7 +907,7 @@ class EventRouter:
                         pass
                 yield event
         except asyncio.CancelledError:
-            # Cancellation is not a failure; still report a terminal event so
+            # Cancellation is not a failure; still emit a terminal event so
             # the caller's stream ends cleanly.
             logger.info("[router] session %s cancelled", session_id)
             yield Finish(reason="cancelled")
@@ -864,14 +916,14 @@ class EventRouter:
                          channel_name, session_id, type(e).__name__, e)
             yield Finish(reason="error", error=str(e))
         finally:
-            # Runs on every path, including cancellation and exception, so a
-            # failed run never leaves the session RUNNING or the slot held.
+            # Executes on every path, including cancellation and exception, so
+            # a failed run never leaves the session RUNNING or the slot held.
             self._manager.set_session_state(session_id, SessionState.IDLE)
             self._manager.release_slot()
             self._manager._save_session(info)
             self._manager.notify_session_completed()
             self._active_streams.pop(stream_key, None)
-            # A run finished: give the session's queued submits their turn.
+            # A run finished: grant the session's queued submits their turn.
             # Runs after the first are chained through each drained run's own
             # finally block.
             self._backlog.schedule_drain(session_id)
@@ -887,7 +939,7 @@ class EventRouter:
             logger.info("[router] session %s done and saved", session_id)
 
     def set_pending_store(self, store: Any) -> None:
-        """Wire an optional durable store for the submit backlog.
+        """Attach an optional durable store for the submit backlog.
 
         When set, every queue mutation rewrites the backlog's rows in the
         store's pending-message table, so a backlog that outlives the
@@ -903,7 +955,7 @@ class EventRouter:
 
     @property
     def backlog(self) -> SubmitBacklog:
-        """Return the busy-submit backlog owned by this router.
+        """Expose the busy-submit backlog owned by this router.
 
         Exposed so the desktop WS layer can share the durable pending table
         and register a UI listener on the adapter/iclaw space's queue.
@@ -914,7 +966,7 @@ class EventRouter:
         return self._backlog
 
     async def _run_drained_entry(self, session_id: str, entry: dict[str, Any]) -> None:
-        """Execute one drained submit without a streaming consumer.
+        """Run one drained submit without a streaming consumer.
 
         The session transcript (user message, response, state) is persisted
         by :meth:`submit_stream` itself; UIs refresh from the session-completed
@@ -935,13 +987,13 @@ class EventRouter:
                     target_model_ids=entry.get("target_model_ids"),
                     metadata=entry.get("metadata"),
                 ):
-                    pass  # drained runs have no live consumer to stream to
+                    pass  # a drained run has no live consumer to stream to
         except Exception as e:
             logger.error("[router] queued submit drain error [%s] session=%s: %s",
                          entry.get("channel"), session_id, e)
 
     async def replay_queued_submits(self) -> None:
-        """Re-run submits that were still queued when the process ended.
+        """Replay submits that were still queued when the process ended.
 
         Rows are popped from the store up front (pop semantics, so a crash
         mid-replay loses them instead of duplicating), then each entry is
@@ -950,7 +1002,7 @@ class EventRouter:
         self._backlog.replay()
 
     def cancel_session(self, session_id: str) -> bool:
-        """Cancel a running session by id.
+        """Cancel a running session by its id.
 
         Cancels both the agent loop and the wrapper task so no half-written
         event is delivered after the cancel, and resets the session to
@@ -974,7 +1026,7 @@ class EventRouter:
         return True
 
     def get_session_ids(self) -> list[str]:
-        """Return all active session IDs.
+        """List all active session IDs.
 
         Returns:
             The ids currently known to the session manager.
@@ -985,7 +1037,7 @@ class EventRouter:
         ]
 
     async def shutdown(self) -> None:
-        """Cancel every in-flight stream and clear the tracking set.
+        """Cancel all in-flight streams and clear the tracking set.
 
         Streams are keyed ``"<channel>:<session_id>"``, so the id is split on
         the first colon to recover the session id before cancelling.

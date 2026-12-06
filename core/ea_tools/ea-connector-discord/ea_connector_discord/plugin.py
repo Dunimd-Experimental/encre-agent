@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,32 +21,31 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-"""Plugin registration for the ea-connector-discord connector.
-
-This module defines the ``_DiscordConnectorPlugin`` class, which extends
-``EncrePlugin`` to declare its manifest metadata and register the Discord
-adapter spec through the S8 gateway-adapter surface
-(``context.gateway_adapters.register``) at activation time.
-
-The ``create_plugin`` factory is the entry point called by the plugin
-loader. It returns a fully configured plugin instance without requiring
-the caller to know about the internal ``_DiscordConnectorPlugin`` class.
-"""
-
 from __future__ import annotations
 
-from encre.gateway.config import Platform
-from encre.gateway.platform_registry import GatewayAdapterSpec
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+"""
+Plugin registration for the ea-connector-discord connector.
+
+Defines the ``_DiscordConnectorPlugin`` class, which extends ``EncrePlugin`` to
+declare the connector's manifest metadata (identity, dependencies, capabilities,
+safety tier) and to register the Discord gateway adapter spec at activation time
+via ``context.gateway_adapters.register``.
+
+``create_plugin`` is the loader entry point: it returns a fully configured
+plugin instance without exposing the internal ``_DiscordConnectorPlugin`` class.
+"""
+
+from encre.pluginapi import EncrePlugin, GatewayAdapterSpec, Platform, PluginManifest, PluginSource
 
 from .adapter import (
     _build_adapter,
     check_discord_requirements,
 )
 
-#: Adapter spec bridged into the platform registry at activation.  Carries
-#: ``plugin_name`` for ownership display and teardown filtering; the runner's
-#: ``sync_plugin_adapters`` turns it into a first-class ``PlatformEntry``.
+#: Adapter spec bridged into the platform registry at activation time.
+#: Carries ``plugin_name`` so the runner can attribute ownership and filter the
+#: adapter during teardown; ``sync_plugin_adapters`` promotes it to a
+#: first-class ``PlatformEntry``.
 DISCORD_ADAPTER_SPEC = GatewayAdapterSpec(
     name="discord",
     label="Discord",
@@ -60,6 +59,20 @@ DISCORD_ADAPTER_SPEC = GatewayAdapterSpec(
         "desc": "Integrate Discord bots to manage server channel messages and interactions",
         "docs": "https://discord.com/developers/applications",
         "qr": False,
+        "auth": {
+            "permissions": [
+                {
+                    "icon": "message-circle",
+                    "labelKey": "connector.permMsg",
+                    "descKey": "connector.permMsgDesc",
+                },
+                {
+                    "icon": "key-round",
+                    "labelKey": "connector.permCfg",
+                    "descKey": "connector.permCfgDesc",
+                },
+            ],
+        },
         "fields": [
             {"key": "token", "labelKey": "fieldBotToken", "type": "password", "placeholderKey": "placeholderBotToken"},
         ],
@@ -70,11 +83,10 @@ DISCORD_ADAPTER_SPEC = GatewayAdapterSpec(
 def create_plugin() -> EncrePlugin:
     """Instantiate and return the Discord connector plugin.
 
-    The plugin loader calls this factory to obtain a configured
-    ``EncrePlugin`` instance. Wrapping the class in a factory isolates
-    the constructor from import-time side effects and gives the loader
-    a single, stable entry point regardless of how the internal class
-    is structured.
+    This is the factory entry point the plugin loader calls to obtain a
+    configured ``EncrePlugin`` instance. Wrapping the constructor in a factory
+    keeps import-time side effects out of module load and gives the loader one
+    stable entry point regardless of the internal class structure.
 
     Returns:
         A configured ``_DiscordConnectorPlugin`` instance ready for
@@ -86,22 +98,22 @@ def create_plugin() -> EncrePlugin:
 class _DiscordConnectorPlugin(EncrePlugin):
     """Encre plugin that provides the Discord gateway connector.
 
-    This class is the implementation counterpart to ``create_plugin``.
-    It inherits from ``EncrePlugin`` and supplies:
+    Inherits from ``EncrePlugin`` and supplies two pieces:
 
-    * A ``manifest`` (class-level ``PluginManifest``) that describes the
-      plugin's identity, capabilities, dependency graph, and safety
-      classification, including the ``provides_gateways`` declaration and
-      the ``gateways:register`` permission the S8 surface gates on.
-    * An ``on_activate`` hook that registers :data:`DISCORD_ADAPTER_SPEC`
-      so the gateway runner bridges it into the platform registry.
+    * A class-level ``manifest`` (``PluginManifest``) describing the plugin's
+      identity, capabilities, dependency graph and safety classification,
+      including the ``provides_gateways`` declaration and the
+      ``gateways:register`` permission the S8 surface gates on.
+    * An ``on_activate`` hook that registers :data:`DISCORD_ADAPTER_SPEC` so
+      the gateway runner bridges it into the platform registry as a live
+      ``PlatformEntry``.
     """
 
     manifest = PluginManifest(
         name="ea-connector-discord",
         display_name="Discord",
         icon="gamepad-2",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default connector: Discord.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",
@@ -119,8 +131,8 @@ class _DiscordConnectorPlugin(EncrePlugin):
     def on_activate(self, context) -> None:
         """Register the adapter spec through the S8 gateway-adapter surface.
 
-        The gateway runner's ``sync_plugin_adapters`` reads the host
-        accumulator this populates and bridges the spec into the platform
+        Populates the host accumulator that the gateway runner's
+        ``sync_plugin_adapters`` reads, which bridges the spec into the platform
         registry as a first-class ``PlatformEntry`` (``source="plugin"``).
 
         Args:

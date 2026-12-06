@@ -45,7 +45,7 @@ context: inline
 
 ```json
 {
-  "workspace": "D:/encre/harness",
+  "workspace": "/home/user/project/harness",
   "framework": "pytest",
   "filter": "loop_skills",
   "max_duration": 180

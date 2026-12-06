@@ -1,8 +1,37 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
 from __future__ import annotations
 
 """
-训练相关工具模块
-包含评估和RFT数据收集功能
+Training utilities for the ARK trainer CLI: model evaluation and RFT
+training-data collection.
+
+`evaluate_command` runs an async best-of-N evaluation over a dataset using
+caller-supplied rollout and grader plugins, and `rft_data_collect_command`
+distills reusable training samples out of the evaluation output. Tool
+definitions needed by Function-Calling samples are resolved from an explicit
+tools file or from the rollout plugin.
 """
 
 import asyncio
@@ -17,7 +46,7 @@ from dataclasses import dataclass, field
 
 from loguru import logger
 
-# ARK SDK imports
+# SDK imports needed for the rollout proxy types
 from ark_sdk.core.plugin.rollout.proxy import InferenceProxy, Mode
 
 
@@ -25,16 +54,17 @@ from ark_sdk.core.plugin.rollout.proxy import InferenceProxy, Mode
 class EvalConfig:
     """Evaluation configuration.
 
-    注意：评估的模型名/端点ID/自定义模型ID **不在这里**配置，而是由 rollout 函数内部
-    调用 `chat.completions.create(model=...)` 时传入的那个字符串决定。运行 evaluate
-    前请先把 rollout.py 中的 model 字段改成目标模型。
+    Note: the evaluated model name, endpoint ID, and custom model ID are
+    **not** configured here. They are decided by the ``model=`` argument the
+    rollout function passes to `chat.completions.create()`. Before running
+    evaluate, edit the model field inside rollout.py to the target model.
     """
 
     n_rollouts: int = 8
     max_concurrency: int = 15
     batch_size: int = 15
 
-    # Model service configuration
+    # Model endpoint and key used by InferenceProxy
     model_service: Dict = field(
         default_factory=lambda: {
             "base_url": "https://ark.cn-beijing.volces.com/api/v3",
@@ -42,10 +72,10 @@ class EvalConfig:
         }
     )
 
-    # Grader configuration
+    # Grader list carried in the config object
     graders: List[Dict] = field(default_factory=list)
 
-    # Rollout configuration
+    # Rollout plugin reference used by the config
     rollout: Dict = field(
         default_factory=lambda: {"python_func": "rollout:rollout_func", "envs": {}}
     )
@@ -53,7 +83,7 @@ class EvalConfig:
 
 def load_dataset(dataset_path: str) -> List[Dict]:
     """
-    Load dataset from JSON or JSONL file.
+    Load a dataset from a JSON or JSONL file.
 
     Args:
         dataset_path: Path to the dataset file
@@ -95,7 +125,7 @@ def load_dataset(dataset_path: str) -> List[Dict]:
 
 def load_rollout_function(rollout_path: str):
     """
-    Load rollout function from Python file.
+    Load the rollout function from a Python file.
 
     Args:
         rollout_path: Path to the rollout function file
@@ -108,28 +138,28 @@ def load_rollout_function(rollout_path: str):
     if not path.exists():
         raise FileNotFoundError(f"Rollout file not found: {rollout_path}")
 
-    # Add parent directory to path
+    # Make the file's own directory importable for its local imports
     sys.path.insert(0, str(path.parent))
 
-    # Import the module
+    # Import the file as a module by its stem
     module_name = path.stem
     module = __import__(module_name)
 
-    # First look for functions decorated with @rollout, @single_rollout, or @group_rollout
+    # Prefer functions carrying a rollout decorator marker
     rollout_functions = []
     for attr_name in dir(module):
         attr = getattr(module, attr_name)
         if callable(attr):
-            # Check if function has rollout decorator markers
+            # Test for the rollout marker attributes directly
             if (
                 hasattr(attr, "_is_rollout")
                 or hasattr(attr, "_is_single_rollout")
                 or hasattr(attr, "_is_group_rollout")
             ):
                 rollout_functions.append((attr_name, attr))
-            # Fallback: check for decorated function wrapper
+            # Also accept a wrapper around a decorated function
             elif hasattr(attr, "__wrapped__"):
-                # Check if the wrapped function is a rollout
+                # The wrapped object carries the rollout marker
                 wrapped = getattr(attr, "__wrapped__")
                 if (
                     hasattr(wrapped, "_is_rollout")
@@ -148,7 +178,7 @@ def load_rollout_function(rollout_path: str):
             f"Please ensure only one function is decorated with @rollout, @single_rollout, or @group_rollout."
         )
 
-    # Fallback to function name matching if no decorated functions found
+    # Last resort: resolve the rollout by its conventional name
     if hasattr(module, "rollout_func"):
         return getattr(module, "rollout_func")
     elif hasattr(module, "rollout"):
@@ -163,7 +193,7 @@ def load_rollout_function(rollout_path: str):
 
 def load_grader_function(grader_path: str):
     """
-    Load grader function from Python file.
+    Load the grader function from a Python file.
 
     Args:
         grader_path: Path to the grader function file
@@ -176,28 +206,28 @@ def load_grader_function(grader_path: str):
     if not path.exists():
         raise FileNotFoundError(f"Grader file not found: {grader_path}")
 
-    # Add parent directory to path
+    # Make the file's own directory importable for its local imports
     sys.path.insert(0, str(path.parent))
 
-    # Import the module
+    # Import the file as a module by its stem
     module_name = path.stem
     module = __import__(module_name)
 
-    # First look for functions decorated with @grader, @single_grader, or @group_grader
+    # Prefer functions carrying a grader decorator marker
     grader_functions = []
     for attr_name in dir(module):
         attr = getattr(module, attr_name)
         if callable(attr):
-            # Check if function has grader decorator markers
+            # Test for the grader marker attributes directly
             if (
                 hasattr(attr, "_is_grader")
                 or hasattr(attr, "_is_single_grader")
                 or hasattr(attr, "_is_group_grader")
             ):
                 grader_functions.append((attr_name, attr))
-            # Fallback: check for decorated function wrapper
+            # Also accept a wrapper around a decorated function
             elif hasattr(attr, "__wrapped__"):
-                # Check if the wrapped function is a grader
+                # The wrapped object carries the grader marker
                 wrapped = getattr(attr, "__wrapped__")
                 if (
                     hasattr(wrapped, "_is_grader")
@@ -216,7 +246,7 @@ def load_grader_function(grader_path: str):
             f"Please ensure only one function is decorated with @grader, @single_grader, or @group_grader."
         )
 
-    # Fallback to function name matching if no decorated functions found
+    # Last resort: resolve the grader by its conventional name
     if hasattr(module, "grader_func"):
         return getattr(module, "grader_func")
     elif hasattr(module, "grader"):
@@ -275,25 +305,25 @@ class BONEvaluator:
         )
         logger.info(f"Max concurrency: {max_concurrency}")
 
-        # Semaphore to control concurrency
+        # Limits how many rollouts run at once
         sem = asyncio.Semaphore(max_concurrency)
 
-        # Results storage
-        results = [None] * len(dataset)  # Pre-allocate for order preservation
+        # Final results, indexed by sample order
+        results = [None] * len(dataset)  # Pre-sized so sample order is stable
 
         async def run_single_rollout(
             sample_idx: int, sample: Dict, rollout_idx: int
         ) -> Dict:
             """Run a single rollout and grade the result."""
-            async with sem:  # Acquire semaphore to limit concurrency
+            async with sem:  # Hold the semaphore for the duration of this rollout
                 try:
-                    # Import required types
+                    # SDK types are imported locally so this helper stays light
                     from ark_sdk.types.pipeline_plugin.rollout import (
                         ChatCompletionSample,
                         Trajectory,
                     )
 
-                    # Create ChatCompletionSample from dataset sample
+                    # Build the chat sample the proxy expects
                     if "messages" in sample:
                         chat_sample = ChatCompletionSample(
                             messages=sample["messages"], extra=sample.get("extra", {})
@@ -301,7 +331,7 @@ class BONEvaluator:
                     else:
                         chat_sample = ChatCompletionSample(**sample)
 
-                    # Initialize InferenceProxy
+                    # Proxy carries the conversation to the model endpoint
                     proxy = InferenceProxy(
                         chat_sample,
                         url=self.config.model_service["base_url"],
@@ -309,10 +339,10 @@ class BONEvaluator:
                         mode=Mode.Inference,
                     )
 
-                    # Run rollout
+                    # Ask the model for one completion
                     resp = await rollout_func({}, proxy, chat_sample)
 
-                    # Grade the result
+                    # Score the produced trajectory
                     trajectory = Trajectory(
                         messages=proxy.messages,
                         usage=proxy.usage,
@@ -328,7 +358,7 @@ class BONEvaluator:
 
                     is_correct = reward == 1.0 or reward == 1
 
-                    # 
+                    # Flatten every conversation message into a JSON-friendly dict.
                     messages_data = []
                     for msg in proxy.messages:
                         if hasattr(msg, "model_dump"):
@@ -367,21 +397,21 @@ class BONEvaluator:
                         "correct": False,
                     }
 
-        # Build all tasks: each sample needs n_rollouts
+        # Every sample is rolled out n_rollouts times
         all_tasks = []
         for sample_idx, sample in enumerate(dataset):
             for rollout_idx in range(n_rollouts):
-                # Store metadata with the task for result aggregation
+                # Keep the (sample, rollout) coordinates with each task
                 task = run_single_rollout(sample_idx, sample, rollout_idx)
                 all_tasks.append((sample_idx, rollout_idx, task))
 
-        # Run all tasks concurrently with progress bar
+        # Fan all tasks out with a progress bar
         logger.info(f"Total tasks to run: {len(all_tasks)}")
         task_coros = [t[2] for t in all_tasks]
 
-        # Use asyncio.gather with return_exceptions=True to handle errors gracefully
-        # This runs all tasks concurrently with semaphore control inside each task
-        # Show progress bar
+        # return_exceptions lets a failing task be reported instead of aborting
+        # Concurrency is capped by the semaphore inside each task
+        # A progress bar tracks completion across all tasks
         from tqdm.asyncio import tqdm_asyncio
 
         all_results = []
@@ -391,14 +421,14 @@ class BONEvaluator:
             result = await f
             all_results.append(result)
 
-        # Map results back to samples
+        # Rebuild a per-sample view from the flat results
         sample_results_map = {
             i: {"sample_idx": i, "data": dataset[i], "rollouts": [], "correct_count": 0}
             for i in range(len(dataset))
         }
 
         for result in all_results:
-            # Handle exceptions
+            # Convert a raised task into a recorded failure
             if isinstance(result, Exception):
                 logger.warning(f"Rollout task failed: {result}")
                 result = {
@@ -417,17 +447,17 @@ class BONEvaluator:
             if result.get("correct", False):
                 sample_results_map[sample_idx]["correct_count"] += 1
 
-        # Convert to list in order
+        # Preserve dataset order in the final list
         results = [sample_results_map[i] for i in range(len(dataset))]
 
-        # Log progress
+        # Summarize the finished run
         logger.info(
             f"Completed all {len(all_tasks)} rollouts for {len(dataset)} samples"
         )
 
-        # Calculate metrics
-        bon_count = 0  # At least one correct
-        aon_count = 0  # All correct
+        # Aggregate the per-sample counts into scores
+        bon_count = 0  # Counts samples with >= 1 correct rollout
+        aon_count = 0  # Counts samples where every rollout is correct
         total_correct = 0
         total_rollouts = 0
 
@@ -435,11 +465,11 @@ class BONEvaluator:
             correct_count = result["correct_count"]
             n_roll = len(result["rollouts"])
 
-            # BON: at least one correct
+            # BON: a sample counts when at least one rollout is correct
             if correct_count > 0:
                 bon_count += 1
 
-            # AON: all correct
+            # AON: a sample counts when every rollout is correct
             if correct_count == n_roll and n_roll > 0:
                 aon_count += 1
 
@@ -460,7 +490,7 @@ class BONEvaluator:
             "total_rollouts": total_rollouts,
         }
 
-        # Save results
+        # Write metrics and per-sample detail to disk
         results_file = output_path / "eval_results.json"
         with open(results_file, "w", encoding="utf-8") as f:
             json.dump(
@@ -480,21 +510,21 @@ class BONEvaluator:
 
 def evaluate_command(args):
     """
-    处理train evaluate命令
+    Handle the ``train evaluate`` sub-command.
     """
     try:
-        # Setup logging: only output to file, no console output
+        # Route all logging to a file and keep the console clean
         logger.remove()
         log_level = "DEBUG" if args.verbose else "INFO"
 
-        # Create log directory under --output-dir so all artifacts of a single
-        # evaluation (results + logs) stay in the same folder.
+        # All artifacts of one run (results + logs) share the output dir:
+        # log files land in <output-dir>/logs.
         log_dir = Path(args.output_dir) / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         log_file = log_dir / f"eval_{timestamp}.log"
 
-        # Add file logger only
+        # Attach the file-only logger sink
         logger.add(
             str(log_file),
             level=log_level,
@@ -505,33 +535,34 @@ def evaluate_command(args):
         logger.info(f"评估日志已保存到: {log_file.absolute()}")
         print(f"📝 详细运行日志已保存到: {log_file.absolute()}")
 
-        # Check ARK_API_KEY
+        # The model endpoint needs a key to call
         if not os.environ.get("ARK_API_KEY"):
             logger.error("ARK_API_KEY environment variable is not set")
             sys.exit(1)
 
-        # Load dataset
+        # Read and validate the evaluation dataset
         logger.info(f"Loading dataset from: {args.dataset}")
         dataset = load_dataset(args.dataset)
         logger.info(f"Loaded {len(dataset)} samples")
 
-        # Load rollout function
+        # Resolve the rollout plugin
         logger.info(f"Loading rollout function from: {args.rollout}")
         rollout_func = load_rollout_function(args.rollout)
 
-        # Load grader function
+        # Resolve the grader plugin
         logger.info(f"Loading grader function from: {args.grader}")
         grader_func = load_grader_function(args.grader)
 
-        # Create config
-        # （评估模型由 rollout 内 model= 决定，本命令不再接收 --model。）
+        # Assemble the evaluation configuration
+        # The model under evaluation comes from the 'model=' field inside the
+        # rollout plugin; this command takes no --model flag.
         config = EvalConfig(
             n_rollouts=args.n_rollouts,
             max_concurrency=args.max_concurrency,
             batch_size=args.batch_size,
         )
 
-        # Create evaluator and run evaluation
+        # Instantiate the evaluator and run the async evaluation
         evaluator = BONEvaluator(config)
 
         logger.info("Starting evaluation...")
@@ -544,7 +575,7 @@ def evaluate_command(args):
             )
         )
 
-        # Print final results
+        # Render the summary block to the console
         print("\n" + "=" * 70)
         print("Evaluation Results")
         print("=" * 70)
@@ -563,7 +594,8 @@ def evaluate_command(args):
 
 def _clean_rft_message(message: Dict[str, Any]) -> Dict[str, Any]:
     """
-    清理评估轨迹中的运行时元数据，保留训练需要的对话字段。
+    Drop the runtime metadata out of an evaluation trajectory message, keeping
+    only the dialogue fields that training needs.
     """
     allowed_keys = {
         "role",
@@ -600,8 +632,23 @@ def _messages_use_tools(messages: List[Dict[str, Any]]) -> bool:
 
 def _normalize_tools_config(raw_config: Any, source: str) -> Dict[str, Any]:
     """
-    将 tools 配置规整为 {"tools": [...], "parallel_tool_calls": optional bool}。
-    支持直接传 tools 数组，或传包含 tools 字段的对象。
+    Normalize a tools configuration into ``{"tools": [...],
+    "parallel_tool_calls": optional bool}``.
+
+    Accepts either a bare tools list or an object that carries a ``tools``
+    field. A falsy result yields an empty mapping.
+
+    Args:
+        raw_config: The configuration value from a file, rollout plugin, or
+            trajectory.
+        source: Human-readable origin of ``raw_config``, used in error text.
+
+    Returns:
+        Normalized tools mapping, or ``{}`` when no tools are configured.
+
+    Raises:
+        ValueError: If the value is neither a list nor an object, or the
+            ``tools`` field is present but not a list.
     """
     if raw_config is None:
         return {}
@@ -648,8 +695,21 @@ def _load_tools_from_file(tools_file: str) -> Dict[str, Any]:
 
 def _load_tools_from_rollout(rollout_path: str) -> Dict[str, Any]:
     """
-    从 rollout 插件中按约定读取工具定义，支持变量名：
-    rollout_tools / tools / TOOL_DEFINITIONS / TOOLS。
+    Read tool definitions from a rollout plugin by convention.
+
+    The plugin is imported in isolation and scanned for the first defined
+    variable among ``rollout_tools``, ``tools``, ``TOOL_DEFINITIONS``, and
+    ``TOOLS``; a ``parallel_tool_calls`` boolean is picked up alongside.
+
+    Args:
+        rollout_path: Path to the rollout plugin file.
+
+    Returns:
+        Normalized tools mapping, or ``{}`` when the plugin defines none.
+
+    Raises:
+        FileNotFoundError: If the file does not exist.
+        ImportError: If the file cannot be loaded as a module.
     """
     path = Path(rollout_path)
     if not path.exists():
@@ -712,9 +772,16 @@ def _sample_has_reasoning_content(sample: Dict[str, Any]) -> bool:
 
 def _set_thinking_field(sample: Dict[str, Any]) -> None:
     """
-    参考数据集Thinking字段处理工具：根据样本是否含reasoning_content设置thinking。
-    这里会按拆分后的单条样本重新计算，避免从原始样本继承出
-    "thinking enabled 但样本内没有reasoning_content"的不一致格式。
+    Derive the ``thinking`` field from whether a sample carries reasoning.
+
+    This mirrors the reference dataset tooling: the value is recomputed per
+    split sample instead of inherited, so a sample never ends up with
+    "thinking enabled" while containing no ``reasoning_content``.
+
+    Args:
+        sample: The sample to update in place; its ``thinking`` field is
+            set to ``"enabled"`` or ``"disabled"`` (or an object carrying
+            that ``type``) according to the sample's messages.
     """
     thinking_type = "enabled" if _sample_has_reasoning_content(sample) else "disabled"
     existing = sample.get("thinking")
@@ -731,10 +798,20 @@ def _set_thinking_field(sample: Dict[str, Any]) -> None:
 
 def _split_multi_turn_reasoning_sample(sample: Dict[str, Any]) -> List[Dict[str, Any]]:
     """
-    参考“多轮 reasoning_content 的样本文件拆分”：
-    将一条含多轮 reasoning_content 的样本拆成多条仅最后一轮 assistant 携带
-    reasoning_content 的样本；继承上下文中的历史 assistant 会去掉 reasoning_content
-    并设置 loss_weight=0，避免同一回复被重复训练。
+    Split one multi-turn reasoning sample into single-reasoning segments.
+
+    A sample carrying several ``reasoning_content`` turns is expanded into
+    several samples where only the final assistant message retains the
+    reasoning content. Earlier assistant messages in the carried context are
+    stripped of their reasoning content and given ``loss_weight=0`` so the
+    same reply is never trained twice.
+
+    Args:
+        sample: The source sample with a ``messages`` list.
+
+    Returns:
+        List of processed samples, one per reasoning segment. Empty when the
+        sample has no messages.
     """
     messages = [_clean_rft_message(msg) for msg in sample.get("messages", [])]
     if not messages:
@@ -802,8 +879,19 @@ def _split_multi_turn_reasoning_sample(sample: Dict[str, Any]) -> List[Dict[str,
 
 def rft_data_collect_command(args):
     """
-    处理train rft-data-collect命令
-    RFT数据收集：从评估结果中筛选reward=1.0的优质轨迹，生成RFT训练数据
+    Handle the ``train rft-data-collect`` sub-command.
+
+    Walks the evaluation output and keeps every reward-1.0 trajectory as a
+    training sample, applying tool-definition resolution and multi-turn
+    reasoning splitting. Results are written as JSONL to ``--output-file``.
+
+    Args:
+        args: ``argparse.Namespace`` providing ``eval_results``,
+            ``output_file``, and optionally ``rollout`` / ``tools_file``.
+
+    Returns:
+        The collected sample list, or ``None`` when the evaluation file
+        holds no usable data or an error occurs.
     """
     try:
         print("\n=== 收集RFT训练数据 ===")
@@ -812,7 +900,7 @@ def rft_data_collect_command(args):
         if not input_path.exists():
             raise FileNotFoundError(f"评估结果文件不存在: {args.eval_results}")
 
-        # 
+        # Load the evaluation JSON produced by the evaluate command.
         with open(input_path, "r", encoding="utf-8") as f:
             eval_data = json.load(f)
 
@@ -834,7 +922,7 @@ def rft_data_collect_command(args):
         for sample in detailed_results:
             data = sample.get("data", {})
 
-            # reward=1
+            # Only reward-1.0 trajectories become training samples
             for rollout in sample.get("rollouts", []):
                 if rollout.get("correct", False) and rollout.get("reward", 0) == 1.0:
                     trajectory = rollout.get("trajectory", {})
@@ -849,8 +937,10 @@ def rft_data_collect_command(args):
                     if not traj_messages:
                         continue
 
-                    # RFT：prompt 沿用 data 字段，messages 用完整轨迹。
-                    # Function Calling / RL 场景保留 assistant.tool_calls 与 tool 消息。
+                    # RFT keeps the prompt from the data field and the full
+                    # trajectory as messages.
+                    # Function Calling / RL keeps assistant.tool_calls and
+                    # tool messages.
                     rft_sample = {k: v for k, v in data.items() if k != "messages"}
                     rft_sample["messages"] = traj_messages
                     trajectory_tools_config = _normalize_tools_config(
@@ -867,9 +957,9 @@ def rft_data_collect_command(args):
 
                     rft_samples.extend(_split_multi_turn_reasoning_sample(rft_sample))
                     total_correct += 1
-                    break  # 每个样本只取第一个正确的
+                    break  # Keep only the first correct rollout per sample
 
-        # RFT
+        # Write the collected samples out
         output_path = Path(args.output_file)
         output_path.parent.mkdir(parents=True, exist_ok=True)
 

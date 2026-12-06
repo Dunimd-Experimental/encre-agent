@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,7 +23,7 @@
 
 from __future__ import annotations
 
-"""Masked secret input for platform setup wizards.
+"""Masked secret entry for platform setup wizards.
 
 Adapters prompt for API tokens during first-run setup.  Secrets must not echo
 to the terminal, so :func:`masked_secret_prompt` reads them without echo and
@@ -36,7 +36,7 @@ import sys
 
 
 def masked_secret_prompt(prompt: str = "Secret: ") -> str:
-    """Read a secret from the terminal without echoing it.
+    """Read a secret from the terminal without echoing the input.
 
     Args:
         prompt: The label displayed to the user.
@@ -48,7 +48,7 @@ def masked_secret_prompt(prompt: str = "Secret: ") -> str:
     try:
         if sys.stdin is not None and sys.stdin.isatty():
             return getpass.getpass(prompt).strip()
-        # Non-interactive: fall back to a plain read so piped input still works.
+        # Non-interactive: fall back to a plain read so piped input still functions.
         return input(prompt).strip()
     except (EOFError, KeyboardInterrupt):
         print()

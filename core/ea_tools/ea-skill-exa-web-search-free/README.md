@@ -1,25 +1,24 @@
-# ea-skill-exa-web-search-free
+# Exa Web Search (Free)
 
-EA (Encre Agent) system-default skill package.
+Free AI search via the Exa MCP — neural web search for news/info, code search for docs/examples, and company research for business intel. No API key required.
 
-| Field | Value |
-| --- | --- |
-| Skill | `exa-web-search-free` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Neural search for web, code, and company research, delivered through the Exa MCP server with no API key.
 
-```
-ea-skill-exa-web-search-free/
-  pyproject.toml
-  ea_skill_exa_web_search_free/
-    __init__.py
-    plugin.py
-    skills/
-      exa-web-search-free/   # SKILL.md + references/assets
-```
+- **websearchexa** — web search for news and information.
+- **getcodecontextexa** — code search for docs/examples from GitHub/StackOverflow.
+- **companyresearchexa** — company research for business intelligence.
+- **Advanced tools** — additional Exa capabilities available on demand.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+First verify the MCP server is configured: `mcporter list exa`. If not listed, add it with `mcporter config add exa https://mcp.exa.ai/mcp`. Then use the relevant tool (websearchexa / getcodecontextexa / companyresearchexa) for your query.
+
+## Configuration
+
+No API key required; the Exa MCP server is configured via `mcporter`.
+
+## Requirements
+
+Bundled with Encre Agent; requires the Exa MCP server reachable via `mcporter`.

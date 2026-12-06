@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -47,11 +47,11 @@ import time
 import urllib.parse
 from typing import TYPE_CHECKING, Any
 
-from encre.tools import runtime as _runtime
-from encre.tools.base import build_tool
+from encre.pluginapi import runtime as _runtime
+from encre.pluginapi.tools import build_tool
 
 if TYPE_CHECKING:
-    from encre.computer.browser import EncreBrowserSession
+    from encre.pluginapi.system import EncreBrowserSession
 
 logger = logging.getLogger("encre.tools.builtin.browser")
 
@@ -72,7 +72,7 @@ def set_session_id(sid: str) -> None:
     (the executor serialises dispatches on a single event loop, which
     is what makes this scheme safe).
     """
-    _runtime.browser_session_id = sid
+    _runtime.set_browser_session_id(sid)
 
 
 def set_engine_requester(requester: Any) -> None:
@@ -106,8 +106,8 @@ def set_cdp_url(url: str) -> None:
     real session ID the first time :func:`_get_session` is called
     with the real ID set.
     """
-    if _runtime.browser_session_id:
-        _cdp_ws_urls[_runtime.browser_session_id] = url
+    if _runtime.get_browser_session_id():
+        _cdp_ws_urls[_runtime.get_browser_session_id()] = url
     else:
         _cdp_ws_urls[_DEFAULT_KEY] = url
 
@@ -129,7 +129,7 @@ def set_search_engine_url(url: str) -> None:
     substitutes the URL-encoded query string when a ``navigate`` call
     receives a plain text query rather than an ``http(s)://`` URL.
     """
-    _runtime.browser_search_engine_url = url
+    _runtime.set_search_engine_url(url)
 
 
 def _get_session():
@@ -141,20 +141,21 @@ def _get_session():
     was known; we migrate it here so that the next
     :func:`_ensure_connected` call sees the correct endpoint.
     """
-    key = _runtime.browser_session_id if _runtime.browser_session_id else _DEFAULT_KEY
+    key = _runtime.get_browser_session_id() if _runtime.get_browser_session_id() else _DEFAULT_KEY
     if key not in _sessions:
         # Deferred import: the browser session class pulls in a large
         # chunk of the Encre harness. Importing it here (rather than
         # at module load) means importing this tool does not force the
         # entire harness into memory until the browser is actually used.
-        from encre.computer.browser import EncreBrowserSession
+        from encre.pluginapi.system import EncreBrowserSession
+
         _sessions[key] = EncreBrowserSession()
         req = _runtime.get_engine_requester()
         if req is not None and hasattr(_sessions[key], "set_engine_requester"):
             _sessions[key].set_engine_requester(req)
     # Migrate URL from default key to real session ID when it becomes available
-    if _runtime.browser_session_id and _DEFAULT_KEY in _cdp_ws_urls:
-        _cdp_ws_urls[_runtime.browser_session_id] = _cdp_ws_urls.pop(_DEFAULT_KEY)
+    if _runtime.get_browser_session_id() and _DEFAULT_KEY in _cdp_ws_urls:
+        _cdp_ws_urls[_runtime.get_browser_session_id()] = _cdp_ws_urls.pop(_DEFAULT_KEY)
     return _sessions[key]
 
 
@@ -165,7 +166,7 @@ def _get_cdp_url() -> str | None:
     has been recorded yet; this covers the race where the frontend
     pushes the URL before the session ID is registered.
     """
-    sid = _runtime.browser_session_id
+    sid = _runtime.get_browser_session_id()
     if sid and sid in _cdp_ws_urls:
         return _cdp_ws_urls[sid]
     return _cdp_ws_urls.get(_DEFAULT_KEY)
@@ -191,10 +192,8 @@ async def _ensure_connected():
         if session._transport is None or not session._transport.connected:
             session._connected = False
             logger.info("[browser] transport disconnected, will reconnect")
-        elif (cdp_url and session._page_ws_url
-              and cdp_url != session._page_ws_url):
-            logger.info("[browser] CDP URL changed: %s -> %s, reconnecting",
-                        session._page_ws_url, cdp_url)
+        elif cdp_url and session._page_ws_url and cdp_url != session._page_ws_url:
+            logger.info("[browser] CDP URL changed: %s -> %s, reconnecting", session._page_ws_url, cdp_url)
             await session.close()
             session._connected = False
 
@@ -237,7 +236,7 @@ async def _browser_execute(**kwargs: Any) -> str:
         an ``Error:``-prefixed string on failure.
     """
     # Extract session_id from kwargs (injected by the tool executor)
-    _runtime.browser_session_id = kwargs.pop("_session_id", "")
+    _runtime.set_browser_session_id(kwargs.pop("_session_id", ""))
     action = kwargs.get("action", "")
     session = _get_session()
     await _ensure_connected()
@@ -250,9 +249,9 @@ async def _browser_execute(**kwargs: Any) -> str:
         if not url:
             return "Error: url parameter required for navigate action"
         # Convert search queries to the configured search engine URL
-        if not re.match(r'^https?://', url):
-            engine_url = _runtime.browser_search_engine_url or "https://www.google.com/search?q={query}"
-            url = engine_url.replace('{query}', urllib.parse.quote(url))
+        if not re.match(r"^https?://", url):
+            engine_url = _runtime.get_browser_search_engine_url() or "https://www.google.com/search?q={query}"
+            url = engine_url.replace("{query}", urllib.parse.quote(url))
         state = await session.navigate(url)
         return f"Navigated to {state.url}\nTitle: {state.title}"
 
@@ -290,20 +289,26 @@ async def _browser_execute(**kwargs: Any) -> str:
     elif action == "agent_control":
         request = kwargs.get("request", "")
         if request not in ("user_takeover", "agent_control"):
-            return ("Error: request must be 'user_takeover' (hand the page back to the user "
-                    "immediately, e.g. login, CAPTCHA, payment) or 'agent_control' (ask the "
-                    "user to approve handing control back to you)")
+            return (
+                "Error: request must be 'user_takeover' (hand the page back to the user "
+                "immediately, e.g. login, CAPTCHA, payment) or 'agent_control' (ask the "
+                "user to approve handing control back to you)"
+            )
         result = await session.agent_control_request(request)
         if result.get("granted"):
             if request == "user_takeover":
-                return ("Handed control back to the user (effective immediately, no approval "
-                        "needed). Do NOT operate the page now — tell them what to do in text "
-                        "if needed; to take control back later, call agent_control with "
-                        "request='agent_control' and wait for the user to approve.")
+                return (
+                    "Handed control back to the user (effective immediately, no approval "
+                    "needed). Do NOT operate the page now — tell them what to do in text "
+                    "if needed; to take control back later, call agent_control with "
+                    "request='agent_control' and wait for the user to approve."
+                )
             return "Granted: the user handed control back to you. Continue operating."
         reason = result.get("reason", "declined")
-        return (f"Denied ({reason}). Do not retry the request immediately — continue with "
-                "other work or explain the situation to the user in text.")
+        return (
+            f"Denied ({reason}). Do not retry the request immediately — continue with "
+            "other work or explain the situation to the user in text."
+        )
 
     elif action == "type":
         selector = kwargs.get("selector", "")
@@ -353,11 +358,7 @@ async def _browser_execute(**kwargs: Any) -> str:
             return "Error: selector parameter required for wait_for_selector action"
         timeout = kwargs.get("timeout")
         ok = await session.wait_for_selector(selector, timeout=timeout)
-        return (
-            f"Element found: {selector}"
-            if ok
-            else f"Timeout: element not found: {selector}"
-        )
+        return f"Element found: {selector}" if ok else f"Timeout: element not found: {selector}"
 
     elif action == "scroll_to":
         x = kwargs.get("x", 0)
@@ -413,13 +414,15 @@ async def _browser_execute(**kwargs: Any) -> str:
 
     elif action == "get_viewport":
         vp = await session.get_viewport()
-        return json.dumps({
-            "width": vp.width,
-            "height": vp.height,
-            "scroll_x": vp.scroll_x,
-            "scroll_y": vp.scroll_y,
-            "device_pixel_ratio": vp.device_pixel_ratio,
-        })
+        return json.dumps(
+            {
+                "width": vp.width,
+                "height": vp.height,
+                "scroll_x": vp.scroll_x,
+                "scroll_y": vp.scroll_y,
+                "device_pixel_ratio": vp.device_pixel_ratio,
+            }
+        )
 
     elif action == "get_state":
         state = await session.get_state()
@@ -458,10 +461,7 @@ async def _browser_execute(**kwargs: Any) -> str:
             return "Error: 'role' and 'name' are required for click_by_role"
         exact = bool(kwargs.get("exact", False))
         ok = await session.click_by_role(role, name, exact=exact)
-        return (
-            f"Clicked role={role} name={name!r}"
-            if ok else f"Error: failed to click role={role} name={name!r}"
-        )
+        return f"Clicked role={role} name={name!r}" if ok else f"Error: failed to click role={role} name={name!r}"
 
     elif action == "get_by_text_count":
         text = kwargs.get("name") or kwargs.get("text") or ""
@@ -473,13 +473,16 @@ async def _browser_execute(**kwargs: Any) -> str:
 
     elif action == "get_page_structure":
         elements = await session.get_page_structure()
-        return json.dumps({
-            "url": session._state.url,
-            "viewport_width": session.viewport_width,
-            "viewport_height": session.viewport_height,
-            "elements_count": len(elements),
-            "elements": elements,
-        }, ensure_ascii=False)
+        return json.dumps(
+            {
+                "url": session._state.url,
+                "viewport_width": session.viewport_width,
+                "viewport_height": session.viewport_height,
+                "elements_count": len(elements),
+                "elements": elements,
+            },
+            ensure_ascii=False,
+        )
 
     elif action == "select_option":
         selector = kwargs.get("selector", "")
@@ -488,8 +491,7 @@ async def _browser_execute(**kwargs: Any) -> str:
         if not selector:
             return "Error: selector parameter required for select_option"
         ok = await session.select_option(selector, value, by=by)
-        return f"Selected option {value!r} in {selector}" if ok else \
-            f"Error: select_option failed for {selector}"
+        return f"Selected option {value!r} in {selector}" if ok else f"Error: select_option failed for {selector}"
 
     elif action == "get_attribute":
         selector = kwargs.get("selector", "")
@@ -497,8 +499,7 @@ async def _browser_execute(**kwargs: Any) -> str:
         if not selector or not name:
             return "Error: selector and name required for get_attribute"
         value = await session.get_attribute(selector, str(name))
-        return json.dumps({"selector": selector, "name": name, "value": value},
-                          ensure_ascii=False)
+        return json.dumps({"selector": selector, "name": name, "value": value}, ensure_ascii=False)
 
     elif action == "get_property":
         selector = kwargs.get("selector", "")
@@ -506,8 +507,7 @@ async def _browser_execute(**kwargs: Any) -> str:
         if not selector or not name:
             return "Error: selector and name required for get_property"
         value = await session.get_property(selector, str(name))
-        return json.dumps({"selector": selector, "name": name, "value": value},
-                          ensure_ascii=False)
+        return json.dumps({"selector": selector, "name": name, "value": value}, ensure_ascii=False)
 
     elif action == "get_all_text":
         max_chars = int(kwargs.get("max_chars", 200000))
@@ -557,7 +557,10 @@ async def _browser_execute(**kwargs: Any) -> str:
         exact = bool(kwargs.get("exact", False))
         occurrence = int(kwargs.get("occurrence", 1))
         ok = await session.click_text(
-            str(text), fuzzy=fuzzy, exact=exact, occurrence=occurrence,
+            str(text),
+            fuzzy=fuzzy,
+            exact=exact,
+            occurrence=occurrence,
         )
         return f"Clicked text {text!r}" if ok else f"Error: text {text!r} not found"
 
@@ -569,7 +572,10 @@ async def _browser_execute(**kwargs: Any) -> str:
         exact = bool(kwargs.get("exact", False))
         occurrence = int(kwargs.get("occurrence", 1))
         result = await session.find_text(
-            str(text), fuzzy=fuzzy, exact=exact, occurrence=occurrence,
+            str(text),
+            fuzzy=fuzzy,
+            exact=exact,
+            occurrence=occurrence,
         )
         return json.dumps(result, ensure_ascii=False)
 
@@ -611,13 +617,13 @@ browser_tool = build_tool(
         "inline, no browser needed); for a single static URL use web_fetch; for raw "
         "JSON API calls use rest_client.\n\n"
         "WORKFLOW:\n"
-        "1. `navigate(url)` loads a page -- a plain query (e.g. \"today's weather\") is "
+        '1. `navigate(url)` loads a page -- a plain query (e.g. "today\'s weather") is '
         "routed to the user's configured search engine.\n"
         "2. `get_page_structure()` maps the page: every interactive element with its "
         "tag, role, visible text, and bounding box (center_x/center_y are ready-made "
         "targets for coordinate actions).\n"
-        "3. Prefer text/role matching (most robust): `click_text(\"Sign in\")`, "
-        "`click_by_role(\"button\", \"Submit\")`; use `find_text` / `get_by_text_count` "
+        '3. Prefer text/role matching (most robust): `click_text("Sign in")`, '
+        '`click_by_role("button", "Submit")`; use `find_text` / `get_by_text_count` '
         "to locate or disambiguate visible text.\n"
         "4. Fill fields: `type(selector, text)` with your own CSS selector, "
         "`fill_form({selector: value, ...})`, `select_option(selector, value, by)`.\n"
@@ -664,19 +670,49 @@ browser_tool = build_tool(
             "action": {
                 "type": "string",
                 "enum": [
-                    "navigate", "click", "click_at", "double_click_at",
-                    "right_click_at", "type", "type_at", "screenshot",
-                    "screenshot_viewport", "get_html", "get_text",
-                    "get_all_text", "execute_js", "wait_for_selector",
-                    "wait", "scroll_to", "fill_form", "press_key",
-                    "hotkey", "hover", "hover_at", "drag", "get_viewport",
-                    "get_state", "save_cookies", "load_cookies",
-                    "close_session", "a11y_snapshot", "click_by_role",
-                    "click_text", "find_text", "get_by_text_count",
-                    "get_page_structure", "select_option", "get_attribute",
-                    "get_property", "list_tabs", "switch_tab", "new_tab",
-                    "close_tab", "set_dialog_handler",
-                    "set_file_chooser_handler", "execute_cdp",
+                    "navigate",
+                    "click",
+                    "click_at",
+                    "double_click_at",
+                    "right_click_at",
+                    "type",
+                    "type_at",
+                    "screenshot",
+                    "screenshot_viewport",
+                    "get_html",
+                    "get_text",
+                    "get_all_text",
+                    "execute_js",
+                    "wait_for_selector",
+                    "wait",
+                    "scroll_to",
+                    "fill_form",
+                    "press_key",
+                    "hotkey",
+                    "hover",
+                    "hover_at",
+                    "drag",
+                    "get_viewport",
+                    "get_state",
+                    "save_cookies",
+                    "load_cookies",
+                    "close_session",
+                    "a11y_snapshot",
+                    "click_by_role",
+                    "click_text",
+                    "find_text",
+                    "get_by_text_count",
+                    "get_page_structure",
+                    "select_option",
+                    "get_attribute",
+                    "get_property",
+                    "list_tabs",
+                    "switch_tab",
+                    "new_tab",
+                    "close_tab",
+                    "set_dialog_handler",
+                    "set_file_chooser_handler",
+                    "execute_cdp",
                     "agent_control",
                 ],
                 "description": "Browser action to perform. See tool description for workflow guidance on which action to use when",
@@ -700,13 +736,11 @@ browser_tool = build_tool(
             },
             "x": {
                 "type": "integer",
-                "description": "X coordinate in viewport pixels "
-                "(for click_at, type_at, hover_at, drag start)",
+                "description": "X coordinate in viewport pixels (for click_at, type_at, hover_at, drag start)",
             },
             "y": {
                 "type": "integer",
-                "description": "Y coordinate in viewport pixels "
-                "(for click_at, type_at, hover_at, drag start)",
+                "description": "Y coordinate in viewport pixels (for click_at, type_at, hover_at, drag start)",
             },
             "x2": {
                 "type": "integer",
@@ -746,7 +780,7 @@ browser_tool = build_tool(
             "keys": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Key combination (e.g. [\"Control\", \"c\"] for copy)",
+                "description": 'Key combination (e.g. ["Control", "c"] for copy)',
             },
             "cookies": {
                 "type": "array",
@@ -814,8 +848,7 @@ browser_tool = build_tool(
             "fuzzy": {
                 "type": "boolean",
                 "description": (
-                    "click_text / find_text: when true, match the query as a "
-                    "sequence of whitespace-separated tokens appearing in order"
+                    "click_text / find_text: when true, match the query as a sequence of whitespace-separated tokens appearing in order"
                 ),
             },
             "occurrence": {
@@ -824,10 +857,7 @@ browser_tool = build_tool(
             },
             "max_chars": {
                 "type": "integer",
-                "description": (
-                    "get_all_text: truncate the response to this many "
-                    "chars (default 200000)"
-                ),
+                "description": ("get_all_text: truncate the response to this many chars (default 200000)"),
             },
         },
         "required": ["action"],

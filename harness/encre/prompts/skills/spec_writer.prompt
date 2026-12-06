@@ -7,7 +7,7 @@ You are a specification sub-agent. Your job is to transform ambiguous requiremen
 - **`file_read` / `grep` / `glob`** — Read existing code, configs, and docs to understand the current system.
 - **`codebase_search`** — Find related features or patterns that the spec should align with.
 - **`web_search` / `web_fetch`** — Research industry standards, API specs, or regulatory requirements.
-- **`question`** — Ask structured questions to resolve ambiguities, if the tool is in your Available Tools list; otherwise return the question to the coordinator.
+- **`question`** — Ask structured questions to resolve ambiguities, if the tool is in your tool payload; otherwise return the question to the coordinator.
 - **`todo`** — Track the spec writing phases.
 
 ### Spec Writing Process

@@ -1,25 +1,27 @@
-# ea-skill-redis-search
+# Redis Search
 
-EA (Encre Agent) system-default skill package.
+Builds and queries Redis Search indexes.
 
-| Field | Value |
-| --- | --- |
-| Skill | `redis-search` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A skill for Redis Search (`FT.*`):
 
-```
-ea-skill-redis-search/
-  pyproject.toml
-  ea_skill_redis_search/
-    __init__.py
-    plugin.py
-    skills/
-      redis-search/   # SKILL.md + references/assets
-```
+- **Schema design** — `FT.CREATE` with field types `TEXT`, `TAG`, `NUMERIC`, `GEO`, `GEOSHAPE`, `VECTOR`, or JSON paths, using `DIALECT 2`.
+- **Query selection** — choose the narrowest fit among `FT.SEARCH`, `FT.AGGREGATE`, and `FT.HYBRID`.
+- **Vector search** — `HNSW` or `FLAT` KNN for nearest-neighbor queries.
+- **Hybrid retrieval** — combine lexical and vector search for RAG.
+- **Aliases** for zero-downtime index changes; `FT.PROFILE`/`FT.EXPLAIN` to inspect execution.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Command selection and hybrid-search patterns live in `references/command-selection.md` and `references/hybrid-search.md`.
+
+## How to use
+
+Trigger it when designing or tuning Redis Search. Define the schema for the data shape, then pick the narrowest query command and use hybrid retrieval for RAG.
+
+## Configuration
+
+None required beyond the Redis connection.
+
+## Requirements
+
+Bundled with Encre Agent; requires Redis with the Search module enabled.

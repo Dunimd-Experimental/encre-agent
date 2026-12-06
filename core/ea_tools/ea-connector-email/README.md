@@ -1,34 +1,19 @@
-# ea-connector-email
+# Email
 
-System-default Email connector plugin for Encre Agent.
+Lets users interact with Encre by sending and receiving email.
 
-Bridges a conventional mail account into the Encre Agent gateway as a
-first-class platform adapter: inbound traffic is discovered by polling an
-IMAP inbox for unseen messages, and outbound traffic is delivered over a
-TLS SMTP connection with MIME attachments flattened to cached local files.
-Ships as a plugin so the connector lifecycle (registration, start/stop,
-teardown) follows the plugin system instead of being compiled into the
-core gateway.
+## What it does
 
-The adapter is standard-library only (`imaplib` / `smtplib`) — no optional
-dependency extras are required.
+An email gateway adapter. It uses **IMAP to receive mail** and **SMTP to send replies**, so the agent can read and answer email conversations. The module also contains sender-authentication checks (SPF / DKIM / DMARC) that protect the allowlist from a spoofable `From:` header, plus a standalone delivery helper and the platform-registry glue used when the adapter runs as a bundled plugin.
+
+## How to use
+
+Enable the Email connector in the gateway config and set the mailbox credentials and server hosts. The adapter polls the mailbox on an interval, routes inbound messages to the agent, and sends replies back over SMTP.
 
 ## Configuration
 
-Required environment variables (or per-adapter settings):
+Required environment variables: `EMAIL_ADDRESS`, `EMAIL_PASSWORD`, `EMAIL_SMTP_HOST`. Supporting variables: `EMAIL_IMAP_HOST` (e.g. `imap.gmail.com`), `EMAIL_IMAP_PORT` (default 993), `EMAIL_SMTP_PORT` (default 587), `EMAIL_POLL_INTERVAL` (seconds between mailbox checks, default 15), `EMAIL_ALLOWED_USERS` (comma-separated list of allowed sender addresses).
 
-- `EMAIL_ADDRESS` — Email address for the agent
-- `EMAIL_PASSWORD` — Email password or app-specific password
-- `EMAIL_IMAP_HOST` — IMAP server host (e.g. `imap.gmail.com`)
-- `EMAIL_SMTP_HOST` — SMTP server host (e.g. `smtp.gmail.com`)
+## Requirements
 
-Optional extras: `EMAIL_IMAP_PORT` (default 993), `EMAIL_SMTP_PORT`
-(default 587), `EMAIL_POLL_INTERVAL` (default 15s), `EMAIL_ALLOWED_USERS`
-(comma-separated allowlist), `EMAIL_ALLOW_ALL_USERS`, `EMAIL_AUTHSERV_ID`,
-`EMAIL_TRUST_FROM_HEADER`, and the `skip_attachments` /
-`require_authenticated_sender` keys under `platforms.email` in
-`config.yaml`.
-
-Sender authentication (SPF/DKIM/DMARC via the `Authentication-Results`
-header) is on by default and fail-closed when an allowlist is in effect
-(see GHSA-rxqh-5572-8m77).
+Bundled with Encre Agent; uses only the stdlib `imaplib` / `smtplib` / `email` modules, no extra pip dependencies.

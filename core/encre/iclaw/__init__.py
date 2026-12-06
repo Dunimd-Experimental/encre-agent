@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,25 +25,24 @@ from __future__ import annotations
 
 """iClaw background daemon -- core-server launcher profile.
 
-The former ``IClawEngine`` re-assembled sessions, event routing, the WS
-transport, scheduler, hooks, safety, and its own ``PluginRegistry``
-bootstrap -- all of which the core server already provides.  That engine
-is gone.  The daemon now boots through the core server launcher
-(:class:`encre.server.app.EncreServer`) and layers the iClaw
-self-improvement add-ons via :class:`encre.iclaw.profile.IclawProfile`.
+The daemon boots through the core server launcher
+(:class:`encre.server.app.EncreServer`), which owns sessions, event
+routing, the WS transport, the scheduler, and hooks, and layers the
+iClaw self-improvement add-ons on top via
+:class:`encre.iclaw.profile.IclawProfile`.
 
 What remains here is the daemon shell: PID/log lifecycle, the
 ``ICLAW_READY`` stdout handshake consumed by parent processes, and the
 top-level start/wait/stop orchestration.  Background daemon behaviour
 (pid file, log file, ``--stop`` / ``--status``) is unchanged.
 
-Position in Encre: iClaw is the autonomous agent mode, the counterpart of
-the gateway mode in :mod:`encre.gateway`.  Where the gateway bridges
-third-party IM platforms to the Rust agent core, iClaw runs that same core
-as a long-lived background process on a local WebSocket and layers the
-self-improvement subsystems (evolution, feedback, memory consolidation,
-soul learning) on top of it.  Desktop UI and headless drivers reach it
-through the same WS endpoint the gateway does not use.
+Position in Encre: iClaw is the autonomous agent mode, the counterpart
+of the gateway mode in :mod:`encre.gateway`.  Where the gateway bridges
+third-party IM platforms to the Rust agent core, iClaw runs that same
+core as a long-lived background process on a local WebSocket and layers
+the self-improvement subsystems (evolution, feedback, memory
+consolidation, soul learning) on top of it.  Desktop UI and headless
+drivers reach it through the same WS endpoint the gateway does not use.
 
 Public API:
     * :func:`run_iclaw` -- async entry point for embedding the daemon.
@@ -63,10 +62,11 @@ from dataclasses import dataclass  # noqa: F401  (re-exported for compat)
 from pathlib import Path
 from typing import Any
 
-from encre.agent import EncreAgent
-from encre.config import EncreConfig, get_data_dir
+from encre import EncreAgent
+from encre import EncreConfig
+from encre import get_data_dir
 from encre.iclaw.profile import DaemonStats, IclawProfile, _make_agent_factory
-from encre.logging_config import get_logger
+from encre import get_logger
 from encre.protocol.session_router import EventRouter
 from encre.server.app import EncreServer
 
@@ -160,45 +160,48 @@ async def run_iclaw(
     enable_metacognition: bool = True,
     enable_feedback: bool = True,
     enable_swarm: bool = True,
-    enable_compact: bool = True,
     enable_hooks: bool = True,
 ) -> None:
     """Run the iClaw daemon through the core server launcher.
 
     Boots an :class:`EncreServer` (transport + sessions + scheduler),
-    attaches the :class:`IclawProfile` add-ons, prints ``ICLAW_READY`` for
-    the parent process, then serves until cancelled.
+    attaches the :class:`IclawProfile` add-ons, prints ``ICLAW_READY``
+    for the parent process, then serves until cancelled.
 
     Args:
-        agent: An existing :class:`encre.agent.EncreAgent`.  When ``None`` a
-            fresh agent with default :class:`EncreConfig` is created here.
-            Passing one in is how a host application shares its own model and
-            settings with the daemon.
+        agent: An existing :class:`encre.agent.EncreAgent`.  When
+            ``None`` a fresh agent with default :class:`EncreConfig` is
+            created here.  Passing one in is how a host application
+            shares its own model and settings with the daemon.
         host: Bind address for the daemon WebSocket server.
-        port: Bind port.  The same value is announced in the ``ICLAW_READY``
-            line, so it must be the address a parent process should connect to.
-        max_concurrent: Upper bound on concurrent agent runs.  Shared by the
-            server and the profile so neither can admit a run the other will
-            not service.
-        consolidation_interval: Seconds between memory-consolidation passes.
-        scheduler_poll_interval: Poll cadence passed through for scheduling.
+        port: Bind port.  The same value is announced in the
+            ``ICLAW_READY`` line, so it must be the address a parent
+            process should connect to.
+        max_concurrent: Upper bound on concurrent agent runs.  Shared by
+            the server and the profile so neither can admit a run the
+            other will not service.
+        consolidation_interval: Seconds between memory-consolidation
+            passes.
+        scheduler_poll_interval: Poll cadence passed through for
+            scheduling.
         enable_evolution: Enable the evolution learner.
         enable_reflex: Enable reflexive self-review.
         enable_metacognition: Enable the metacognition subsystem.
         enable_feedback: Enable the feedback learner.
         enable_swarm: Enable swarm-style task splitting.
-        enable_compact: Enable the context compaction engine on the profile.
-        enable_hooks: Enable turn-start/turn-end hook emission on the profile.
+        enable_hooks: Enable turn-start/turn-end hook emission on the
+            profile.
 
     Returns:
-        None.  The coroutine runs until cancelled, so callers await it inside
-        a task they can cancel to shut the daemon down.
+        None.  The coroutine runs until cancelled, so callers await it
+        inside a task they can cancel to shut the daemon down.
 
     Note:
-        The PID file is written before the server starts, so its presence
-        means "a daemon is booting or running", not "it is serving".  It is
-        cleared in the final ``finally`` block, so a crash anywhere inside the
-        coroutine removes it as long as the event loop is still alive.
+        The PID file is written before the server starts, so its
+        presence means "a daemon is booting or running", not "it is
+        serving".  It is cleared in the final ``finally`` block, so a
+        crash anywhere inside the coroutine removes it as long as the
+        event loop is still alive.
     """
     _write_pid(os.getpid())
     try:
@@ -230,7 +233,6 @@ async def run_iclaw(
             enable_metacognition=enable_metacognition,
             enable_feedback=enable_feedback,
             enable_swarm=enable_swarm,
-            enable_compact=enable_compact,
             enable_hooks=enable_hooks,
         )
         await profile.start()
@@ -253,19 +255,20 @@ class IClawDaemon:
     """Headless background daemon managed by the Encre Agent Desktop.
 
     Thin lifecycle shell around :func:`run_iclaw`: wraps the core server
-    launcher plus the iClaw profile with PID management and start/wait/stop
-    orchestration.  Parent processes spawn this as a child process, parse
-    the ``ICLAW_READY`` line from stdout, and connect to the WS endpoint.
+    launcher plus the iClaw profile with PID management and
+    start/wait/stop orchestration.  Parent processes spawn this as a
+    child process, parse the ``ICLAW_READY`` line from stdout, and
+    connect to the WS endpoint.
 
-    Invariant: ``self.profile`` is ``None`` until :meth:`start` completes and
-    stays set until :meth:`stop`.  Every read method treats ``None`` as the
-    "never started" or "already stopped" state and returns a neutral value
-    instead of raising, so the desktop UI can poll health without coordinating
-    shutdown.
+    Invariant: ``self.profile`` is ``None`` until :meth:`start` completes
+    and stays set until :meth:`stop`.  Every read method treats ``None``
+    as the "never started" or "already stopped" state and returns a
+    neutral value instead of raising, so the desktop UI can poll health
+    without coordinating shutdown.
 
     Note:
-        This class clears the PID file but never writes it.  A caller that
-        drives :class:`IClawDaemon` directly (rather than
+        This class clears the PID file but never writes it.  A caller
+        that drives :class:`IClawDaemon` directly (rather than
         :func:`run_iclaw`) is responsible for writing it, otherwise
         :func:`is_running` reports the daemon as down.
     """
@@ -284,41 +287,41 @@ class IClawDaemon:
         enable_metacognition: bool = True,
         enable_feedback: bool = True,
         enable_swarm: bool = True,
-        enable_compact: bool = True,
         enable_hooks: bool = True,
     ) -> None:
         """Record daemon launch parameters without starting anything.
 
-        Construction is deliberately inert: the core server and profile are only
-        built inside :meth:`start`, so a caller may assemble an
-        :class:`IClawDaemon` with non-default host, port, or subsystem toggles
-        and defer boot. Every argument here is captured verbatim and handed to
-        :class:`encre.server.app.EncreServer` or
+        Construction is deliberately inert: the core server and profile
+        are only built inside :meth:`start`, so a caller may assemble an
+        :class:`IClawDaemon` with non-default host, port, or subsystem
+        toggles and defer boot.  Every argument here is captured verbatim
+        and handed to :class:`encre.server.app.EncreServer` or
         :class:`encre.iclaw.profile.IclawProfile` at start time.
 
         Args:
-            agent: Pre-built :class:`encre.agent.EncreAgent` to reuse. When
-                omitted, :meth:`start` constructs one from a fresh
+            agent: Pre-built :class:`encre.agent.EncreAgent` to reuse.
+                When omitted, :meth:`start` constructs one from a fresh
                 :class:`encre.config.EncreConfig`.
             host: Bind address for the daemon's WebSocket endpoint.
             port: Bind port for the WebSocket endpoint advertised in the
                 ``ICLAW_READY`` line.
-            max_concurrent: Session concurrency limit passed to the core server.
+            max_concurrent: Session concurrency limit passed to the core
+                server.
             consolidation_interval: Period, in seconds, between memory
                 consolidation passes on the profile.
-            scheduler_poll_interval: Poll cadence, in seconds, for the cron
-                scheduler owned by the core server.
+            scheduler_poll_interval: Poll cadence, in seconds, for the
+                cron scheduler owned by the core server.
             enable_evolution: Enable the evolution learning subsystem.
             enable_reflex: Enable reflex action capture.
             enable_metacognition: Enable metacognitive self-review.
             enable_feedback: Enable feedback learning.
             enable_swarm: Enable swarm delegation.
-            enable_compact: Enable context compaction.
             enable_hooks: Enable the hook pipeline.
 
         Invariant:
-            ``self.profile`` is ``None`` on return and ``self.started_at`` is
-            ``0.0``; both are set only by :meth:`start`.
+            ``self.profile`` is ``None`` on return and
+            ``self.started_at`` is ``0.0``; both are set only by
+            :meth:`start`.
         """
         self._agent = agent
         self._host = host
@@ -331,7 +334,6 @@ class IClawDaemon:
         self._enable_metacognition = enable_metacognition
         self._enable_feedback = enable_feedback
         self._enable_swarm = enable_swarm
-        self._enable_compact = enable_compact
         self._enable_hooks = enable_hooks
         self.profile: IclawProfile | None = None
         self.started_at = 0.0
@@ -367,7 +369,6 @@ class IClawDaemon:
             enable_metacognition=self._enable_metacognition,
             enable_feedback=self._enable_feedback,
             enable_swarm=self._enable_swarm,
-            enable_compact=self._enable_compact,
             enable_hooks=self._enable_hooks,
         )
         await self.profile.start()

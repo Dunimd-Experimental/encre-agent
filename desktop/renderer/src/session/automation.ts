@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -32,10 +32,12 @@
 import { t, getLocale, getIntlLocale, onLocaleChange } from "../features/i18n.js";
 import { send } from "../core/ws.js";
 import { Dialog } from "../ui/dialog.js";
-import { PERMISSION_MODES, permissionModeGroup, permissionModeLabel, permissionModeIcon, guardPermissionMode, dialogPermissionConfirm } from "../core/permission_mode.js";
-import { getState, subscribe, restoreMessages, setAutomationHistory, locateModelInProviders } from "../core/state.js";
-import { scheduleRender } from "../core/render_scheduler.js";
-import { guardRender } from "../core/ui_boundary.js";
+import { permissionModeGroup } from "../core/permission_mode.js";
+import { permissionPickerHtml, bindPermissionPicker } from "../ui/permission_picker.js";
+import { renderDropdownImpl, bindDropdownImpl, type DropdownOption } from "../ui/dropdown.js";
+import { getState, subscribe, restoreMessages, setAutomationHistory } from "../core/state.js";
+import { modelProviderDisplayNameImpl } from "../app-model-selector.js";
+import { scheduleRender, runRenderPhase } from "../core/render_scheduler.js";
 import { showSessionContextMenu, showRenameDialog } from "./session.js";
 import { clampIntoViewport, showContextMenu, renderContextMenuItems } from "../ui/context-menu.js";
 import { pluginMenuSpecs } from "../features/plugin_contributions.js";
@@ -48,8 +50,14 @@ import {
 } from "../core/stream.js";
 import { renderMarkdown, Chat } from "../chat/chat.js";
 import { platformIconHtml } from "../ui/icons.js";
+import { iconButton } from "../ui/icon-button.js";
 import { attachInputExpand } from "../ui/input-expand.js";
+import { setCollapsed } from "../ui/motion.js";
 import type { Message } from "../core/types.js";
+import { escapeHtml, escapeText } from "../core/text.js";
+import { formatDateShort as formatDate } from "../core/format.js";
+import { emptyState, emptyStateWithSub, settingsCard, lucideIcon, settingsItemInfo, settingsItemRow, settingsItemControl, modelTableCell, modelFormRow, modelFormLabel } from "../ui/primitives.js";
+import { isDemoMode, demoTaskName, demoModelName, demoWorkspaceName } from "../features/demo_mode.js";
 
 interface TaskTemplate {
   id: string;
@@ -245,17 +253,6 @@ function formatDateTime(unixTs: number): string {
   });
 }
 
-function formatDate(unixTs: number): string {
-  const d = new Date(unixTs * 1000);
-  const l = getLocale();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  if (l === "en") return `${mm}/${dd}`;
-  if (l === "zh") return `${Number(mm)}月${Number(dd)}日`;
-  if (l === "zh-Hant") return `${Number(mm)}月${Number(dd)}日`;
-  return d.toLocaleDateString(getIntlLocale(), { month: "2-digit", day: "2-digit" });
-}
-
 /**
  * Controller for the automation/scheduled-task panel.
  */
@@ -359,9 +356,7 @@ private createDropdown: HTMLElement;
 }
 
   private escapeHtml(text: string): string {
-    const div = document.createElement("div");
-    div.appendChild(document.createTextNode(text));
-    return div.innerHTML;
+    return escapeText(text);
   }
 
   // ── Detail view (sub-agent result inside automation panel) ──────
@@ -419,7 +414,13 @@ private createDropdown: HTMLElement;
       } else {
         const errorCode = data.error_code || "AUTOMATION_EXECUTION_FAILED";
         const errDetail = data.result && data.result.trim() ? data.result.trim().slice(0, 500) : "";
-        this.detailContentEl.innerHTML = `<div class="si-empty-center" style="flex:1;gap:14px;"><i data-lucide="ban" class="lucide" style="width:32px;height:32px;color:var(--text-muted);opacity:0.35;"></i><div class="si-empty-title">${this.escapeHtml(t("automation.executionFailed") || "Execution failed")}</div><div class="si-empty-sub">${this.escapeHtml(errorCode)}${errDetail ? `<br><span style="opacity:0.75;word-break:break-word;">${this.escapeHtml(errDetail)}</span>` : ""}</div></div>`;
+        // Render the machine error code as a monospace chip (`.inline-code`) so it
+        // follows the app's code styling instead of appearing as a bare uppercase
+        // string; the human-readable detail (if any) sits below it.
+        const sub =
+          `<span class="inline-code">${this.escapeHtml(errorCode)}</span>` +
+          (errDetail ? `<br>${this.escapeHtml(errDetail)}` : "");
+        this.detailContentEl.innerHTML = emptyStateWithSub("ban", t("automation.executionFailed") || "Execution failed", sub);
         if (typeof (window as any).lucide !== "undefined") (window as any).lucide.createIcons({ root: this.detailContentEl });
       }
     } else if (data.messages && data.messages.length > 0) {
@@ -427,10 +428,10 @@ private createDropdown: HTMLElement;
     } else if (data.prompt) {
       this.renderTaskCard(data.prompt, data.state || "");
     } else if (data.state === "RUNNING" || data.state === "PENDING") {
-      this.detailContentEl.innerHTML = `<div class="automation-detail-loader"><i data-lucide="loader-circle" class="lucide" style="animation:historySpin 1s linear infinite;"></i></div>`;
+      this.detailContentEl.innerHTML = `<div class="automation-detail-loader">${lucideIcon("loader-circle", "lucide", "animation: spin var(--loop-spin) linear infinite;")}</div>`;
       if (typeof (window as any).lucide !== "undefined") (window as any).lucide.createIcons({ root: this.detailContentEl });
     } else {
-      this.detailContentEl.innerHTML = `<div class="si-empty-center"><i data-lucide="message-square" class="lucide"></i><span class="si-empty-title">${t("automation.noMessages") || "No messages"}</span></div>`;
+      this.detailContentEl.innerHTML = emptyState("message-square", t("automation.noMessages") || "No messages");
     }
     this.containerEl.style.display = "none";
     this.detailEl.classList.remove("hidden");
@@ -453,8 +454,9 @@ private createDropdown: HTMLElement;
    * markup the main chat ("tape") uses for its sub-agent view, so the
    * two are visually identical. Root crumb returns to the list.
    */
-  private renderDetailBreadcrumb(name: string): void {
+  private renderDetailBreadcrumb(rawName: string): void {
     const rootLabel = t("automation.title") || "Automation";
+    const name = rawName && isDemoMode() ? demoTaskName(rawName) : rawName;
     const trunc = (s: string, max = 18) => (s.length > max ? s.slice(0, max) + "…" : s);
     this.detailBreadcrumbEl.innerHTML =
       `<button class="session-crumb session-crumb-root" type="button" data-tooltip="${this.escapeHtml(rootLabel)}">${this.escapeHtml(trunc(rootLabel))}</button>` +
@@ -505,16 +507,16 @@ private createDropdown: HTMLElement;
   private renderTaskCard(prompt: string, state: string): void {
     const pending = state === "RUNNING" || state === "PENDING";
     const icon = state === "COMPLETED" ? "circle-check" : state === "FAILED" ? "circle-x" : "loader-circle";
-    const iconCls = state === "COMPLETED" ? "color:var(--success)" : state === "FAILED" ? "color:var(--danger)" : "color:var(--warning)";
+    const iconCls = state === "COMPLETED" ? "color:var(--success)" : state === "FAILED" ? "color:var(--error)" : "color:var(--warning)";
     const label = state === "COMPLETED" ? t("automation.stateSuccess")
       : state === "FAILED" ? t("automation.stateFailed")
       : state === "RUNNING" ? t("automation.stateRunning")
       : t("automation.statePending");
-    const spin = pending ? "animation:historySpin 1s linear infinite;" : "";
+    const spin = pending ? "animation: spin var(--loop-spin) linear infinite;" : "";
     this.detailContentEl.innerHTML = `
       <div class="automation-detail-card">
         <div class="automation-detail-status">
-          <i data-lucide="${icon}" class="lucide" style="width:16px;height:16px;${iconCls};${spin}"></i>
+          ${lucideIcon(icon, "lucide", `width:16px;height:16px;${iconCls};${spin}`)}
           <span>${this.escapeHtml(label)}</span>
         </div>
         <div class="automation-detail-task-label">${this.escapeHtml(t("automation.taskContent") || "Task")}</div>
@@ -539,8 +541,8 @@ private createDropdown: HTMLElement;
     this.jobs = getState().automationJobs;
     // Configured jobs and run history are independent lists: a failure in
     // one must still leave the other rendered.
-    guardRender("automation", "configured", () => this.renderConfigured());
-    guardRender("automation", "history", () => this.renderHistory());
+    runRenderPhase("automation", "configured", () => this.renderConfigured());
+    runRenderPhase("automation", "history", () => this.renderHistory());
   }
 
   private bindCallbacks(): void {
@@ -599,6 +601,9 @@ private createDropdown: HTMLElement;
   }
 
   private openDialog(template: TaskTemplate, editJob?: BackendJob): void {
+    // One dialog at a time: a stale overlay would leave duplicate ids behind,
+    // and the shared dropdown binder resolves its parts by id.
+    this.el.querySelector(".toast-overlay")?.remove();
     const isEdit = !!editJob;
     const defaultCron = editJob?.cron || template.defaultCron;
     const parsed = parseCronForUI(defaultCron);
@@ -615,24 +620,46 @@ private createDropdown: HTMLElement;
       return first >= 0 ? first : idx;
     })();
 
+    // Shared model dropdown: model name on the left, provider dimmed on the
+    // right — the exact row shape every model picker uses (the provider label
+    // comes from the chat input's model switcher so both read identically).
+    const modelChoices: DropdownOption[] = _dlgModels
+      .map((m, index) => ({ m, index }))
+      .filter(({ m }) => m.enabled !== false)
+      .map(({ m, index }) => ({
+        id: String(index),
+        label: isDemoMode() ? demoModelName(m.model_id) : (m.name || m.model_id),
+        hint: modelProviderDisplayNameImpl.call(null, index),
+      }));
+
+    // Workspace selector: "none" (backend default sandbox) plus every known
+    // workspace. A stale binding stays selectable so editing a job whose
+    // workspace was later removed never silently rewrites it to "none".
+    let selectedWorkspace = editJob?.workspace || "";
+    const workspaceChoices: DropdownOption[] = [
+      { id: "", label: t("automation.workspaceNone") },
+      ...(getState().workspaces || []).map((w) => ({
+        id: w.path,
+        label: isDemoMode() ? demoWorkspaceName(w.path) : w.name,
+      })),
+    ];
+    if (selectedWorkspace && !workspaceChoices.some((c) => c.id === selectedWorkspace)) {
+      workspaceChoices.push({ id: selectedWorkspace, label: selectedWorkspace });
+    }
+
     const overlay = document.createElement("div");
     overlay.className = "toast-overlay";
     overlay.innerHTML = `
       <div class="toast-dialog dialog-wide">
         <div class="toast-title">${title}</div>
         <div class="dialog-body">
-            <div class="model-form-row">
-              <label class="model-form-label">${t("automation.taskName")}</label>
-              <input type="text" id="auto-dlg-name" class="model-form-input" placeholder="${t("automation.taskNamePlaceholder")}" value="${escapeHtml(editJob?.name || (template.defaultNameKey ? t(`automation.${template.defaultNameKey}`) : ""))}" />
-            </div>
-            <div class="model-form-row">
-              <label class="model-form-label">${t("automation.triggerTime")}</label>
-              <div class="model-form-dropdown-row auto-trigger-row" id="auto-dlg-trigger-row">
+            ${modelFormRow(`${modelFormLabel("")}${t("automation.taskName")}</label><input type="text" id="auto-dlg-name" class="model-form-input" placeholder="${t("automation.taskNamePlaceholder")}" value="${escapeHtml(editJob?.name || (template.defaultNameKey ? t(`automation.${template.defaultNameKey}`) : ""))}" />`)}
+            ${modelFormRow(`${modelFormLabel("")}${t("automation.triggerTime")}</label><div class="model-form-dropdown-row auto-trigger-row" id="auto-dlg-trigger-row">
                 <div class="settings-dropdown-wrap auto-trigger-sched" id="auto-dlg-schedule-wrap">
                   <button class="settings-dropdown-trigger" id="auto-dlg-schedule-trigger" type="button">
-                    <i data-lucide="${parsed.scheduleType === "hourly" ? "clock" : "calendar"}" class="lucide auto-trigger-icon"></i>
+                    ${lucideIcon(parsed.scheduleType === "hourly" ? "clock" : "calendar", "lucide auto-trigger-icon")}
                     <span>${parsed.scheduleType === "daily" ? t("automation.everyDay") : parsed.scheduleType === "weekly" ? t("automation.everyWeek") : t("automation.everyHour")}</span>
-                    <i data-lucide="chevron-down" class="lucide settings-dropdown-chevron"></i>
+                    ${lucideIcon("chevron-down", "lucide settings-dropdown-chevron")}
                   </button>
                   <div class="settings-dropdown" id="auto-dlg-schedule-dropdown">
                     <div class="settings-dropdown-item" data-value="daily"><span>${t("automation.everyDay")}</span></div>
@@ -643,7 +670,7 @@ private createDropdown: HTMLElement;
                 <div class="settings-dropdown-wrap auto-trigger-time" id="auto-dlg-time-wrap">
                   <button class="settings-dropdown-trigger auto-time-trigger" id="auto-dlg-time-trigger" type="button">
                     <span class="auto-time-value">${escapeHtml(parsed.time)}</span>
-                    <i data-lucide="chevron-down" class="lucide settings-dropdown-chevron"></i>
+                    ${lucideIcon("chevron-down", "lucide settings-dropdown-chevron")}
                   </button>
                   <div class="settings-dropdown time-picker-dropdown" id="auto-dlg-time-dropdown">
                     <div class="time-picker-grid">
@@ -652,64 +679,33 @@ private createDropdown: HTMLElement;
                     </div>
                   </div>
                 </div>
-              </div>
-            </div>
+              </div>`)}
           <div class="model-form-row auto-model-perm-row">
             <div class="auto-model-perm-col">
-              <label class="model-form-label">${t("automation.modelLabel")}</label>
+              ${modelFormLabel("")}${t("automation.modelLabel")}</label>
               <div class="model-form-dropdown-row">
-                <div class="settings-dropdown-wrap" id="auto-dlg-model-wrap">
-                  <button class="settings-dropdown-trigger" id="auto-dlg-model-trigger" type="button">
-                    <span>${(_dlgModels[initModelIndex]?.name) || "—"}</span>
-                    <i data-lucide="chevron-down" class="lucide settings-dropdown-chevron"></i>
-                  </button>
-                  <div class="settings-dropdown" id="auto-dlg-model-dropdown"></div>
-                </div>
+                ${renderDropdownImpl("auto-dlg-model", modelChoices, String(initModelIndex), () => {})}
               </div>
             </div>
             <div class="auto-model-perm-col">
-              <label class="model-form-label">${t("input.permissionMode")}</label>
+              ${modelFormLabel("")}${t("input.permissionMode")}</label>
               <div class="model-form-dropdown-row">
-                <div class="settings-dropdown-wrap" id="auto-dlg-perm-wrap">
-                  <button class="settings-dropdown-trigger" id="auto-dlg-perm-trigger" type="button">
-                    <span class="auto-perm-mode-icon" id="auto-dlg-perm-mode-icon"></span>
-                    <span class="auto-perm-mode-label"></span>
-                    <i data-lucide="chevron-down" class="lucide settings-dropdown-chevron"></i>
-                  </button>
-                  <div class="settings-dropdown" id="auto-dlg-perm-dropdown"></div>
-                </div>
+                ${permissionPickerHtml("auto-dlg-perm")}
               </div>
             </div>
           </div>
-          <div class="model-form-row">
-            <label class="model-form-label">${t("automation.workspaceLabel")}</label>
-            <div class="model-form-dropdown-row">
-              <div class="settings-dropdown-wrap" id="auto-dlg-workspace-wrap">
-                <button class="settings-dropdown-trigger" id="auto-dlg-workspace-trigger" type="button">
-                  <span></span>
-                  <i data-lucide="chevron-down" class="lucide settings-dropdown-chevron"></i>
-                </button>
-                <div class="settings-dropdown" id="auto-dlg-workspace-dropdown"></div>
-              </div>
-            </div>
-          </div>
-          <div class="settings-card model-selection-card" style="margin-bottom:12px;overflow:hidden">
-            <div class="settings-item-row">
-              <div class="settings-item-info">
-                <div class="settings-item-title">
-                  <span>${t("automation.pushCardTitle")}</span>
-                </div>
-                <div class="settings-item-desc">${t("automation.enablePushHint")}</div>
-              </div>
-              <div class="settings-item-control">
+          ${modelFormRow(`${modelFormLabel("")}${t("automation.workspaceLabel")}</label><div class="model-form-dropdown-row">
+              ${renderDropdownImpl("auto-dlg-workspace", workspaceChoices, selectedWorkspace, () => {})}
+            </div>`)}
+          ${settingsCard(' style="margin-bottom:12px;overflow:hidden"', " model-selection-card")}
+            ${settingsItemRow(settingsItemInfo(`<span>${t("automation.pushCardTitle")}</span>`, t("automation.enablePushHint")), `${settingsItemControl()}
                 <label class="toggle-switch" title="${t("automation.enablePush")}">
                   <input type="checkbox" id="auto-dlg-push-toggle" ${editJob?.push_gateways?.length ? "checked" : ""} />
                   <span class="toggle-slider"></span>
                 </label>
-              </div>
-            </div>
-            <div id="auto-dlg-push-gateways-row" class="model-selection-row${editJob?.push_gateways?.length ? " model-selection-row--open" : ""}">
-              <div class="model-selection-row-inner">
+              </div>`)}
+            <div id="auto-dlg-push-gateways-row" class="ea-collapse${editJob?.push_gateways?.length ? "" : " is-collapsed"}">
+              <div class="ea-collapse-inner">
                 <div class="auto-push-gateways">
                   <div class="auto-push-gateways-label">${t("automation.pushGateways")}</div>
                   <div id="auto-dlg-push-gateways" class="model-selection-list"></div>
@@ -717,12 +713,9 @@ private createDropdown: HTMLElement;
               </div>
             </div>
           </div>
-          <div class="model-form-row" style="flex-direction:column;align-items:stretch">
-            <label class="model-form-label">${t("automation.whatToDo")}</label>
-            <div class="input-wrapper input-wrapper--dialog">
-              <textarea id="auto-dlg-prompt" class="setting-rich-text" placeholder="${t("automation.whatToDo")}" style="min-height:80px">${escapeHtml(editJob?.prompt || template.defaultPrompt)}</textarea>
-            </div>
-          </div>
+          ${modelFormRow(`${modelFormLabel("")}${t("automation.whatToDo")}</label><div class="input-wrapper input-wrapper--dialog">
+              <textarea id="auto-dlg-prompt" class="setting-rich-text" placeholder="${t("automation.whatToDo")}">${escapeHtml(editJob?.prompt || template.defaultPrompt)}</textarea>
+            </div>`, ` style="flex-direction:column;align-items:stretch"`)}
         </div>
         <div class="dialog-footer">
           <button class="btn" id="auto-dlg-cancel">${t("dialog.cancel")}</button>
@@ -870,172 +863,26 @@ private createDropdown: HTMLElement;
     document.addEventListener("click", closeTimeOutside);
 
     let selectedModelIndex = initModelIndex;
-    const modelTrigger = overlay.querySelector("#auto-dlg-model-trigger") as HTMLElement;
-    const modelDropdown = overlay.querySelector("#auto-dlg-model-dropdown") as HTMLElement;
-
-    /**
-     * Display name of the provider owning a flat `modelConfigs` index — the
-     * right-hand label of each dropdown row.  Mirrors the provider naming used
-     * by the model picker: custom providers show their user-defined name, the
-     * rest their catalog label.  "" when the provider snapshot is out of sync
-     * (callers then fall back to the model id).
-     */
-    const providerNameFor = (flatIdx: number): string => {
-      const loc = locateModelInProviders(flatIdx);
-      const providers = getState().providers || [];
-      const provider = loc ? providers[loc.providerIdx] : undefined;
-      if (!provider) return "";
-      const catalog = getState().modelCatalog;
-      const label = catalog?.providers?.find((c) => c.id === provider.backend_type)?.label
-        || provider.backend_type || "";
-      return provider.backend_type === "openai_compatible"
-        ? (provider.name?.trim() || label)
-        : label;
-    };
-
-    const buildModelOptions = () => {
-      const allModels = getState().modelConfigs;
-      const models = allModels ? allModels.filter((m) => m.enabled !== false) : [];
-      if (models.length === 0) {
-        modelDropdown.innerHTML = `<div class="settings-dropdown-item" style="opacity:0.5;cursor:default">—</div>`;
-        return;
-      }
-      modelDropdown.innerHTML = models.map((m) => {
-        const origIdx = allModels.indexOf(m);
-        // Right-hand label = provider, NOT the model id: `name` defaults to
-        // `model_id`, so showing the id too read as the model name twice.
-        const provider = providerNameFor(origIdx) || m.model_id;
-        return `<div class="settings-dropdown-item${origIdx === selectedModelIndex ? " selected" : ""}" data-index="${origIdx}">
-          <span>${escapeHtml(m.name)}</span>
-          <span style="opacity:0.5;margin-inline-start:6px;font-size:11px">${escapeHtml(provider)}</span>
-        </div>`;
-      }).join("");
-      modelDropdown.querySelectorAll(".settings-dropdown-item").forEach((item) => {
-        item.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const idx = parseInt((item as HTMLElement).getAttribute("data-index") || "-1");
-          if (idx < 0) return;
-          selectedModelIndex = idx;
-          const models = getState().modelConfigs;
-          modelTrigger.querySelector("span")!.textContent = models[idx]?.name || "—";
-          modelDropdown.classList.remove("open");
-        });
-      });
-    };
-
-    modelTrigger.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const isOpen = modelDropdown.classList.contains("open");
-      if (isOpen) { modelDropdown.classList.remove("open"); return; }
-      document.querySelectorAll(".settings-dropdown.open").forEach((dd) => dd.classList.remove("open"));
-      buildModelOptions();
-      modelDropdown.classList.add("open");
+    bindDropdownImpl("auto-dlg-model", (value: string) => {
+      const idx = Number(value);
+      if (!Number.isNaN(idx)) selectedModelIndex = idx;
     });
 
     // ── Permission mode selector ──
-    // The same permission system every other mode uses: the four preset
-    // groups the safety engine dispatches on (manual / auto / full / custom).
-    // The raw value rides the job's agent config and is applied to the
-    // sub-agent config at schedule time, so approval really takes effect.
-    const permTrigger = overlay.querySelector("#auto-dlg-perm-trigger") as HTMLElement;
-    const permDropdown = overlay.querySelector("#auto-dlg-perm-dropdown") as HTMLElement;
+    // Shared picker (ui/permission_picker): the same four modes, icons and
+    // danger gate as every other surface. The raw value rides the job's agent
+    // config and is applied to the sub-agent config at schedule time, so
+    // approval really takes effect.
     let selectedPermission = permissionModeGroup(editJob?.permission_mode || "default");
-    // The collapsed trigger mirrors the mode list: current mode's icon + name,
-    // repainted on every applied switch.
-    const permLabelEl = permTrigger.querySelector(".auto-perm-mode-label") as HTMLElement;
-    const permIconEl = permTrigger.querySelector(".auto-perm-mode-icon") as HTMLElement;
-    const paintPermTrigger = () => {
-      permLabelEl.textContent = permissionModeLabel(selectedPermission);
-      permIconEl.innerHTML = `<i data-lucide="${permissionModeIcon(selectedPermission)}" class="lucide"></i>`;
-      if (typeof (window as any).lucide !== "undefined") {
-        (window as any).lucide.createIcons({ root: permIconEl });
-      }
-    };
-    paintPermTrigger();
-
-    const buildPermOptions = () => {
-      // Same catalogue and icons as every other mode list (shared module).
-      permDropdown.innerHTML = PERMISSION_MODES.map((m) =>
-        `<div class="settings-dropdown-item${m.id === selectedPermission ? " selected" : ""}" data-perm-mode="${m.id}"><i data-lucide="${m.icon}" class="lucide"></i><span>${escapeHtml(t(m.labelKey))}</span></div>`
-      ).join("");
-      if (typeof (window as any).lucide !== "undefined") {
-        (window as any).lucide.createIcons({ root: permDropdown });
-      }
-      permDropdown.querySelectorAll(".settings-dropdown-item").forEach((item) => {
-        item.addEventListener("click", (e) => {
-          e.stopPropagation();
-          void (async () => {
-            // Shared guarded path: "bypass" requires the danger confirmation,
-            // rejection keeps the previous selection.
-            const applied = await guardPermissionMode(
-              (item as HTMLElement).getAttribute("data-perm-mode") || "default",
-              dialogPermissionConfirm,
-            );
-            permDropdown.classList.remove("open");
-            if (applied === null) return;
-            selectedPermission = applied;
-            paintPermTrigger();
-          })();
-        });
-      });
-    };
-
-    permTrigger.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const isOpen = permDropdown.classList.contains("open");
-      if (isOpen) { permDropdown.classList.remove("open"); return; }
-      document.querySelectorAll(".settings-dropdown.open").forEach((dd) => dd.classList.remove("open"));
-      buildPermOptions();
-      permDropdown.classList.add("open");
+    bindPermissionPicker(overlay, "auto-dlg-perm", selectedPermission, {
+      onChange: (value) => { selectedPermission = permissionModeGroup(value); },
     });
 
     // ── Workspace selector (optional execution context) ──
     // Empty selection keeps the backend's default execution sandbox; a picked
     // workspace is pinned into the job's agent config at schedule time.
-    const wsTrigger = overlay.querySelector("#auto-dlg-workspace-trigger") as HTMLElement;
-    const wsDropdown = overlay.querySelector("#auto-dlg-workspace-dropdown") as HTMLElement;
-    let selectedWorkspace = editJob?.workspace || "";
-
-    const wsLabelFor = (path: string): string => {
-      if (!path) return t("automation.workspaceNone");
-      const ws = (getState().workspaces || []).find((w) => w.path === path);
-      return ws?.name || path;
-    };
-    wsTrigger.querySelector("span")!.textContent = wsLabelFor(selectedWorkspace);
-
-    const buildWorkspaceOptions = () => {
-      const list = (getState().workspaces || []).slice();
-      // Keep a stale binding selectable so editing a job whose workspace was
-      // later removed never silently rewrites it to "none".
-      if (selectedWorkspace && !list.some((w) => w.path === selectedWorkspace)) {
-        list.push({ id: "", path: selectedWorkspace, name: selectedWorkspace, opened_at: 0 });
-      }
-      if (list.length === 0) {
-        wsDropdown.innerHTML = `<div class="settings-dropdown-item" style="opacity:0.5;cursor:default">${t("workspace.noWorkspaces")}</div>`;
-        return;
-      }
-      wsDropdown.innerHTML = [
-        `<div class="settings-dropdown-item${selectedWorkspace ? "" : " selected"}" data-ws-path="">${escapeHtml(t("automation.workspaceNone"))}</div>`,
-        ...list.map((w) => `<div class="settings-dropdown-item${w.path === selectedWorkspace ? " selected" : ""}" data-ws-path="${escapeHtml(w.path)}"><span>${escapeHtml(w.name)}</span></div>`),
-      ].join("");
-      wsDropdown.querySelectorAll(".settings-dropdown-item").forEach((item) => {
-        item.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const path = (item as HTMLElement).getAttribute("data-ws-path") || "";
-          selectedWorkspace = path;
-          wsTrigger.querySelector("span")!.textContent = wsLabelFor(path);
-          wsDropdown.classList.remove("open");
-        });
-      });
-    };
-
-    wsTrigger.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const isOpen = wsDropdown.classList.contains("open");
-      if (isOpen) { wsDropdown.classList.remove("open"); return; }
-      document.querySelectorAll(".settings-dropdown.open").forEach((dd) => dd.classList.remove("open"));
-      buildWorkspaceOptions();
-      wsDropdown.classList.add("open");
+    bindDropdownImpl("auto-dlg-workspace", (value: string) => {
+      selectedWorkspace = value;
     });
 
     if (parsed.scheduleType === "hourly") showTimePicker(false);
@@ -1084,11 +931,11 @@ private createDropdown: HTMLElement;
     };
 
     pushToggle.addEventListener("change", () => {
-      // `.model-selection-row--open` (grid-template-rows 0fr → 1fr) is the shared
-      // expand motion — never flip `display` here, that is what made this row
-      // snap while the gateway card's own pool glided.
+      // One shared collapse motion (design-system.css `.ea-collapse`): JS only
+      // flips the state class through setCollapsed — never `display`, never an
+      // inline height. This is the same fold the model-pool card uses.
       if (pushToggle.checked) buildPushGateways();
-      pushGatewaysRow.classList.toggle("model-selection-row--open", pushToggle.checked);
+      setCollapsed(pushGatewaysRow, !pushToggle.checked);
     });
 
     // In edit mode with push enabled, populate gateways immediately
@@ -1182,13 +1029,13 @@ private createDropdown: HTMLElement;
   private bindCreateButton(): void {
     const renderDropdown = () => {
       const blankHtml = `<div class="settings-dropdown-item" data-template-id="">
-        <i data-lucide="plus" class="lucide" style="width:16px;height:16px;margin-inline-end:6px"></i>
+        ${lucideIcon("plus", "lucide", "width:16px;height:16px;margin-inline-end:6px")}
         <span>${t("automation.customCreate")}</span>
       </div>`;
       this.createDropdown.innerHTML = blankHtml + TEMPLATES.map(
         (tmpl) => `
         <div class="settings-dropdown-item" data-template-id="${tmpl.id}">
-          <i data-lucide="${tmpl.icon}" class="lucide" style="width:16px;height:16px;margin-inline-end:6px"></i>
+          ${lucideIcon(tmpl.icon, "lucide", "width:16px;height:16px;margin-inline-end:6px")}
           <span>${t(tmpl.titleKey)}</span>
         </div>
       `).join("");
@@ -1239,10 +1086,7 @@ private createDropdown: HTMLElement;
     const wrap = this.configuredListEl;
 
     if (this.jobs.length === 0) {
-      wrap.innerHTML = `<div class="si-empty-center">
-        <i data-lucide="calendar" class="lucide"></i>
-        <span class="si-empty-title">${t("automation.noTasks")}</span>
-      </div>`;
+      wrap.innerHTML = emptyState("calendar", t("automation.noTasks"));
       if (typeof (window as any).lucide !== "undefined") {
         (window as any).lucide.createIcons({ root: wrap });
       }
@@ -1254,7 +1098,7 @@ private createDropdown: HTMLElement;
       switch (state) {
         case "RUNNING": return `<span class="model-active-tag" style="color:var(--success);background:rgba(34,197,94,0.12)">${t("automation.stateRunning")}</span>`;
         case "COMPLETED": return `<span class="model-active-tag" style="color:var(--success);background:rgba(34,197,94,0.12)">${t("automation.stateSuccess")}</span>`;
-        case "FAILED": return `<span class="model-active-tag" style="color:var(--danger);background:rgba(239,68,68,0.12)">${t("automation.stateFailed")}</span>`;
+        case "FAILED": return `<span class="model-active-tag" style="color:var(--error);background:rgba(239,68,68,0.12)">${t("automation.stateFailed")}</span>`;
         case "PENDING": return `<span class="model-active-tag" style="color:var(--warning);background:rgba(234,179,8,0.12)">${t("automation.statePending")}</span>`;
         default: return `<span class="model-active-tag" style="color:var(--text-muted);background:rgba(156,163,175,0.12)">${escapeHtml(state)}</span>`;
       }
@@ -1263,23 +1107,22 @@ private createDropdown: HTMLElement;
     let rowsHtml = "";
     for (const job of this.jobs) {
       const running = !job.suspended && (job.state === "RUNNING" || job.state === "PENDING");
+      const jobDisplayName = isDemoMode() ? demoTaskName(job.id) : job.name;
       rowsHtml += `
         <div class="model-table-row" data-configured-id="${escapeHtml(job.id)}">
-          <div class="model-table-cell model-cell-name">
-            <span class="model-name-text">${escapeHtml(job.name)}</span>
-            ${job.tag && job.tag !== job.name ? `<span class="model-active-tag">${escapeHtml(job.tag)}</span>` : ""}
+          ${modelTableCell("name")}
+            <span class="model-name-text">${escapeHtml(jobDisplayName)}</span>
+            ${job.tag && job.tag !== job.name ? `<span class="model-active-tag">${escapeHtml(isDemoMode() ? demoTaskName(job.tag) : job.tag)}</span>` : ""}
           </div>
-          <div class="model-table-cell model-cell-provider">
+          ${modelTableCell("provider")}
             <div>${formatSchedule(job.cron)}</div>
           </div>
-          <div class="model-table-cell model-cell-actions">
+          ${modelTableCell("actions")}
             ${stateTag(job.state, job.suspended)}
             <button class="btn-icon" data-action="edit" data-tooltip="${t("general.edit")}">
-              <i data-lucide="pencil" class="lucide"></i>
+              ${lucideIcon("pencil")}
             </button>
-            <button class="btn-icon btn-icon--danger" data-action="delete" data-tooltip="${t("general.delete")}">
-              <i data-lucide="trash-2" class="lucide"></i>
-            </button>
+            ${iconButton({ attrs: { "data-action": "delete" }, tooltip: t("general.delete") })}
             <label class="toggle-switch toggle-sm">
               <input type="checkbox" class="auto-toggle" data-job-id="${escapeHtml(job.id)}" ${running ? "checked" : ""} />
               <span class="toggle-slider"></span>
@@ -1289,15 +1132,15 @@ private createDropdown: HTMLElement;
     }
 
     this.configuredListEl.innerHTML = `
-      <div class="settings-card">
+      ${settingsCard()}
         <div class="model-manage-header">
           <div class="model-manage-desc">${t("automation.configuredDesc")}</div>
         </div>
         <div class="model-table">
           <div class="model-table-header">
-            <div class="model-table-cell model-cell-name">${t("automation.taskName")}</div>
-            <div class="model-table-cell model-cell-provider">${t("automation.triggerTime")}</div>
-            <div class="model-table-cell model-cell-actions">${t("automation.configured")}</div>
+            ${modelTableCell("name")}${t("automation.taskName")}</div>
+            ${modelTableCell("provider")}${t("automation.triggerTime")}</div>
+            ${modelTableCell("actions")}${t("automation.configured")}</div>
           </div>
           ${rowsHtml}
         </div>
@@ -1391,13 +1234,13 @@ private createDropdown: HTMLElement;
         const name = h.name || h.job_id || "";
         if (!name || seenNames.has(name)) continue;
         seenNames.add(name);
-        opts.push({ id: h.job_id || "", label: name });
+        opts.push({ id: h.job_id || "", label: isDemoMode() ? demoTaskName(h.job_id || name) : name });
       }
       for (const j of this.jobs) {
         const name = j.name || j.id || "";
         if (!name || seenNames.has(name)) continue;
         seenNames.add(name);
-        opts.push({ id: j.id, label: name });
+        opts.push({ id: j.id, label: isDemoMode() ? demoTaskName(j.id) : name });
       }
       return opts;
     };
@@ -1456,9 +1299,9 @@ private createDropdown: HTMLElement;
       };
 
       let html = `<div class="cal-header">
-        <button type="button" class="cal-header-btn" id="cal-prev"><svg class="lucide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <button type="button" class="cal-header-btn" id="cal-prev">${lucideIcon("chevron-left")}</button>
         <span class="cal-title">${year} ${MONTHS_SHORT[month]}</span>
-        <button type="button" class="cal-header-btn" id="cal-next"><svg class="lucide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg></button>
+        <button type="button" class="cal-header-btn" id="cal-next">${lucideIcon("chevron-right")}</button>
       </div>
       <div class="cal-weekdays">${WEEKDAYS_SHORT.map(d => `<span class="cal-weekday">${d}</span>`).join("")}</div>
       <div class="cal-grid">`;
@@ -1747,10 +1590,7 @@ private createDropdown: HTMLElement;
 
     if (displayHistory.length === 0 && getState().automationHistory.length === 0) {
       filtersEl.style.display = "none";
-      this.historyTimelineEl.innerHTML = `<div class="si-empty-center">
-        <i data-lucide="history" class="lucide"></i>
-        <span class="si-empty-title">${t("automation.noHistory")}</span>
-      </div>`;
+      this.historyTimelineEl.innerHTML = emptyState("history", t("automation.noHistory"));
       if (typeof (window as any).lucide !== "undefined") {
         (window as any).lucide.createIcons({ root: this.historyTimelineEl });
       }
@@ -1759,10 +1599,7 @@ private createDropdown: HTMLElement;
     filtersEl.style.display = "";
 
     if (displayHistory.length === 0) {
-      this.historyTimelineEl.innerHTML = `<div class="si-empty-center">
-        <i data-lucide="search-x" class="lucide"></i>
-        <span class="si-empty-title">${t("automation.noMatchingHistory")}</span>
-      </div>`;
+      this.historyTimelineEl.innerHTML = emptyState("search-x", t("automation.noMatchingHistory"));
       if (typeof (window as any).lucide !== "undefined") {
         (window as any).lucide.createIcons({ root: this.historyTimelineEl });
       }
@@ -1790,11 +1627,11 @@ private createDropdown: HTMLElement;
           return `
           <div class="history-timeline-item" data-entry-id="${escapeHtml(record.id)}"${record.session_id ? ` data-sid="${escapeHtml(record.session_id)}"` : ""}>
             <div class="history-timeline-icon history-timeline-icon--${iconCls}">
-              <i data-lucide="${iconName}" class="lucide"></i>
+              ${lucideIcon(iconName)}
             </div>
             <div class="history-timeline-content">
               <div class="history-timeline-header">
-                <span class="history-timeline-name">${escapeHtml(record.name)}</span>
+                <span class="history-timeline-name">${escapeHtml(isDemoMode() ? demoTaskName(record.session_id || record.id || record.name) : record.name)}</span>
               </div>
               <div class="history-timeline-meta">
                 ${metaText}
@@ -1845,7 +1682,7 @@ private createDropdown: HTMLElement;
     const isFailed = !!entry && entry.state === "FAILED";
     const doRename = () => {
       if (!entry) return;
-      showRenameDialog(entry.name || "", (newName) => {
+      showRenameDialog(entry ? (isDemoMode() ? demoTaskName(entry.session_id || entry.id || entry.name) : (entry.name || "")) : "", (newName) => {
         if (entryId) {
           send({ type: "automation_rename_execution", entry_id: entryId, new_name: newName });
         }
@@ -1903,7 +1740,7 @@ private createDropdown: HTMLElement;
   private onConfiguredAction(id: string, action: string): void {
     if (action === "delete") {
       const job = this.jobs.find((j) => j.id === id);
-      const name = job?.name || id;
+      const name = job ? (isDemoMode() ? demoTaskName(job.id) : (job.name || id)) : id;
       Dialog.confirm(
         t("automation.confirmDeleteTaskTitle") || "Delete Task",
         t("automation.confirmDeleteTask", { name }) || `Delete task "${name}"? This cannot be undone.`,
@@ -1939,8 +1776,4 @@ private createDropdown: HTMLElement;
   }
 }
 
-function escapeHtml(str: string): string {
-  const div = document.createElement("div");
-  div.textContent = str;
-  return div.innerHTML;
-}
+

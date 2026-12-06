@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,14 +23,14 @@
 
 from __future__ import annotations
 
-"""Public facade of the ``encre.server`` package.
+"""Public facade for the ``encre.server`` package.
 
 This package owns the network-facing surface of the Python ``encre`` layer: it
 is the hop between :mod:`encre.transport.ws` and the live agent runtime, so
 desktop clients (and headless drivers) reach the same agent core through here
 that platform adapters reach through :class:`encre.gateway.run.GatewayRunner`.
 
-The submodules it groups:
+Submodules grouped here:
 
 * :mod:`encre.server.app` -- :class:`EncreServer`, the orchestrator that
   owns the managers and serves both the agent WebSocket and the HTTP admin
@@ -40,11 +40,12 @@ The submodules it groups:
 * :mod:`encre.server.session_manager` -- the live-session store and the
   ``data/sessions/<uuid>/`` on-disk state.
 * :mod:`encre.server.admin` -- the operational HTTP routes.
-* :mod:`encre.server.datacenter` -- data-root statistics for the desktop
-  data-center page.
+* :mod:`encre.server.datacenter` -- the data-center data plane (survey, module
+  rows, session trace), served over the WebSocket protocol through
+  :mod:`encre.protocol.handlers.datacenter`.
 * :mod:`encre.server.service` -- the background daemon lifecycle wrapper.
 
-Public API
+Public API:
     * :class:`EncreServer` (lazy)
     * :class:`ClientMessage`
     * :func:`parse_client_message`
@@ -59,7 +60,7 @@ helpers are all that it needs at that point.
 
 
 def __getattr__(name: str):
-    """Resolve :class:`EncreServer` on first access instead of at import time.
+    """Resolve :class:`EncreServer` on first access rather than at import time.
 
     PEP 562 lets a module define ``__getattr__`` for attribute lookups that
     would otherwise fail; that is what makes ``from encre.server import

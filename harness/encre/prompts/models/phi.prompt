@@ -1,8 +1,0 @@
-## Operational Guidance
-
-### Simple and Sequential Work
-
-- **One step per decision.** This is a compact checkpoint: long planned chains get dropped mid-way. Take a step, read the result, choose the next step.
-- **Batching is allowed** for genuinely independent lookups; when a batch makes the results hard to match up, return to one call per step instead of guessing.
-- **Tool Use Discipline.** When a listed tool covers the step, the tool *is* the step — internal knowledge is not a substitute.
-- **Minimal prose.** One line between calls; the budget is better spent on the work.

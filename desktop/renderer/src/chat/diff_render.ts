@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -20,34 +20,9 @@
  * Non-compliance may result in service termination or legal liability.
  */
 
-/**
- * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
- *
- * Shared unified-diff renderer.
- *
- * Used by three call sites so a diff looks identical everywhere:
- *   - chat tool cards (file_write / file_edit / apply_patch results)
- *   - review panel, git mode   (raw `git diff` output)
- *   - review panel, artifact mode (artifact diff_text)
- *
- * Handles standard `git diff` output (with `diff --git` / `+++` / `@@`
- * headers) as well as header-less diffs produced by the native `compute_diff`
- * (e.g. new-file artifacts whose body is all `+` lines with no `@@` hunk
- * header). The hunk activates on the first content line, so diffs without a
- * `@@` header still render instead of collapsing to `+0 -0`.
- *
- * Renders in GitHub-style inline or split view. Hunk headers (@@ lines)
- * are skipped. No +/- prefix characters — color alone indicates add/del.
- *
- * Optional rendering modes (passed via DiffRenderOptions):
- *   - maxLines:       truncate huge diffs after N content lines
- *   - wordDiff:       inline <del>/<ins> word-level highlighting
- *   - hideWhitespace: dim whitespace-only change lines
- *   - splitView:      two-column synchronized-scroll layout
- */
-
 import { getFileIcon } from "../features/files.js";
 import { t } from "../features/i18n.js";
+import { escapeHtml } from "../core/text.js";
 
 // No cap on rendered rows. Diffs from file_write / file_edit carry the whole
 // file, so any limit silently hides part of the change the user asked to see.
@@ -55,15 +30,6 @@ const MAX_RENDER_LINES = Number.POSITIVE_INFINITY;
 
 // Counter for generating unique split-view scroll container IDs
 let splitIdCounter = 0;
-
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
 
 /** True for git diff meta/header lines that carry no diff body content. */
 function isDiffMetaLine(line: string): boolean {
@@ -306,8 +272,8 @@ export interface DiffRenderOptions {
 /**
  * Render a unified diff as HTML.
  *
- * Accepts either an options object or (for backward compatibility) a plain
- * string used as fileNameFallback.
+ * Accepts either an options object or a plain string; a plain string is
+ * treated as the `fileNameFallback` option.
  *
  * @returns A `<div class="diff-container">…</div>` string, or `""` for empty
  *   input so callers can render their own empty state.

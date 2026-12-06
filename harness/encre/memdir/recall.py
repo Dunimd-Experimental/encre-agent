@@ -29,10 +29,10 @@ with other remembered things, so recalling one should pull in the cluster it
 belongs to -- "one thread pulls up the whole chain".  This module implements
 exactly that, on top of the storage tier in :mod:`encre.memdir.layers`:
 
-1. **Seeds.**  The query is matched against visible memories with the existing
-   local :class:`~encre.memdir.semantic.SemanticMemorySearch` (TF-IDF cosine
-   with a Jaccard fallback).  This reuses the one local retrieval core -- there
-   is no parallel scorer here.
+1. **Seeds.**  The query is matched against the graph through
+   :meth:`~encre.memdir.layers.MemoryLayerStore.search`, which uses the one
+   local lexical index (TF-IDF cosine with a Jaccard fallback).  There is no
+   parallel scorer here.
 2. **Spreading activation.**  Activation then flows along the explicit
    :class:`~encre.memdir.layers.MemoryLink` edges, decaying with every hop and
    weighted by the link relation, so a seed activates what it causally
@@ -42,11 +42,13 @@ exactly that, on top of the storage tier in :mod:`encre.memdir.layers`:
    it originated from (``origin_id``).
 
 Boundaries are explicit and configurable: ``max_hops``, ``min_activation`` and
-``limit`` stop activation from flooding the whole graph.  A hit also feeds the
-promotion mechanism from Task 4: recall calls
-:meth:`~encre.memdir.layers.MemoryLayerStore.record_access` on every returned
-non-archived memory, so a buffered candidate that is recalled is promoted to
-long-term memory.
+``limit`` stop activation from flooding the whole graph.  A hit records a
+*retrieval* only (:meth:`~encre.memdir.layers.MemoryLayerStore.record_access`
+with ``kind="retrieve"``): being recalled proves relevance, not truth, so it
+never promotes or strengthens a belief.  Promotion and confidence come from
+outcomes applied by the turn-outcome binder after the turn that used the
+memory, which is why this module also retains the delivered ids until that
+binder drains them.
 
 Embedding backend
 =================
@@ -64,7 +66,6 @@ raised into the caller.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
@@ -73,7 +74,6 @@ from typing import Any
 from encre import native as native_backend
 from encre.logging_config import get_logger
 from encre.memdir.layers import LinkRelation, MemoryEntry, MemoryLayerStore, MemoryType
-from encre.memdir.semantic import SemanticMemorySearch
 
 logger = get_logger(__name__)
 
@@ -187,6 +187,11 @@ class RecallHit:
         """Whether this hit came straight from similarity search."""
         return self.hops == 0
 
+    @property
+    def access_count(self) -> int:
+        """How often the recalled memory has been accessed (centrality)."""
+        return int(getattr(self.entry, "access_count", 0) or 0)
+
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serialisable dict representation."""
         return {
@@ -223,8 +228,9 @@ class RecallEngine:
         seed_min_score: Minimum similarity for a seed.
         seed_limit: Maximum number of similarity seeds.
         limit: Maximum number of hits returned.
-        record_access: Whether a returned hit records an access (the Task 4
-            promotion trigger).  Defaults to ``True``.
+        record_access: Whether a returned hit records a retrieval (the
+            weakest signal; it never promotes or raises belief).  Defaults to
+            ``True``.
     """
 
     def __init__(
@@ -259,6 +265,11 @@ class RecallEngine:
         self._seed_limit = max(1, int(seed_limit))
         self._limit = max(1, int(limit))
         self._record_access = bool(record_access)
+        #: Memories surfaced since the last drain, in delivery order.  The
+        #: value is ``True`` for a direct similarity seed: the turn-outcome
+        #: binder only contradicts seeds, because a spread-to neighbour may be
+        #: relevant without having caused the mistake.
+        self._pending_evidence: dict[str, bool] = {}
         #: True only when the compiled Rust extension actually loaded.
         self._native_available = bool(getattr(native_backend, "_HAS_NATIVE", False))
         self._backend = self._resolve_backend()
@@ -380,7 +391,7 @@ class RecallEngine:
                 backend=self._backend.value,
             ))
 
-        hits.sort(key=lambda hit: (-hit.score, hit.hops, hit.entry.id))
+        hits.sort(key=lambda hit: (-hit.score, hit.hops, -hit.access_count, hit.entry.id))
         hits = hits[:k]
 
         # Two-layer read-out: the graph decided *which* memories matter
@@ -420,22 +431,41 @@ class RecallEngine:
         return str(text or "") or entry.content
 
     def _record_hits(self, hits: list[RecallHit]) -> None:
-        """Record an access for every recalled (non-archived) memory.
+        """Record one *retrieval* for every recalled memory.
 
-        This is the Task 4 promotion trigger: a buffered candidate that is
-        recalled crosses the access threshold and becomes long-term memory.
+        This is deliberately the weakest signal in the store: it bumps the
+        retrieval counter and freshness only, and never promotes a buffered
+        node.  Promotion and belief come from outcomes (see
+        :meth:`MemoryLayerStore.record_access` with ``confirm`` /
+        ``contradict``), which the turn-outcome binder applies after the turn
+        that used these memories.  The delivered ids are retained (bounded) so
+        that binder knows what was actually in front of the model.
+
         Failures are isolated so recall itself never fails.
         """
         for hit in hits:
             if hit.entry.decay.archived:
                 continue
             try:
-                self._store.record_access(hit.entry.id)
+                self._store.record_access(hit.entry.id, kind="retrieve")
             except Exception:
                 logger.warning(
                     "[memdir.recall] failed to record access entry_id=%s",
                     hit.entry.id, exc_info=True,
                 )
+            if len(self._pending_evidence) < 16:
+                self._pending_evidence[hit.entry.id] = hit.is_seed
+
+    def drain_recalled(self) -> list[tuple[str, bool]]:
+        """Take (and clear) the memories delivered since the last drain.
+
+        Returns:
+            ``(entry_id, is_seed)`` pairs in delivery order.  The caller uses
+            the seed flag to decide which nodes a correction may contradict.
+        """
+        drained = list(self._pending_evidence.items())
+        self._pending_evidence.clear()
+        return drained
 
     def _visible_pool(self, include_archived: bool) -> list[MemoryEntry]:
         """Visible graph nodes, resolved by the store's canonical rule.
@@ -469,13 +499,23 @@ class RecallEngine:
         return self._local_seed_scores(query, pool)
 
     def _local_seed_scores(self, query: str, pool: list[MemoryEntry]) -> dict[str, float]:
-        """Seed scoring through the existing local TF-IDF/Jaccard searcher."""
-        searcher = SemanticMemorySearch(str(self._store.layers_dir))
-        searcher.index({entry.id: entry.content for entry in pool})
-        results = searcher.search(
-            query, top_k=self._seed_limit, min_score=self._seed_min_score,
+        """Seed scoring through the memory graph's one lexical index.
+
+        The store owns the index (:meth:`MemoryLayerStore.search`), including
+        its per-shape cache and invalidation, so this engine never builds a
+        second searcher or a second snapshot.
+        """
+        hits = self._store.search(
+            query,
+            top_k=self._seed_limit,
+            min_score=self._seed_min_score,
         )
-        return {result.file_name: float(result.score) for result in results}
+        pool_ids = {entry.id for entry in pool}
+        return {
+            hit.entry.id: float(hit.score)
+            for hit in hits
+            if hit.entry.id in pool_ids
+        }
 
     def _native_seed_scores(
         self, query: str, pool: list[MemoryEntry]

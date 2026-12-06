@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 # Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -30,8 +30,8 @@ Glob implementation for the Encre tool system.
 import os
 from typing import Any
 
-from encre.native import glob_pattern as _native_glob
-from encre.tools.base import build_tool
+from encre.pluginapi.native_glob import glob_pattern as _native_glob
+from encre.pluginapi.tools import build_tool
 
 
 async def _glob_execute(**kwargs: Any) -> str:
@@ -52,7 +52,7 @@ glob_tool = build_tool(
     name="glob",
     description=(
         "Fast file pattern matching using glob patterns. Supports patterns "
-        "like \"**/*.py\", \"src/**/*.ts\", or \"data/*.csv\". Returns matching "
+        'like "**/*.py", "src/**/*.ts", or "data/*.csv". Returns matching '
         "file paths sorted alphabetically, skipping hidden dirs and common "
         "tooling directories. Use this instead of `ls` or `find` in bash for "
         "file discovery -- it is faster, returns a clean list, and respects "
@@ -60,7 +60,7 @@ glob_tool = build_tool(
         "TIP: Use 'path' to scope to a subdirectory before grepping; the "
         "smaller the search root, the faster everything runs. "
         "TIP: Use '**' to recurse, e.g. \"src/**/*.ts\". "
-        "AVOID: Overly broad patterns like \"**/*\" on huge monorepos -- "
+        'AVOID: Overly broad patterns like "**/*" on huge monorepos -- '
         "they return thousands of paths and waste tokens."
     ),
     input_schema={
@@ -68,7 +68,7 @@ glob_tool = build_tool(
         "properties": {
             "pattern": {
                 "type": "string",
-                "description": "Glob pattern to match (required). Supports ** for recursion, e.g. \"**/*.py\", \"src/**/*.ts\".",
+                "description": 'Glob pattern to match (required). Supports ** for recursion, e.g. "**/*.py", "src/**/*.ts".',
             },
             "path": {
                 "type": "string",

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -64,8 +64,8 @@ import os
 import tempfile
 from typing import Any
 
-from encre.tools.base import build_tool
-from encre.tools._encoding import decode_bytes
+from encre.pluginapi.encoding import decode_bytes
+from encre.pluginapi.tools import build_tool
 
 
 def _ssh_base_args(kwargs: dict[str, Any]) -> list[str]:
@@ -187,9 +187,10 @@ async def _ssh_execute(**kwargs: Any) -> str:
 
         args = [*_ssh_base_args(kwargs), command]
         try:
-            from encre.capabilities.process import (
+            from encre.pluginapi.process import (
                 hidden_subprocess_kwargs as _hidden,
             )
+
             proc = await asyncio.create_subprocess_exec(
                 *args,
                 stdout=asyncio.subprocess.PIPE,
@@ -251,9 +252,10 @@ async def _ssh_execute(**kwargs: Any) -> str:
         scp_args.extend([local_path, f"{user}@{host}:{remote_path}"])
 
         try:
-            from encre.capabilities.process import (
+            from encre.pluginapi.process import (
                 hidden_subprocess_kwargs as _hidden,
             )
+
             proc = await asyncio.create_subprocess_exec(
                 *scp_args,
                 stdout=asyncio.subprocess.PIPE,
@@ -307,9 +309,10 @@ async def _ssh_execute(**kwargs: Any) -> str:
         scp_args.extend([f"{user}@{host}:{remote_path}", local_path])
 
         try:
-            from encre.capabilities.process import (
+            from encre.pluginapi.process import (
                 hidden_subprocess_kwargs as _hidden,
             )
+
             proc = await asyncio.create_subprocess_exec(
                 *scp_args,
                 stdout=asyncio.subprocess.PIPE,
@@ -341,9 +344,10 @@ async def _ssh_execute(**kwargs: Any) -> str:
     elif action == "ping":
         args = [*_ssh_base_args(kwargs), "echo", "pong"]
         try:
-            from encre.capabilities.process import (
+            from encre.pluginapi.process import (
                 hidden_subprocess_kwargs as _hidden,
             )
+
             proc = await asyncio.create_subprocess_exec(
                 *args,
                 stdout=asyncio.subprocess.PIPE,
@@ -403,12 +407,13 @@ async def _ssh_execute(**kwargs: Any) -> str:
         try:
             remote_path = f"/tmp/_encre_script_{os.getpid()}.sh"
 
-            from encre.capabilities.process import (
+            from encre.pluginapi.process import (
                 hidden_subprocess_kwargs as _hidden,
             )
 
             cat_proc = await asyncio.create_subprocess_exec(
-                *_ssh_base_args(kwargs), f"cat > {remote_path} && chmod +x {remote_path}",
+                *_ssh_base_args(kwargs),
+                f"cat > {remote_path} && chmod +x {remote_path}",
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -417,7 +422,8 @@ async def _ssh_execute(**kwargs: Any) -> str:
             _cat_stdout, _cat_stderr = await cat_proc.communicate(input=content.encode())
 
             exec_proc = await asyncio.create_subprocess_exec(
-                *_ssh_base_args(kwargs), f"bash {remote_path} && rm -f {remote_path} || (rm -f {remote_path}; exit 1)",
+                *_ssh_base_args(kwargs),
+                f"bash {remote_path} && rm -f {remote_path} || (rm -f {remote_path}; exit 1)",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 **_hidden(),
@@ -433,14 +439,16 @@ async def _ssh_execute(**kwargs: Any) -> str:
                 err = decode_bytes(stderr)
                 if err:
                     out += f"\n[stderr]\n{err}"
-            return json.dumps({
-                "exit_code": exec_proc.returncode,
-                "output": out.strip(),
-            }, indent=2)
+            return json.dumps(
+                {
+                    "exit_code": exec_proc.returncode,
+                    "output": out.strip(),
+                },
+                indent=2,
+            )
         finally:
             with contextlib.suppress(OSError):
                 os.unlink(script_path)
-
 
     else:
         return f"Error: Unknown action '{action}'. Available actions: exec, upload, download, ping, script."

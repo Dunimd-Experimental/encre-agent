@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -27,7 +27,7 @@ from __future__ import annotations
 
 Consolidates the three previously-independent classification systems
 (tool-level :class:`ErrorCategory`, loop-level :class:`RecoveryKind`,
-and HTTP-level :class:`ErrorClass`) into a single ``ErrorCode`` enum
+and HTTP-level transport errors) into a single ``ErrorCode`` enum
 and a structured ``AgentError`` dataclass.
 
 Frontend contract
@@ -40,7 +40,7 @@ The frontend SHOULD use ``category`` for icon/color selection and
 """
 
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
@@ -81,6 +81,7 @@ class ErrorCode(str, Enum):
     MODEL_NOT_FOUND = "model_not_found"
     MODEL_UNAVAILABLE = "model_unavailable"
     MODEL_THINKING_SIGNATURE = "model_thinking_signature"
+    INVALID_REQUEST = "invalid_request"
 
     # ── Tool (5) ────────────────────────────────────────────────────
     TOOL_NOT_FOUND = "tool_not_found"
@@ -179,6 +180,9 @@ ERROR_METADATA: dict[ErrorCode, ErrorMetadata] = {
     ErrorCode.MODEL_THINKING_SIGNATURE: ErrorMetadata(
         ErrorCategory.MODEL, True, "Extended thinking signature mismatch, retrying",
     ),
+    ErrorCode.INVALID_REQUEST: ErrorMetadata(
+        ErrorCategory.MODEL, False, "Provider rejected the request as invalid",
+    ),
     # Tool
     ErrorCode.TOOL_NOT_FOUND: ErrorMetadata(
         ErrorCategory.TOOL, False, "Tool not found",
@@ -209,6 +213,69 @@ ERROR_METADATA: dict[ErrorCode, ErrorMetadata] = {
 }
 
 
+#: Provider phrases that mean "throttled / capacity pressure".
+_RATE_LIMIT_PATTERNS: tuple[str, ...] = (
+    "rate limit",
+    "too many requests",
+    "overloaded",
+    "capacity",
+    "throttl",
+    "429",
+    "503",
+    "service unavailable",
+    "high demand",
+)
+
+#: Provider phrases that mean "the prompt did not fit".
+_CONTEXT_OVERFLOW_PATTERNS: tuple[str, ...] = (
+    "prompt is too long",
+    "context length exceeded",
+    "input length exceeds",
+    "input is too long",
+    "maximum context length",
+    "reduce the length",
+    "too many tokens",
+    "413",
+    "request too large",
+    "payload too large",
+)
+
+#: Exception class names (HTTP client and stdlib) signalling a transport fault.
+_TIMEOUT_EXCEPTIONS: frozenset[str] = frozenset(
+    {"TimeoutException", "ConnectTimeout", "ReadTimeout", "WriteTimeout", "PoolTimeout", "TimeoutError"}
+)
+_CONNECTION_EXCEPTIONS: frozenset[str] = frozenset(
+    {
+        "ConnectError",
+        "RemoteProtocolError",
+        "TransportError",
+        "ConnectionError",
+        "ConnectionResetError",
+        "ConnectionRefusedError",
+        "BrokenPipeError",
+    }
+)
+
+
+def _exception_chain(exc: BaseException, depth: int = 5) -> list[BaseException]:
+    """Return *exc* and its ``__cause__`` / ``__context__`` ancestors (bounded)."""
+    chain: list[BaseException] = []
+    current: BaseException | None = exc
+    for _ in range(depth):
+        if current is None:
+            break
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return chain
+
+
+def _response_text(response: Any) -> str:
+    try:
+        return str(response.text)
+    except Exception:
+        return ""
+
+
 def classify_error_code(
     error_text: str,
     status_code: int | None = None,
@@ -217,33 +284,36 @@ def classify_error_code(
 ) -> ErrorCode:
     """Classify an error string + optional HTTP status into an ``ErrorCode``.
 
-    This is the SINGLE classification function that replaces the three
-    previous independent classifiers:
-      - ``recovery.py:classify_error``
-      - ``loop_stability.py:classify_error``
-      - ``backends/retry.py:ErrorClass``
+    The single classification function for every layer: the tool executor,
+    the loop, the recovery engine and the backends all call this (or
+    :func:`classify_exception`) instead of carrying their own tables.
     """
     if finish_reason in ("max_tokens", "length"):
         return ErrorCode.MAX_OUTPUT_TOKENS
 
     if status_code:
         if status_code == 429:
-            if "upstream" in error_text.lower() or "aggregator" in error_text.lower():
+            lower = error_text.lower()
+            if "upstream" in lower or "aggregator" in lower:
                 return ErrorCode.RATE_LIMIT_UPSTREAM
             return ErrorCode.RATE_LIMIT
-        if status_code in (502, 503, 504):
+        if status_code in (500, 502, 503, 504):
             return ErrorCode.SERVER_ERROR
         if status_code == 529:
             return ErrorCode.SERVER_OVERLOADED
         if status_code in (401, 403):
             return ErrorCode.AUTH_INVALID_KEY
+        if status_code == 408:
+            return ErrorCode.NETWORK_TIMEOUT
         if status_code == 404:
             return ErrorCode.MODEL_NOT_FOUND
-        if status_code == 400:
+        if status_code in (400, 422):
             lower = error_text.lower()
+            if any(p in lower for p in _CONTEXT_OVERFLOW_PATTERNS):
+                return ErrorCode.CONTEXT_OVERFLOW
             if "context" in lower or "length" in lower or "too long" in lower or "token" in lower:
                 return ErrorCode.CONTEXT_TOO_LONG
-            return ErrorCode.TOOL_INPUT_INVALID
+            return ErrorCode.INVALID_REQUEST
 
     lower = error_text.lower()
 
@@ -253,22 +323,23 @@ def classify_error_code(
                                  "quota", "billing", "insufficient_quota")):
         if "quota" in lower or "billing" in lower or "insufficient_quota" in lower:
             return ErrorCode.AUTH_QUOTA_EXCEEDED
+        if "permission" in lower or "access denied" in lower:
+            return ErrorCode.AUTH_PERMISSION
         return ErrorCode.AUTH_INVALID_KEY
 
     # Rate limit patterns
-    if any(k in lower for k in ("rate limit", "too many requests", "429")):
+    if any(p in lower for p in _RATE_LIMIT_PATTERNS):
         return ErrorCode.RATE_LIMIT
 
     # Context overflow patterns
-    if any(k in lower for k in ("context length", "context window", "prompt too long",
-                                 "maximum context", "413", "payload too large")):
+    if any(p in lower for p in _CONTEXT_OVERFLOW_PATTERNS):
         return ErrorCode.CONTEXT_OVERFLOW
 
     # Network patterns
     if any(k in lower for k in ("timeout", "timed out")):
         return ErrorCode.NETWORK_TIMEOUT
-    if any(k in lower for k in ("connection", "connection refused", "connection reset",
-                                 "econnreset", "econnrefused")):
+    if any(k in lower for k in ("connection refused", "connection reset",
+                                 "econnreset", "econnrefused", "connection error")):
         return ErrorCode.NETWORK_CONNECTION
     if any(k in lower for k in ("dns", "name resolution")):
         return ErrorCode.NETWORK_DNS
@@ -279,7 +350,7 @@ def classify_error_code(
     if any(k in lower for k in ("502", "503", "504", "bad gateway", "service unavailable",
                                  "server error", "internal server error")):
         return ErrorCode.SERVER_ERROR
-    if any(k in lower for k in ("529", "overloaded", "too many requests")):
+    if any(k in lower for k in ("529", "overloaded")):
         return ErrorCode.SERVER_OVERLOADED
 
     # Tool patterns
@@ -289,6 +360,94 @@ def classify_error_code(
         return ErrorCode.TOOL_SANDBOX
 
     return ErrorCode.UNKNOWN
+
+
+def classify_exception(exc: BaseException) -> ErrorCode:
+    """Classify a raised exception into an ``ErrorCode``.
+
+    Inspects an attached HTTP response first (status code + body), then the
+    exception's type/ancestry for transport faults, and finally falls back to
+    message-text classification.  Deliberately dependency-free: it duck-types
+    the response object instead of importing an HTTP client.
+    """
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if isinstance(status, int):
+        return classify_error_code(_response_text(response) or str(exc), status)
+
+    names = [type(item).__name__ for item in _exception_chain(exc)]
+    if any(name in _TIMEOUT_EXCEPTIONS or "Timeout" in name for name in names):
+        return ErrorCode.NETWORK_TIMEOUT
+    if any(name in _CONNECTION_EXCEPTIONS or "Connect" in name for name in names):
+        return ErrorCode.NETWORK_CONNECTION
+
+    return classify_error_code(str(exc))
+
+
+def _as_error_code(value: ErrorCode | BaseException | str) -> ErrorCode:
+    """Normalise a code / exception / message into an ``ErrorCode``."""
+    if isinstance(value, ErrorCode):
+        return value
+    if isinstance(value, BaseException):
+        return classify_exception(value)
+    return classify_error_code(str(value))
+
+
+_CONTEXT_OVERFLOW_CODES: frozenset[ErrorCode] = frozenset(
+    {ErrorCode.CONTEXT_OVERFLOW, ErrorCode.CONTEXT_TOO_LONG}
+)
+_RATE_LIMIT_CODES: frozenset[ErrorCode] = frozenset(
+    {ErrorCode.RATE_LIMIT, ErrorCode.RATE_LIMIT_UPSTREAM, ErrorCode.SERVER_OVERLOADED}
+)
+_AUTH_CODES: frozenset[ErrorCode] = frozenset(
+    {
+        ErrorCode.AUTH_INVALID_KEY,
+        ErrorCode.AUTH_EXPIRED,
+        ErrorCode.AUTH_PERMISSION,
+        ErrorCode.AUTH_QUOTA_EXCEEDED,
+    }
+)
+_NETWORK_CODES: frozenset[ErrorCode] = frozenset(
+    {
+        ErrorCode.NETWORK_TIMEOUT,
+        ErrorCode.NETWORK_CONNECTION,
+        ErrorCode.NETWORK_DNS,
+        ErrorCode.NETWORK_SSL,
+    }
+)
+_SERVER_CODES: frozenset[ErrorCode] = frozenset(
+    {ErrorCode.SERVER_ERROR, ErrorCode.SERVER_OVERLOADED}
+)
+
+
+def is_context_overflow(value: ErrorCode | BaseException | str) -> bool:
+    """Whether *value* means the prompt exceeded the context window."""
+    return _as_error_code(value) in _CONTEXT_OVERFLOW_CODES
+
+
+def is_rate_limit(value: ErrorCode | BaseException | str) -> bool:
+    """Whether *value* is throttling / capacity pressure."""
+    return _as_error_code(value) in _RATE_LIMIT_CODES
+
+
+def is_auth(value: ErrorCode | BaseException | str) -> bool:
+    """Whether *value* is an authentication / authorization failure."""
+    return _as_error_code(value) in _AUTH_CODES
+
+
+def is_network(value: ErrorCode | BaseException | str) -> bool:
+    """Whether *value* is a transport-level failure."""
+    return _as_error_code(value) in _NETWORK_CODES
+
+
+def is_server(value: ErrorCode | BaseException | str) -> bool:
+    """Whether *value* is a provider-side server failure."""
+    return _as_error_code(value) in _SERVER_CODES
+
+
+def is_retryable(value: ErrorCode | BaseException | str) -> bool:
+    """Whether *value* is retryable according to the taxonomy metadata."""
+    return get_error_metadata(_as_error_code(value)).retryable
 
 
 def get_error_metadata(code: ErrorCode) -> ErrorMetadata:

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -26,12 +26,12 @@ from __future__ import annotations
 """Declarative filtering and script transforms for generic webhook routes.
 
 This module is the policy engine one layer below
-:mod:`encre.gateway.platforms.webhook`. The webhook adapter owns the
-transport half of an inbound HTTP event -- binding the socket, verifying
-the HMAC signature, enforcing the rate limit, de-duplicating retries --
-while this module answers the question the transport layer cannot answer:
-*is this particular payload relevant to this particular route, and if so,
-what should the agent actually be shown?*
+``encre.gateway.platforms.webhook``. The webhook adapter owns the transport
+half of an inbound HTTP event -- binding the socket, verifying the HMAC
+signature, enforcing the rate limit, de-duplicating retries -- while this
+module answers the question the transport layer cannot answer: *is this
+particular payload relevant to this particular route, and if so, what should
+the agent actually be shown?*
 
 Two mechanisms are provided, both driven by keys on a route entry under
 ``platforms.webhook.extra.routes`` in ``config.yaml``:
@@ -45,20 +45,19 @@ Two mechanisms are provided, both driven by keys on a route entry under
    ``headers.x-github-event``; list positions are addressable by numeric
    segment (``items.0.name``).
 2. Route scripts (``script``). An optional user script, resolved under
-   ``<data_dir>/scripts``, that receives the parsed payload on stdin and
-   may either drop the event or substitute a rewritten payload before
-   prompt rendering.
+   ``<data_dir>/scripts``, that receives the parsed payload on stdin and may
+   either drop the event or substitute a rewritten payload before prompt
+   rendering.
 
-Data flow is one-way and read-only: nothing here mutates the incoming
-payload dict or talks to the network, so the adapter can call into this
-module safely from inside its aiohttp request handler and then reuse the
-same payload for prompt rendering and for the ``raw_message`` field of
-the resulting
-:class:`encre.gateway.platforms.base.MessageEvent`.
+Data flow is one-way and read-only: nothing here mutates the incoming payload
+dict or talks to the network, so the adapter can call into this module safely
+from inside its aiohttp request handler and then reuse the same payload for
+prompt rendering and for the ``raw_message`` field of the resulting
+``encre.pluginapi.gateway.MessageEvent``.
 
 Public API:
-    * :data:`DEFAULT_SCRIPT_TIMEOUT_SECONDS`
-    * :class:`WebhookRouteProcessor`
+    * ``DEFAULT_SCRIPT_TIMEOUT_SECONDS``
+    * ``WebhookRouteProcessor``
 """
 
 import json
@@ -73,12 +72,13 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
-#: Wall-clock budget for a single route script. Scripts are external user
-#: code, so a hard cap is mandatory: an unterminated script would otherwise
-#: pin a worker thread forever and starve every other route on the gateway.
+#: Default wall-clock budget for one route script, in seconds. Scripts are
+#: external user code, so a hard cap is mandatory: an unterminated script
+#: would otherwise pin a worker thread forever and starve every other route
+#: on the gateway.
 DEFAULT_SCRIPT_TIMEOUT_SECONDS = 30
-#: Sentinel distinguishing "this field does not exist" from "this field
-#: exists and is falsy". Collapsing a missing field to ``""`` would make
+#: Sentinel that distinguishes "this field does not exist" from "this field
+#: exists but is falsy". Collapsing a missing field to ``""`` would make
 #: ``equals: ""`` match absent fields, which is never what a filter author
 #: means, so absence is carried as an identity-distinct object.
 _MISSING = object()
@@ -88,22 +88,21 @@ def _stringify_filter_value(value: Any) -> str:
     """Reduce an arbitrary resolved value to comparable text.
 
     Filters read leaves out of decoded JSON, where a value may be a string,
-    number, boolean, ``null``, list or object. The ``contains`` and
-    ``regex`` operators only work on text, so all of them funnel through
-    this helper instead of each repeating the coercion.
+    number, boolean, ``null``, list or object. The ``contains`` and ``regex``
+    operators only work on text, so all of them funnel through this helper
+    instead of each repeating the coercion.
 
     Args:
         value: Any value returned by
-            :meth:`WebhookRouteProcessor.resolve_filter_field`.
+            ``WebhookRouteProcessor.resolve_filter_field``.
 
     Returns:
-        ``""`` for the :data:`_MISSING` sentinel, so a missing field
-        compares as empty rather than as the literal word ``_MISSING``.
-        Nested containers are serialised with sorted keys so two
-        semantically equal dicts always yield the same string -- without
-        that, a ``contains`` check against an object would depend on the
-        insertion order the vendor happened to use. Everything else goes
-        through :func:`str`.
+        ``""`` for the ``_MISSING`` sentinel, so a missing field compares as
+        empty rather than as the literal word ``_MISSING``. Nested containers
+        are serialised with sorted keys so two semantically equal dicts always
+        yield the same string -- without that, a ``contains`` check against an
+        object would depend on the insertion order the vendor happened to use.
+        Everything else goes through ``str``.
     """
     if value is _MISSING:
         return ""
@@ -115,23 +114,23 @@ def _stringify_filter_value(value: Any) -> str:
 def _resolve_profile_path(path_value: Any) -> Optional[Path]:
     """Resolve a config-supplied path against the Encre data directory.
 
-    Filter definitions may reference files (see the ``in_file`` operator)
-    as either an absolute path or a path relative to the data directory.
-    Anchoring relative paths on :func:`encre.config.get_data_dir` keeps
-    every route-owned file inside the one directory the operator already
-    manages, so a filter cannot silently read from whatever directory the
-    adapter happened to be launched from.
+    Filter definitions may reference files (see the ``in_file`` operator) as
+    either an absolute path or a path relative to the data directory. Anchoring
+    relative paths on ``encre.pluginapi.system.get_data_dir`` keeps every
+    route-owned file inside the one directory the operator already manages, so
+    a filter cannot silently read from whatever directory the adapter happened
+    to be launched from.
 
     Args:
         path_value: Raw value from the route config. May be ``None``, a
             non-string, or a string containing ``$VARIABLE`` references.
 
     Returns:
-        The resolved :class:`pathlib.Path`, or ``None`` when the value is
-        not a usable path. A string that is empty after variable expansion
-        yields ``None`` rather than the bare data-dir path, so an
-        unconfigured ``in_file`` fails closed as "nothing to match"
-        instead of reading an unintended file.
+        The resolved ``pathlib.Path``, or ``None`` when the value is not a
+        usable path. A string that is empty after variable expansion yields
+        ``None`` rather than the bare data-dir path, so an unconfigured
+        ``in_file`` fails closed as "nothing to match" instead of reading an
+        unintended file.
 
     Note:
         Variable expansion runs before the absolute-path test, so
@@ -142,7 +141,7 @@ def _resolve_profile_path(path_value: Any) -> Optional[Path]:
     raw = os.path.expandvars(path_value.strip())
     if not raw:
         return None
-    from encre.config import get_data_dir as _get_data_dir
+    from encre.pluginapi.system import get_data_dir as _get_data_dir
 
     data_dir = _get_data_dir()
     path = Path(raw).expanduser()
@@ -152,12 +151,12 @@ def _resolve_profile_path(path_value: Any) -> Optional[Path]:
 
 
 def _resolve_script_path(script_value: Any) -> tuple[Optional[Path], Optional[str]]:
-    """Resolve a route script inside the Encre data-dir ``scripts/`` tree.
+    """Resolve a route script path inside the Encre data-dir ``scripts/`` tree.
 
     Scripts execute with the gateway's privileges, so the search root is
     confined: relative paths are resolved under ``<data_dir>/scripts`` and
-    absolute paths are accepted only if they still resolve inside that
-    root. The containment check uses ``resolve()`` on both sides so a
+    absolute paths are accepted only if they still resolve inside that root.
+    The containment check uses ``resolve()`` on both sides so a
     ``../../etc/passwd`` style escape is rejected rather than silently
     followed.
 
@@ -165,14 +164,14 @@ def _resolve_script_path(script_value: Any) -> tuple[Optional[Path], Optional[st
         script_value: Raw script value from the route config.
 
     Returns:
-        ``(path, None)`` when the script resolves to an existing regular
-        file, or ``(None, reason)`` when it does not. The reason string is
-        the exact text the caller logs, so it doubles as the operator-facing
-        diagnostic and is phrased to be actionable.
+        ``(path, None)`` when the script resolves to an existing regular file,
+        or ``(None, reason)`` when it does not. The reason string is the exact
+        text the caller logs, so it doubles as the operator-facing diagnostic
+        and is phrased to be actionable.
     """
     if not isinstance(script_value, str) or not script_value.strip():
         return None, "script path is empty"
-    from encre.config import get_data_dir
+    from encre.pluginapi.system import get_data_dir
 
     scripts_root = (get_data_dir() / "scripts").resolve()
     raw_text = os.path.expandvars(script_value.strip())
@@ -194,21 +193,21 @@ def _load_filter_file_values(path_value: Any) -> list[Any]:
 
     The file is accepted in three shapes so operators can reuse existing
     project data instead of maintaining a parallel allow-list: a JSON array
-    (the values themselves), a JSON object (its keys), or plain text with
-    one value per line.
+    (the values themselves), a JSON object (its keys), or plain text with one
+    value per line.
 
     Args:
         path_value: Raw path value from the route config, resolved via
-            :func:`_resolve_profile_path`.
+            ``_resolve_profile_path``.
 
     Returns:
-        The list of values to test membership against. Every failure path
-        -- unresolved path, unreadable file, malformed JSON that is also not
-        line-oriented text, or a JSON scalar -- returns ``[]`` so the
-        operator ends up with an empty allow-list and no matches, rather
-        than with an exception inside the request handler. A read error is
-        logged because it means the filter was configured but is not doing
-        what the operator expects.
+        The list of values to test membership against. Every failure path --
+        unresolved path, unreadable file, malformed JSON that is also not
+        line-oriented text, or a JSON scalar -- returns ``[]`` so the operator
+        ends up with an empty allow-list and no matches, rather than with an
+        exception inside the request handler. A read error is logged because
+        it means the filter was configured but is not doing what the operator
+        expects.
     """
     path = _resolve_profile_path(path_value)
     if path is None:
@@ -233,29 +232,29 @@ class WebhookRouteProcessor:
     """Evaluates declarative filters and optional script transforms per route.
 
     Constructed once per
-    :class:`encre.gateway.platforms.webhook.WebhookAdapter` and shared by
-    every inbound POST on every route. The only state held is the script
-    timeout, so the instance needs no locking and is safe to call from the
-    adapter's event loop.
+    ``ea_connector_webhook.adapter.WebhookAdapter`` and shared by every
+    inbound POST on every route. The only state held is the script timeout, so
+    the instance needs no locking and is safe to call from the adapter's event
+    loop.
 
-    All work is synchronous -- JSON traversal, regex matching, and for
-    scripts a subprocess -- so the adapter moves script execution onto a
-    worker thread with :func:`asyncio.to_thread`. A blocking
-    :func:`subprocess.run` left inside the aiohttp handler would freeze the
-    whole gateway, not just the one route whose script is slow.
+    All work is synchronous -- JSON traversal, regex matching, and for scripts
+    a subprocess -- so the adapter moves script execution onto a worker thread
+    with ``asyncio.to_thread``. A blocking ``subprocess.run`` left inside the
+    aiohttp handler would freeze the whole gateway, not just the one route
+    whose script is slow.
 
     Invariant:
         The payload dict passed in is never mutated. Both
-        :meth:`route_filters_match` and :meth:`run_route_script` return a
-        decision rather than performing one, which is what allows the
-        adapter to run the same payload through filtering, prompt rendering
-        and :class:`encre.gateway.platforms.base.MessageEvent` construction
-        without copying it.
+        ``route_filters_match`` and ``run_route_script`` return a decision
+        rather than performing one, which is what allows the adapter to run the
+        same payload through filtering, prompt rendering and
+        ``encre.pluginapi.gateway.MessageEvent`` construction without copying
+        it.
 
     Attributes:
-        script_timeout_seconds: Wall-clock cap, in seconds, for a single
-            route script. Clamped to a minimum of 1 at construction time so
-            a misconfigured zero cannot disable the timeout.
+        script_timeout_seconds: Wall-clock cap, in seconds, for a single route
+            script. Clamped to a minimum of 1 at construction time so a
+            misconfigured zero cannot disable the timeout.
     """
 
     def __init__(
@@ -266,15 +265,10 @@ class WebhookRouteProcessor:
         """Create a filter and script evaluator.
 
         Args:
-            script_timeout_seconds: Wall-clock cap applied to one route
-                script execution. Clamped to a minimum of 1 second, so a
-                zero or negative value from config cannot disable the
-                timeout -- which would let a hung script pin a worker
-                thread forever.
-
-        Returns:
-            Nothing. The instance is stateless beyond the clamped timeout,
-            so it can be shared across routes and requests without a lock.
+            script_timeout_seconds: Wall-clock cap applied to one route script
+                execution. Clamped to a minimum of 1 second, so a zero or
+                negative value from config cannot disable the timeout -- which
+                would let a hung script pin a worker thread forever.
         """
         self.script_timeout_seconds = max(1, int(script_timeout_seconds))
 
@@ -285,19 +279,18 @@ class WebhookRouteProcessor:
         event_type: str,
         headers: Any,
     ) -> Any:
-        """Resolve a dotted field reference against the filter context.
+        """Resolve a dotted field reference against the three-part filter context.
 
-        A reference such as ``payload.pull_request.state`` is evaluated
-        against a synthetic context object rather than against the bare
-        payload, so one syntax reaches three different parts of the inbound
-        request:
+        A reference such as ``payload.pull_request.state`` is evaluated against
+        a synthetic context object rather than against the bare payload, so one
+        syntax reaches three different parts of the inbound request:
 
         * ``payload.<path>`` -- the decoded webhook body. When the body is
           itself an envelope of the form ``{"payload": {...}}``, that inner
           object is used, matching the common relay convention.
-        * ``event.<path>`` or ``event_type.<path>`` -- the resolved event
-          type string (a string has no sub-fields, so any deeper segment
-          resolves to :data:`_MISSING`).
+        * ``event.<path>`` or ``event_type.<path>`` -- the resolved event type
+          string (a string has no sub-fields, so any deeper segment resolves to
+          ``_MISSING``).
         * ``headers.<name>`` -- request headers as a plain dict.
 
         A first segment that names none of those roots falls back to the
@@ -312,12 +305,12 @@ class WebhookRouteProcessor:
             headers: Request headers, or ``None``.
 
         Returns:
-            The leaf value, or :data:`_MISSING` when the reference is
-            empty, points at an absent key, indexes a list out of range, or
-            descends into a non-container. Numeric segments index lists;
-            anything else that is not a dict or list index resolves to
-            :data:`_MISSING` rather than raising, because a filter must
-            never be able to take the request handler down.
+            The leaf value, or ``_MISSING`` when the reference is empty, points
+            at an absent key, indexes a list out of range, or descends into a
+            non-container. Numeric segments index lists; anything else that is
+            not a dict or list index resolves to ``_MISSING`` rather than
+            raising, because a filter must never be able to take the request
+            handler down.
         """
         if not isinstance(field, str) or not field.strip():
             return _MISSING
@@ -355,14 +348,14 @@ class WebhookRouteProcessor:
         event_type: str,
         headers: Any,
     ) -> bool:
-        """Evaluate one declarative webhook filter spec.
+        """Evaluate one declarative webhook filter spec and report if it holds.
 
         A spec is either a combinator (``all``, ``any``, ``not``), which
-        recurses into its children, or a leaf that resolves ``field`` once
-        and then applies exactly one operator. Combinator keys take
-        precedence over leaf keys, so a spec that sets both ``all`` and
-        ``equals`` is evaluated as a combinator -- the ordering is what
-        makes the two namespaces non-overlapping.
+        recurses into its children, or a leaf that resolves ``field`` once and
+        then applies exactly one operator. Combinator keys take precedence over
+        leaf keys, so a spec that sets both ``all`` and ``equals`` is evaluated
+        as a combinator -- the ordering is what makes the two namespaces
+        non-overlapping.
 
         Args:
             spec: Filter mapping from the route config.
@@ -371,20 +364,20 @@ class WebhookRouteProcessor:
             headers: Request headers, or ``None``.
 
         Returns:
-            Whether the spec is satisfied. Every malformed-input case --
-            a non-dict spec, an ``all``/``any`` whose value is not a list,
-            an unknown operator, an invalid regex -- returns ``False``.
-            Filters fail closed: a route with a broken filter never fires,
-            and the misconfiguration is reported to the operator as a
-            warning instead of surfacing as a 500 to the sender.
+            Whether the spec is satisfied. Every malformed-input case -- a
+            non-dict spec, an ``all``/``any`` whose value is not a list, an
+            unknown operator, an invalid regex -- returns ``False``. Filters
+            fail closed: a route with a broken filter never fires, and the
+            misconfiguration is reported to the operator as a warning instead
+            of surfacing as a 500 to the sender.
 
         Note:
-            ``exists`` compares with :class:`bool` identity
-            (``exists is bool(spec.get("exists"))``) so a truthy-but-not-
-            boolean value such as ``1`` or ``"no"`` does not silently mean
-            ``true`` -- only an explicit ``true``/``false`` is accepted.
-            ``in_file`` is evaluated lazily per request, so an unreadable
-            file degrades to "no match" without aborting the handler.
+            ``exists`` compares with ``bool`` identity (``exists is
+            bool(spec.get("exists"))``) so a truthy-but-not-boolean value such
+            as ``1`` or ``"no"`` does not silently mean ``true`` -- only an
+            explicit ``true``/``false`` is accepted. ``in_file`` is evaluated
+            lazily per request, so an unreadable file degrades to "no match"
+            without aborting the handler.
         """
         if not isinstance(spec, dict):
             logger.warning("[webhook] Ignoring invalid filter spec: %r", spec)
@@ -392,22 +385,14 @@ class WebhookRouteProcessor:
 
         if "all" in spec:
             items = spec.get("all")
-            return isinstance(items, list) and all(
-                self.filter_matches(item, payload, event_type, headers)
-                for item in items
-            )
+            return isinstance(items, list) and all(self.filter_matches(item, payload, event_type, headers) for item in items)
         if "any" in spec:
             items = spec.get("any")
-            return isinstance(items, list) and any(
-                self.filter_matches(item, payload, event_type, headers)
-                for item in items
-            )
+            return isinstance(items, list) and any(self.filter_matches(item, payload, event_type, headers) for item in items)
         if "not" in spec:
             return not self.filter_matches(spec.get("not"), payload, event_type, headers)
 
-        value = self.resolve_filter_field(
-            spec.get("field"), payload, event_type, headers
-        )
+        value = self.resolve_filter_field(spec.get("field"), payload, event_type, headers)
 
         if "exists" in spec:
             exists = value is not _MISSING
@@ -419,9 +404,9 @@ class WebhookRouteProcessor:
         if "not_equals" in spec:
             return value is _MISSING or value != spec.get("not_equals")
         if "contains" in spec:
-            # Container membership is tested by containment, text membership
-            # by substring, and both go through the sorted-key stringifier so
-            # object-valued fields remain deterministic.
+            # Container membership is tested by containment and text
+            # membership by substring; both go through the sorted-key
+            # stringifier so object-valued fields stay deterministic.
             needle = spec.get("contains")
             if value is _MISSING:
                 return False
@@ -437,10 +422,7 @@ class WebhookRouteProcessor:
             if value is _MISSING:
                 return False
             try:
-                return (
-                    re.search(str(spec.get("regex")), _stringify_filter_value(value))
-                    is not None
-                )
+                return re.search(str(spec.get("regex")), _stringify_filter_value(value)) is not None
             except re.error as exc:
                 logger.warning("[webhook] Invalid webhook filter regex: %s", exc)
                 return False
@@ -455,26 +437,25 @@ class WebhookRouteProcessor:
         event_type: str,
         headers: Any,
     ) -> bool:
-        """Decide whether any filter blocks a route for this event.
+        """Decide whether the route's filters accept this event.
 
-        Handles the three shapes an operator may write for ``filters``:
-        omitted or empty (accept unconditionally), a single mapping
-        (one spec), or a list of mappings (all specs must hold). A mapping
-        is the convenient shorthand for a top-level ``all`` so operators do
-        not have to write ``{"all": [...]}`` for a single condition.
+        Handles the three shapes an operator may write for ``filters``: omitted
+        or empty (accept unconditionally), a single mapping (one spec), or a
+        list of mappings (all specs must hold). A mapping is the convenient
+        shorthand for a top-level ``all`` so operators do not have to write
+        ``{"all": [...]}`` for a single condition.
 
         Args:
-            route_config: The route entry from
-                ``platforms.webhook.extra.routes``.
+            route_config: The route entry from ``platforms.webhook.extra.routes``.
             payload: Decoded webhook body.
             event_type: Resolved event type for this request.
             headers: Request headers, or ``None``.
 
         Returns:
-            ``True`` when the event should proceed to prompt rendering.
-            An unrecognised shape returns ``False`` after a warning rather
-            than raising, keeping a bad ``filters`` type from turning into a
-            500 for every inbound event on the route.
+            ``True`` when the event should proceed to prompt rendering. An
+            unrecognised shape returns ``False`` after a warning rather than
+            raising, keeping a bad ``filters`` type from turning into a 500 for
+            every inbound event on the route.
         """
         filters = route_config.get("filters") or []
         if not filters:
@@ -484,49 +465,46 @@ class WebhookRouteProcessor:
         if not isinstance(filters, list):
             logger.warning("[webhook] filters must be a list or object")
             return False
-        return all(
-            self.filter_matches(spec, payload, event_type, headers)
-            for spec in filters
-        )
+        return all(self.filter_matches(spec, payload, event_type, headers) for spec in filters)
 
     def run_route_script(self, script_value: Any, payload: dict) -> tuple[bool, Optional[dict]]:
         """Run a route script and return (should_continue, transformed_payload).
 
-        The script contract: the payload is passed as JSON on stdin, and
+        The script contract is that the payload is passed as JSON on stdin, and
         stdout decides the outcome.
 
         * empty stdout, stdout equal to the literal ``[SILENT]``, or any
           non-zero exit code -- the event is dropped;
-        * valid JSON object -- the event proceeds with that object as the
-          new payload, replacing it wholesale rather than merging, so a
-          script can strip vendor noise before prompt rendering;
-        * valid JSON object carrying ``[SILENT]`` or ``__encre_ignore__``
-          set to ``true`` -- the event is dropped after being rewritten,
-          which lets a script rewrite *and* suppress in one pass;
-        * valid non-JSON text -- the event proceeds with the original
-          payload plus a ``script_output`` key holding the text.
+        * valid JSON object -- the event proceeds with that object as the new
+          payload, replacing it wholesale rather than merging, so a script can
+          strip vendor noise before prompt rendering;
+        * valid JSON object carrying ``[SILENT]`` or ``__encre_ignore__`` set
+          to ``true`` -- the event is dropped after being rewritten, which lets
+          a script rewrite *and* suppress in one pass;
+        * valid non-JSON text -- the event proceeds with the original payload
+          plus a ``script_output`` key holding the text.
 
         Args:
-            script_value: Raw script value from the route config, resolved
-                and containment-checked by :func:`_resolve_script_path`.
+            script_value: Raw script value from the route config, resolved and
+                containment-checked by ``_resolve_script_path``.
             payload: Decoded webhook body, written to stdin as JSON.
 
         Returns:
-            ``(True, transformed)`` to proceed, or ``(False, None)`` to
-            drop the event. Every failure mode -- unresolvable path,
-            missing interpreter, timeout, crash, bad output type --
-            returns ``(False, None)``. A script can suppress an event but
-            can never take the handler down with it.
+            ``(True, transformed)`` to proceed, or ``(False, None)`` to drop the
+            event. Every failure mode -- unresolvable path, missing interpreter,
+            timeout, crash, bad output type -- returns ``(False, None)``. A
+            script can suppress an event but can never take the handler down
+            with it.
 
         Note:
-            ``.sh``/``.bash`` files are executed through an explicitly
-            located bash rather than relying on the shell shebang, because
-            the script may live on a mounted filesystem where exec bits
-            and shebang resolution are unreliable. Every other suffix is
-            run with :data:`sys.executable`, so a script written for the
-            wrong Python cannot silently do nothing. On Windows the
-            creation flag ``0x08000000`` (``CREATE_NO_WINDOW``) suppresses
-            a console window that would otherwise flash on each webhook.
+            ``.sh``/``.bash`` files are executed through an explicitly located
+            bash rather than relying on the shell shebang, because the script
+            may live on a mounted filesystem where exec bits and shebang
+            resolution are unreliable. Every other suffix is run with
+            ``sys.executable``, so a script written for the wrong Python cannot
+            silently do nothing. On Windows the creation flag ``0x08000000``
+            (``CREATE_NO_WINDOW``) suppresses a console window that would
+            otherwise flash on each webhook.
         """
         path, error = _resolve_script_path(script_value)
         if error or path is None:
@@ -535,9 +513,7 @@ class WebhookRouteProcessor:
 
         suffix = path.suffix.lower()
         if suffix in {".sh", ".bash"}:
-            bash = shutil.which("bash") or (
-                "/bin/bash" if os.path.isfile("/bin/bash") else None
-            )
+            bash = shutil.which("bash") or ("/bin/bash" if os.path.isfile("/bin/bash") else None)
             if bash is None:
                 logger.warning("[webhook] script ignored webhook: bash not found")
                 return False, None
@@ -546,12 +522,12 @@ class WebhookRouteProcessor:
             argv = [sys.executable, str(path)]
 
         try:
-            # Environment plumbing hook. It is the single place where the
-            # child environment is produced, so credentials can be stripped
-            # here without touching the call site. As it stands the child
-            # inherits the gateway's environment unchanged, which includes
-            # any tokens the gateway itself was started with -- a route
-            # script therefore sees the same secrets as this process.
+            # Environment plumbing hook. It is the single place where the child
+            # environment is produced, so credentials can be stripped here
+            # without touching the call site. Today the child inherits the
+            # gateway's environment unchanged, which includes any tokens the
+            # gateway itself was started with -- a route script therefore sees
+            # the same secrets as this process.
             def _sanitize_subprocess_env(env):
                 """Build the environment for a route script child process.
 
@@ -559,9 +535,9 @@ class WebhookRouteProcessor:
                     env: A copy of the current process environment.
 
                 Returns:
-                    The environment passed to :func:`subprocess.run`. This
-                    is the indirection point for redacting secrets before
-                    they reach user-supplied script code.
+                    The environment passed to ``subprocess.run``. This is the
+                    indirection point for redacting secrets before they reach
+                    user-supplied script code.
                 """
                 return env
 
@@ -603,9 +579,6 @@ class WebhookRouteProcessor:
         if not isinstance(transformed, dict):
             logger.warning("[webhook] script stdout must be a JSON object or text")
             return False, None
-        if (
-            transformed.get("[SILENT]") is True
-            or transformed.get("__encre_ignore__") is True
-        ):
+        if transformed.get("[SILENT]") is True or transformed.get("__encre_ignore__") is True:
             return False, None
         return True, transformed

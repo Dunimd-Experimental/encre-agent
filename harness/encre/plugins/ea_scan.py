@@ -28,18 +28,19 @@ new package folder (e.g. ``ea-tool-foo/`` or ``ea-skill-bar/``) is enough to
 register it — no hardcoded module lists anywhere.
 
 All packages install into exactly ONE directory: ``<data_root>/plugins``
-(``~/.dunimd/encre/plugins`` by default, relocatable via ``ENCRE_DATA_DIR``;
-the application installer's deployment target).  Discovery scans only that
+(relocatable via ``ENCRE_DATA_DIR`` or the product's injected data root; the
+application installer's deployment target).  Discovery scans only that
 directory — there are no dev-tree or frozen-bundle fallbacks.  The only
 tools living outside it are the mandatory system tools hardcoded in the
 harness itself.  If a package is not already importable, its directory is
 prepended to ``sys.path`` (no pip install step required).
 
-Both run modes materialize the shipped packages into the install directory
-before scanning (:func:`_ensure_deployed`): a frozen app carries them as
-PyInstaller data (``<bundle>/ea_tools``), a dev checkout keeps them at
-``<repo>/core/ea_tools``.  Deployment is idempotent (fingerprint stamp) and
-best-effort; the scan itself never leaves the install directory.
+Deployment of the application's shipped packages is driven by the host
+product: it registers a locator through :func:`set_bundled_source_provider`
+(a frozen app points at its PyInstaller data, a dev checkout at
+``<repo>/core/ea_tools``).  The harness itself hardcodes no product path — it
+only copies what the host names into the install directory
+(:func:`_ensure_deployed`), idempotently (fingerprint stamp), and scans it.
 
 Each package's ``pyproject.toml`` is the single source of truth for metadata
 (``name``, ``version``, ``authors``, ``description``) and carries an optional
@@ -56,12 +57,13 @@ import hashlib
 import os
 import shutil
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from encre.logging_config import get_logger
+from encre.storage.io import read_text, write_text
 
 logger = get_logger("encre.plugins.ea_scan")
 
@@ -75,6 +77,28 @@ _EA_TOOLS_DIRNAME = "ea_tools"
 
 #: Accepted names for the entry-point group that maps a package to its plugin.
 _ENTRY_POINT_GROUP = "ea.plugins"
+
+#: Version tag mixed into the deployment fingerprint.  Bumping it invalidates
+#: every existing ``.bundled.stamp`` and forces one redeploy, which is how a
+#: change to the deployment contract (e.g. re-baselining integrity on deploy)
+#: reaches installs whose shipped tree itself did not change.
+_BUNDLED_STAMP_SCHEMA = "v2:"
+
+#: Host-supplied locator for the packages the application ships.  The harness
+#: deliberately knows no product directory: only the product can say where its
+#: bundled plugin tree lives (dev checkout, frozen bundle, packaged installer).
+_BUNDLED_SOURCE_PROVIDER: Callable[[], Path | None] | None = None
+
+
+def set_bundled_source_provider(provider: Callable[[], Path | None] | None) -> None:
+    """Register the host's bundled-plugin locator (product layer).
+
+    Passing ``None`` clears the hook, leaving the harness with no bundled
+    packages to deploy -- plugin discovery then only sees the built-in
+    plugins, entry points and the user/project directories.
+    """
+    global _BUNDLED_SOURCE_PROVIDER
+    _BUNDLED_SOURCE_PROVIDER = provider
 
 
 @dataclass(frozen=True)
@@ -135,8 +159,8 @@ def _plugin_install_root() -> Path:
     Resolved through :func:`encre.paths.get_data_dir` (the single source
     of truth for the data tree) so an ``ENCRE_DATA_DIR`` override keeps
     the WS ``plugin_install`` target and this scan root in lockstep — a
-    hand-rolled ``~/.dunimd/encre`` here used to diverge from the WS
-    handler whenever the env var was set (containers / CI / multi-instance).
+    hand-rolled data path here used to diverge from the WS handler whenever
+    the env var was set (containers / CI / multi-instance).
     """
     from encre.paths import get_data_dir
 
@@ -144,24 +168,26 @@ def _plugin_install_root() -> Path:
 
 
 def _bundled_source() -> Path | None:
-    """Locate the read-only plugin packages shipped with the application.
+    """Ask the host product where its shipped plugin packages live.
 
-    Frozen builds: ``<bundle>/ea_tools`` (PyInstaller data, ``sys._MEIPASS``
-    already points at the ``_internal`` contents directory).  Dev checkouts:
-    ``<repo>/core/ea_tools`` next to the source tree.  A pip-installed
-    library carries no bundle, so ``None`` is returned and discovery falls
-    back to entry points only.
+    The harness owns deployment *mechanics* (copy, prune, ledger) but not the
+    product's layout: a dev checkout, a PyInstaller bundle and an installer
+    each place ``ea_tools/`` differently.  The product registers a locator via
+    :func:`set_bundled_source_provider`; without one this returns ``None`` and
+    discovery falls back to the install directory plus entry points.
     """
-    if getattr(sys, "frozen", False):
-        meipass = getattr(sys, "_MEIPASS", None)
-        if meipass:
-            candidate = Path(meipass) / _EA_TOOLS_DIRNAME
-            if candidate.is_dir():
-                return candidate
+    provider = _BUNDLED_SOURCE_PROVIDER
+    if provider is None:
         return None
-    repo_root = Path(__file__).resolve().parents[3]
-    candidate = repo_root / "core" / _EA_TOOLS_DIRNAME
-    return candidate if candidate.is_dir() else None
+    try:
+        source = provider()
+    except Exception:  # pragma: no cover - defensive
+        logger.debug("Bundled plugin source lookup failed", exc_info=True)
+        return None
+    if source is None:
+        return None
+    path = Path(source)
+    return path if path.is_dir() else None
 
 
 def _walk_files(root: Path) -> list[tuple[str, int, int]]:
@@ -247,18 +273,32 @@ def _ensure_deployed(root: Path) -> None:
     global _DEPLOY_CHECKED
     if _DEPLOY_CHECKED:
         return
-    _DEPLOY_CHECKED = True
     source = _bundled_source()
     if source is None:
+        # No host locator (yet): leave the guard open so a product that
+        # registers after an early discovery call still gets its packages
+        # deployed on the next scan instead of being skipped for the process.
         return
+    _DEPLOY_CHECKED = True
     try:
+        from encre.kernel.services import get_store
+
+        # Bundled deployment copies real package directories; it is meaningless
+        # (and should not touch disk) when the host store is not local.
+        if get_store().local_root(str(root.parent)) is None:
+            return
         root.mkdir(parents=True, exist_ok=True)
         stamp = root / ".bundled.stamp"
         ledger = root / ".bundled.names"
-        fingerprint = _source_fingerprint(source)
+        # The schema prefix is part of the stamp on purpose: bumping it forces
+        # exactly one redeploy of an existing install when the deployment
+        # contract changes (here: re-baselining plugin integrity on every
+        # deploy), instead of leaving installs with a stale contract forever.
+        fingerprint = _BUNDLED_STAMP_SCHEMA + _source_fingerprint(source)
         shipped = {p.name for p in source.iterdir() if p.is_dir()}
-        if stamp.is_file() and stamp.read_text(encoding="utf-8") == fingerprint:
+        if read_text(stamp, default="") == fingerprint:
             return
+        deployed: list[str] = []
         for pkg in source.iterdir():
             if pkg.is_dir():
                 target = root / pkg.name
@@ -275,6 +315,7 @@ def _ensure_deployed(root: Path) -> None:
                         pkg, target,
                         ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"),
                     )
+                    deployed.append(pkg.name)
                 except Exception as exc:
                     logger.debug("Could not deploy %s: %s", pkg.name, exc)
         previous = _read_ledger(ledger)
@@ -283,8 +324,15 @@ def _ensure_deployed(root: Path) -> None:
             stale = root / name
             if stale.is_dir():
                 shutil.rmtree(stale, ignore_errors=True)
-        ledger.write_text("\n".join(sorted(shipped)), encoding="utf-8")
-        stamp.write_text(fingerprint, encoding="utf-8")
+        # Deployment just rewrote these packages from the shipped tree: the
+        # stored SHA-256 baselines describe the *previous* bytes, so they must
+        # be dropped or every redeployed plugin is rejected as tampered.  The
+        # next integrity check re-baselines from the deployed copy.
+        from encre.plugins.integrity import forget_integrity_many
+
+        forget_integrity_many([*deployed, *retired])
+        write_text(ledger, "\n".join(sorted(shipped)))
+        write_text(stamp, fingerprint)
         if retired:
             logger.info(
                 "Undeployed %d bundled package(s) no longer shipped: %s",
@@ -304,8 +352,9 @@ def _read_ledger(path: Path) -> set[str]:
     rather than guessing which directories the user installed themselves.
     """
     try:
-        if path.is_file():
-            return {line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()}
+        raw = read_text(path, default="")
+        if raw:
+            return {line.strip() for line in raw.splitlines() if line.strip()}
     except Exception:
         logger.debug("Unreadable bundled ledger %s", path, exc_info=True)
     return set()
@@ -314,16 +363,30 @@ def _read_ledger(path: Path) -> set[str]:
 def ea_tools_root() -> Path:
     """Return the directory containing installed plugin packages.
 
-    Always ``<data_root>/plugins`` (``~/.dunimd/encre/plugins`` by default,
-    relocatable via ``ENCRE_DATA_DIR``) — the unique install location.  On
-    the way there, packages shipped with the application (frozen bundle or
-    dev checkout) are deployed into it if needed.  The path is returned
-    even when it does not exist yet; the scanner treats a missing directory
-    as "nothing installed" (entry-point discovery only).
+    Always ``<data_root>/plugins`` (relocatable via ``ENCRE_DATA_DIR`` or the
+    product's injected data root) — the unique install location.  On
+    the way there, packages the host registered via
+    :func:`set_bundled_source_provider` are deployed into it if needed.  The
+    path is returned even when it does not exist yet; the scanner treats a
+    missing directory as "nothing installed" (entry-point discovery only).
     """
     root = _plugin_install_root()
     _ensure_deployed(root)
     return root
+
+
+def bundled_deployed_names() -> set[str]:
+    """Names of the packages the current build deployed into the install dir.
+
+    ``.bundled.names`` is (re)written by :func:`_ensure_deployed` on every
+    bundle change and is the authoritative "shipped with the build" set:
+    every package directory NOT on it was installed later — market wheel,
+    hand-installed zip, unified-pipeline install — no matter what its
+    pyproject ``tier`` says.  Callers must go through :func:`ea_tools_root`
+    (or anything else that triggers deployment) at least once before this
+    so the ledger reflects the running build.
+    """
+    return _read_ledger(ea_tools_root() / ".bundled.names")
 
 
 def _parse_pyproject(path: Path) -> dict[str, Any]:

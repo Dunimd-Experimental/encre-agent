@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
@@ -24,7 +24,8 @@ import type { ToolCallState } from "../core/types.js";
 import { safeCreateIcons } from "../core/ui_boundary.js";
 import { t } from "../features/i18n.js";
 import { metaFor } from "./tool_meta.js";
-import { renderDiffBody, renderToolBody, isCollapsedPlaceholder } from "./tool_body.js";
+import { tryParseJson } from "../core/json.js";
+import { renderDiffBody, renderToolBody, isCollapsedPlaceholder, parseExecutionEnvelope } from "./tool_body.js";
 import { TransitionHelper } from "../ui/transition-helper.js";
 
 // === Tool call text helpers =======================================================
@@ -59,14 +60,12 @@ export function toolFilePath(tc: ToolCallState): string {
   if (direct) return direct;
   const raw = tc.params?.arguments;
   if (typeof raw === "string" && raw.trim().startsWith("{")) {
-    try {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const parsed = tryParseJson<Record<string, unknown>>(raw);
+    if (parsed) {
       for (const key of PATH_KEYS) {
         const v = parsed[key];
         if (typeof v === "string" && v.trim()) return v;
       }
-    } catch {
-      // Partial JSON while the arguments are still streaming — ignore.
     }
   }
   return "";
@@ -98,8 +97,8 @@ export function compactPath(p: string, max = 88): string {
 export function extractJsonSummary(result: string): string | null {
   const trimmed = result.trim();
   if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return null;
-  try {
-    const parsed = JSON.parse(trimmed);
+  const parsed = tryParseJson<Record<string, unknown>>(trimmed);
+  if (parsed !== null) {
     if (Array.isArray(parsed)) {
       return `${parsed.length} item${parsed.length === 1 ? "" : "s"}`;
     }
@@ -124,14 +123,21 @@ export function extractJsonSummary(result: string): string | null {
       const keys = Object.keys(parsed);
       if (keys.length > 0) return `${keys.length} field${keys.length === 1 ? "" : "s"}`;
     }
-  } catch {
-    // Not JSON -- fall through.
   }
   return null;
 }
 
-export function firstParam(tc: ToolCallState, keys: string[]): string {
-  for (const key of keys) {
+// Live progress percent for in-flight tool calls. Progress chunks stream in
+// as bare "NN%" strings appended to the running call's result; the LAST one
+// is the current percent. Empty string once the call finishes (the real
+// result then replaces the streamed chunks).
+export function toolRunningPercent(tc: ToolCallState): string {
+  if (tc.status !== "running") return "";
+  const m = (tc.result || "").match(/(\d+)%\s*$/);
+  return m ? `${m[1]}%` : "";
+}
+
+export function firstParam(tc: ToolCallState, keys: string[]): string {  for (const key of keys) {
     const value = tc.params[key];
     if (typeof value === "string" && value.trim()) return value;
   }
@@ -141,14 +147,12 @@ export function firstParam(tc: ToolCallState, keys: string[]): string {
   // string. Read the command out of it so the strip summary is never empty.
   const raw = tc.params?.arguments;
   if (typeof raw === "string" && raw.trim().startsWith("{")) {
-    try {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const parsed = tryParseJson<Record<string, unknown>>(raw);
+    if (parsed) {
       for (const key of keys) {
         const value = parsed[key];
         if (typeof value === "string" && value.trim()) return value;
       }
-    } catch {
-      // Partial JSON while the arguments are still streaming — ignore.
     }
   }
   return "";
@@ -189,16 +193,36 @@ export function getToolSummary(tc: ToolCallState): string {
     }
     // Question tool: the collapsed strip shows nothing at all — the Q/A
     // blocks live in the expandable body only.
-    if (tc.name === "question") return "";
+    if (meta.card === "question") return "";
     // URL-strategy tools (browser): the summary is ONLY the page URL. The raw
     // result is untrusted page content wrapped in delimiters — never dump it.
     if (meta.result === "url") return compactText(toolTargetUrl(tc), 88);
+    // Path-strategy tools (archive): the summary is ONLY the target archive
+    // path, rendered so the file name always stays visible — never the raw
+    // result text. While running, a bare live percent is appended.
+    if (meta.result === "path") {
+      const p = compactPath(firstParam(tc, meta.keys), 88)
+        || compactText(firstParam(tc, ["title", "query"]), 88);
+      const pct = toolRunningPercent(tc);
+      return pct ? `${p} ${pct}` : p;
+    }
     // Terminal + web-search strips always lead with what the model issued
     // (the command / the query). The stdout or the result list belongs to
     // the expanded body -- on the collapsed line it reads as if the agent
     // had *said* that text, and it pushed the actual intent off the edge.
     if (meta.body === "terminal" || meta.body === "web-results") {
       return compactText(firstParam(tc, meta.keys), 88);
+    }
+    // Process-shaped results lead with the command even when the declaration
+    // that would say so never arrived (a client connected mid-warmup, history
+    // replayed before the catalog sync). The envelope carries the command it
+    // ran; its stdout belongs to the expanded body, so it must never become
+    // the summary.
+    const envelope = parseExecutionEnvelope(tc.result);
+    if (envelope) {
+      const issued = firstParam(tc, meta.keys);
+      const fromEnvelope = typeof envelope.command === "string" ? envelope.command : "";
+      return compactText(issued || fromEnvelope, 88);
     }
     // If the backend returned JSON, extract a readable field instead of
     // dumping the raw serialized object into the strip summary.
@@ -228,6 +252,7 @@ export function getToolSummary(tc: ToolCallState): string {
   }
   if (meta.result === "file") return compactPath(toolFilePath(tc), 88);
   if (meta.result === "discover") return t("chat.toolDiscoverTools");
+  if (meta.result === "path") return compactPath(firstParam(tc, meta.keys), 88);
   if (meta.keys.length > 0) return compactText(firstParam(tc, meta.keys), 88);
   const keys = Object.keys(tc.params).filter((k) => k !== "id");
   if (keys.length > 0) {
@@ -239,6 +264,13 @@ export function getToolSummary(tc: ToolCallState): string {
 export function getToolInlineSummary(tc: ToolCallState): string {
   const meta = metaFor(tc.name);
   if (meta.result === "discover") return t("chat.toolDiscoverTools");
+  // Process-shaped results: the command that was issued, never its output.
+  const envelope = tc.result ? parseExecutionEnvelope(tc.result) : null;
+  if (envelope) {
+    const issued = firstParam(tc, meta.keys);
+    const fromEnvelope = typeof envelope.command === "string" ? envelope.command : "";
+    if (issued || fromEnvelope) return compactText(issued || fromEnvelope, 42);
+  }
   // File tools lead with the target file name — same rule as getToolSummary,
   // just narrower, and never shortened in a way that hides the name.
   if (meta.result === "file") {
@@ -246,6 +278,15 @@ export function getToolInlineSummary(tc: ToolCallState): string {
   }
   // URL-strategy tools (browser): page URL only, never the result dump.
   if (meta.result === "url") return compactText(toolTargetUrl(tc), 42);
+  // Path-strategy tools (archive): target archive path only, name kept
+  // visible. While running, a bare live percent is appended (just "55%" —
+  // no extra words).
+  if (meta.result === "path") {
+    const p = compactPath(firstParam(tc, meta.keys), 42)
+      || compactText(firstParam(tc, ["title", "query"]), 42);
+    const pct = toolRunningPercent(tc);
+    return pct ? `${p} ${pct}` : p;
+  }
   if (meta.keys.length > 0) {
     const hint = firstParam(tc, meta.keys);
     if (hint) return compactText(hint, 42);
@@ -387,7 +428,12 @@ export function flashCopyButton(btn: HTMLElement): void {
 
   // The fade itself is CSS (`.copy-flash.is-fading`); these timings only
   // decide *when* the glyph swaps — while the button is fully faded out.
-  const fade = TransitionHelper.step('--duration-fast', 120);
+  // Must match the CSS opacity fade this beat rides on: `.copy-flash` uses
+  // `--transition-control-base`, whose opacity step is `--transition-base`
+  // (0.18s). Swapping the glyph at 120ms while the fade was still running
+  // showed the icon change at ~30% opacity — the "flash before 已复制/
+  // 已添加 appears". Waiting the full fade makes the swap invisible.
+  const fade = TransitionHelper.step('--duration-base', 180);
   const swapGlyph = (name: string): void => {
     const i = btn.querySelector('[data-lucide]');
     if (i) i.setAttribute('data-lucide', name);

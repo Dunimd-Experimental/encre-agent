@@ -1,7 +1,7 @@
-//! Copyright (c) 2025-2026 Wenze Wei. All Rights Reserved.
+//! Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
 //!
-//! This file is part of Encre.
-//! The Encre project belongs to the Dunimd Team.
+//! This file is part of Encre Agent.
+//! The Encre Agent project belongs to the Dunimd Team.
 //!
 //! Licensed under the Apache License, Version 2.0 (the "License");
 //! You may not use this file except in compliance with the License.
@@ -18,7 +18,7 @@
 //! DISCLAIMER: Users must comply with applicable AI regulations.
 //! Non-compliance may result in service termination or legal liability.
 
-//! Unified permission system for the Encre agent framework.
+//! Unified permission system for the Encre Agent framework.
 //!
 //! All authorization decisions — tool-level allow/deny/ask, dangerous-command
 //! detection, and MCP tool resolution — are implemented here in Rust.  Python
@@ -37,7 +37,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 // ---------------------------------------------------------------------------
 // Decision types
@@ -165,13 +165,12 @@ pub struct LearnedPolicy {
     pub rule: String,
 }
 
-/// State holder for the active policy set.  Persists through Python.
+/// State holder for the active policy set.
 ///
 /// Policies are grouped by source so that a project-level deny can override a
 /// user-level allow, and a one-off session decision can override everything.
-/// The legacy flat `tools` and `capabilities` maps are retained for backward
-/// compatibility with older configuration payloads and are treated as `User`
-/// source entries.
+/// The flat `tools` and `capabilities` maps are a secondary form accepted for
+/// simpler configuration payloads; each is treated as a `User`-source entry.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct PolicyState {
     /// `source -> tool_name -> policy`.
@@ -180,10 +179,10 @@ pub struct PolicyState {
     /// `source -> capability_name -> policy`.
     #[serde(default)]
     pub capabilities_by_source: HashMap<PolicySource, HashMap<String, PolicyValue>>,
-    /// Legacy flat tool map; treated as `User` source.
+    /// Flat tool map accepted as a convenience form; treated as `User` source.
     #[serde(default)]
     pub tools: HashMap<String, PolicyValue>,
-    /// Legacy flat capability map; treated as `User` source.
+    /// Flat capability map accepted as a convenience form; treated as `User` source.
     #[serde(default)]
     pub capabilities: HashMap<String, PolicyValue>,
     /// Tightening-only policies learned from user corrections.  `None` means
@@ -213,8 +212,8 @@ impl PolicyState {
     }
 }
 
-/// Resolve a policy by walking the source precedence list.  Legacy flat maps
-/// are consulted after all explicit source groups.
+/// Resolve a policy by walking the source precedence list.  The flat
+/// convenience maps are consulted after all explicit source groups.
 fn resolve_policy(
     by_source: &HashMap<PolicySource, HashMap<String, PolicyValue>>,
     legacy: &HashMap<String, PolicyValue>,
@@ -239,6 +238,359 @@ fn resolve_policy(
         }
     }
     legacy.get(key).cloned()
+}
+
+// ---------------------------------------------------------------------------
+// Structured permission rules (``permissions.rules``)
+// ---------------------------------------------------------------------------
+
+fn default_rule_wildcard() -> String {
+    "*".to_string()
+}
+
+fn default_rule_effect() -> String {
+    "ask".to_string()
+}
+
+/// One structured rule from the ``permissions.rules`` configuration.
+///
+/// ``tool`` matches the tool name with fnmatch semantics; ``pattern`` is
+/// matched against ``"<tool>(<primary_arg>)"`` and, when it carries no
+/// parenthesis, against the primary argument alone.  ``effect`` is one of
+/// ``allow`` / ``ask`` / ``deny``.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionRule {
+    #[serde(default = "default_rule_wildcard")]
+    pub tool: String,
+    #[serde(default = "default_rule_wildcard")]
+    pub pattern: String,
+    #[serde(default = "default_rule_effect")]
+    pub effect: String,
+}
+
+/// The ordered rule list plus the effect applied when no rule matches.
+///
+/// ``default_effect`` of ``ask`` defers to the remaining engine layers, so an
+/// unconfigured rule set never widens access by accident.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleState {
+    #[serde(default)]
+    pub rules: Vec<PermissionRule>,
+    #[serde(default = "default_rule_effect")]
+    pub default_effect: String,
+}
+
+impl Default for RuleState {
+    fn default() -> Self {
+        Self {
+            rules: Vec::new(),
+            default_effect: default_rule_effect(),
+        }
+    }
+}
+
+fn rule_state() -> &'static RwLock<RuleState> {
+    static RULES: OnceLock<RwLock<RuleState>> = OnceLock::new();
+    RULES.get_or_init(|| RwLock::new(RuleState::default()))
+}
+
+fn rule_state_read() -> RwLockReadGuard<'static, RuleState> {
+    rule_state()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn rule_state_write() -> RwLockWriteGuard<'static, RuleState> {
+    rule_state()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Replace the structured rule configuration.
+///
+/// Every effect outside ``allow`` / ``ask`` / ``deny`` degrades to ``ask`` and
+/// empty fields fall back to ``*``, so a malformed configuration can only ever
+/// tighten the outcome.  Returns the number of installed rules.
+pub fn permission_set_rules(json: &str) -> usize {
+    let parsed: RuleState = serde_json::from_str(json).unwrap_or_default();
+    let rules = parsed
+        .rules
+        .into_iter()
+        .map(|mut rule| {
+            if !matches!(rule.effect.as_str(), "allow" | "ask" | "deny") {
+                rule.effect = default_rule_effect();
+            }
+            if rule.tool.is_empty() {
+                rule.tool = default_rule_wildcard();
+            }
+            if rule.pattern.is_empty() {
+                rule.pattern = default_rule_wildcard();
+            }
+            rule
+        })
+        .collect::<Vec<_>>();
+    let default_effect = match parsed.default_effect.as_str() {
+        "allow" | "deny" => parsed.default_effect,
+        _ => default_rule_effect(),
+    };
+    let count = rules.len();
+    *rule_state_write() = RuleState {
+        rules,
+        default_effect,
+    };
+    count
+}
+
+/// Serialise the active rule configuration (debug / settings round-trip).
+pub fn permission_get_rules() -> String {
+    let state = rule_state_read();
+    serde_json::to_string(&*state).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// Whether *text* contains any fnmatch wildcard character.
+fn has_rule_wildcard(text: &str) -> bool {
+    text.contains(['*', '?', '['])
+}
+
+/// fnmatch-style matcher used by the rule table: ``*`` matches any run
+/// (including ``/``), ``?`` one character and ``[...]`` a character class.
+///
+/// This deliberately differs from [`glob_match`], which implements path
+/// semantics where ``*`` never crosses a separator; rule patterns match
+/// command lines and tool names where crossing is required.
+fn fnmatch_match(pattern: &str, target: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = target.chars().collect();
+    fn rec(p: &[char], mut pi: usize, t: &[char], mut ti: usize) -> bool {
+        while pi < p.len() {
+            match p[pi] {
+                '*' => {
+                    while pi < p.len() && p[pi] == '*' {
+                        pi += 1;
+                    }
+                    if pi == p.len() {
+                        return true;
+                    }
+                    return (ti..=t.len()).any(|k| rec(p, pi, t, k));
+                }
+                '?' => {
+                    if ti < t.len() {
+                        pi += 1;
+                        ti += 1;
+                    } else {
+                        return false;
+                    }
+                }
+                '[' => {
+                    let mut end = pi + 1;
+                    let negate = end < p.len() && (p[end] == '!' || p[end] == '^');
+                    if negate {
+                        end += 1;
+                    }
+                    let start = end;
+                    if end < p.len() && p[end] == ']' {
+                        end += 1;
+                    }
+                    while end < p.len() && p[end] != ']' {
+                        end += 1;
+                    }
+                    if end >= p.len() {
+                        // Unterminated class: treat ``[`` literally.
+                        if ti < t.len() && t[ti] == '[' {
+                            pi += 1;
+                            ti += 1;
+                            continue;
+                        }
+                        return false;
+                    }
+                    if ti >= t.len() {
+                        return false;
+                    }
+                    let ch = t[ti];
+                    let mut hit = false;
+                    let mut i = start;
+                    while i < end {
+                        if i + 2 < end && p[i + 1] == '-' {
+                            if p[i] <= ch && ch <= p[i + 2] {
+                                hit = true;
+                            }
+                            i += 3;
+                        } else {
+                            if p[i] == ch {
+                                hit = true;
+                            }
+                            i += 1;
+                        }
+                    }
+                    if hit != negate {
+                        pi = end + 1;
+                        ti += 1;
+                    } else {
+                        return false;
+                    }
+                }
+                c => {
+                    if ti < t.len() && t[ti] == c {
+                        pi += 1;
+                        ti += 1;
+                    } else {
+                        return false;
+                    }
+                }
+            }
+        }
+        ti == t.len()
+    }
+    rec(&p, 0, &t, 0)
+}
+
+/// Argument keys consulted, in order, when extracting a tool call's primary
+/// string argument for rule patterns.
+const RULE_PRIMARY_ARG_KEYS: &[&str] = &[
+    "command", "path", "file_path", "url", "query", "code", "pattern", "text", "name",
+];
+
+/// Extract the primary string argument a rule pattern is matched against.
+fn extract_primary_arg(args: &str) -> String {
+    let Ok(parsed) = serde_json::from_str::<Value>(args) else {
+        return String::new();
+    };
+    let Some(obj) = parsed.as_object() else {
+        return String::new();
+    };
+    for key in RULE_PRIMARY_ARG_KEYS {
+        if let Some(value) = obj.get(*key).and_then(|v| v.as_str()) {
+            if !value.is_empty() {
+                return value.to_string();
+            }
+        }
+    }
+    for value in obj.values() {
+        if let Some(text) = value.as_str() {
+            if !text.is_empty() {
+                return text.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// Map one rule onto the engine's decision type.
+fn rule_decision(rule: &PermissionRule) -> PermissionDecision {
+    let label = format!("{}:{}", rule.tool, rule.pattern);
+    match rule.effect.as_str() {
+        "allow" => PermissionDecision::Allow,
+        "deny" => PermissionDecision::Deny {
+            reason: format!("Denied by permission rule {label}."),
+        },
+        _ => PermissionDecision::Ask {
+            reason: format!("Confirmation required by permission rule {label}."),
+            rule: label,
+        },
+    }
+}
+
+/// Per-call authorization context supplied by the calling session.
+///
+/// ``None`` keeps the process-wide configuration (the historical behaviour);
+/// ``Some`` makes the decision independent of any other session sharing the
+/// process, which is what a multi-session gateway needs.  Every field is
+/// optional so a caller can override only the layer it owns.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PolicyOverrides {
+    /// Tool-level policy entries for this call.
+    #[serde(default)]
+    pub tools: HashMap<String, PolicyValue>,
+    /// Capability-level policy entries for this call.
+    #[serde(default)]
+    pub capabilities: HashMap<String, PolicyValue>,
+    /// Structured rule list; empty means "no rules configured for this call".
+    #[serde(default)]
+    pub rules: Vec<PermissionRule>,
+    /// Effect applied when no rule matches (``allow`` / ``ask`` / ``deny``).
+    #[serde(default = "default_rule_effect")]
+    pub default_effect: String,
+}
+
+/// Evaluate the structured rule table for one call.
+///
+/// Uses the per-call overrides when supplied, otherwise the process-wide
+/// rule state installed by [`permission_set_rules`].
+fn evaluate_rules(
+    tool_name: &str,
+    args: &str,
+    overrides: Option<&PolicyOverrides>,
+) -> Option<PermissionDecision> {
+    match overrides {
+        Some(over) => evaluate_rule_list(tool_name, args, &over.rules, &over.default_effect),
+        None => {
+            let state = rule_state_read();
+            evaluate_rule_list(tool_name, args, &state.rules, &state.default_effect)
+        }
+    }
+}
+
+/// Evaluate one ordered rule list.
+///
+/// Order: fully literal rules first, then wildcard rules in configuration
+/// order, then ``default_effect`` (``allow`` / ``deny`` decide, ``ask``
+/// defers).  Returns ``None`` when no layer decided.
+fn evaluate_rule_list(
+    tool_name: &str,
+    args: &str,
+    rules: &[PermissionRule],
+    default_effect: &str,
+) -> Option<PermissionDecision> {
+    if rules.is_empty() && !matches!(default_effect, "allow" | "deny") {
+        return None;
+    }
+    let primary = extract_primary_arg(args);
+    let target = format!("{tool_name}({primary})");
+    // 1) Literal rules: a fully concrete tool + pattern beats any wildcard,
+    //    regardless of position, so an exact carve-out is never shadowed.
+    for rule in rules {
+        if has_rule_wildcard(&rule.tool) || has_rule_wildcard(&rule.pattern) {
+            continue;
+        }
+        if rule.tool != tool_name {
+            continue;
+        }
+        if rule.pattern == target || (!primary.is_empty() && rule.pattern == primary) {
+            return Some(rule_decision(rule));
+        }
+    }
+    // 2) Wildcard rules: first match in configuration order wins.
+    for rule in rules {
+        if !fnmatch_match(&rule.tool, tool_name) {
+            continue;
+        }
+        let matched = fnmatch_match(&rule.pattern, &target)
+            || (!rule.pattern.contains('(')
+                && !primary.is_empty()
+                && fnmatch_match(&rule.pattern, &primary));
+        if matched {
+            return Some(rule_decision(rule));
+        }
+    }
+    // 3) Configured default effect.
+    match default_effect {
+        "allow" => Some(PermissionDecision::Allow),
+        "deny" => Some(PermissionDecision::Deny {
+            reason: "Denied by the configured default permission effect.".to_string(),
+        }),
+        _ => None,
+    }
+}
+
+/// Resolve a policy entry from a per-call override map.
+///
+/// ``Default`` behaves like "not configured" so an override can never
+/// accidentally silence a more specific layer.
+fn resolve_override(map: &HashMap<String, PolicyValue>, key: &str) -> Option<PolicyValue> {
+    match map.get(key) {
+        Some(PolicyValue::Default) | None => None,
+        Some(policy) => Some(policy.clone()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -381,17 +733,77 @@ const IMMUNE_TOKEN_HINTS: &[&str] =
     &[".git/", ".ssh/", ".claude/", ".bashrc", ".zshrc", ".gitconfig"];
 
 /// Tool names whose primary effect is mutating the filesystem (or running a
-/// shell that can).  The immune floor applies to this family only; mirrors
-/// the legacy Python `_WRITE_TOOL_NAMES` set.
+/// shell that can).  The immune floor applies to this family only.
 const WRITE_TOOLS: &[&str] = &[
     "file_write", "write_file", "file_edit", "edit_file", "file_delete",
     "delete_file", "apply_patch", "patch", "bash", "shell", "execute",
     "git_tool", "git", "mv", "cp", "rm", "sed", "tee",
 ];
 
+// ---------------------------------------------------------------------------
+// Protected control surface — agent config, rules, hooks, prompts, plugins
+// ---------------------------------------------------------------------------
+
+/// Absolute paths the harness declares off-limits to model writes.  These are
+/// the agent's own control surface (settings, rules, hooks, system prompts,
+/// installed plugins), registered at startup so a tool call can never rewrite
+/// the policy that governs it.
+fn protected_paths() -> &'static RwLock<Vec<String>> {
+    static PATHS: OnceLock<RwLock<Vec<String>>> = OnceLock::new();
+    PATHS.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+fn protected_paths_write() -> std::sync::RwLockWriteGuard<'static, Vec<String>> {
+    protected_paths()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn protected_paths_read() -> std::sync::RwLockReadGuard<'static, Vec<String>> {
+    protected_paths()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Register an absolute directory or file the model must never write to.
+/// Returns ``true`` when the path was added (duplicates are ignored).
+pub fn permission_register_protected_path(path: &str) -> bool {
+    let normalized = normalize_path_for_immune(path)
+        .trim_end_matches('/')
+        .to_string();
+    if normalized.is_empty() || normalized == "/" {
+        return false;
+    }
+    let mut guard = protected_paths_write();
+    if guard.iter().any(|existing| *existing == normalized) {
+        return false;
+    }
+    guard.push(normalized);
+    true
+}
+
+/// Drop every registered protected path (config reload / tests).
+pub fn permission_clear_protected_paths() -> usize {
+    let mut guard = protected_paths_write();
+    let count = guard.len();
+    guard.clear();
+    count
+}
+
+/// Match *probe* (normalised, lowercased, forward slashes) against the
+/// registered control-surface paths.
+fn matches_protected_path(probe: &str) -> Option<String> {
+    let guard = protected_paths_read();
+    for prefix in guard.iter() {
+        if probe == prefix || probe.starts_with(&format!("{prefix}/")) {
+            return Some(prefix.clone());
+        }
+    }
+    None
+}
+
 /// Best-effort home directory for ``~`` expansion in immune-path matching.
-fn home_dir() -> Option<String> {
-    if let Ok(home) = std::env::var("USERPROFILE") {
+fn home_dir() -> Option<String> {    if let Ok(home) = std::env::var("USERPROFILE") {
         if !home.is_empty() {
             return Some(home);
         }
@@ -447,6 +859,11 @@ pub fn matches_immune_path(raw_path: &str) -> Option<String> {
         if IMMUNE_PATH_BASENAMES.contains(&tail) {
             return Some(tail.to_string());
         }
+    }
+    // Registered control-surface paths (agent config, rules, hooks, system
+    // prompts, installed plugins) are write-protected for the model.
+    if let Some(hit) = matches_protected_path(&probe) {
+        return Some(hit);
     }
     None
 }
@@ -669,7 +1086,7 @@ fn extract_bash_command(args: &str) -> Option<String> {
 
 /// Extract the model-chosen shell from the bash tool input, if it named one.
 ///
-/// Feeds :func:`shell_family_tags` so the blacklist follows the interpreter the
+/// Feeds [`shell_family_tags`] so the blacklist follows the interpreter the
 /// command will actually run under rather than only the host it was built for.
 fn extract_bash_terminal(args: &str) -> Option<String> {
     let parsed: Value = serde_json::from_str(args).ok()?;
@@ -742,8 +1159,8 @@ fn normalize_command_text(raw: &str) -> String {
 /// blocking it.
 ///
 /// `severity` and `category` come from `#! severity=… category=…` directive
-/// lines in `dangerous_commands.txt` and default to `high` / empty, so a file
-/// written before metadata existed keeps matching exactly as it always did.
+/// lines in `dangerous_commands.txt` and default to `high` / empty when the
+/// directives are absent.
 #[derive(Clone, Debug)]
 struct DangerousRule {
     tag: String,
@@ -752,8 +1169,8 @@ struct DangerousRule {
     re: Regex,
 }
 
-/// Severity a blacklist line carries when no directive says otherwise. Matches
-/// the historical effect of a hit (deny under bypass, ask under default).
+/// Severity a blacklist line carries when no directive says otherwise. A hit
+/// at this severity denies under `bypass` and asks under `default`.
 const DANGER_DEFAULT_SEVERITY: &str = "high";
 
 /// Compiled blacklist table.
@@ -847,7 +1264,7 @@ impl DangerousTable {
     /// First rule whose section tag is in `tags` (or `[universal]`) and whose
     /// pattern matches `command`.
     ///
-    /// The default-shell note lives on :func:`shell_family_tags`; a hit is
+    /// The default-shell note lives on [`shell_family_tags`]; a hit is
     /// reported here so callers can read its severity and category, not just
     /// the pattern text.
     fn find(&self, command: &str, tags: &[&str]) -> Option<&DangerousRule> {
@@ -903,7 +1320,7 @@ fn shell_family_tags(terminal: &str) -> &'static [&'static str] {
 /// Section tags that apply to one bash call: the build host's own, widened by
 /// the family of whatever shell the model named in `terminal`.
 ///
-/// Kept separate from :func:`match_dangerous` so the assertions hold on every
+/// Kept separate from [`match_dangerous`] so the assertions hold on every
 /// build host instead of only where the hole actually bites.
 fn danger_tags(args: &str) -> Vec<&'static str> {
     let mut tags: Vec<&'static str> = vec![current_platform_tag()];
@@ -2049,7 +2466,7 @@ fn match_dangerous(g: &ManagerInner, tool_name: &str, args: &str) -> Option<Stri
         .map(|rule| rule.re.as_str().to_string())
 }
 
-/// Same traversal as :func:`match_dangerous`, but hands back the matching rule
+/// Same traversal as [`match_dangerous`], but hands back the matching rule
 /// so a caller can classify the hit (severity / category) rather than only
 /// block it.
 fn match_dangerous_rule(g: &ManagerInner, tool_name: &str, args: &str) -> Option<DangerousRule> {
@@ -2264,7 +2681,7 @@ pub fn permission_check(tool_name: &str, args: &str) -> PermissionDecision {
         let g = manager().read().expect("permission lock poisoned");
         g.mode.clone()
     };
-    permission_check_mode(tool_name, args, &mode)
+    permission_check_mode(tool_name, args, &mode, None)
 }
 
 /// Authorization check with the permission mode supplied by the caller.
@@ -2275,8 +2692,26 @@ pub fn permission_check(tool_name: &str, args: &str) -> PermissionDecision {
 /// guarantee the policy table is consulted exactly when the calling session is
 /// in `custom` mode -- a global slot can always be overwritten by another
 /// session between the push and the check.
-pub fn permission_check_mode(tool_name: &str, args: &str, mode: &str) -> PermissionDecision {
-    // 0) Always-allow tools skip everything.
+///
+/// `overrides` optionally carries that session's whole policy context (tool and
+/// capability entries, structured rules, default effect).  `None` keeps the
+/// process-wide tables, so every historical caller keeps working unchanged
+/// while a multi-session host can pass its own context per call.
+pub fn permission_check_mode(
+    tool_name: &str,
+    args: &str,
+    mode: &str,
+    overrides: Option<&PolicyOverrides>,
+) -> PermissionDecision {
+    // 0) Structured rules from ``permissions.rules``.  An explicit ``deny`` is
+    //    the strictest answer the engine can give and beats every later layer,
+    //    including the always-allow list, so the user can lock down any tool.
+    let rule_decision = evaluate_rules(tool_name, args, overrides);
+    if let Some(decision @ PermissionDecision::Deny { .. }) = &rule_decision {
+        return decision.clone();
+    }
+
+    // 0a) Always-allow tools skip everything else.
     if ALWAYS_ALLOW.contains(&tool_name) {
         return PermissionDecision::Allow;
     }
@@ -2322,8 +2757,19 @@ pub fn permission_check_mode(tool_name: &str, args: &str, mode: &str) -> Permiss
     let g = manager().read().expect("permission lock poisoned");
     let session_only = mode != "custom";
 
+    // Policy lookups go through the per-call overrides when the caller supplied
+    // a session context, and fall back to the process-wide tables otherwise.
+    let tool_policy = |key: &str| match overrides {
+        Some(over) => resolve_override(&over.tools, key),
+        None => g.state.resolve_tool(key, session_only),
+    };
+    let capability_policy = |key: &str| match overrides {
+        Some(over) => resolve_override(&over.capabilities, key),
+        None => g.state.resolve_capability(key, session_only),
+    };
+
     // 1) Explicit Deny/Ask tool-level override wins outright.
-    if let Some(p) = g.state.resolve_tool(tool_name, session_only) {
+    if let Some(p) = tool_policy(tool_name) {
         if !matches!(p, PolicyValue::Allow | PolicyValue::Default) {
             return decision_from_policy(&p, tool_name);
         }
@@ -2331,7 +2777,7 @@ pub fn permission_check_mode(tool_name: &str, args: &str, mode: &str) -> Permiss
 
     // 2) Explicit Deny/Ask capability-level override wins outright.
     for cap in tool_capabilities(tool_name) {
-        if let Some(p) = g.state.resolve_capability(cap, session_only) {
+        if let Some(p) = capability_policy(cap) {
             if !matches!(p, PolicyValue::Allow | PolicyValue::Default) {
                 return decision_from_policy(&p, tool_name);
             }
@@ -2362,8 +2808,16 @@ pub fn permission_check_mode(tool_name: &str, args: &str, mode: &str) -> Permiss
         return decision;
     }
 
+    // 3b) Structured rules that survived the hard floor: ``ask`` / ``allow``
+    //     entries and the configured default effect.  They run after the
+    //     dangerous-command floor on purpose -- a rule can never authorize a
+    //     blacklisted command, only narrow or widen the unconfigured default.
+    if let Some(decision) = rule_decision {
+        return decision;
+    }
+
     // 4) Allow-level tool policy.
-    if let Some(p) = g.state.resolve_tool(tool_name, session_only) {
+    if let Some(p) = tool_policy(tool_name) {
         if matches!(p, PolicyValue::Allow) {
             return decision_from_policy(&p, tool_name);
         }
@@ -2371,7 +2825,7 @@ pub fn permission_check_mode(tool_name: &str, args: &str, mode: &str) -> Permiss
 
     // 5) Allow-level capability policy.
     for cap in tool_capabilities(tool_name) {
-        if let Some(p) = g.state.resolve_capability(cap, session_only) {
+        if let Some(p) = capability_policy(cap) {
             if matches!(p, PolicyValue::Allow) {
                 return decision_from_policy(&p, tool_name);
             }
@@ -2426,6 +2880,162 @@ fn decision_from_policy(p: &PolicyValue, tool_name: &str) -> PermissionDecision 
         },
         PolicyValue::Default => PermissionDecision::Allow,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Static (model-free) safety verdict — the pre-filter behind auto approval
+// ---------------------------------------------------------------------------
+
+/// Privilege rank of a permission mode; higher = broader access.
+fn permission_rank(mode: &str) -> u8 {
+    match mode {
+        "bypass" => 3,
+        "auto" => 2,
+        _ => 1,
+    }
+}
+
+/// Clamp *requested* so a child agent never exceeds its parent's privilege.
+///
+/// ``bypass`` > ``auto`` > ``custom``/``default``.  An empty request inherits
+/// the parent; a request at or below the parent's rank is honoured as-is.
+pub fn permission_clamp_mode(parent: &str, requested: &str) -> String {
+    let parent = parent.trim().to_ascii_lowercase();
+    let requested = requested.trim().to_ascii_lowercase();
+    if requested.is_empty() {
+        return parent;
+    }
+    if permission_rank(&requested) <= permission_rank(&parent) {
+        requested
+    } else {
+        parent
+    }
+}
+
+/// Machine path prefixes that are never a legitimate agent write target.
+const SYSTEM_WRITE_PREFIXES: &[&str] = &[
+    "/etc/", "/boot/", "/sys/", "/proc/", "/root/", "c:/windows/",
+];
+
+/// Filename fragments that mark a credential store or secret.
+const SENSITIVE_NAME_FRAGMENTS: &[&str] = &[
+    ".env", "credentials", "secret", ".pem", "id_rsa", "password", "token", "api_key",
+];
+
+/// Verdict of the model-free pre-filter.
+///
+/// ``tier`` is one of ``safe``, ``low``, ``medium``, ``high``, ``critical``,
+/// ``block`` or ``unknown``; the harness maps it onto its own classifier
+/// tiers.  A ``block``/``critical`` verdict is authoritative and the AI
+/// classifier can never widen it back to allow.
+#[derive(Debug, Clone)]
+pub struct StaticVerdict {
+    pub tier: &'static str,
+    pub confidence: f64,
+    pub reason: String,
+}
+
+impl StaticVerdict {
+    fn new(tier: &'static str, confidence: f64, reason: impl Into<String>) -> Self {
+        Self {
+            tier,
+            confidence,
+            reason: reason.into(),
+        }
+    }
+}
+
+/// Extract the first path-like argument from a JSON tool payload.
+fn extract_path_arg(args: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(args).ok()?;
+    for key in ["path", "file_path", "target", "filename"] {
+        if let Some(Value::String(raw)) = value.get(key) {
+            if !raw.trim().is_empty() {
+                return Some(raw.clone());
+            }
+        }
+    }
+    None
+}
+
+/// Classify one tool call without a model.
+///
+/// Shell commands go through the bash kernel, file writes through the
+/// immune-path floor plus the system-prefix and credential-name tables, and
+/// everything else stays ``unknown`` so the caller escalates to the AI
+/// classifier (which itself can only tighten the verdict, never loosen it).
+pub fn permission_static_verdict(tool_name: &str, args: &str) -> StaticVerdict {
+    if tool_name == "bash" || tool_name == "shell" || tool_name == "execute" {
+        let command = extract_bash_command(args).unwrap_or_default();
+        if command.trim().is_empty() {
+            return StaticVerdict::new("safe", 1.0, "empty command");
+        }
+        let verdict = crate::bash_safety::analyze_bash_command(&command);
+        return match verdict.danger_level {
+            crate::bash_safety::LEVEL_CRITICAL => {
+                StaticVerdict::new("critical", 1.0, join_danger_hits(&verdict))
+            }
+            crate::bash_safety::LEVEL_HIGH => {
+                StaticVerdict::new("high", 0.95, join_danger_hits(&verdict))
+            }
+            crate::bash_safety::LEVEL_SAFE => {
+                StaticVerdict::new("safe", 0.98, "static analysis: safe command")
+            }
+            _ => StaticVerdict::new("medium", 0.5, "medium risk -- needs model evaluation"),
+        };
+    }
+
+    if is_edit_family(tool_name) {
+        let path = match extract_path_arg(args) {
+            Some(path) => path,
+            None => {
+                return StaticVerdict::new(
+                    "low",
+                    0.85,
+                    "file write without an explicit path",
+                )
+            }
+        };
+        let lowered = path.replace('\\', "/").to_lowercase();
+        if let Some(prefix) = SYSTEM_WRITE_PREFIXES
+            .iter()
+            .find(|prefix| lowered.contains(*prefix))
+        {
+            return StaticVerdict::new("block", 1.0, format!("dangerous path '{path}' ({prefix})"));
+        }
+        if let Some(fragment) = matches_immune_path(&path) {
+            return StaticVerdict::new(
+                "block",
+                1.0,
+                format!("protected path '{path}' ({fragment})"),
+            );
+        }
+        if let Some(fragment) = SENSITIVE_NAME_FRAGMENTS
+            .iter()
+            .find(|fragment| lowered.contains(*fragment))
+        {
+            return StaticVerdict::new(
+                "medium",
+                0.8,
+                format!("potentially sensitive file '{path}' ({fragment})"),
+            );
+        }
+        return StaticVerdict::new("low", 0.85, format!("file write to project path '{path}'"));
+    }
+
+    StaticVerdict::new("unknown", 0.5, "unknown tool -- needs model evaluation")
+}
+
+fn join_danger_hits(verdict: &crate::bash_safety::BashVerdict) -> String {
+    if verdict.danger_hits.is_empty() {
+        return "static analysis: dangerous command".to_string();
+    }
+    verdict
+        .danger_hits
+        .iter()
+        .map(|(severity, category, _pattern)| format!("{category} [{severity}]"))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 // ---------------------------------------------------------------------------
@@ -2514,7 +3124,8 @@ mod tests {
         assert_eq!((fmt.severity.as_str(), fmt.category.as_str()), ("high", ""));
     }
 
-    /// A file written before metadata existed must match exactly as before.
+    /// A blacklist file without metadata directives must still classify a hit,
+    /// using the default severity and an empty category.
     #[test]
     fn test_metadata_absent_keeps_historical_behaviour() {
         let table = DangerousTable::load_from_text("[linux]\n\\brm\\s+-rf\\b\n");
@@ -2610,9 +3221,9 @@ mod tests {
         assert!(win.contains(&"windows"));
     }
 
-    /// The hole this closes: a Windows binary used to skip every `[linux]`
-    /// pattern even though the model may pass `terminal="bash"` and really run
-    /// `rm -rf /`. Skipped on a Linux host, where the base tag already covers it.
+    /// A Windows binary must not skip every `[linux]` pattern, since the model
+    /// may pass `terminal="bash"` and really run `rm -rf /`. Skipped on a Linux
+    /// host, where the base tag already covers it.
     #[test]
     #[cfg(not(target_os = "linux"))]
     fn test_posix_rm_rf_is_caught_on_a_non_posix_host() {
@@ -2624,8 +3235,8 @@ mod tests {
             "rm -rf via terminal=bash must be caught on a {} build",
             current_platform_tag(),
         );
-        // Same command with no shell named keeps the historical host-scoped
-        // behaviour: not matched, because this host is not running a POSIX rm.
+        // Same command with no shell named stays host-scoped: not matched,
+        // because this host is not running a POSIX rm.
         assert!(permission_check_dangerous("bash", "{\"command\":\"rm -rf /\"}").is_none());
     }
 

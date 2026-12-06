@@ -1,5 +1,5 @@
 """EA internal-comms skill plugin."""
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 
 
 def create_plugin() -> EncrePlugin:
@@ -11,7 +11,7 @@ class _SkillPlugin(EncrePlugin):
         name="ea-skill-internal-comms",
         display_name="Internal Comms",
         icon="radio-tower",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default skill: internal-comms.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

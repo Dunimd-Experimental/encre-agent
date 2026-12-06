@@ -1,33 +1,23 @@
-# ea-connector-simplex
+# SimpleX Chat
 
-System-default SimpleX Chat connector plugin for Encre Agent.
+Connects Encre Agent to the SimpleX decentralized messaging platform for private, secure communication.
 
-Bridges a running `simplex-chat` daemon (WebSocket control interface) into
-the Encre Agent gateway as a first-class platform adapter. Inbound messages
-arrive over a persistent WebSocket connection; outbound messages use the
-same WebSocket with JSON text commands, including native image, document,
-and voice-note delivery. Ships as a plugin so the connector lifecycle
-(registration, start/stop, teardown) follows the plugin system instead of
-being compiled into the core gateway.
+## What it does
 
-## Setup
+A SimpleX Chat platform adapter that connects to a `simplex-chat` daemon running in WebSocket mode.
 
-Start the daemon, e.g.:
+- Inbound messages arrive over a persistent WebSocket connection; outbound messages use the same WebSocket with JSON text commands.
+- The daemon models each conversation as ephemeral, pairwise message queues identified by numeric contact/group IDs rather than long-lived server accounts.
+- The adapter ships as an Encre platform plugin: the plugin loader scans it at startup, calls `register(ctx)`, and the platform becomes available to the gateway and message tool through the registry — no edits to core files required.
 
-    simplex-chat -p 5225
-    # or via Docker:
-    docker run -p 5225:5225 simplexchat/simplex-chat-cli -p 5225
+## How to use
+
+Enable the SimpleX connector in the gateway config and point it at a `simplex-chat` daemon running in WebSocket mode. The adapter then exchanges messages over the persistent WebSocket.
 
 ## Configuration
 
-Required environment variables (or per-adapter settings):
+No required environment variables; the daemon address is set in the gateway platform config. Optional dependency group `all`: `websockets>=12.0`, `pillow>=10.0`.
 
-- `SIMPLEX_WS_URL` — WebSocket URL of the daemon (default: `ws://127.0.0.1:5225`)
+## Requirements
 
-Optional extras: `SIMPLEX_ALLOWED_USERS`, `SIMPLEX_ALLOW_ALL_USERS`,
-`SIMPLEX_AUTO_ACCEPT`, `SIMPLEX_GROUP_ALLOWED`, `SIMPLEX_HOME_CHANNEL`,
-`SIMPLEX_HOME_CHANNEL_NAME`, `ENCRE_SIMPLEX_TEXT_BATCH_DELAY`.
-
-Requires the `websockets` Python package (install with the `all` extra).
-
-Reference: https://simplex.chat/
+Bundled with Encre Agent; requires a `simplex-chat` daemon running in WebSocket mode.

@@ -20,22 +20,25 @@
 
 [package]
 name = "encre"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 description = "Core Rust library for Encre Agent"
 
 [features]
 default = []
 simd = ["dep:wide"]
-landlock = []
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
     "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
     "Win32_System_JobObjects",
     "Win32_System_SystemServices",
+    "Win32_System_Pipes",
+    "Win32_Storage_FileSystem",
     "Win32_UI_WindowsAndMessaging",
     "Win32_Globalization",
 ] }
@@ -50,4 +53,7 @@ regex = "1"
 walkdir = "2"
 similar = "2"
 glob = "0.3"
+sha2 = "0.10"
+hmac = "0.12"
+hkdf = "0.12"
 wide = { version = "0.7", optional = true }

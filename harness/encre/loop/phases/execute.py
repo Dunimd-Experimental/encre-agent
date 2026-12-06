@@ -41,10 +41,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from encre.contracts.evolution import EvolutionSignal, EvolutionSignalKind
 from encre.logging_config import get_logger
 from encre.loop.phase_api import LoopPhase, PhaseContext, PhaseResult
 from encre.loop.turn_ctx import TurnContext
-from encre.recovery import ErrorRecoveryEngine, RetryableExecutor, compute_args_hash
+from encre.recovery import RecoveryEngine, RetryableExecutor, compute_args_hash
 from encre.tools.executor import _is_untrusted_source, _wrap_untrusted_result
 from encre.tools.fault import annotate_tool_fault
 from encre.tools.runtime import reset_progress_emitter, set_progress_emitter
@@ -54,6 +55,7 @@ from encre.utils.loop_helpers import (
     _PROGRESS_POLL_INTERVAL,
     _WRITE_TOOL_NAMES,
     _apply_result_budget,
+    _canonical_tool_signature,
     _ensure_plan_items,
     _extract_apply_patch_paths,
     _extract_diff_text,
@@ -379,7 +381,7 @@ class PhaseExecuteMixin:
                 # First committed (side-effecting) write of the turn: arm the
                 # post-turn write checkpoint in the runner.
                 self._writes_this_turn = True
-                self._loop_sm.record(
+                self._state_mgr.record(
                     "tool_executed",
                     {
                         "tool": name,
@@ -413,6 +415,37 @@ class PhaseExecuteMixin:
         if self._idempotency is None or name not in _WRITE_TOOL_NAMES or _is_idempotent_tool(name):
             return ""
         return f"{name}|{compute_args_hash(args)}"
+
+    def _audit_builtin_call(
+        self,
+        p: dict[str, Any],
+        ok: bool,
+        error: str = "",
+        latency_ms: float = 0.0,
+    ) -> None:
+        """Audit one settled tool call at the loop level (builtin only).
+
+        Plugin tools already audit per transport call; routing them here
+        would double-log, so ``RemoteToolProxy`` instances are skipped.
+        Imported lazily to keep the plugins package off the hot import path.
+        """
+        from encre.plugins.audit import log_builtin_call
+        from encre.plugins.transport import RemoteToolProxy
+
+        if isinstance(p.get("tool"), RemoteToolProxy):
+            return
+        try:
+            log_builtin_call(
+                p.get("name", ""),
+                ok,
+                error=error,
+                duration_ms=latency_ms,
+                args=p.get("args") or {},
+                session_id=self.session.id or "",
+                turn=self.session.turn_count,
+            )
+        except Exception:
+            logger.debug("builtin audit skipped", exc_info=True)
 
     async def _phase_execute_tools(self, t: TurnContext) -> AsyncGenerator[Any]:
         """Split prepared tools into safe/unsafe groups and execute them.
@@ -559,13 +592,20 @@ class PhaseExecuteMixin:
             # in-flight safe tool tasks immediately.
             cancel_watcher = asyncio.create_task(self._cancel_event.wait())
             gather_task = asyncio.ensure_future(asyncio.gather(*safe_tasks, return_exceptions=True))
-            done, _pending = await asyncio.wait(
-                {gather_task, cancel_watcher},
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            cancel_watcher.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await cancel_watcher
+            try:
+                done, _pending = await asyncio.wait(
+                    {gather_task, cancel_watcher},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                cancel_watcher.cancel()
+                if not gather_task.done():
+                    # Cancelled before the gather settled: cancel the child
+                    # tool tasks too, or they would keep running detached.
+                    gather_task.cancel()
+                    for task in safe_tasks:
+                        if not task.done():
+                            task.cancel()
 
             if cancel_watcher in done and self._cancelled():
                 gather_task.cancel()
@@ -601,9 +641,19 @@ class PhaseExecuteMixin:
                         err_msg = "[Cancelled by user]"
                     yield create_tool_result(id=p["client_id"], content=err_msg, is_error=True)
                     self.session.add_tool_result(p["id"], err_msg, is_error=True, client_id=p["client_id"])
+                    # Step settled (crashed with a committed tombstone): journal
+                    # it so a post-restart resume does not redo it blindly.
+                    self.session.record_tool_resume_step(
+                        p["name"],
+                        _canonical_tool_signature(
+                            p["name"], json.dumps(p.get("args", {}), ensure_ascii=False, default=str)
+                        ),
+                        summary=p.get("args_summary", ""),
+                    )
                     t.turn_events += 1
                     self._error_tool_names.add(p["name"])
-                    self.telemetry.record_tool_call(
+                    self._audit_builtin_call(p, ok=False, error=err_msg, latency_ms=0.0)
+                    self._emit_tool_call(
                         tool_name=p["name"],
                         latency_ms=0.0,
                         success=False,
@@ -651,8 +701,23 @@ class PhaseExecuteMixin:
                     sub_agent_messages=p.get("sub_agent_messages"),
                     client_id=p["client_id"],
                 )
+                # Step settled (result committed to history): journal it into
+                # the turn-resume checkpoint, persisted with the next save so
+                # a post-restart resume knows the step is already done.
+                self.session.record_tool_resume_step(
+                    p["name"],
+                    _canonical_tool_signature(
+                        p["name"], json.dumps(p.get("args", {}), ensure_ascii=False, default=str)
+                    ),
+                    summary=p.get("args_summary", ""),
+                )
                 t.turn_events += 1
-                self.telemetry.record_tool_call(
+                self._audit_builtin_call(
+                    p, ok=not p["is_error"],
+                    error=p["result"] if p["is_error"] else "",
+                    latency_ms=p["latency_ms"],
+                )
+                self._emit_tool_call(
                     tool_name=p["name"],
                     latency_ms=p["latency_ms"],
                     success=not p["is_error"],
@@ -662,36 +727,47 @@ class PhaseExecuteMixin:
                     # Failed write tool: drop its pending undo captures.
                     self._undo_discard_for_tool(p["name"], p["args"], _undo_pending)
                     self._error_tool_names.add(p["name"])
-                    self.learner.record_error(
-                        tool_name=p["name"],
-                        error_type="execution_error",
-                        context=p["args_summary"],
-                        correction="",
-                    )
-                    # NOTE: no feedback.record_correction here -- a tool
-                    # execution error is NOT a user correction.  Recording
-                    # the raw error text as a "user correction" polluted
-                    # the feedback learner with noise (it then injected
-                    # tool error strings into later prompts as if the user
-                    # had corrected the agent).  Execution errors go to the
-                    # evolution learner's error channel above instead.
+                    _evo = getattr(self, "evolution_port", None)
+                    if _evo is not None:
+                        # A tool execution error is NOT a user correction: it
+                        # goes to the experience channel, never to feedback.
+                        self._emit_evolution(
+                            EvolutionSignal(
+                                kind=EvolutionSignalKind.TOOL_ERROR,
+                                tool_name=p["name"],
+                                intent=t.prompt[:300],
+                                error_type="execution_error",
+                                context=p["args_summary"],
+                                outcome=p["result"],
+                                latency_ms=p["latency_ms"],
+                                session_id=self.session.id or "",
+                                turn=self.session.turn_count,
+                            )
+                        )
                 else:
                     # Successful write tool: push its undo records (LIFO).
                     self._undo_commit_for_tool(p["name"], p["args"], _undo_pending)
                     self._error_tool_names.discard(p["name"])
-                    self.learner.record_success(
-                        tool_name=p["name"],
-                        intent=t.prompt[:300],
-                        params=p["args"],
-                        outcome=p["result"][:500],
-                        latency_ms=p["latency_ms"],
-                    )
+                    _correction = ""
                     if p.get("recovery_history"):
-                        correction = ErrorRecoveryEngine.infer_correction_from_history(p["recovery_history"], p["name"])
-                        self.learner.record_correction(
-                            tool_name=p["name"],
-                            error_context=p["args_summary"],
-                            correction=correction,
+                        _correction = RecoveryEngine.infer_correction_from_history(
+                            p["recovery_history"], p["name"]
+                        )
+                    _evo = getattr(self, "evolution_port", None)
+                    if _evo is not None:
+                        self._emit_evolution(
+                            EvolutionSignal(
+                                kind=EvolutionSignalKind.TOOL_SUCCESS,
+                                tool_name=p["name"],
+                                intent=t.prompt[:300],
+                                params=p["args"],
+                                outcome=p["result"],
+                                latency_ms=p["latency_ms"],
+                                context=p["args_summary"],
+                                correction=_correction,
+                                session_id=self.session.id or "",
+                                turn=self.session.turn_count,
+                            )
                         )
                 self.optimizer.record_outcome(
                     tool_name=p["name"],
@@ -756,7 +832,8 @@ class PhaseExecuteMixin:
                 yield create_tool_result(id=p["client_id"], content=_cascade_err, is_error=True)
                 t.turn_events += 1
                 self._error_tool_names.add(p["name"])
-                self.telemetry.record_tool_call(
+                self._audit_builtin_call(p, ok=False, error=_cascade_err, latency_ms=0.0)
+                self._emit_tool_call(
                     tool_name=p["name"],
                     latency_ms=0.0,
                     success=False,
@@ -772,6 +849,10 @@ class PhaseExecuteMixin:
             sub_agent_messages = None
             sub_agent_session_id = None
             sub_agent_references: list[dict[str, Any]] = []
+            # Recovery correction inferred by the retry executor; folded into
+            # the turn-end experience signal below instead of being recorded
+            # directly against the learner.
+            _recovery_correction = ""
             try:
                 # Load this tool's usage guide before the call (see the safe
                 # path in ``_execute_safe`` for the rationale).
@@ -795,50 +876,52 @@ class PhaseExecuteMixin:
 
                     agent_task = asyncio.create_task(_run_agent_tool())
                     _agent_cancel = asyncio.create_task(self._cancel_event.wait())
-                    while True:
-                        get_task = asyncio.create_task(progress_queue.get())
-                        done, _ = await asyncio.wait(
-                            {get_task, _agent_cancel},
-                            return_when=asyncio.FIRST_COMPLETED,
-                        )
-                        if _agent_cancel in done:
-                            agent_task.cancel()
-                            with contextlib.suppress(asyncio.CancelledError):
-                                await agent_task
-                            get_task.cancel()
-                            with contextlib.suppress(asyncio.CancelledError):
-                                await get_task
-                            _agent_cancel.cancel()
-                            result = "[Cancelled by user]"
-                            tool_error = True
-                            self.session.add_tool_result(p["id"], result, is_error=True, client_id=p.get("client_id", ""))
-                            yield create_tool_result(id=p["client_id"], content=result, is_error=True)
-                            yield create_tool_call_end(id=p["client_id"])
-                            t.turn_events += 1
-                            break
-                        if get_task in done:
+                    # Both waiters are REUSED across poll iterations.  The
+                    # former loop re-created the queue getter and the cancel
+                    # waiter every round, leaking 2-3 Task objects per poll
+                    # under long sub-agent runs; a pending ``queue.get()``
+                    # task can be awaited again by ``asyncio.wait``.
+                    get_task: asyncio.Future | None = None
+                    try:
+                        while True:
+                            if get_task is None:
+                                get_task = asyncio.ensure_future(progress_queue.get())
+                            done, _ = await asyncio.wait(
+                                {get_task, _agent_cancel},
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                            if _agent_cancel in done:
+                                agent_task.cancel()
+                                with contextlib.suppress(asyncio.CancelledError):
+                                    await agent_task
+                                result = "[Cancelled by user]"
+                                tool_error = True
+                                self.session.add_tool_result(p["id"], result, is_error=True, client_id=p.get("client_id", ""))
+                                yield create_tool_result(id=p["client_id"], content=result, is_error=True)
+                                yield create_tool_call_end(id=p["client_id"])
+                                t.turn_events += 1
+                                break
                             live_messages = get_task.result()
-                        else:
-                            get_task.cancel()
-                            with contextlib.suppress(asyncio.CancelledError):
-                                await get_task
-                            continue
-                        _agent_cancel.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await _agent_cancel
-                        _agent_cancel = asyncio.create_task(self._cancel_event.wait())
-                        if live_messages is None:
-                            break
-                        yield create_tool_progress(
-                            id=p["client_id"],
-                            tool_name=p["name"],
-                            status="running",
-                            sub_agent_messages=live_messages,
-                        )
-                    else:
-                        _agent_cancel.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await _agent_cancel
+                            get_task = None  # consumed; a fresh one is created next round
+                            if live_messages is None:
+                                break
+                            yield create_tool_progress(
+                                id=p["client_id"],
+                                tool_name=p["name"],
+                                status="running",
+                                sub_agent_messages=live_messages,
+                            )
+                    finally:
+                        # Deterministic teardown of both waiters on every exit
+                        # path (finish, cancel, generator close): no pending
+                        # task may outlive the tool call.  Cancel only --
+                        # awaiting a just-cancelled task here would yield to
+                        # the loop inside a possible GeneratorExit unwind
+                        # (this method is an async generator); a cancelled
+                        # task never reports a "never retrieved" exception.
+                        for waiter in (get_task, _agent_cancel):
+                            if waiter is not None:
+                                waiter.cancel()
                     if not tool_error:
                         result_obj = await agent_task
                         if isinstance(result_obj, dict):
@@ -855,7 +938,7 @@ class PhaseExecuteMixin:
                             result = str(result_obj.get("content", ""))
                             # Structured handoff consumption via the single
                             # shared consumer (mirrors the tracked executor path).
-                            from encre.loop_sub_agent import apply_sub_agent_handoff
+                            from encre.loop.sub_agent import apply_sub_agent_handoff
 
                             # ``self`` is the live EncreLoop here: this mixin
                             # method runs bound to the loop, not the adapter.
@@ -885,79 +968,73 @@ class PhaseExecuteMixin:
 
                     wf_task = asyncio.create_task(_run_wf_tool())
                     _wf_cancel = asyncio.create_task(self._cancel_event.wait())
-                    while True:
-                        get_task = asyncio.create_task(progress_queue.get())
-                        done, _ = await asyncio.wait(
-                            {get_task, _wf_cancel},
-                            return_when=asyncio.FIRST_COMPLETED,
-                        )
-                        if _wf_cancel in done:
-                            wf_task.cancel()
-                            with contextlib.suppress(asyncio.CancelledError):
-                                await wf_task
-                            get_task.cancel()
-                            with contextlib.suppress(asyncio.CancelledError):
-                                await get_task
-                            _wf_cancel.cancel()
-                            result = "[Cancelled by user]"
-                            tool_error = True
-                            self.session.add_tool_result(p["id"], result, is_error=True, client_id=p.get("client_id", ""))
-                            yield create_tool_result(id=p["client_id"], content=result, is_error=True)
-                            yield create_tool_call_end(id=p["client_id"])
-                            t.turn_events += 1
-                            break
-                        if get_task in done:
+                    # Waiters reused across poll iterations (same rationale
+                    # as the sub-agent pump above: no per-round Task churn).
+                    get_task: asyncio.Future | None = None
+                    try:
+                        while True:
+                            if get_task is None:
+                                get_task = asyncio.ensure_future(progress_queue.get())
+                            done, _ = await asyncio.wait(
+                                {get_task, _wf_cancel},
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                            if _wf_cancel in done:
+                                wf_task.cancel()
+                                with contextlib.suppress(asyncio.CancelledError):
+                                    await wf_task
+                                result = "[Cancelled by user]"
+                                tool_error = True
+                                self.session.add_tool_result(p["id"], result, is_error=True, client_id=p.get("client_id", ""))
+                                yield create_tool_result(id=p["client_id"], content=result, is_error=True)
+                                yield create_tool_call_end(id=p["client_id"])
+                                t.turn_events += 1
+                                break
                             live_messages = get_task.result()
-                        else:
-                            get_task.cancel()
-                            with contextlib.suppress(asyncio.CancelledError):
-                                await get_task
-                            continue
-                        _wf_cancel.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await _wf_cancel
-                        _wf_cancel = asyncio.create_task(self._cancel_event.wait())
-                        if live_messages is None:
-                            break
-                        for msg in live_messages:
-                            if isinstance(msg, dict) and msg.get("role") == "workflow":
-                                wf_type = msg.get("type", "")
-                                if wf_type == "workflow_started":
-                                    yield WorkflowStartedEvent(
-                                        workflow_id=msg.get("workflow_id", ""),
-                                        goal=msg.get("goal", ""),
-                                        total_tasks=msg.get("total_tasks", 0),
-                                        task_ids=msg.get("task_ids", []),
+                            get_task = None  # consumed; a fresh one is created next round
+                            if live_messages is None:
+                                break
+                            for msg in live_messages:
+                                if isinstance(msg, dict) and msg.get("role") == "workflow":
+                                    wf_type = msg.get("type", "")
+                                    if wf_type == "workflow_started":
+                                        yield WorkflowStartedEvent(
+                                            workflow_id=msg.get("workflow_id", ""),
+                                            goal=msg.get("goal", ""),
+                                            total_tasks=msg.get("total_tasks", 0),
+                                            task_ids=msg.get("task_ids", []),
+                                        )
+                                    elif wf_type == "workflow_task":
+                                        yield WorkflowTaskEvent(
+                                            workflow_id=msg.get("workflow_id", ""),
+                                            task_id=msg.get("task_id", ""),
+                                            task_name=msg.get("task_name", ""),
+                                            status=msg.get("status", "running"),
+                                        )
+                                    elif wf_type == "workflow_completed":
+                                        yield WorkflowCompletedEvent(
+                                            workflow_id=msg.get("workflow_id", ""),
+                                            goal=msg.get("goal", ""),
+                                            success=msg.get("success", True),
+                                            completed_count=msg.get("completed_count", 0),
+                                            failed_count=msg.get("failed_count", 0),
+                                            skipped_count=msg.get("skipped_count", 0),
+                                            total_duration=msg.get("total_duration", 0.0),
+                                        )
+                                else:
+                                    sub_agent_messages = [live_messages] if not isinstance(live_messages, list) else live_messages
+                                    yield create_tool_progress(
+                                        id=p["client_id"],
+                                        tool_name=p["name"],
+                                        status="running",
+                                        sub_agent_messages=sub_agent_messages,
                                     )
-                                elif wf_type == "workflow_task":
-                                    yield WorkflowTaskEvent(
-                                        workflow_id=msg.get("workflow_id", ""),
-                                        task_id=msg.get("task_id", ""),
-                                        task_name=msg.get("task_name", ""),
-                                        status=msg.get("status", "running"),
-                                    )
-                                elif wf_type == "workflow_completed":
-                                    yield WorkflowCompletedEvent(
-                                        workflow_id=msg.get("workflow_id", ""),
-                                        goal=msg.get("goal", ""),
-                                        success=msg.get("success", True),
-                                        completed_count=msg.get("completed_count", 0),
-                                        failed_count=msg.get("failed_count", 0),
-                                        skipped_count=msg.get("skipped_count", 0),
-                                        total_duration=msg.get("total_duration", 0.0),
-                                    )
-                            else:
-                                sub_agent_messages = [live_messages] if not isinstance(live_messages, list) else live_messages
-                                yield create_tool_progress(
-                                    id=p["client_id"],
-                                    tool_name=p["name"],
-                                    status="running",
-                                    sub_agent_messages=sub_agent_messages,
-                                )
-                    else:
-                        _wf_cancel.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await _wf_cancel
+                    finally:
+                        # Same cancel-only teardown contract as the sub-agent
+                        # pump above: no waiter may outlive the tool call.
+                        for waiter in (get_task, _wf_cancel):
+                            if waiter is not None:
+                                waiter.cancel()
                     if not tool_error:
                         result_obj = await wf_task
                         sub_agent_messages = None
@@ -983,21 +1060,21 @@ class PhaseExecuteMixin:
                         _chunks.append(chunk)
 
                     _emitter_token = set_progress_emitter(_on_tool_progress)
-                    try:
-                        exec_task = asyncio.create_task(
-                            executor.execute(
-                                tool_name=p["name"],
-                                tool_args=p["args"],
-                                execute_fn=lambda args, p=p: p["tool"].execute(**args),
-                                idempotency=self._idempotency,
-                                idem_key=self._idem_key_for(p["name"], p["args"]),
-                                turn_key=_turn_key,
-                            )
+                    exec_task = asyncio.create_task(
+                        executor.execute(
+                            tool_name=p["name"],
+                            tool_args=p["args"],
+                            execute_fn=lambda args, p=p: p["tool"].execute(**args),
+                            idempotency=self._idempotency,
+                            idem_key=self._idem_key_for(p["name"], p["args"]),
+                            turn_key=_turn_key,
                         )
-                        cancel_task = asyncio.create_task(self._cancel_event.wait())
-                        self._tool_stop_event.clear()
-                        stop_task = asyncio.create_task(self._tool_stop_event.wait())
-                        done = set()
+                    )
+                    cancel_task = asyncio.create_task(self._cancel_event.wait())
+                    self._tool_stop_event.clear()
+                    stop_task = asyncio.create_task(self._tool_stop_event.wait())
+                    done: set[asyncio.Future[Any]] = set()
+                    try:
                         while True:
                             done, _pending = await asyncio.wait(
                                 {exec_task, cancel_task, stop_task},
@@ -1016,12 +1093,14 @@ class PhaseExecuteMixin:
                                 break
                     finally:
                         reset_progress_emitter(_emitter_token)
-                    cancel_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await cancel_task
-                    stop_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await stop_task
+                        cancel_task.cancel()
+                        stop_task.cancel()
+                        if not exec_task.done():
+                            # Turn cancelled or pipeline torn down mid-tool:
+                            # cancel the tool so its own teardown (the
+                            # terminal shell kill) runs instead of leaving
+                            # it executing detached.
+                            exec_task.cancel()
                     if stop_task in done and exec_task not in done:
                         # Per-tool stop (not a whole-turn cancel): abort the
                         # tool and surface a normal error result so the turn
@@ -1069,12 +1148,7 @@ class PhaseExecuteMixin:
                             result = str(result.get("content", ""))
                         result = self.safety.validate_tool_output(p["name"], result)
                         if state.recovery_history:
-                            correction = ErrorRecoveryEngine.infer_correction(state)
-                            self.learner.record_correction(
-                                tool_name=p["name"],
-                                error_context=p["args_summary"],
-                                correction=correction,
-                            )
+                            _recovery_correction = RecoveryEngine.infer_correction(state)
                     else:
                         result = state.final_result
                         if isinstance(result, dict):
@@ -1123,7 +1197,12 @@ class PhaseExecuteMixin:
             t.turn_events += 1
 
             tool_latency = (time.time() - tool_start) * 1000
-            self.telemetry.record_tool_call(
+            self._audit_builtin_call(
+                p, ok=not tool_error,
+                error=result if tool_error else "",
+                latency_ms=tool_latency,
+            )
+            self._emit_tool_call(
                 tool_name=p["name"],
                 latency_ms=tool_latency,
                 success=not tool_error,
@@ -1133,30 +1212,43 @@ class PhaseExecuteMixin:
                 # Failed write tool: drop its pending undo captures.
                 self._undo_discard_for_tool(p["name"], p["args"], _undo_pending)
                 self._error_tool_names.add(p["name"])
-                self.learner.record_error(
-                    tool_name=p["name"],
-                    error_type="execution_error",
-                    context=p["args_summary"],
-                    correction="",
-                )
-                if self.feedback is not None:
-                    self.feedback.record_correction(
-                        tool_name=p["name"],
-                        error_type="execution_error",
-                        error_context=p["args_summary"],
-                        user_correction=result[:400],
+                # A tool execution error is NOT a user correction: it goes to
+                # the experience channel only.
+                _evo = getattr(self, "evolution_port", None)
+                if _evo is not None:
+                    self._emit_evolution(
+                        EvolutionSignal(
+                            kind=EvolutionSignalKind.TOOL_ERROR,
+                            tool_name=p["name"],
+                            intent=t.prompt[:300],
+                            error_type="execution_error",
+                            context=p["args_summary"],
+                            outcome=result,
+                            latency_ms=tool_latency,
+                            session_id=self.session.id or "",
+                            turn=self.session.turn_count,
+                        )
                     )
             else:
                 # Successful write tool: push its undo records (LIFO).
                 self._undo_commit_for_tool(p["name"], p["args"], _undo_pending)
                 self._error_tool_names.discard(p["name"])
-                self.learner.record_success(
-                    tool_name=p["name"],
-                    intent=t.prompt[:300],
-                    params=p["args"],
-                    outcome=result[:500],
-                    latency_ms=tool_latency,
-                )
+                _evo = getattr(self, "evolution_port", None)
+                if _evo is not None:
+                    self._emit_evolution(
+                        EvolutionSignal(
+                            kind=EvolutionSignalKind.TOOL_SUCCESS,
+                            tool_name=p["name"],
+                            intent=t.prompt[:300],
+                            params=p["args"],
+                            outcome=result,
+                            latency_ms=tool_latency,
+                            context=p["args_summary"],
+                            correction=_recovery_correction,
+                            session_id=self.session.id or "",
+                            turn=self.session.turn_count,
+                        )
+                    )
             self.optimizer.record_outcome(
                 tool_name=p["name"],
                 params=p["args"],

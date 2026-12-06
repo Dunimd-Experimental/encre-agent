@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 """
 整合分镜拆解数据和钩子分析结果，生成 Markdown 视频分析报告。

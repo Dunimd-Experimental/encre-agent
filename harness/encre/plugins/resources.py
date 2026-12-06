@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
+"""Tool / resource aggregation collaborator for :class:`PluginRegistry`.
+
+A pure leaf: it imports nothing from :mod:`encre.plugins.registry`, so the
+dependency arrow stays one-way (``registry -> resources``).  It owns the
+:class:`PluginResources` mixin -- the "tool resolver" half of the registry
+that turns activated plugins into the model-facing surface: candidate
+gathering, trust-ranked name resolution, and the ``get_all_*`` family
+(tools, skills, hooks, backends, MCP servers, sub-agents, context/UI
+providers, gateway adapters, memory stores, tool metadata).
+
+The two module helpers here (``_tool_trust_rank`` /
+``_validate_plugin_tool``) are only used by this aggregation, so they live
+beside it rather than in the already-large registry module.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from encre.logging_config import get_logger
+from encre.plugins.guard import absorb
+from encre.plugins.tool_meta import collect_tool_meta as _collect_tool_meta
+from encre.plugins.transport import RemoteToolProxy
+from encre.plugins.types import PluginManifest, PluginSource, PluginState
+
+logger = get_logger("encre.plugins")
+
+
+class PluginResources:
+    """Mixin: aggregate tools and resources from activated plugins.
+
+    Duck-typed against the host registry: reads ``self._plugins``,
+    ``self._manifests``, ``self._transports``, ``self._states`` and the
+    per-resource caches, plus :meth:`list_activated`.
+    """
+
+    def _gather_tool_candidates(self) -> list[tuple[PluginManifest, str, Any]]:
+        """Every activated plugin's tools as ``(manifest, owner, tool)`` triples.
+
+        Transport-backed plugins contribute :class:`RemoteToolProxy` wrappers
+        built from the advertised metadata; local plugins contribute their live
+        objects.  A tool failing :func:`_validate_plugin_tool` is dropped here
+        with a warning, so a malformed plugin can neither put a blank name in
+        the model-facing payload nor smuggle an unusable schema past it.
+        """
+        candidates: list[tuple[PluginManifest, str, Any]] = []
+        for name in self.list_activated():
+            manifest = self._manifests.get(name)
+            if manifest is None:
+                continue
+            transport = self._transports.get(name)
+            if transport is not None:
+                metas = absorb(
+                    transport.get_tool_metas,
+                    default=(),
+                    context=f"transport {name!r} get_tool_metas",
+                )
+                items: Any = [RemoteToolProxy(meta, transport) for meta in metas or ()]
+            else:
+                items = absorb(
+                    self._plugins[name].get_tools,
+                    default=(),
+                    context=f"plugin {name!r} get_tools",
+                )
+            for tool in items or ():
+                problem = _validate_plugin_tool(tool)
+                if problem:
+                    logger.warning("Plugin %r tool dropped: %s", name, problem)
+                    continue
+                candidates.append((manifest, name, tool))
+        return candidates
+
+    def _resolve_tools(self) -> list[tuple[PluginManifest, str, Any]]:
+        """Collision-free ``(manifest, owner, tool)`` list in stable order.
+
+        Memoised for the cache epoch; both tool selection and tool ownership
+        read it so the name the model can call and the plugin the permission
+        engine checks can never disagree.
+        """
+        if self._resolved_tools is not None:
+            return self._resolved_tools
+        winners: dict[str, tuple[int, int, tuple[PluginManifest, str, Any]]] = {}
+        for order, (manifest, owner, tool) in enumerate(self._gather_tool_candidates()):
+            key = (_tool_trust_rank(manifest), order)
+            current = winners.get(tool.name)
+            if current is None:
+                winners[tool.name] = (key[0], key[1], (manifest, owner, tool))
+            elif key < (current[0], current[1]):
+                logger.warning(
+                    "Tool name conflict %r: %r shadows %r (higher-trust source wins)",
+                    tool.name, owner, current[2][1],
+                )
+                winners[tool.name] = (key[0], key[1], (manifest, owner, tool))
+            else:
+                logger.warning(
+                    "Tool name conflict %r: %r is ignored, %r already provides it",
+                    tool.name, owner, current[2][1],
+                )
+        self._resolved_tools = [winners[name][2] for name in sorted(winners, key=lambda k: winners[k][1])]
+        return self._resolved_tools
+
+    def _select_tools(self, activation: str | None) -> list[Any]:
+        """Tools from activated plugins, optionally restricted to one tier.
+
+        ``activation`` selects the manifest ``activation`` value to include
+        (``"core"`` or ``"deferred"``); ``None`` spans both.
+        """
+        return [
+            tool
+            for manifest, _owner, tool in self._resolve_tools()
+            if activation is None or manifest.activation == activation
+        ]
+
+    def get_core_tools(self) -> list[Any]:
+        """Return tools from activated plugins declaring ``activation="core"``.
+
+        The tier is a grouping label only: :meth:`get_all_tools` injects both
+        tiers, so these are model-visible from the first turn either way.
+        """
+        if self._core_tool_cache is None:
+            self._core_tool_cache = self._select_tools("core")
+        return self._core_tool_cache
+
+    def get_deferred_tools(self) -> list[Any]:
+        """Return tools from activated plugins declaring ``activation="deferred"``.
+
+        Kept for the manifest tier vocabulary: with register-as-activate the
+        split is informational only — the agent injects every activated
+        plugin's tools via :meth:`get_all_tools`, and all of them join the
+        model-facing payload immediately.
+        """
+        if self._deferred_tool_cache is None:
+            self._deferred_tool_cache = self._select_tools("deferred")
+        return self._deferred_tool_cache
+
+    def get_all_tools(self) -> list[Any]:
+        """Return every tool from activated plugins, collisions resolved.
+
+        This is the injection source for the agent's tool registry:
+        registration IS activation, so every tool returned here becomes
+        active and model-visible immediately.
+        """
+        if self._tool_cache is None:
+            self._tool_cache = self._select_tools(None)
+        return self._tool_cache
+
+    def get_all_skills(self) -> list[Any]:
+        """Return deduplicated skills from every activated plugin."""
+        if self._skill_cache is not None:
+            return self._skill_cache
+        skills: list[Any] = []
+        seen: set[str] = set()
+        for name in self.list_activated():
+            transport = self._transports.get(name)
+            if transport is not None:
+                for skill in absorb(transport.get_skill_metas, default=(), context=f"transport {name!r} get_skill_metas"):
+                    skill_name = getattr(skill, "name", "") if not isinstance(skill, dict) else skill.get("name", "")
+                    if skill_name and skill_name not in seen:
+                        seen.add(skill_name)
+                        skills.append(skill)
+                continue
+            plugin = self._plugins[name]
+            for skill in absorb(plugin.get_skills, default=(), context=f"plugin {name!r} get_skills"):
+                skill_name = getattr(skill, "name", "")
+                if skill_name and skill_name not in seen:
+                    seen.add(skill_name)
+                    skills.append(skill)
+        self._skill_cache = skills
+        return skills
+
+    def get_all_hooks(self) -> dict[str, list[dict[str, Any]]]:
+        """Return event_type -> hook descriptors across activated plugins.
+
+        Each descriptor dict carries the live ``handler`` callable plus
+        registration metadata (``priority`` / ``timeout`` / ``source`` /
+        ``handler_ref``).  Sources: the plugin's ``get_hooks()`` method
+        (plain ``(event, handler)`` pairs get an empty metadata dict),
+        transport-advertised hook metas, and declarative manifest
+        ``provides_hooks`` entries resolved at activation.
+        """
+        if self._hook_cache is not None:
+            return self._hook_cache
+        hooks: dict[str, list[dict[str, Any]]] = {}
+        for name in self.list_activated():
+            transport = self._transports.get(name)
+            if transport is not None:
+                for event_type, hook_meta in absorb(transport.get_hook_metas, default=(), context=f"transport {name!r} get_hook_metas"):
+                    handler = hook_meta.get("handler") if isinstance(hook_meta, dict) else hook_meta
+                    if handler is not None:
+                        desc = dict(hook_meta) if isinstance(hook_meta, dict) else {"handler": handler}
+                        desc["handler"] = handler
+                        desc.setdefault("source", name)
+                        hooks.setdefault(event_type, []).append(desc)
+                continue
+            plugin = self._plugins[name]
+            for event_type, handler in absorb(plugin.get_hooks, default=(), context=f"plugin {name!r} get_hooks"):
+                hooks.setdefault(event_type, []).append({"handler": handler, "source": name})
+        # Declarative manifest hooks (resolved handlers with priority /
+        # timeout metadata), keyed per plugin so deactivation drops them.
+        for name, descs in self._decl_hooks.items():
+            if self._states.get(name) != PluginState.ACTIVATED:
+                continue
+            for desc in descs:
+                hooks.setdefault(str(desc["event"]), []).append(dict(desc))
+        self._hook_cache = hooks
+        return hooks
+
+    def get_all_backends(self) -> dict[str, type[Any]]:
+        """Return name -> backend class mappings from activated plugins."""
+        if self._backend_cache is not None:
+            return self._backend_cache
+        backends: dict[str, type[Any]] = {}
+        for name in self.list_activated():
+            transport = self._transports.get(name)
+            if transport is not None:
+                # Distributed plugins cannot register backend classes
+                # (they live in a separate process/remote host)
+                continue
+            plugin = self._plugins[name]
+            backends.update(absorb(plugin.get_backends, default=(), context=f"plugin {name!r} get_backends"))
+        # Declarative manifest backends (``contributes.backends`` name ->
+        # "module:Class", resolved at activation).
+        for name, decl in self._decl_backends.items():
+            if self._states.get(name) == PluginState.ACTIVATED:
+                backends.update(decl)
+        self._backend_cache = backends
+        return backends
+
+    def get_all_mcp_servers(self) -> list[dict[str, Any]]:
+        """Merge MCP server configs from every activated plugin (dedup by name).
+
+        Sources are the manifest's ``provides_mcp`` entries (declarative
+        ``contributes.mcp_servers`` or ``[tool.ea]`` mirror).  Entries are
+        injected into ``config.mcp_servers`` by the agent's plugin loader;
+        the aggregation is intentionally uncached because the MCP set is
+        reconciled on every plugin reload.
+        """
+        servers: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for name in self.list_activated():
+            manifest = self._manifests.get(name)
+            for entry in getattr(manifest, "provides_mcp", None) or []:
+                if not isinstance(entry, dict):
+                    continue
+                srv_name = str(entry.get("name", ""))
+                if srv_name and srv_name not in seen:
+                    seen.add(srv_name)
+                    servers.append(dict(entry))
+        return servers
+
+    def get_all_sub_agent_defs(self) -> list[dict[str, Any]]:
+        """Merge sub-agent definitions from every activated plugin (dedup by name).
+
+        Sources are the manifest's ``provides_agent`` entries.  The agent
+        converts them into ``SubAgentConfig`` objects; plugin sub-agents
+        run alongside the main agent without altering its identity.
+        """
+        defs: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for name in self.list_activated():
+            manifest = self._manifests.get(name)
+            for entry in getattr(manifest, "provides_agent", None) or []:
+                if not isinstance(entry, dict):
+                    continue
+                agent_name = str(entry.get("name", ""))
+                if agent_name and agent_name not in seen:
+                    seen.add(agent_name)
+                    defs.append(dict(entry))
+        return defs
+
+    # S6-S9: Extension surface aggregation ─────────────────────────────
+
+    def get_all_context_providers(self) -> list[Any]:
+        """Return context providers from every activated plugin (S6).
+
+        Each provider has ``name``, ``priority``, and ``provide(state)``
+        that returns a list of message dicts injected into the agent
+        context before each turn.
+        """
+        if self._context_cache is not None:
+            return self._context_cache
+        providers: list[Any] = []
+        for name in self.list_activated():
+            plugin = self._plugins[name]
+            providers.extend(absorb(plugin.get_context_providers, default=(), context=f"plugin {name!r} get_context_providers"))
+        self._context_cache = providers
+        return providers
+
+    def get_all_ui_providers(self) -> list[Any]:
+        """Return UI providers from every activated plugin (S7).
+
+        Each provider has ``name``, ``entry_point`` (JS module path),
+        and ``mount_point`` (sidebar/panel/settings/chat-overlay).
+        """
+        if self._ui_cache is not None:
+            return self._ui_cache
+        providers: list[Any] = []
+        for name in self.list_activated():
+            plugin = self._plugins[name]
+            providers.extend(absorb(plugin.get_ui_providers, default=(), context=f"plugin {name!r} get_ui_providers"))
+        self._ui_cache = providers
+        return providers
+
+    def get_all_tool_meta(self) -> list[Any]:
+        """Return the merged tool UI metadata catalog (v0.6+).
+
+        Combines the built-in catalog from :mod:`encre.tools.tool_ui` with
+        every activated plugin's declarations, plugins winning over builtins
+        field-by-field.  A plugin tool's own ``ui=`` attribute is picked up
+        here too, so presentation can travel next to the implementation just as
+        it does for builtins — the plugin's explicit ``tools_meta`` still
+        overrides it.  Each entry is ``{"name", "meta", "source"}`` and drives
+        the frontend tool cards, so no tool name is hardcoded in the renderer.
+        """
+        if self._tool_meta_cache is not None:
+            return self._tool_meta_cache
+        contributions: dict[str, dict[str, Any]] = {}
+        for _manifest, owner, tool in self._resolve_tools():
+            ui = getattr(tool, "ui", None)
+            if isinstance(ui, dict) and ui:
+                contributions[tool.name] = {"name": tool.name, "meta": ui, "source": owner}
+        for name in self.list_activated():
+            declared = absorb(
+                self._plugins[name].get_tool_meta,
+                default=(),
+                context=f"plugin {name!r} get_tool_meta",
+            )
+            for item in declared or ():
+                if not isinstance(item, dict):
+                    continue
+                tool_name = str(item.get("name", ""))
+                if not tool_name:
+                    continue
+                meta = dict(contributions.get(tool_name, {}).get("meta", {}))
+                meta.update(item.get("meta") or {})
+                contributions[tool_name] = {"name": tool_name, "meta": meta, "source": name}
+        entries = _collect_tool_meta(
+            plugin_entries=[contributions[key] for key in sorted(contributions)],
+            include_builtin=True,
+        )
+        self._tool_meta_cache = entries
+        return entries
+
+    def get_all_gateway_adapters(self) -> list[Any]:
+        """Return IM platform gateway adapters (S8).
+
+        Each adapter implements ``connect()`` / ``disconnect()`` /
+        ``send_message()`` / ``receive_message()``.
+        """
+        if self._gateway_cache is not None:
+            return self._gateway_cache
+        adapters: list[Any] = []
+        for name in self.list_activated():
+            plugin = self._plugins[name]
+            adapters.extend(absorb(plugin.get_gateway_adapters, default=(), context=f"plugin {name!r} get_gateway_adapters"))
+        self._gateway_cache = adapters
+        return adapters
+
+    def get_all_memory_stores(self) -> list[Any]:
+        """Return alternative memory storage backends (S9).
+
+        Each store implements ``store()`` / ``retrieve()`` / ``search()``
+        / ``delete()``.
+        """
+        if self._memory_cache is not None:
+            return self._memory_cache
+        stores: list[Any] = []
+        for name in self.list_activated():
+            plugin = self._plugins[name]
+            stores.extend(absorb(plugin.get_memory_stores, default=(), context=f"plugin {name!r} get_memory_stores"))
+        self._memory_cache = stores
+        return stores
+
+
+def _source_priority(source: PluginSource) -> int:
+    """Return the discovery priority of a plugin source (higher overrides)."""
+    _order = {
+        PluginSource.BUNDLED: 0,
+        PluginSource.MANDATORY: 1,
+        PluginSource.INSTALLED: 1,
+        PluginSource.PROJECT: 2,
+        PluginSource.USER: 3,
+    }
+    # Higher number => discovered later => higher precedence on collision
+    return _order.get(source, 1)
+
+
+def _tool_trust_rank(manifest: PluginManifest) -> int:
+    """Precedence for tool-name collisions — lower rank wins.
+
+    A tool name is a single unprefixed key in the model-facing payload, so the
+    resolution rule has to protect the core surface: an unrelated third-party
+    plugin must not be able to shadow ``file_read`` just because its name
+    sorts first.  :func:`_source_priority` ranks bundled lowest and user
+    highest, so using it directly makes the most-trusted source win. Note this
+    is deliberately the *opposite* of :meth:`PluginRegistry.register`, where a
+    same-named local copy intentionally overrides the shipped one.
+    """
+    return _source_priority(manifest.source)
+
+
+def _validate_plugin_tool(tool: Any) -> str:
+    """Return ``""`` when *tool* can be exposed to the model, else the reason.
+
+    Plugin tools reach the payload builder through bare ``getattr`` calls, so
+    without this check an unnamed tool lands as a blank entry and a
+    non-object ``input_schema`` is forwarded to the provider untouched.
+    """
+    name = getattr(tool, "name", None)
+    if not isinstance(name, str) or not name.strip():
+        return "has no usable 'name'"
+    if not callable(getattr(tool, "execute", None)):
+        return f"tool {name!r} has no callable 'execute'"
+    if not isinstance(getattr(tool, "description", ""), str):
+        return f"tool {name!r} has a non-string 'description'"
+    schema = getattr(tool, "input_schema", None)
+    if schema is None or not isinstance(schema, dict):
+        return f"tool {name!r} has a non-dict 'input_schema'"
+    if schema and schema.get("type") != "object":
+        return f"tool {name!r} 'input_schema' must describe an object, got {schema.get('type')!r}"
+    return ""

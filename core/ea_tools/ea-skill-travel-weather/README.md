@@ -1,25 +1,19 @@
-# ea-skill-travel-weather
+# Travel Weather
 
-EA (Encre Agent) system-default skill package.
+Provides destination forecasts, best-season guidance, packing advice, and severe-weather awareness.
 
-| Field | Value |
-| --- | --- |
-| Skill | `travel-weather` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A travel-research skill for weather planning. It gives the destination forecast for the trip window, the best season to visit, packing advice for the expected conditions, and severe-weather awareness for the region. It combines a forecast data source with **search + fetch** for seasonal context.
 
-```
-ea-skill-travel-weather/
-  pyproject.toml
-  ea_skill_travel_weather/
-    __init__.py
-    plugin.py
-    skills/
-      travel-weather/   # SKILL.md + references/assets
-```
+## How to use
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Trigger it when the user asks about weather for a trip. Get the forecast for the destination and dates, then add seasonal guidance and packing recommendations so the plan accounts for the real conditions.
+
+## Configuration
+
+None required; relies on the agent's web search and fetch tools.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

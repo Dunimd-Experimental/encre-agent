@@ -1,25 +1,28 @@
-# ea-skill-notion-integration
+# Notion Integration
 
-EA (Encre Agent) system-default skill package.
+Reads, searches, and manages Notion pages and databases via the Notion API v1.
 
-| Field | Value |
-| --- | --- |
-| Skill | `notion-integration` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A Notion API v1 integration skill. It supports the core operations:
 
-```
-ea-skill-notion-integration/
-  pyproject.toml
-  ea_skill_notion_integration/
-    __init__.py
-    plugin.py
-    skills/
-      notion-integration/   # SKILL.md + references/assets
-```
+- **Search** pages and databases — `POST /search`.
+- **Get page content** — `GET /pages/{id}` + `GET /blocks/{id}/children`.
+- **Create page** — `POST /pages`.
+- **Update page properties** — `PATCH /pages/{id}`.
+- **Create database** — `POST /databases`.
+- **Query database** — `POST /databases/{id}/query`.
+- **Add comment** — `POST /comments`.
+- **Archive/delete page** — `PATCH /pages/{id}` with `archived: true`.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it on phrases like "search Notion", "read this Notion page", "create a page/database", or "query that database". Create an internal integration token, then share the pages/databases with the integration so it has access.
+
+## Configuration
+
+Requires a Notion Integration Token (internal integration). The relevant pages/databases must be shared with the integration, and the token configured for the gateway.
+
+## Requirements
+
+Bundled with Encre Agent; requires a Notion workspace and an internal integration token.

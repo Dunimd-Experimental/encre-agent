@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -38,7 +38,7 @@ tool entry -- this is a naming convention rather than a functional
 difference.
 """
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_lint_format.tool import lint_format_tool
 
 
@@ -66,7 +66,7 @@ class _LintFormatPlugin(EncrePlugin):
         name="ea-tool-lint-format",
         display_name="Lint Format",
         icon="search-check",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: lint_format.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",
@@ -79,7 +79,12 @@ class _LintFormatPlugin(EncrePlugin):
         provides_tools=['lint_format'],
         provides_skills=["tool-lint_format"],
         activation_events=[],
-        permissions=[],
+        # Complete grant set for what actually happens on a call:
+        # - filesystem:read  -- the toolchain scans project sources
+        # - filesystem:write -- mode="fix"/"format" rewrites files in place
+        # - process:exec     -- ruff/eslint/prettier/cargo run as real
+        #                       subprocesses on the local machine
+        permissions=['filesystem:read', 'filesystem:write', 'process:exec'],
     )
 
     def get_tools(self) -> list:

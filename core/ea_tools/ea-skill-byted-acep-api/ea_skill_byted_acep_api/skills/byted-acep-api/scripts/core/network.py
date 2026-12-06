@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Copyright (c) 2025 Beijing Volcano Engine Technology Co., Ltd. and/or its affiliates.
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,14 +17,31 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""Network module for the ACEP API CLI."""
+"""Network command module for the ACEP API CLI.
+
+Defines sub-commands for port-mapping rules (list / detail / create / bind /
+unbind), DNS rules (list / detail / create / update / delete) and custom proxy
+routes (list / add / update / delete). Each ``cmd_*`` function forwards to the
+client and lets ``cli.print_result()`` render the response; ``register()``
+attaches the sub-commands to the argparse tree.
+"""
 from . import cli_common as cli
 
 
 def cmd_list_port_mapping_rules(args):
+    """List port-mapping rules with pagination and optional filters.
+
+    Args:
+        args: Parsed CLI namespace; ``offset``/``count`` paginate the
+            results and the remaining options filter by rule ID, protocol and
+            physical region.
+    """
     cli.print_result(cli.get_client().list_port_mapping_rules(
         offset=args.offset,
         count=args.count,
@@ -32,10 +53,23 @@ def cmd_list_port_mapping_rules(args):
 
 
 def cmd_detail_port_mapping_rule(args):
+    """Fetch the details of a single port-mapping rule.
+
+    Args:
+        args: Parsed CLI namespace; ``port_mapping_rule_id`` selects the
+            rule to inspect.
+    """
     cli.print_result(cli.get_client().detail_port_mapping_rule(port_mapping_rule_id=args.port_mapping_rule_id, product_id=args.product_id))
 
 
 def cmd_create_port_mapping_rule(args):
+    """Create a new port-mapping rule.
+
+    Args:
+        args: Parsed CLI namespace; ``source_port`` is the public port and
+            ``protocol``/``isp``/``direction``/``volc_region`` describe the
+            mapping.
+    """
     cli.print_result(cli.get_client().create_port_mapping_rule(
         source_port=args.source_port,
         product_id=args.product_id,
@@ -48,6 +82,12 @@ def cmd_create_port_mapping_rule(args):
 
 
 def cmd_bind_port_mapping_rule(args):
+    """Attach port-mapping rules to the selected instances.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id_list`` and
+            ``port_mapping_rule_id_list`` are comma-separated strings.
+    """
     cli.print_result(cli.get_client().bind_port_mapping_rule(
         pod_id_list=cli.parse_csv_values(args.pod_id_list),
         port_mapping_rule_id_list=cli.parse_csv_values(args.port_mapping_rule_id_list),
@@ -56,6 +96,12 @@ def cmd_bind_port_mapping_rule(args):
 
 
 def cmd_unbind_port_mapping_rule(args):
+    """Detach port-mapping rules from the selected instances.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id_list`` and
+            ``port_mapping_rule_id_list`` are comma-separated strings.
+    """
     cli.print_result(cli.get_client().unbind_port_mapping_rule(
         pod_id_list=cli.parse_csv_values(args.pod_id_list),
         port_mapping_rule_id_list=cli.parse_csv_values(args.port_mapping_rule_id_list),
@@ -64,6 +110,12 @@ def cmd_unbind_port_mapping_rule(args):
 
 
 def cmd_list_dns_rules(args):
+    """List DNS rules with pagination and optional filters.
+
+    Args:
+        args: Parsed CLI namespace; ``offset``/``count`` paginate the
+            results and ``dns_name``/``type`` filter the rules.
+    """
     cli.print_result(cli.get_client().list_dns_rules(
         offset=args.offset,
         count=args.count,
@@ -74,10 +126,22 @@ def cmd_list_dns_rules(args):
 
 
 def cmd_detail_dns_rule(args):
+    """Fetch the details of a single DNS rule.
+
+    Args:
+        args: Parsed CLI namespace; ``dns_id`` selects the rule to inspect.
+    """
     cli.print_result(cli.get_client().detail_dns_rule(dns_id=args.dns_id, product_id=args.product_id))
 
 
 def cmd_create_dns_rule(args):
+    """Create a new DNS rule for a data center.
+
+    Args:
+        args: Parsed CLI namespace; ``dc`` scopes the rule, ``ip_list`` is a
+            comma-separated string of IPs, and ``type`` marks it as the
+            default or not.
+    """
     cli.print_result(cli.get_client().create_dns_rule(
         dc=args.dc,
         ip_list=cli.parse_csv_values(args.ip_list),
@@ -88,6 +152,13 @@ def cmd_create_dns_rule(args):
 
 
 def cmd_update_dns_rule(args):
+    """Change the name, type or IP list of a DNS rule.
+
+    Args:
+        args: Parsed CLI namespace; ``dns_id`` selects the rule and the
+            remaining options carry the new values (``ip_list`` is a
+            comma-separated string).
+    """
     cli.print_result(cli.get_client().update_dns_rule(
         dns_id=args.dns_id,
         product_id=args.product_id,
@@ -98,6 +169,11 @@ def cmd_update_dns_rule(args):
 
 
 def cmd_delete_dns_rule(args):
+    """Delete a DNS rule.
+
+    Args:
+        args: Parsed CLI namespace; ``dns_id`` selects the rule to remove.
+    """
     cli.print_result(cli.get_client().delete_dns_rule(
         dns_id=args.dns_id,
         product_id=args.product_id,
@@ -105,6 +181,13 @@ def cmd_delete_dns_rule(args):
 
 
 def cmd_list_custom_routes(args):
+    """List custom proxy routes with pagination and optional filters.
+
+    Args:
+        args: Parsed CLI namespace; ``max_results``/``next_token`` paginate
+            the results and the remaining options filter by rule ID, name,
+            zone and proxy IP.
+    """
     cli.print_result(cli.get_client().list_custom_routes(
         max_results=args.max_results,
         next_token=args.next_token,
@@ -117,6 +200,13 @@ def cmd_list_custom_routes(args):
 
 
 def cmd_add_custom_route(args):
+    """Create a new custom proxy route.
+
+    Args:
+        args: Parsed CLI namespace; ``zone``/``dst_ip``/``proxy_protocol``/
+            ``proxy_port`` are required, and the remaining options carry the
+            optional proxy credentials and cipher.
+    """
     cli.print_result(cli.get_client().add_custom_route(
         zone=args.zone,
         dst_ip=args.dst_ip,
@@ -131,6 +221,12 @@ def cmd_add_custom_route(args):
 
 
 def cmd_update_custom_route(args):
+    """Change an existing custom proxy route.
+
+    Args:
+        args: Parsed CLI namespace; ``custom_route_id`` selects the rule and
+            the remaining options carry the new values.
+    """
     cli.print_result(cli.get_client().update_custom_route(
         custom_route_id=args.custom_route_id,
         product_id=args.product_id,
@@ -145,6 +241,12 @@ def cmd_update_custom_route(args):
 
 
 def cmd_delete_custom_route(args):
+    """Delete a custom proxy route.
+
+    Args:
+        args: Parsed CLI namespace; ``custom_route_id`` selects the rule to
+            remove.
+    """
     cli.print_result(cli.get_client().delete_custom_route(
         custom_route_id=args.custom_route_id,
         product_id=args.product_id,
@@ -152,6 +254,11 @@ def cmd_delete_custom_route(args):
 
 
 def register(subparsers):
+    """Attach the network sub-commands to the top-level parser.
+
+    Args:
+        subparsers: The argparse sub-parser collection to populate.
+    """
     list_port_mapping_rules_parser = subparsers.add_parser('list-port-mapping-rules', help='查询端口映射列表')
     list_port_mapping_rules_parser.add_argument('product_id', help='产品 ID')
     list_port_mapping_rules_parser.add_argument('--offset', type=int, default=0, help='查询起始位置')

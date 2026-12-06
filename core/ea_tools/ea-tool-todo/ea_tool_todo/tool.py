@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -65,8 +65,8 @@ Design notes:
 import json
 from typing import Any
 
-from encre.logging_config import get_logger
-from encre.tools.base import build_tool
+from encre.pluginapi.system import get_logger
+from encre.pluginapi.tools import build_tool
 
 logger = get_logger(__name__)
 
@@ -322,18 +322,21 @@ async def _todo_execute(**kwargs: Any) -> str:
     reset = bool(kwargs.get("reset", False))
     summary = str(kwargs.get("summary", "")).strip()
 
-    from encre.tools.runtime import _resolve_loop
+    from encre.pluginapi.runtime import resolve_loop
 
-    loop = _resolve_loop()
+    loop = resolve_loop()
     session = getattr(loop, "session", None) if loop is not None else None
 
     existing = [] if reset else _current_items(session)
     items, changes = _normalize_items(todos, existing)
     if len(items) > _MAX_TODOS:
-        return json.dumps({
-            "success": False,
-            "error": f"too many items: {len(items)} (max {_MAX_TODOS})",
-        }, ensure_ascii=False)
+        return json.dumps(
+            {
+                "success": False,
+                "error": f"too many items: {len(items)} (max {_MAX_TODOS})",
+            },
+            ensure_ascii=False,
+        )
 
     _store_items(session, items)
 
@@ -341,10 +344,7 @@ async def _todo_execute(**kwargs: Any) -> str:
     completed = sum(1 for i in items if i["status"] == "completed")
     warnings: list[str] = []
     if len(in_progress) > 1:
-        warnings.append(
-            f"{len(in_progress)} items are in_progress; keep exactly one active "
-            "unless the tasks are truly parallel"
-        )
+        warnings.append(f"{len(in_progress)} items are in_progress; keep exactly one active unless the tasks are truly parallel")
     if items and completed == len(items):
         warnings.append("all items completed -- mark the work done in your reply")
 
@@ -352,16 +352,19 @@ async def _todo_execute(**kwargs: Any) -> str:
     for item in items:
         icon = {"pending": "[ ]", "in_progress": "[>]", "completed": "[x]"}[item["status"]]
         lines.append(f"{icon} ({item['id']}) {item['text']} [{item['priority']}]")
-    lines.append(
-        f"\nProgress: {completed}/{len(items)} completed, {len(in_progress)} in progress"
-    )
+    lines.append(f"\nProgress: {completed}/{len(items)} completed, {len(in_progress)} in progress")
     for w in warnings:
         lines.append(f"Warning: {w}")
-    lines.append(json.dumps({
-        "success": True,
-        "items": items,
-        "changes": changes,
-    }, ensure_ascii=False))
+    lines.append(
+        json.dumps(
+            {
+                "success": True,
+                "items": items,
+                "changes": changes,
+            },
+            ensure_ascii=False,
+        )
+    )
     return "\n".join(lines)
 
 
@@ -391,15 +394,20 @@ todo_tool = build_tool(
                     "type": "object",
                     "properties": {
                         "content": {"type": "string", "description": "Task text (required)."},
-                        "status": {"type": "string", "enum": ["pending", "in_progress", "completed"],
-                                   "description": "Item state (required)."},
-                        "priority": {"type": "string", "enum": ["high", "medium", "low"],
-                                     "description": "Importance (required; drives ordering hints on the card)."},
+                        "status": {
+                            "type": "string",
+                            "enum": ["pending", "in_progress", "completed"],
+                            "description": "Item state (required).",
+                        },
+                        "priority": {
+                            "type": "string",
+                            "enum": ["high", "medium", "low"],
+                            "description": "Importance (required; drives ordering hints on the card).",
+                        },
                     },
                     "required": ["content", "status", "priority"],
                 },
-                "description": "The complete, up-to-date list (replacement semantics: "
-                               "missing items are removed).",
+                "description": "The complete, up-to-date list (replacement semantics: missing items are removed).",
             },
             "summary": {
                 "type": "string",
@@ -408,8 +416,8 @@ todo_tool = build_tool(
             "reset": {
                 "type": "boolean",
                 "description": "Clear the previous list first (default false). Use true to start "
-                               "a fresh list unrelated to the current one; with todos set it "
-                               "replaces everything, without todos it empties the list.",
+                "a fresh list unrelated to the current one; with todos set it "
+                "replaces everything, without todos it empties the list.",
             },
         },
         "required": ["todos"],

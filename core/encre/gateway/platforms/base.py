@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,14 +25,13 @@ from __future__ import annotations
 
 """Base adapter contract and shared message model for Encre's IM gateway.
 
-This module is the single definition of what it means to be a messaging
-platform inside Encre.  Every vendor adapter -- Telegram, Discord, WeChat,
-WhatsApp, Signal, Matrix, Slack, Feishu, QQ Bot, Google Chat, Teams,
-DingTalk, WeCom, Line, Email, SMS, Webhook, Home Assistant,
-ntfy, Simplex, Mattermost, Raft, Photon, IRC, BlueBubbles, and Weixin --
-subclasses :class:`BasePlatformAdapter` and implements the same four
-abstract methods.  Nothing else in the gateway needs to know which vendor
-it is talking to: everything speaks in terms of
+This module is the single definition of what a messaging platform is inside
+Encre.  Every vendor adapter -- Telegram, Discord, WeChat, WhatsApp, Signal,
+Matrix, Slack, Feishu, QQ Bot, Google Chat, Teams, DingTalk, WeCom, Line,
+Email, SMS, Webhook, Home Assistant, ntfy, Simplex, Mattermost, Raft, Photon,
+IRC, BlueBubbles, and Weixin -- subclasses :class:`BasePlatformAdapter` and
+implements the same four abstract methods.  Nothing else in the gateway needs
+to know which vendor it talks to: everything speaks in terms of
 :class:`MessageEvent` in and :class:`SendResult` out.
 
 Topology:
@@ -50,11 +49,11 @@ Topology:
    :class:`encre.gateway.stream_consumer.GatewayStreamConsumer` pushes the
    result back through the adapter's :meth:`send`.
 
-Because adapters are in-process, this module also carries the shared
-plumbing that every vendor hits identically: message length budgets,
+Because adapters run in-process, this module also carries the shared plumbing
+that every vendor hits identically: message length budgets,
 markdown-to-plaintext degradation, ``MEDIA:`` tag extraction and path
-validation for native attachment delivery, proxy resolution, and the
-error taxonomy used to decide whether a failed send is worth retrying.
+validation for native attachment delivery, proxy resolution, and the error
+taxonomy used to decide whether a failed send is worth retrying.
 
 Public API:
     * :class:`BasePlatformAdapter` and its four abstract methods
@@ -72,7 +71,6 @@ import enum
 import logging
 import os
 import re as _re
-import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -89,30 +87,29 @@ logger = logging.getLogger("encre.gateway.platforms.base")
 def _word_split(text: str, limit: int, page_offset: int) -> list[str]:
     """Split *text* at word boundaries so every piece stays within *limit*.
 
-    Called by :meth:`BasePlatformAdapter.truncate_message` when a single
-    sentence is still too long for the target platform's message cap.
-    Greedy packing keeps whole words together, which preserves readability
-    on platforms that display each chunk as a separate message.
+    Used by :meth:`BasePlatformAdapter.truncate_message` when a single
+    sentence still exceeds the platform's per-message cap.  Words are
+    packed greedily so whole words stay together, which keeps each chunk
+    readable when a vendor displays it as its own message.
 
-    A word that is itself longer than *limit* is hard-chopped: there is no
-    boundary to break at, and returning nothing at all would lose content.
-    The chopped remainder is re-fed into the buffer so it is emitted in a
-    following chunk rather than discarded.
+    A word longer than *limit* has no internal break point and cannot be
+    emitted whole, so it is hard-cut; the tail is pushed back into the
+    buffer so it appears in the following chunk rather than being lost.
 
     Args:
         text: Text to split, expected to exceed *limit*.
         limit: Maximum character length of each returned piece.
-        page_offset: Zero-based count of chunks already emitted before this
-            call.  Carried only so callers can correlate progress
-            indicators; the split itself does not depend on it.
+        page_offset: Number of chunks already emitted before this call.
+            Not consulted by the split itself; accepted so callers can
+            pass progress state through a common signature.
 
     Returns:
-        Ordered list of pieces.  Concatenating them with a single space
-        reproduces the original words, so no content is dropped.
+        Ordered list of pieces.  Joining them with a single space
+        reproduces the original words, so nothing is dropped.
 
     Note:
         Lengths are measured in characters, not UTF-16 code units.  Vendors
-        that budget in code units should budget the final chunks with
+        that budget in code units should re-measure the final chunks with
         :func:`utf16_len` before sending.
     """
     words = text.split()
@@ -126,8 +123,8 @@ def _word_split(text: str, limit: int, page_offset: int) -> list[str]:
             parts.append(buf)
             buf = w
         else:
-            # A single token over the cap has no break point, so it is cut
-            # outright; the tail is kept for the next chunk.
+            # A single token over the cap has no internal break point, so
+            # it is cut at the limit; the remainder feeds the next chunk.
             parts.append(w[:limit])
             buf = w[limit:]
     if buf:
@@ -137,7 +134,7 @@ def _word_split(text: str, limit: int, page_offset: int) -> list[str]:
 
 # -- Message types -------------------------------------------------------------
 # Vendor payloads distinguish media kinds in wildly different ways; this
-# enum is the common vocabulary the rest of the gateway operates on.
+# enum is the common vocabulary the whole gateway operates on.
 
 
 class MessageType(enum.Enum):
@@ -146,16 +143,16 @@ class MessageType(enum.Enum):
     The string values are the on-the-wire representation and are stable:
     they are used in session telemetry and may be persisted under
     ``data/sessions/``, so renaming a member or changing its value would
-    break comparisons against stored data.
+    break comparisons with stored data.
 
     Note:
         ``IMAGE`` and ``PHOTO`` overlap, and ``AUDIO`` and ``VOICE``
-        overlap, because different vendors draw the boundary differently
-        (Telegram calls the same object either an audio file or a voice
-        message depending on how it was produced).  Adapters choose the
-        member that matches the vendor's own classification; downstream
-        code should treat either of a pair as media rather than assuming
-        mutual exclusivity.
+        overlap, because vendors draw the boundary differently (Telegram
+        calls the same object either an audio file or a voice message
+        depending on how it was produced).  Adapters choose the member that
+        matches the vendor's own classification; downstream code should
+        treat either of a pair as media rather than assuming mutual
+        exclusivity.
     """
 
     TEXT = "text"
@@ -172,7 +169,7 @@ class MessageType(enum.Enum):
 
 
 # -- MessageEvent --------------------------------------------------------------
-# The single normalized inbound shape every adapter produces.
+# The single normalized inbound shape all adapters produce.
 
 
 @dataclass
@@ -181,16 +178,15 @@ class MessageEvent:
 
     Adapters translate a vendor payload into this dataclass before calling
     :meth:`BasePlatformAdapter.handle_message`, so the gateway, the agent
-    and the stream consumer all see one shape regardless of vendor.  It is
-    deliberately a plain dataclass rather than an ABC subclass, so that
-    copying it for rewriting or merging (see
-    :func:`merge_pending_message_event`) stays a cheap shallow operation
-    with no protocol logic attached.
+    and the stream consumer all see one shape whatever the vendor.  It is
+    deliberately a plain dataclass rather than an ABC subclass, so copying
+    it for rewriting or merging (see :func:`merge_pending_message_event`)
+    stays a cheap shallow operation with no protocol logic attached.
 
-    Mutable by design.  Downstream code does mutate fields in place -- the
-    hook rewrite path in :meth:`BasePlatformAdapter.handle_message` rebuilds
-    one, and :func:`merge_pending_message_event` appends to it.  Callers
-    that need a snapshot should copy explicitly.
+    Mutable by design.  Downstream code mutates fields in place -- the hook
+    rewrite path in :meth:`BasePlatformAdapter.handle_message` rebuilds one,
+    and :func:`merge_pending_message_event` appends to it.  Callers that
+    need a snapshot should copy explicitly.
 
     Attributes:
         text: Message body.  For pure-media messages this may be empty;
@@ -268,19 +264,18 @@ class MessageEvent:
         Returns:
             ``True`` when the first character is ``/``.  The test is purely
             syntactic; whether the command is recognized happens later, in
-            the hook registry consulted by
-            :meth:`BasePlatformAdapter.handle_message`.
+            the hook registry used by :meth:`BasePlatformAdapter.handle_message`.
 
         Note:
             Text such as ``/tmp/foo`` inside a sentence is not matched
-            because only a leading slash counts.
+            since only a leading slash counts.
         """
         return self.text.startswith("/")
 
     def get_command(self) -> str | None:
         """Extract the canonical command name.
 
-        Groups typically require a bot-qualified form such as
+        Groups often require a bot-qualified form such as
         ``/restart@mybot``; the qualifier is stripped so every adapter
         resolves to the same command name and hook matching stays
         platform-independent.  Comparison is case-insensitive.
@@ -312,7 +307,7 @@ class MessageEvent:
 
         The split is on the first run of whitespace only, so arguments are
         preserved verbatim -- quoted strings and spaces inside them survive
-        intact, which command handlers rely on.
+        intact, which command handlers depend on.
 
         Args:
             None.
@@ -320,7 +315,7 @@ class MessageEvent:
         Returns:
             Everything after the first token, or an empty string when the
             command has no arguments.  Non-command messages return their
-            full text unchanged so the same call works as a generic
+            full text unchanged so the same call doubles as a generic
             "give me the payload" accessor.
         """
         if not self.is_command():
@@ -331,8 +326,8 @@ class MessageEvent:
 
 # -- SendResult ----------------------------------------------------------------
 # Outbound half of the contract: adapters never raise for an expected vendor
-# failure, they return one of these.  That keeps a single vendor being
-# blocked from turning into an unhandled exception in the stream consumer.
+# failure, they return one of these.  That keeps one blocked vendor from
+# turning into an unhandled exception in the stream consumer.
 
 
 @dataclass
@@ -344,15 +339,15 @@ class SendResult:
     :class:`encre.gateway.stream_consumer.GatewayStreamConsumer` to decide
     whether to retry, drop, or report the turn.  The two boolean plus
     machine-readable fields are the contract: consumers must key off
-    :attr:`success` and :attr:`error_kind`, not off parsing
-    :attr:`error`, which is free-form vendor text.
+    :attr:`success` and :attr:`error_kind`, not parse :attr:`error`, which
+    is free-form vendor text.
 
     Invariants:
         * ``success`` is ``True`` and :attr:`error` is ``None`` on the
           happy path; the inverse holds for failures.
         * :attr:`error_kind` is always a member of
-          :data:`SEND_ERROR_KINDS` when it is set, which is what makes it
-          safe to compare rather than match against.
+          :data:`SEND_ERROR_KINDS` when it is set, which makes it safe to
+          compare rather than match against.
 
     Attributes:
         success: ``True`` when the vendor accepted the message.
@@ -382,12 +377,12 @@ class SendResult:
 
 # -- Error classification -------------------------------------------------------
 # Vendor error strings are neither stable nor comparable across platforms.
-# Normalizing them here means retry policy lives in one place and does not
-# depend on which adapter happened to fail.
+# Normalizing them here puts retry policy in one place, independent of which
+# adapter failed.
 
 #: Closed set of machine-readable failure categories.  Kept as a
-#: frozenset so it is hashable, shareable, and cannot be mutated at
-#: runtime by an adapter that wants a new category.  Adding a member is a
+#: frozenset so it is hashable and shareable, and cannot be mutated at
+#: runtime by an adapter wanting a new category.  Adding a member is a
 #: consumer-visible change: anything branching on :attr:`SendResult.error_kind`
 #: must handle the new value.
 SEND_ERROR_KINDS = frozenset({
@@ -406,7 +401,7 @@ def classify_send_error(exc: BaseException | None = None, error_text: str = "") 
 
     Both arguments may be supplied: adapters catch exceptions and often
     also receive a structured error string from the vendor, and either can
-    carry the useful signal.  Both are searched.
+    carry the useful signal; both are searched.
 
     Args:
         exc: Exception raised by the transport or API client, or ``None``
@@ -415,7 +410,7 @@ def classify_send_error(exc: BaseException | None = None, error_text: str = "") 
 
     Returns:
         A member of :data:`SEND_ERROR_KINDS`.  ``"unknown"`` when nothing
-        matched, which callers must treat as non-retryable-by-default
+        matched, which callers must treat as non-retryable by default
         rather than silently retrying.
 
     Note:
@@ -451,15 +446,14 @@ def classify_send_error(exc: BaseException | None = None, error_text: str = "") 
 
 
 # -- ProcessingOutcome ---------------------------------------------------------
-# Terminal states recorded for each inbound turn.
+# Terminal states recorded per inbound turn.
 
 
 class ProcessingOutcome(enum.Enum):
     """Terminal state of a single inbound message turn.
 
-    String values are persisted into session telemetry under
-    ``data/sessions/``, so they are stable identifiers and must not be
-    renamed.
+    String values persist into session telemetry under ``data/sessions/``,
+    so they are stable identifiers and must not be renamed.
 
     Note:
         ``CANCELLED`` is distinct from ``FAILURE`` on purpose: a cancelled
@@ -476,11 +470,11 @@ class ProcessingOutcome(enum.Enum):
 # The agent signals native attachment delivery by writing a MEDIA: tag into
 # its output, or by mentioning a bare local path.  Everything in this
 # section extracts those references, validates them, and strips them from
-# the text that goes out as a message, so the tag never reaches the user.
+# the outgoing text so the tag never reaches the user.
 
 #: File extensions eligible for native attachment delivery.  Anything not
 #: listed here is treated as something the agent should reference in text
-#: rather than upload, which avoids pushing arbitrary binaries into a chat.
+#: rather than upload, which keeps arbitrary binaries out of a chat.
 _MEDIA_DELIVERY_EXTS: Tuple[str, ...] = (
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".svg",
     ".mp4", ".mov", ".avi", ".mkv", ".webm",
@@ -493,8 +487,8 @@ _MEDIA_DELIVERY_EXTS: Tuple[str, ...] = (
 )
 
 # Longest extension first.  A greedy alternation must try ".jpeg" before
-# ".jp" or a shorter sibling, otherwise the match stops early and the path
-# is mis-classified as having no deliverable extension.
+# ".jp" or a shorter sibling, or the match stops early and the path is
+# mis-classified as having no deliverable extension.
 _MEDIA_EXT_ALTERNATION = "|".join(
     sorted((e.lstrip(".") for e in _MEDIA_DELIVERY_EXTS), key=len, reverse=True)
 )
@@ -504,7 +498,7 @@ _MEDIA_EXT_ALTERNATION = "|".join(
 # forms; bare paths must start with ~/, /, or a drive letter so that
 # relative paths are never interpreted against an attacker-controlled
 # working directory.  The trailing lookahead stops the match before
-# punctuation that belongs to the surrounding sentence rather than the path.
+# punctuation belonging to the surrounding sentence rather than the path.
 MEDIA_TAG_CLEANUP_RE = _re.compile(
     r'''[`"']?MEDIA:\s*'''
     r'''(?P<path>`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|'''
@@ -516,8 +510,8 @@ MEDIA_TAG_CLEANUP_RE = _re.compile(
 # Same shape but without an extension requirement, used as a second pass so
 # that a tag pointing at a file the extension list does not cover is still
 # found.  Extensionless paths are only accepted after
-# :func:`validate_media_delivery_path` proves they exist, which is what
-# keeps this broad pattern from becoming a file exfiltration shortcut.
+# :func:`validate_media_delivery_path` proves they exist, which keeps this
+# broad pattern from becoming a file exfiltration shortcut.
 MEDIA_EXTENSIONLESS_TAG_RE = _re.compile(
     r'''[`"']?MEDIA:\s*'''
     r'''(?P<path>`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|'''
@@ -529,7 +523,7 @@ MEDIA_EXTENSIONLESS_TAG_RE = _re.compile(
 # Control characters that must never reach a log line: they can terminate
 # lines, move the cursor, or break terminals and log shippers.  U+0085
 # (NEL) and the line/paragraph separators are included because they act as
-# newlines to most renderers despite being printable-looking.
+# newlines to most renderers despite looking printable.
 _LOG_UNSAFE_CHARS = _re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
 
 
@@ -539,8 +533,8 @@ def _normalize_media_tag_path(raw: str) -> str:
     The two MEDIA regexes intentionally leave surrounding quotes and
     punctuation in the match so that the removal step can delete exactly
     what was captured.  Unwrapping has to happen here, before the path is
-    ever handed to :func:`validate_media_delivery_path`, otherwise a
-    trailing quote is part of the filename and the existence check fails.
+    handed to :func:`validate_media_delivery_path`; otherwise a trailing
+    quote is part of the filename and the existence check fails.
 
     Args:
         raw: Path exactly as captured from the agent output.
@@ -558,10 +552,10 @@ def _normalize_media_tag_path(raw: str) -> str:
 def _path_lacks_deliverable_extension(path: str) -> bool:
     """Report whether a path is outside the deliverable extension list.
 
-    Used to decide whether the extensionless second pass should even look
-    at a given match.  This is a deliberate conservative gate: without it,
-    the broad regex would treat every absolute path the agent mentions as
-    an attachment.
+    Used to decide whether the extensionless second pass should look at a
+    given match at all.  This is a deliberate conservative gate: without
+    it, the broad regex would treat every absolute path the agent mentions
+    as an attachment.
 
     Args:
         path: Normalized candidate path.
@@ -579,7 +573,7 @@ def _log_safe_path(path: str) -> str:
 
     Unsafe paths are logged when a MEDIA tag is rejected, and both the
     control characters and the full length are a problem: control bytes
-    can forge log lines, and unbounded paths can flood a log or reveal a
+    can forge log lines, and unbounded paths can flood a log or expose a
     full directory layout.
 
     Args:
@@ -605,7 +599,7 @@ def _mask_protected_spans(content: str) -> str:
     Newlines inside a span are preserved, not blanked.  Offsets are
     meaningful: the same span coordinates are later used to delete from the
     unmasked text, so the masked copy must be exactly as long as the
-    original with the same line layout.
+    original and keep the same line layout.
 
     Args:
         content: Agent output to scan.
@@ -623,7 +617,7 @@ def _mask_protected_spans(content: str) -> str:
         if _re.search(r'MEDIA:\s*$', prefix):
             # The path is legitimately quoted in a MEDIA: tag, e.g.
             # MEDIA: `C:\tmp\report.pdf`.  Masking it would hide a real
-            # attachment, so this span is exempt.
+            # attachment, so this span stays exempt.
             continue
         spans.append((start, m.end()))
     for m in _re.finditer(r'^>.*$', content, _re.MULTILINE):
@@ -640,7 +634,7 @@ def _mask_json_string_media(content: str) -> str:
 
     Agents frequently wrap tool-call output in JSON.  A MEDIA: tag nested
     in a JSON string is data the agent is describing, not a delivery
-    request, and extracting it would upload a file the agent only
+    request, and extracting it would upload a file the agent merely
     mentioned.
 
     The scan is shape-aware rather than a full JSON parse: it only matches
@@ -658,8 +652,8 @@ def _mask_json_string_media(content: str) -> str:
 
     Note:
         Returns the input unchanged when there are no quotes or no MEDIA:
-        marker at all, which is the common case and keeps the fast path
-        from paying for the scan.
+        marker at all, the common case, keeping the fast path from paying
+        for the scan.
     """
     if '"' not in content or "MEDIA:" not in content:
         return content
@@ -680,8 +674,8 @@ def validate_media_delivery_path(path: str) -> str | None:
     file system.  An agent is an arbitrary text generator; every path it
     can name is attacker-influenced.  A delivery routine that trusts a
     ``MEDIA:`` tag would let a prompt injection read ``/etc/passwd`` or
-    ``~/.aws/credentials`` out through an IM chat.  This function is the
-    thing that prevents that.
+    ``~/.aws/credentials`` out through an IM chat.  This function is what
+    prevents that.
 
     Checks, in order:
       1. Non-empty after unwrapping quotes and trailing punctuation.
@@ -713,8 +707,8 @@ def validate_media_delivery_path(path: str) -> str | None:
     Invariant:
         The returned string is always the canonical resolved path, never
         the spelling the caller supplied.  Code that compares delivered
-        paths against each other must compare resolved forms, otherwise two
-        different spellings of one file would look like two attachments.
+        paths against each other must compare resolved forms, or two
+        spellings of one file would look like two attachments.
     """
     if not path:
         return None
@@ -736,12 +730,12 @@ def validate_media_delivery_path(path: str) -> str | None:
         return None
     if not resolved.is_file():
         return None
-    # Deny-list: system paths and credential directories
+    # Deny-list applied to the resolved path: system paths and credential dirs.
     _DENIED_PREFIXES = ("/etc", "/proc", "/sys", "/dev", "/boot", "/var/log", "/var/lib")
     _DENIED_HOME_SUBDIRS = (".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config")
     try:
         # Match on the resolved path, not the spelling, so a symlink from
-        # an allowed directory into /etc or ~/.ssh is still rejected.
+        # an allowed directory into /etc or ~/.ssh stays rejected.
         resolved_str = str(resolved)
         for denied in _DENIED_PREFIXES:
             if resolved_str.startswith(denied):
@@ -766,7 +760,7 @@ def merge_pending_message_event(
     Used when a user sends follow-up messages before the agent finishes
     the previous turn.  Rather than dropping the follow-up, the adapter
     folds it into the one being processed so the agent sees the whole
-    conversation in a single pass, and nothing is answered twice.
+    conversation in one pass and nothing is answered twice.
 
     Args:
         existing: Event currently being handled, or ``None`` when there is
@@ -781,7 +775,7 @@ def merge_pending_message_event(
     Invariant:
         The returned event is always one of the two inputs, never a new
         object.  Callers hold references to the existing event and rely on
-        it being the same object after merging.
+        it remaining the same object after merging.
 
     Note:
         Text is joined with a newline; media lists are concatenated in
@@ -816,11 +810,11 @@ def is_network_accessible(host: str) -> bool:
 
     Note:
         IPv4-mapped IPv6 loopback addresses are folded to loopback too,
-        which is the form many stacks produce for ``::ffff:127.0.0.1``.
+        the form many stacks produce for ``::ffff:127.0.0.1``.
         Resolution is done against the IPv4 family only, and if any
         resolved address is loopback the answer is ``False`` -- so a name
-        that resolves to both ``127.0.0.1`` and a public address is
-        treated as not accessible.
+        resolving to both ``127.0.0.1`` and a public address is treated as
+        not accessible.
     """
     import ipaddress
     try:
@@ -843,43 +837,15 @@ def is_network_accessible(host: str) -> bool:
         return False
 
 
-def validate_media_delivery_path(path: str) -> str | None:
-    """Validate and return a safe absolute file path, or None.
-
-    Minimal existence-only form of the delivery validator.  It performs
-    expansion, strict resolution, and a regular-file check, but applies no
-    deny-list.
-
-    Note:
-        This second definition shadows the deny-listed version above for
-        the rest of the module, so any call inside this file resolves to
-        the shorter form.  Callers needing system-path and credential
-        protection must import the deny-listed behaviour explicitly; the
-        static methods in :class:`BasePlatformAdapter` that filter
-        attachments rely on this ordering, so changing either definition
-        changes which validator the other one sees.
-    """
-    if not path:
-        return None
-    from pathlib import Path
-    try:
-        resolved = Path(path).expanduser().resolve(strict=True)
-        if resolved.is_file():
-            return str(resolved)
-    except (OSError, RuntimeError, ValueError):
-        pass
-    return None
-
-
 # -- Media type constants ---------------------------------------
 # These tuples are consulted when an adapter uploads an attachment and must
-# choose how the vendor should label it: as video, as a document, or as
-# plain text to be injected into the conversation context.
+# pick how the vendor labels it: as video, as a document, or as plain text
+# injected into the conversation context.
 
 
 #: Extensions treated as video regardless of the container's declared
 #: MIME type.  Container sniffing is unreliable across vendors, so the
-#: extension is the deciding signal.
+#: extension decides.
 SUPPORTED_VIDEO_TYPES: tuple[str, ...] = (
     ".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v", ".flv", ".wmv",
     ".3gp", ".ogv", ".ts", ".mts", ".m2ts", ".divx", ".asf", ".rm",
@@ -887,8 +853,8 @@ SUPPORTED_VIDEO_TYPES: tuple[str, ...] = (
 )
 
 
-#: Extensions treated as documents, uploaded as attachments the user must
-#: open rather than inline.
+#: Extensions treated as documents, uploaded as attachments the user opens
+#: rather than views inline.
 SUPPORTED_DOCUMENT_TYPES: tuple[str, ...] = (
     ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt",
     ".csv", ".json", ".xml", ".yaml", ".yml", ".md", ".rst", ".log",
@@ -898,7 +864,7 @@ SUPPORTED_DOCUMENT_TYPES: tuple[str, ...] = (
 
 
 #: Image extensions that are also acceptable as document uploads on
-#: platforms where an image attachment needs explicit opt-in.
+#: platforms where an image attachment needs an explicit opt-in.
 SUPPORTED_IMAGE_DOCUMENT_TYPES: tuple[str, ...] = (
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".ico",
     ".tiff", ".tif", ".heic", ".heif", ".avif",
@@ -906,9 +872,8 @@ SUPPORTED_IMAGE_DOCUMENT_TYPES: tuple[str, ...] = (
 
 
 #: Extensions whose contents are inlined into the agent's context as text
-#: rather than uploaded as a file.  Keeping this list narrow is what
-#: prevents a large binary from being read as a string and blown up into
-#: tokens.
+#: rather than uploaded as a file.  Keeping this list narrow prevents a
+#: large binary from being read as a string and blown up into tokens.
 _TEXT_INJECT_EXTENSIONS: tuple[str, ...] = (
     ".txt", ".md", ".rst", ".json", ".xml", ".yaml", ".yml", ".csv",
     ".log", ".py", ".js", ".ts", ".html", ".css", ".sh", ".bat",
@@ -919,7 +884,7 @@ _TEXT_INJECT_EXTENSIONS: tuple[str, ...] = (
 # -- Proxy resolution -----------------------------------------------------------
 
 # Resolution is cached per variable name, not per call site.  Proxy URLs
-# are read from the environment on every adapter construction; caching here
+# are read from the environment at every adapter construction; caching here
 # avoids re-reading the process environment on hot paths while still
 # following whichever variable was checked.
 _RESOLVE_PROXY_CACHE: dict[str, str | None] = {}
@@ -952,8 +917,8 @@ def resolve_proxy_url(platform_env_var: str = "", *, target_hosts: list[str] | N
         Both spellings of the HTTPS proxy variable are checked because the
         environment convention is mixed and shells preserve whatever case
         the user typed.  ``WSS_PROXY`` takes precedence over the HTTPS
-        form because several adapters connect over a WebSocket that reuses
-        the same tunnel.
+        form because several adapters connect over a WebSocket reusing the
+        same tunnel.
     """
     import os
     candidates = []
@@ -974,8 +939,8 @@ def resolve_proxy_url(platform_env_var: str = "", *, target_hosts: list[str] | N
 # Each of these wraps the shared cache helper in
 # :mod:`encre.gateway.platforms.helpers`, giving adapters a per-kind
 # function with a sensible default extension and temp-file prefix.  The
-# prefixes are what let an operator tell which kind of attachment a
-# leftover temp file was.
+# prefixes let an operator tell which kind of attachment a leftover temp
+# file was.
 
 
 def cache_image_from_bytes(data: bytes, ext: str = ".png") -> str:
@@ -986,8 +951,8 @@ def cache_image_from_bytes(data: bytes, ext: str = ".png") -> str:
         ext: File extension; a leading dot is optional.
 
     Returns:
-        Path to the cached file, ready to pass to ``send_image`` or to
-        include as a ``MEDIA:`` reference.
+        Path to the cached file, ready to pass to ``send_image`` or include
+        as a ``MEDIA:`` reference.
     """
     from encre.gateway.platforms.helpers import cache_media_from_bytes
     return cache_media_from_bytes(data, ext, prefix="image")
@@ -997,7 +962,7 @@ def cache_audio_from_bytes(data: bytes, ext: str = ".ogg") -> str:
     """Cache audio bytes to a temp file and return the path.
 
     Args:
-        data: Raw audio payload.
+        data: Raw audio payload from the vendor API.
         ext: File extension for the cached file.
 
     Returns:
@@ -1011,7 +976,7 @@ def cache_video_from_bytes(data: bytes, ext: str = ".mp4") -> str:
     """Cache video bytes to a temp file and return the path.
 
     Args:
-        data: Raw video payload.
+        data: Raw video payload from the vendor API.
         ext: File extension for the cached file.
 
     Returns:
@@ -1024,8 +989,8 @@ def cache_video_from_bytes(data: bytes, ext: str = ".mp4") -> str:
 def cache_document_from_bytes(data: bytes, filename: str = "document.bin") -> str:
     """Cache document bytes to a temp file and return the path.
 
-    The extension is taken from the supplied filename rather than guessed,
-    so the cached file keeps the vendor's original type.
+    The extension comes from the supplied filename rather than being
+    guessed, so the cached file keeps the vendor's original type.
 
     Args:
         data: Raw document payload.
@@ -1048,7 +1013,7 @@ def cache_media_bytes(data: bytes, *, filename: str = "", mime_type: str = "", d
         data: Payload to write.
         filename: Original name, used for the extension when present.
         mime_type: Vendor-reported MIME type.  Accepted for callers that
-            already have one and want a single call site.
+            already have one and want one call site.
         default_kind: Temp-file prefix identifying the attachment kind.
 
     Returns:
@@ -1060,6 +1025,91 @@ def cache_media_bytes(data: bytes, *, filename: str = "", mime_type: str = "", d
     return cache_media_from_bytes(data, ext, prefix=default_kind)
 
 
+def get_image_cache_dir() -> str:
+    """Return the directory inbound image attachments are cached in.
+
+    Adapters that hand a media path to a bridge process (or validate one the
+    bridge produced) need the exact directory the byte/URL cache helpers use;
+    this accessor and those helpers share :func:`helpers.media_cache_dir`, so
+    the writer and the validator cannot drift apart.
+
+    Returns:
+        Absolute path to the image cache directory, created when missing.
+    """
+    from encre.gateway.platforms.helpers import media_cache_dir
+    return str(media_cache_dir("image"))
+
+
+def get_audio_cache_dir() -> str:
+    """Return the directory inbound audio attachments are cached in.
+
+    Returns:
+        Absolute path to the audio cache directory, created when missing.
+    """
+    from encre.gateway.platforms.helpers import media_cache_dir
+    return str(media_cache_dir("audio"))
+
+
+def get_video_cache_dir() -> str:
+    """Return the directory inbound video attachments are cached in.
+
+    Returns:
+        Absolute path to the video cache directory, created when missing.
+    """
+    from encre.gateway.platforms.helpers import media_cache_dir
+    return str(media_cache_dir("video"))
+
+
+def get_document_cache_dir() -> str:
+    """Return the directory inbound document attachments are cached in.
+
+    Returns:
+        Absolute path to the document cache directory, created when missing.
+    """
+    from encre.gateway.platforms.helpers import media_cache_dir
+    return str(media_cache_dir("document"))
+
+
+def resolve_channel_skills(
+    config: Any,
+    chat_id: str,
+    parent_id: str | None = None,
+) -> list[str] | None:
+    """Resolve the auto-skill bindings configured for one chat.
+
+    Config shape, inside a platform's ``extra`` block::
+
+        channel_skill_bindings:
+          - id: "123456"
+            skills: ["skill-a", "skill-b"]
+
+    The exact chat wins over its parent (a forum thread inherits the parent
+    forum's bindings only when the thread itself has none).
+
+    Args:
+        config: The platform ``extra`` mapping (or the whole config object).
+        chat_id: Chat/channel/thread identifier to resolve for.
+        parent_id: Optional parent chat identifier, checked as a fallback.
+
+    Returns:
+        The configured skill names, or ``None`` when nothing is bound.  ``None``
+        (not an empty list) is the "not configured" signal callers check.
+    """
+    extra = config if isinstance(config, dict) else {}
+    targets = [str(chat_id)]
+    if parent_id:
+        targets.append(str(parent_id))
+    for binding in extra.get("channel_skill_bindings") or []:
+        if not isinstance(binding, dict):
+            continue
+        if str(binding.get("id", "")) not in targets:
+            continue
+        skills = [str(skill) for skill in (binding.get("skills") or []) if str(skill)]
+        if skills:
+            return skills
+    return None
+
+
 def resolve_channel_prompt(config: Any, platform: str, chat_id: str) -> str:
     """Resolve the per-channel ephemeral prompt for a given chat.
 
@@ -1069,7 +1119,7 @@ def resolve_channel_prompt(config: Any, platform: str, chat_id: str) -> str:
         chat_id: Chat identifier to resolve for.
 
     Returns:
-        An empty string by default, which means "no per-channel prompt".
+        An empty string by default, meaning "no per-channel prompt".
         Callers must treat empty as "not configured" rather than
         "configured to empty".
     """
@@ -1081,7 +1131,7 @@ def cache_image_from_url(url: str, ext: str = ".png") -> str | None:
 
     Args:
         url: Vendor-signed or public image URL.
-        ext: File extension for the cache file.
+        ext: File extension for the cached file.
 
     Returns:
         Path to the cached file, or ``None`` when the download fails.
@@ -1095,7 +1145,7 @@ def cache_audio_from_url(url: str, ext: str = ".ogg") -> str | None:
 
     Args:
         url: Vendor-signed or public audio URL.
-        ext: File extension for the cache file.
+        ext: File extension for the cached file.
 
     Returns:
         Path to the cached file, or ``None`` when the download fails.
@@ -1125,14 +1175,14 @@ def _prefix_within_utf16_limit(text: str, limit: int) -> str:
         A binary search is used instead of encoding per character because
         the predicate is monotonic in the prefix length: every shorter
         prefix is at most as wide as a longer one.  That keeps the search
-        logarithmic in the number of characters rather than quadratic.
+        logarithmic in the character count rather than quadratic.
     """
     if limit <= 0:
         return ""
     encoded = text.encode("utf-16-le")
     if len(encoded) // 2 <= limit:
         return text
-    # Binary search for the truncation point
+    # Binary search for the truncation point.
     lo, hi = 0, len(text)
     while lo < hi:
         mid = (lo + hi + 1) // 2
@@ -1147,9 +1197,9 @@ def utf16_len(text: str) -> int:
     """Count UTF-16 code units (Telegram's length unit).
 
     Some vendors meter message size in code units rather than characters.
-    Using this instead of :func:`len` is what keeps those platforms from
-    either rejecting a payload that looks short in Python or truncating
-    one that would have fit.
+    Using this instead of :func:`len` keeps those platforms from rejecting
+    a payload that looks short in Python or truncating one that would have
+    fit.
 
     Args:
         text: String to measure.
@@ -1164,7 +1214,7 @@ def validate_inbound_media_size(size_bytes: int, max_bytes: int = 128 * 1024 * 1
     """Gate an inbound attachment by declared size before downloading it.
 
     Downloading first and failing later wastes bandwidth and, on a hostile
-    chat, is how a large upload becomes an outbound memory spike.  Vendors
+    chat, turns a large upload into an outbound memory spike.  Vendors
     normally advertise the size before the bytes are available, so the
     check is possible up front.
 
@@ -1175,7 +1225,7 @@ def validate_inbound_media_size(size_bytes: int, max_bytes: int = 128 * 1024 * 1
     Returns:
         ``True`` when the size is positive and at most *max_bytes*.  A
         zero or negative size is rejected because it is never a valid
-        attachment and usually signals a malformed vendor payload.
+        attachment and usually indicates a malformed vendor payload.
     """
     return 0 < size_bytes <= max_bytes
 
@@ -1185,8 +1235,7 @@ def env_int(name: str, default: int) -> int:
 
     Args:
         name: Variable name.
-        default: Value returned when the variable is unset or cannot be
-            parsed.
+        default: Value returned when the variable is unset or unparsable.
 
     Returns:
         The parsed integer, or *default*.
@@ -1207,8 +1256,7 @@ def env_float(name: str, default: float) -> float:
 
     Args:
         name: Variable name.
-        default: Value returned when the variable is unset or cannot be
-            parsed.
+        default: Value returned when the variable is unset or unparsable.
 
     Returns:
         The parsed float, or *default*.
@@ -1228,7 +1276,7 @@ def env_bool(name: str, default: bool) -> bool:
 
     Only an explicit truthy token enables the option.  An unset variable
     and any other value are treated as falsy, so a stray or partially
-    edited env entry cannot turn on a feature by accident.
+    edited env entry cannot switch a feature on by accident.
 
     Args:
         name: Variable name.
@@ -1252,13 +1300,13 @@ def env_bool(name: str, default: bool) -> bool:
 #: invoked by :meth:`BasePlatformAdapter.handle_message`.  Receives the
 #: adapter that owns the event plus the normalized event, and may return
 #: either nothing or a coroutine.  Both return shapes are awaited when
-#: they are awaitable, which is what lets the runner run either a sync
-#: dispatch or a full async pipeline behind the same registration call.
+#: awaitable, which lets the runner run either a sync dispatch or a full
+#: async pipeline behind the same registration call.
 MessageHandler = Callable[["BasePlatformAdapter", MessageEvent], Awaitable[None] | None]
 
 
 # -- BasePlatformAdapter --------------------------------------------------------
-# The adapter contract: subclasses implement the vendor-specific half only.
+# The adapter contract: subclasses implement only the vendor-specific half.
 
 
 def _event_to_payload(event: MessageEvent) -> dict[str, Any]:
@@ -1266,8 +1314,8 @@ def _event_to_payload(event: MessageEvent) -> dict[str, Any]:
 
     Keeps exactly the fields the agent pipeline needs to re-run a turn.
     ``raw_message`` is best-effort: vendor payloads that are not JSON-safe
-    (bytes, non-serializable objects) are stored as ``None`` because they
-    are only re-read by vendor-specific code paths, never by the core run.
+    (bytes, non-serializable objects) are stored as ``None`` because only
+    vendor-specific code paths re-read them, never the core run.
 
     Args:
         event: The queued inbound message.
@@ -1275,7 +1323,7 @@ def _event_to_payload(event: MessageEvent) -> dict[str, Any]:
     Returns:
         A JSON-serializable dict.
     """
-    import json  # local import: the module-level import block is E402-exempt
+    import json  # local import: keeps the module-level import block E402-exempt
 
     raw = None
     if event.raw_message is not None:
@@ -1311,9 +1359,9 @@ def _event_from_payload(payload: dict[str, Any]) -> MessageEvent | None:
 
     Returns:
         The event, or ``None`` when the payload is malformed -- a broken
-        row must be dropped, not crash the replay.
+        row must be dropped rather than crash the replay.
     """
-    import json  # local import: the module-level import block is E402-exempt
+    import json  # local import: keeps the module-level import block E402-exempt
 
     try:
         raw = payload.get("raw_message")
@@ -1352,7 +1400,7 @@ class BasePlatformAdapter(ABC):
 
     Contract for subclasses: implement :meth:`connect`, :meth:`disconnect`,
     :meth:`send` and :meth:`get_chat_info`.  Everything else is inherited
-    and is the same across all vendors on purpose -- authorization,
+    and intentionally the same across all vendors -- authorization,
     pairing, command hooks, per-session serialization, chunking, media
     extraction, and fatal-error bookkeeping must behave identically or the
     gateway would have per-vendor security semantics.
@@ -1393,7 +1441,7 @@ class BasePlatformAdapter(ABC):
 
     Async-safety:
         All state here is only touched from the adapter's own event loop.
-        Adapters must not share an instance across loops and must not
+        Adapters must not share an instance across loops, and must not
         call :meth:`send` from a background thread without scheduling it
         back onto the loop.
 
@@ -1409,8 +1457,8 @@ class BasePlatformAdapter(ABC):
         _pairing: Pairing store backing the ``/pair`` command.
         _running: Whether the adapter considers itself connected.
         _fatal_error_code: Machine-readable fatal error code.
-        _fatal_error_message: Human-readable fatal error text; presence of
-            a value is what :attr:`has_fatal_error` tests.
+        _fatal_error_message: Human-readable fatal error text; the
+            presence of a value is what :attr:`has_fatal_error` tests.
         _fatal_error_retryable: Whether reconnection is worth attempting.
         _active_sessions: Session key -> event, marking sessions currently
             being processed and doubling as the interrupt handle.
@@ -1421,7 +1469,7 @@ class BasePlatformAdapter(ABC):
     """
 
     # -- Capability flags (override in subclasses) --
-    # Read by the runner and stream consumer before a message is built.
+    # Read by the runner and stream consumer before each message is built.
     supports_code_blocks: bool = False
     supports_async_delivery: bool = True
     splits_long_messages: bool = False
@@ -1441,8 +1489,8 @@ class BasePlatformAdapter(ABC):
                 adapter is constructed by tests or by an alternate entry
                 point.
             platform: Enumerated platform, used to derive :attr:`name`.
-                Falls back to a ``_name`` attribute on the subclass and
-                then to ``"unknown"``.
+                Falls back to a ``_name`` attribute on the subclass, then
+                to ``"unknown"``.
         """
         self.config = config
         self.platform = platform
@@ -1459,7 +1507,7 @@ class BasePlatformAdapter(ABC):
         self._pending_messages: dict[str, list[MessageEvent]] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
         # -- Properties --
-        # Read-only views over the state set by the lifecycle methods.
+        # Read-only views over state set by the lifecycle methods.
 
     @property
     def name(self) -> str:
@@ -1473,7 +1521,7 @@ class BasePlatformAdapter(ABC):
             supplied at construction, otherwise a ``_name`` attribute a
             subclass may define, else ``"unknown"``.  Downstream code uses
             this string as the session-key platform component, so it must
-            be stable for the adapter's lifetime.
+            stay stable for the adapter's lifetime.
         """
         if self.platform is not None:
             return self.platform.value
@@ -1487,7 +1535,7 @@ class BasePlatformAdapter(ABC):
             None.
 
         Returns:
-            ``True`` after a successful :meth:`_mark_connected` and until
+            ``True`` after a successful :meth:`_mark_connected`, until
             disconnect or a fatal error clears it.
         """
         return self._running
@@ -1501,9 +1549,9 @@ class BasePlatformAdapter(ABC):
 
         Returns:
             ``True`` when a fatal error message is set.  The test is on
-            presence of the message rather than on ``_running``, so the
-            condition survives a disconnect and remains visible to the UI
-            after the adapter stops.
+            the presence of the message rather than on ``_running``, so
+            the condition survives a disconnect and stays visible to the
+            UI after the adapter stops.
         """
         return self._fatal_error_message is not None
 
@@ -1512,7 +1560,7 @@ class BasePlatformAdapter(ABC):
         """Whether authorization is enforced outside this adapter.
 
         Adapters running behind the WebSocket bridge or a relay connector
-        override this to ``True`` because that connector already
+        override this to ``True`` because that connector has already
         authorized the caller.  :meth:`handle_message` skips its local
         authorization step when this is set, which avoids authorizing
         twice and prevents the local policy from rejecting traffic the
@@ -1535,7 +1583,7 @@ class BasePlatformAdapter(ABC):
             None.
 
         Returns:
-            ``True`` when the error is transient enough that retrying can
+            ``True`` when the error is transient enough that a retry can
             succeed.  The runner consults this before scheduling a
             reconnect; a non-retryable error such as a revoked credential
             must not be retried in a tight loop.
@@ -1551,7 +1599,7 @@ class BasePlatformAdapter(ABC):
         and :class:`encre.gateway.run.GatewayRunner` rely on the return
         value being sendable part by part, in order.
 
-        Splitting is staged, most to least readable:
+        Splitting is staged from most to least readable:
 
         1. Sentence boundaries, so a chunk does not start mid-sentence.
         2. Word boundaries via :func:`_word_split` for anything still too
@@ -1573,9 +1621,9 @@ class BasePlatformAdapter(ABC):
             chunk after the first, letting the user see that a message was
             split.  The first chunk keeps the original text verbatim so
             that an unsplit message is byte-identical to the input.
-            Indicators add length, so a chunk that was at exactly
-            *max_length* can end up slightly longer; keep a margin when
-            choosing the limit for a strict vendor.
+            Indicators add length, so a chunk at exactly *max_length* can
+            end up slightly longer; keep a margin when choosing the limit
+            for a strict vendor.
         """
         if not content or max_length <= 0:
             return [content] if content else []
@@ -1583,10 +1631,10 @@ class BasePlatformAdapter(ABC):
         if len(content) <= max_length:
             return [content]
 
-        # First pass: split on sentence boundaries
+        # First pass: split on sentence boundaries.
         raw = _re.split(r"(?<=[.?!])\s+", content)
         chunks: list[str] = []
-        buf = ""  # uncommitted sentences accumulating toward the limit
+        buf = ""  # uncommitted sentences accumulating toward the limit.
 
         for sentence in raw:
             if len(buf) + len(sentence) <= max_length:
@@ -1596,8 +1644,8 @@ class BasePlatformAdapter(ABC):
                 chunks.append(buf)
                 buf = sentence
             else:
-                # A single sentence over the limit has no sentence break to
-                # use, so it is split on words in place.
+                # A sentence over the limit has no break to use, so it is
+                # split on words in place.
                 for sub in _word_split(sentence, max_length, 0):
                     chunks.append(sub)
                 buf = ""
@@ -1605,7 +1653,7 @@ class BasePlatformAdapter(ABC):
         if buf:
             chunks.append(buf)
 
-        # Second pass: re-chunk any oversized remainder
+        # Second pass: re-chunk any oversized remainder.
         final: list[str] = []
         page = 0
         for c in chunks:
@@ -1617,7 +1665,7 @@ class BasePlatformAdapter(ABC):
                 final.append(sub)
                 page += 1
 
-        # Third pass: add page indicators
+        # Third pass: add page indicators.
         total = len(final)
         if total > 1:
             final = [
@@ -1632,17 +1680,17 @@ class BasePlatformAdapter(ABC):
         """Extract MEDIA: tags and voice directives, then strip them.
 
         The agent signals an attachment by writing ``MEDIA:<path>`` into
-        its output.  This method is what turns that into a real delivery:
-        it returns the resolved paths and a cleaned copy of the text with
-        the tags removed, so the message the user sees never contains the
-        tag syntax.
+        its output.  This method turns that into a real delivery: it
+        returns the resolved paths and a cleaned copy of the text with the
+        tags removed, so the message the user sees never contains the tag
+        syntax.
 
         Scanning is done on a masked copy of the input, never on the
         original.  Code spans, fenced blocks, blockquotes and JSON string
         values are blanked first, because the agent frequently describes
         MEDIA: syntax or quotes a path without intending to send the file.
-        The masked copy is length-preserving, which is why the offsets it
-        produces can be applied to the unmasked text afterwards.
+        The masked copy is length-preserving, so the offsets it produces
+        can be applied to the unmasked text afterwards.
 
         Args:
             content: Agent output possibly containing MEDIA: tags and the
@@ -1669,7 +1717,7 @@ class BasePlatformAdapter(ABC):
         cleaned = cleaned.replace("[[as_document]]", "")
 
         # Mask before matching: offsets stay aligned because masking
-        # replaces characters rather than removing them.
+        # replaces characters instead of removing them.
         scan_content = _mask_protected_spans(content)
         scan_content = _mask_json_string_media(scan_content)
 
@@ -1679,7 +1727,7 @@ class BasePlatformAdapter(ABC):
                 try:
                     media.append((os.path.expanduser(path), has_voice_tag))
                 except (OSError, RuntimeError, ValueError):
-                    # An unwritable path spelling is skipped, not fatal:
+                    # An unwritable path spelling is skipped, not fatal;
                     # the tag is still removed from the visible text below.
                     continue
 
@@ -1689,8 +1737,8 @@ class BasePlatformAdapter(ABC):
             if not path or not _path_lacks_deliverable_extension(path):
                 continue
             # Extensionless paths are only accepted after proving the file
-            # exists, which is the guard against treating a prose path as
-            # an attachment.
+            # exists, which guards against treating a prose path as an
+            # attachment.
             safe = validate_media_delivery_path(path)
             if safe and safe not in seen_paths:
                 media.append((safe, has_voice_tag))
@@ -1698,9 +1746,9 @@ class BasePlatformAdapter(ABC):
 
         if media:
             # Recompute spans against the already-cleaned text, since the
-            # directive removals above shifted nothing in length but do
-            # change content.  Deleting ranges in descending order keeps
-            # earlier offsets valid.
+            # directive removals above changed content but not length.
+            # Deleting ranges in descending order keeps earlier offsets
+            # valid.
             masked_cleaned = _mask_protected_spans(cleaned)
             masked_cleaned = _mask_json_string_media(masked_cleaned)
             spans = [m.span() for m in MEDIA_TAG_CLEANUP_RE.finditer(masked_cleaned)]
@@ -1733,8 +1781,8 @@ class BasePlatformAdapter(ABC):
 
         Returns:
             New list containing only accepted paths, with ``is_voice``
-            coerced to a real boolean so downstream comparisons are not
-            affected by a vendor returning a string flag.
+            coerced to a real boolean so downstream comparisons are
+            unaffected by a vendor returning a string flag.
 
         Note:
             Failing to deliver one attachment never fails the message:
@@ -1765,8 +1813,8 @@ class BasePlatformAdapter(ABC):
             Only the paths that resolved to a safe regular file.
 
         Note:
-            Rejections are logged rather than raised, so a path the agent
-            hallucinated does not abort the turn.
+            Rejections are logged rather than raised, so a hallucinated
+            path does not abort the turn.
         """
         safe_paths: List[str] = []
         for file_path in file_paths or []:
@@ -1798,10 +1846,10 @@ class BasePlatformAdapter(ABC):
         Note:
             Markdown image URLs are accepted only when they look like an
             image -- either by extension or by a known image host
-            fragment.  That filter is what stops a screenshot of a URL
-            list from being treated as image attachments.  Markdown and
-            HTML removals are done independently so a document mixing
-            both styles is handled correctly.
+            fragment.  That filter stops a screenshot of a URL list from
+            being treated as image attachments.  Markdown and HTML
+            removals are done independently so a document mixing both
+            styles is handled correctly.
         """
         images = []
         cleaned = content
@@ -1818,15 +1866,15 @@ class BasePlatformAdapter(ABC):
         if images:
             extracted_urls = {url for url, _ in images}
 
-            # Only remove the references that were actually accepted as
-            # images; the rest stay in the text for the user.
+            # Remove only the references actually accepted as images;
+            # the rest stay in the text for the user.
             def _remove_if_extracted(m):
                 """Keep a reference unless its URL was accepted as an image.
 
                 Args:
                     m: Match from either the markdown or HTML image
                         pattern.  Group 2 is the URL for the markdown
-                        form, group 1 for the HTML form.
+                        form; group 1 for the HTML form.
 
                 Returns:
                     Empty string to delete the reference, or the original
@@ -1860,7 +1908,7 @@ class BasePlatformAdapter(ABC):
         Note:
             Paths inside code blocks or inline code spans are ignored:
             they are being shown, not requested.  Only paths that exist
-            on disk at scan time are returned, which also prevents
+            on disk at scan time are returned, which also stops
             hallucinated paths from ever being uploaded.  Paths are
             deduplicated on their expanded form so repeated mentions of
             the same file produce one attachment.
@@ -1877,7 +1925,7 @@ class BasePlatformAdapter(ABC):
             code_spans.append((m.start(), m.end()))
 
         def _in_code(pos: int) -> bool:
-            """Report whether an offset falls inside a code region.
+            """Report whether an offset falls inside a recorded code region.
 
             Args:
                 pos: Character offset to test.
@@ -1906,15 +1954,15 @@ class BasePlatformAdapter(ABC):
         paths = [expanded for _, expanded in unique]
         cleaned = content
         if unique:
-            # Remove each raw spelling so the visible text no longer
-            # contains a path the vendor already delivered as a file.
+            # Remove each raw spelling so the visible text no longer shows
+            # a path the vendor already delivered as a file.
             for raw, _exp in unique:
                 cleaned = cleaned.replace(raw, '')
             cleaned = _re.sub(r'\n{3,}', '\n\n', cleaned).strip()
         return paths, cleaned
 
     # -- Lifecycle --
-    # Abstract; every vendor adapter must implement both.
+    # Abstract; every vendor adapter implements both.
 
     @abstractmethod
     async def connect(self, *, is_reconnect: bool = False) -> bool:
@@ -1925,7 +1973,7 @@ class BasePlatformAdapter(ABC):
         * Perform vendor authentication and open the transport.  This may
           be a WebSocket, a long poll loop, or an event loop spawned on
           the adapter's event loop.
-        * Call :meth:`_mark_connected` on success, which is what makes
+        * Call :meth:`_mark_connected` on success, which makes
           :attr:`running` true and clears any previous fatal error state.
         * Call :meth:`_set_fatal_error` on an unrecoverable failure rather
           than raising, so the runner can decide whether to retry.
@@ -1936,9 +1984,9 @@ class BasePlatformAdapter(ABC):
 
         Args:
             is_reconnect: ``True`` when re-establishing after a previous
-                drop.  Adapters use this to skip steps that are only
-                meaningful on a first connection, such as announcing
-                identity or re-fetching cached state.
+                drop.  Adapters use this to skip steps meaningful only on
+                a first connection, such as announcing identity or
+                re-fetching cached state.
 
         Returns:
             ``True`` only when the adapter is connected and actively
@@ -1958,14 +2006,14 @@ class BasePlatformAdapter(ABC):
           :meth:`_cancel_background_tasks`; leaving live tasks behind
           keeps sockets open and can delay process shutdown.
         * Be idempotent.  The runner may call this on shutdown and again
-          on a restart path, and it must not raise the second time.
+          on a restart path, and must not raise the second time.
         * Not depend on a prior successful :meth:`connect`; adapters may
           be disconnected before they ever connect.
         """
         ...
 
     # -- Messaging --
-    # Abstract send plus the optional media and edit helpers.
+    # Abstract send, plus the optional media and edit helpers.
 
     @abstractmethod
     async def send(
@@ -1979,7 +2027,7 @@ class BasePlatformAdapter(ABC):
 
         This is the single outbound method that
         :class:`encre.gateway.stream_consumer.GatewayStreamConsumer` calls,
-        so its behavior defines how agent output reaches a user on this
+        so its behaviour defines how agent output reaches a user on this
         vendor.
 
         Contract for subclasses:
@@ -2012,7 +2060,7 @@ class BasePlatformAdapter(ABC):
 
         Returns:
             :class:`SendResult` describing the outcome.  Callers must
-            branch on ``success`` and ``error_kind``, never on parsing
+            branch on ``success`` and ``error_kind``, never parse
             ``error``.
         """
         ...
@@ -2029,9 +2077,9 @@ class BasePlatformAdapter(ABC):
         Returns:
             Mapping with at least ``name``, ``type`` and ``chat_id``.
             The default returns the identifier as the name and types the
-            chat as a direct message, which is safe for display.
-            Override in subclasses for richer vendor-specific fields such
-            as member counts or topic names.
+            chat as a direct message, safe for display.  Override in
+            subclasses for richer vendor-specific fields such as member
+            counts or topic names.
 
         Note:
             This method is not abstract because not every vendor exposes
@@ -2041,7 +2089,7 @@ class BasePlatformAdapter(ABC):
         return {"name": chat_id, "type": "dm"}
 
     # -- Optional methods (override in subclasses) --
-    # Convenience senders with a usable fallback for vendors that lack them.
+    # Convenience senders with a usable fallback for vendors lacking them.
 
     async def send_typing(self, chat_id: str) -> None:
         """Send a typing indicator.
@@ -2051,8 +2099,8 @@ class BasePlatformAdapter(ABC):
 
         Returns:
             Nothing.  The default is a no-op for vendors without a typing
-            signal, so adapters opt in rather than every call site having
-            to check capability.
+            signal, so adapters opt in rather than every call site checking
+            capability.
 
         Note:
             Callers must treat a no-op as normal; a vendor that cannot
@@ -2065,9 +2113,9 @@ class BasePlatformAdapter(ABC):
     ) -> SendResult:
         """Send an image.
 
-        The default degrades to sending the caption and URL as text, which
-        keeps the attachment reachable on vendors that have no native image
-        upload.  Adapters override this to perform a real upload.
+        The default degrades to sending the caption and URL as text,
+        keeping the attachment reachable on vendors that have no native
+        image upload.  Adapters override this to perform a real upload.
 
         Args:
             chat_id: Target chat.
@@ -2092,7 +2140,7 @@ class BasePlatformAdapter(ABC):
 
         Returns:
             :class:`SendResult`.  The default fallback renders the path
-            inside a ``[file: ...]`` marker so the user can see what was
+            inside a ``[file: ...]`` marker so the user sees what was
             attempted.
         """
         text = f"{caption}\n[file: {file_path}]" if caption else f"[file: {file_path}]"
@@ -2108,7 +2156,7 @@ class BasePlatformAdapter(ABC):
         Returns:
             :class:`SendResult`.  The default routes through
             :meth:`send_document` with a ``[voice]`` caption, so platforms
-            without a distinct voice message type still deliver the audio.
+            without a distinct voice type still deliver the audio.
         """
         return await self.send_document(chat_id, file_path, caption="[voice]")
 
@@ -2129,13 +2177,13 @@ class BasePlatformAdapter(ABC):
             The default sends a new message instead of editing, so adapters
             for vendors without edit support degrade to a follow-up rather
             than reporting failure.  Adapters that do support editing must
-            override this, because treating an edit as a new message
-            duplicates output for the user.
+            override this, because treating an edit as a new message would
+            duplicate output for the user.
         """
         return await self.send(chat_id, content)
 
     # -- Message dispatch --
-    # Runner-injected collaborators and the inbound dispatch path.
+    # Runner-injected collaborators, plus the inbound dispatch path.
 
     def set_message_handler(self, handler: MessageHandler) -> None:
         """Register the callback that receives incoming :class:`MessageEvent` objects.
@@ -2143,7 +2191,7 @@ class BasePlatformAdapter(ABC):
         Called by :class:`encre.gateway.run.GatewayRunner` once per
         adapter, before :meth:`connect` is invoked.  Messages arriving
         while no handler is registered are dropped with an error log, so
-        registering this is a precondition for the adapter being useful.
+        registering this is a precondition for a useful adapter.
 
         Args:
             handler: Callable taking this adapter and an event.  It may
@@ -2170,7 +2218,7 @@ class BasePlatformAdapter(ABC):
 
         Note:
             Exceptions raised by the handler are caught and logged; they
-            must not be able to mask the fatal error itself.
+            must not mask the fatal error itself.
         """
         self._fatal_error_handler = handler
 
@@ -2182,7 +2230,7 @@ class BasePlatformAdapter(ABC):
         that do not carry one explicitly.
 
         Args:
-            store: Session routing object owned by the runner.  Adapters
+            store: Session routing object owned by the runner; adapters
                 read it but do not own its lifetime.
         """
         self._session_store = store
@@ -2192,8 +2240,7 @@ class BasePlatformAdapter(ABC):
 
         Consulted by :meth:`handle_message` before an event is dispatched.
         Adapters whose authorization is handled upstream override
-        :attr:`authorization_is_upstream` and are not blocked by a local
-        checker.
+        :attr:`authorization_is_upstream` and skip the local checker.
 
         Args:
             checker: Object exposing an ``is_authorized(source, platform)``
@@ -2206,7 +2253,7 @@ class BasePlatformAdapter(ABC):
         """Set the pairing store backing the ``/pair`` command.
 
         Only used when :meth:`handle_message` sees a ``/pair`` message
-        from a source that is not yet authorized.
+        from a not-yet-authorized source.
 
         Args:
             store: Object exposing ``create_code()`` and
@@ -2253,7 +2300,7 @@ class BasePlatformAdapter(ABC):
             ``_active_sessions`` is only cleared after the drain completes,
             not immediately after the handler returns.  Clearing early
             would let a concurrent message start processing before the
-            queued ones had run, breaking the ordering guarantee.
+            queued ones ran, breaking the ordering guarantee.
 
         Raises:
             Nothing from this method; exceptions from the handler, the
@@ -2261,13 +2308,13 @@ class BasePlatformAdapter(ABC):
             contained.
         """
         # Authorization and pairing gate.  Bypassed entirely when the
-        # adapter sits behind a connector that already authorized callers.
+        # adapter sits behind a connector that has already authorized callers.
         if self._authz is not None and not self.authorization_is_upstream:
             source = event.source
             if source and source.user_id:
                 # /pair is handled before the general authorization test;
-                # ordering matters because an unauthorized user must still
-                # be able to attempt pairing.
+                # ordering matters: an unauthorized user must still be
+                # able to attempt pairing.
                 text = (event.text or "").strip()
                 if text.startswith("/pair") and self._pairing is not None:
                     parts = text.split(maxsplit=1)
@@ -2276,7 +2323,7 @@ class BasePlatformAdapter(ABC):
                     if not code:
                         # No code supplied: mint a fresh one, but only for a
                         # caller that is already authorized.  That caller is
-                        # the operator distributing the code to someone else.
+                        # the operator handing the code to someone else.
                         result = self._authz.is_authorized(source, self.name)
                         if result.authorized:
                             new_code = self._pairing.create_code()
@@ -2285,7 +2332,7 @@ class BasePlatformAdapter(ABC):
                             await self.send(chat_id, "⛔ Not authorized to create pairing codes.")
                         return
                     else:
-                        # A code was supplied: try to redeem it for this
+                        # A code was supplied: try redeeming it for this
                         # user and platform pair.
                         ok = self._pairing.redeem(code, source.platform, source.user_id)
                         if ok:
@@ -2295,46 +2342,46 @@ class BasePlatformAdapter(ABC):
                         return
 
                 # General authorization test.  The reason string is logged
-                # but not sent verbatim to the user.
+                # but never sent verbatim to the user.
                 result = self._authz.is_authorized(source, self.name)
                 if not result.authorized:
                     chat_id = source.chat_id
                     logger.info("[%s] Unauthorized message from %s/%s: %s",
                                self.name, source.platform, source.user_id, result.reason)
-                    await self.send(chat_id, "⛔?Not authorized. Use /pair <code> to pair.")
+                    await self.send(chat_id, "⛔ Not authorized. Use /pair <code> to pair.")
                     return
             elif source:
-                # A source with no user_id cannot be authorized against a
+                # A source without a user_id cannot be checked against a
                 # user policy, so it is logged and allowed through.  Some
-                # vendors only identify a chat, and blocking them would
-                # make the adapter unusable.
+                # vendors identify only the chat, and rejecting such
+                # sources would make the adapter unusable.
                 logger.warning("[%s] Message from %s has no user_id, skipping auth check",
                               self.name, source.chat_id)
 
         if self._message_handler is None:
             logger.error("[%s] No message handler registered, dropping message from %s",
                         self.name, event.source.chat_id if event.source else "unknown")
-            # Make the misconfiguration visible to the user, but never let
-            # the notification attempt itself raise: the message is
-            # dropped either way.
+            # Surface the misconfiguration to the user, but never let the
+            # notification attempt itself raise: the message is dropped
+            # either way.
             if event.source and event.source.chat_id:
                 try:
                     await self.send(
                         event.source.chat_id,
-                        "鈿狅笍 Gateway error: Message handler not registered. Please contact administrator."
+                        "⚠️ Gateway error: Message handler not registered. Please contact administrator."
                     )
                 except Exception as send_err:
                     logger.warning("[%s] Failed to send handler error notice: %s", self.name, send_err)
             return
 
-        # Command hook evaluation.  Hooks run before dispatch so a policy
-        # can intercept a command without the agent ever seeing it.
+        # Command hook evaluation.  Hooks run before dispatch, so a policy
+        # can intercept a command before the agent ever sees it.
         text = event.text.strip() if event.text else ""
         if text.startswith("/"):
             from encre.gateway.hooks import get_hook_registry
 
             # Strip the prefix and lowercase so hooks match one canonical
-            # spelling regardless of how the user typed it.
+            # spelling no matter how the user typed it.
             canonical = text.split()[0][1:].lower()
             event_type = f"command:{canonical}"
             reg = get_hook_registry()
@@ -2342,8 +2389,8 @@ class BasePlatformAdapter(ABC):
             if event.source:
                 ctx["chat_id"] = event.source.chat_id
                 ctx["user_id"] = event.source.user_id
-                # Full source snapshot plus the trailing-argument string so a
-                # command handler can rebuild the conversation identity and
+                # Full source snapshot plus the trailing-argument string, so
+                # a command handler can rebuild the conversation identity and
                 # take parameters (e.g. ``/model <id>``) without re-parsing.
                 ctx["source"] = event.source.to_dict()
             ctx["args"] = " ".join(text.split()[1:])
@@ -2360,9 +2407,9 @@ class BasePlatformAdapter(ABC):
                 if decision == "handled":
                     return
                 if decision == "rewrite":
-                    # Rebuild the event rather than mutating it in place,
-                    # so the original remains intact for logging and any
-                    # caller holding a reference sees a consistent object.
+                    # Rebuild the event instead of mutating it in place, so
+                    # the original stays intact for logging and any caller
+                    # holding a reference sees a consistent object.
                     new_text = d.get("text", text)
                     event = MessageEvent(
                         text=new_text,
@@ -2379,26 +2426,27 @@ class BasePlatformAdapter(ABC):
                         channel_prompt=event.channel_prompt,
                     )
                     break
-                # "allow" or an unrecognized decision proceeds unchanged.
+                # "allow" or an unrecognized decision continues unchanged.
 
         # Per-session serialization.  Two messages from the same session
-        # must never execute the agent at the same time, or their turns
-        # would interleave and corrupt the conversation history.
+        # must never run the agent at the same time, or their turns would
+        # interleave and corrupt the conversation history.
         session_key = None
         if event.source:
             from encre.gateway.session import build_session_key
             session_key = build_session_key(event.source)
 
         if session_key and session_key in self._active_sessions:
-            # The session is busy, so this message waits rather than
+            # The session is busy, so this message queues instead of
             # running concurrently.  It is still counted, never dropped.
             self._pending_messages.setdefault(session_key, []).append(event)
-            # Durable copy: survives a restart so the queued turn still runs.
+            # Durable copy: persists across a restart so the queued turn
+            # still runs even if the process dies before it is drained.
             self._persist_pending_row(session_key, event)
             return
 
         # Claim the session before dispatching; the claim is released only
-        # after the queue has drained.
+        # once the queue has fully drained.
         if session_key:
             self._active_sessions[session_key] = asyncio.Event()
 
@@ -2408,8 +2456,8 @@ class BasePlatformAdapter(ABC):
         """Run one agent turn for *event*, then drain the session's queue.
 
         Shared by :meth:`handle_message` and :meth:`replay_pending` so the
-        claim/drain semantics -- and the durable-queue bookkeeping -- stay
-        defined in exactly one place.
+        claim/drain semantics -- and the durable-queue bookkeeping -- live
+        in exactly one place.
 
         Args:
             session_key: Stable conversation key, or ``None`` when the event
@@ -2422,11 +2470,11 @@ class BasePlatformAdapter(ABC):
                 await result
         except Exception as e:
             # A handler failure must not take down the receive loop; the
-            # next message for this session still gets a chance.
+            # next message for this session still gets its turn.
             logger.error("[%s] Message handler error: %s %s", self.name, type(e).__name__, e)
         finally:
             if session_key:
-                # The claim stays held across the drain so a message that
+                # The claim stays held across the drain, so a message that
                 # arrives mid-drain is queued again instead of starting a
                 # second concurrent turn.
                 # Pop-and-repeat until the queue is empty, which handles
@@ -2443,16 +2491,16 @@ class BasePlatformAdapter(ABC):
                                 await result
                         except Exception as e:
                             # One bad queued message must not stop the
-                            # rest of the queue from being processed.
+                            # remaining queued messages from being processed.
                             logger.error("[%s] Drain handler error: %s %s", self.name, type(e).__name__, e)
                 self._active_sessions.pop(session_key, None)
 
     def _persist_pending_row(self, session_key: str, event: MessageEvent) -> None:
-        """Write one queued event to the durable pending queue (best effort).
+        """Write one queued event to the durable pending queue, best effort.
 
         A persistence failure is logged and ignored: the in-memory queue
-        still holds the event, so behaviour degrades to the pre-persistence
-        status quo instead of breaking message handling.
+        still holds the event, so message handling is unaffected and the
+        queue merely degrades to one that is not crash-safe.
 
         Args:
             session_key: The conversation key the event waits under.
@@ -2470,7 +2518,7 @@ class BasePlatformAdapter(ABC):
 
         The in-memory queue and the durable rows move in lock step: rows are
         removed exactly when their events leave the memory queue, so a crash
-        before the drain still replays the messages while a crash after it
+        before the drain still replays the messages, while a crash after it
         never duplicates a turn.
 
         Args:
@@ -2487,8 +2535,8 @@ class BasePlatformAdapter(ABC):
         """Re-run messages that were still queued when the process ended.
 
         Called by the runner right after a successful connect.  Rows are
-        popped from the store up front so a replay can never duplicate a
-        turn (a crash mid-replay loses them, matching the in-memory drain's
+        popped from the store up front so a replay never duplicates a turn
+        (a crash mid-replay loses them, matching the in-memory drain's
         trade-off).  Events whose session is currently active re-enter the
         in-memory queue and drain together with that turn.
 
@@ -2517,7 +2565,7 @@ class BasePlatformAdapter(ABC):
             await self._process_turn(session_key, event)
 
     # -- Source construction --
-    # Builds the SessionSource used for authorization and session routing.
+    # Builds the SessionSource consumed by authorization and session routing.
 
     def build_source(
         self,
@@ -2535,7 +2583,7 @@ class BasePlatformAdapter(ABC):
         """Construct a :class:`encre.gateway.session.SessionSource` for this adapter.
 
         Centralizes source construction so every adapter fills the same
-        fields the same way.  The source is what authorization checks
+        fields identically.  The source is what authorization checks
         against and what :func:`encre.gateway.session.build_session_key`
         hashes for routing, so an inconsistent source from one adapter
         would silently split a conversation across two sessions.
@@ -2580,15 +2628,15 @@ class BasePlatformAdapter(ABC):
         )
 
     # -- Internal state management --
-    # Connection and fatal-error bookkeeping.
+    # Connection and fatal-error state tracking.
 
     def _mark_connected(self) -> None:
         """Mark the adapter as connected and clear any prior fatal error.
 
         Called by subclasses at the end of a successful :meth:`connect`.
-        Clearing fatal state here is what allows a transient outage to
-        recover: the adapter that failed to authenticate can reconnect and
-        forget the earlier failure.
+        Clearing fatal state here is what lets a transient outage recover:
+        an adapter that failed to authenticate can reconnect and forget the
+        earlier failure.
 
         Returns:
             Nothing.
@@ -2609,7 +2657,7 @@ class BasePlatformAdapter(ABC):
         Called by subclasses from :meth:`disconnect`.  Fatal error state
         is deliberately preserved when one exists: the runner and the UI
         read :attr:`has_fatal_error` to decide whether to retry, and
-        erasing it on disconnect would hide the reason the adapter stopped.
+        erasing it on disconnect would hide why the adapter stopped.
 
         Returns:
             Nothing.
@@ -2641,8 +2689,8 @@ class BasePlatformAdapter(ABC):
             message: Human-readable description, safe to show in the UI.
                 Must not contain credentials.
             retryable: Whether reconnecting could plausibly succeed.  When
-                ``False`` the runner should not loop on reconnection,
-                which would otherwise burn API budget forever.
+                ``False`` the runner must not loop on reconnection, which
+                would otherwise burn API budget forever.
 
         Returns:
             Nothing.
@@ -2650,7 +2698,7 @@ class BasePlatformAdapter(ABC):
         Invariant:
             After this call, :attr:`running` is ``False`` and
             :attr:`has_fatal_error` is ``True``.  Both are set before the
-            notification task is spawned, so a handler that inspects state
+            notification task is spawned, so a handler inspecting state
             immediately sees a consistent view.
         """
         self._running = False
@@ -2659,7 +2707,8 @@ class BasePlatformAdapter(ABC):
         self._fatal_error_retryable = retryable
         logger.error("[%s] Fatal error [%s]: %s", self.name, code, message)
         # Notify out of band so a slow or wedged handler cannot block the
-        # adapter's error path, and so the error is recorded first.
+        # adapter's error path, and the error is recorded before any
+        # notification runs.
         self._spawn_task(self._notify_fatal_error(), name=f"notify-fatal-{self.name}")
 
     async def _notify_fatal_error(self) -> None:
@@ -2674,7 +2723,7 @@ class BasePlatformAdapter(ABC):
 
         Raises:
             Nothing.  Handler exceptions are logged at error level and
-            swallowed, because they would otherwise mask the original
+            swallowed, since they would otherwise mask the original
             fatal error that triggered the notification.
         """
         if self._fatal_error_handler is not None:
@@ -2686,10 +2735,10 @@ class BasePlatformAdapter(ABC):
                 logger.error("[%s] Fatal error handler raised: %s", self.name, e)
 
     # -- Session interrupt support --
-    # Per-session cancel handles polled by the agent loop.
+    # Per-session cancel handles that agent loops poll.
 
     def interrupt_session(self, session_key: str) -> bool:
-        """Signal an active session to stop processing.
+        """Signal an active session to request a stop.
 
         The ``asyncio.Event`` stored in :attr:`_active_sessions` is the
         interrupt handle.  Agent loops poll it between steps so a user
@@ -2733,7 +2782,7 @@ class BasePlatformAdapter(ABC):
         Invariant:
             Assigning to the mapping replaces any previous claim for the
             same key, so the older event stops being reachable from
-            :meth:`interrupt_session`.  Callers should not register twice
+            :meth:`interrupt_session`.  Callers must not register twice
             for one key.
         """
         event = asyncio.Event()
@@ -2751,13 +2800,12 @@ class BasePlatformAdapter(ABC):
 
         Note:
             Safe to call twice and safe to call for a key that was never
-            registered, so callers do not need to track whether they
-            registered.
+            registered, so callers need not track whether they registered.
         """
         self._active_sessions.pop(session_key, None)
 
     # -- Background task management --
-    # asyncio tasks tracked for the adapter's lifetime.
+    # asyncio tasks tracked for the adapter lifetime.
 
     def _spawn_task(self, coro, *, name: str | None = None) -> asyncio.Task:
         """Spawn a background task tracked by this adapter.
@@ -2779,8 +2827,8 @@ class BasePlatformAdapter(ABC):
 
         Note:
             Cancellation is not treated as a failure, because disconnect
-            cancels every task and logging those would produce noise on
-            every restart.
+            cancels every task and logging those would add noise to every
+            restart.
         """
         task = asyncio.create_task(coro, name=name)
         self._background_tasks.add(task)
@@ -2792,13 +2840,13 @@ class BasePlatformAdapter(ABC):
             converts a silent task failure into a log line.  Without it,
             an exception in a fire-and-forget coroutine would be collected
             by asyncio and reported only as an unhandled exception at
-            interpreter shutdown, long after the cause was lost.
+            interpreter shutdown, long after the cause is lost.
 
             Args:
                 t: The finished task.
             """
             # Remove from the set regardless of outcome, otherwise the set
-            # grows without bound for the adapter's lifetime.
+            # grows without bound over the adapter's lifetime.
             self._background_tasks.discard(t)
             if not t.cancelled():
                 exc = t.exception()
@@ -2812,7 +2860,7 @@ class BasePlatformAdapter(ABC):
     async def _cancel_background_tasks(self) -> None:
         """Cancel every task the adapter owns.
 
-        Called from :meth:`disconnect`.  Cancelling alone is not enough:
+        Invoked from :meth:`disconnect`.  Cancelling alone is not enough:
         without awaiting, in-flight network operations would finish in the
         background with a half-closed transport and log spurious errors.
 
@@ -2830,13 +2878,13 @@ class BasePlatformAdapter(ABC):
             task.cancel()
         if self._background_tasks:
             # Await with return_exceptions so one cancelling task cannot
-            # prevent the others from being awaited.
+            # stop the others from being awaited.
             await asyncio.gather(*self._background_tasks, return_exceptions=True)
         self._background_tasks.clear()
 
 
 # -- Proxy helpers -------------------------------------------
-# NO_PROXY handling, aiohttp kwargs, log-safe URLs, redirect guards.
+# NO_PROXY handling, aiohttp kwargs, log-safe URLs, and redirect guards.
 
 
 def is_host_excluded_by_no_proxy(host: str) -> bool:
@@ -2853,8 +2901,8 @@ def is_host_excluded_by_no_proxy(host: str) -> bool:
         ``True`` when an entry matches.  Entries ending in ``.`` match the
         bare domain as well as any subdomain, ``*`` matches everything, and
         anything else must match the host exactly.  Wildcards without a
-        leading dot are intentionally not supported, matching the common
-        client behavior.
+        leading dot are intentionally not supported, matching common client
+        behavior.
 
     Note:
         Both the upper- and lowercase environment names are read because
@@ -2889,8 +2937,29 @@ def proxy_kwargs_for_aiohttp(proxy_url: str | None = None) -> dict:
 
     Returns:
         ``{"proxy": url}`` when a proxy applies, or an empty dict when it
-        does not.  Callers spread the result directly into their client
+        does not.  Callers spread the result straight into their client
         constructor, so an empty dict is the correct "no proxy" form.
+    """
+    url = proxy_url or resolve_proxy_url()
+    if not url:
+        return {}
+    return {"proxy": url}
+
+
+def proxy_kwargs_for_bot(proxy_url: str | None = None) -> dict:
+    """Build bot-client-compatible proxy keyword arguments.
+
+    Bot frameworks take the proxy as a client option rather than per request,
+    so this adapts the shared resolution result to that constructor shape.
+
+    Args:
+        proxy_url: Explicit URL, or ``None`` to resolve from the environment
+            via :func:`resolve_proxy_url`.
+
+    Returns:
+        ``{"proxy": url}`` when a proxy applies, or an empty dict when it does
+        not.  Callers spread the result into their client constructor, so an
+        empty dict is the correct "no proxy" form.
     """
     url = proxy_url or resolve_proxy_url()
     if not url:
@@ -2915,7 +2984,7 @@ def safe_url_for_log(url: str) -> str:
 
     Note:
         The fallback is a sentinel string rather than the original value,
-        so an unparsable string cannot sneak a credential through.
+        so an unparsable string cannot leak a credential through.
     """
     try:
         from urllib.parse import urlparse, urlunparse
@@ -2944,9 +3013,9 @@ def _ssrf_redirect_guard(url: str) -> str:
         The URL unchanged when it passes validation, or an empty string
         when it must be rejected.  Callers treat an empty string as
         "do not follow", which is why rejection is silent rather than
-        raised: aborting a redirect mid-request is a normal outcome here.
+        raised: aborting a redirect mid-request is a normal outcome.
     """
-    from encre.ssrf import EncreSSRFGuard
+    from encre import EncreSSRFGuard
     if EncreSSRFGuard().validate_url(url):
         return url
     return ""

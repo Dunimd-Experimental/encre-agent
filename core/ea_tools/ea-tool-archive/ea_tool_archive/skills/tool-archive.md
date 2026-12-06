@@ -33,12 +33,14 @@ One interface over `zip`, `tar`, `gz`, `bz2`, and `xz`. It creates archives from
 | `dest_dir` | string | no | Extraction target. Defaults to the archive's own parent directory. |
 | `format` | string enum | no | `zip` (default), `tar`, `gz`, `bz2`, `xz` — used when creating. |
 | `compression` | string enum | no | For tar archives: `""`, `gz`, `bz2`, `xz`. Overrides the compression implied by `format`. |
+| `level` | integer | no | Compression effort 1–9 for `create` (default 6). 1–3 compresses several times faster with slightly larger files; 9 is slowest with marginal size gains. |
 
 ### Parameter Notes
 
 - `format` and `compression` overlap for tarballs. `format: "tar"` + `compression: "xz"` produces `.tar.xz`; `format: "xz"` is the shorthand for the same thing.
 - Set `format` explicitly on `create`. Inferring the format from the filename is ambiguous (`foo.gz` could be a gzipped single file or a gzipped tar).
-- `dest_dir` is created if missing; extraction never escapes it with `../` entry names.
+- `dest_dir` is created if missing; extraction never escapes it — tar members with absolute or `../` paths are rejected by the safe extraction filter, and zip entry names are stored with forward slashes so archives created on Windows unpack correctly everywhere.
+- `create` and `extract` report live progress; the chat UI shows the running percentage next to the target archive while the action runs.
 - Relative paths in the archive are stored as given, so an absolute `source_paths` entry produces absolute-looking member names — prefer running from the parent directory and passing relative paths.
 
 ## Example
@@ -46,7 +48,7 @@ One interface over `zip`, `tar`, `gz`, `bz2`, and `xz`. It creates archives from
 ```json
 {
   "action": "create",
-  "archive_path": "D:\\encre\\dist\\harness-docs.tar.xz",
+  "archive_path": "/home/user/project/dist/harness-docs.tar.xz",
   "source_paths": ["harness/encre/skills/builtin", "harness/encre/loop_skills.py"],
   "format": "tar",
   "compression": "xz"
@@ -58,7 +60,7 @@ Inspect before extracting:
 ```json
 {
   "action": "list",
-  "archive_path": "D:\\encre\\dist\\harness-docs.tar.xz"
+  "archive_path": "/home/user/project/dist/harness-docs.tar.xz"
 }
 ```
 
@@ -67,6 +69,7 @@ Inspect before extracting:
 - Always `list` an archive that came from outside the workspace before `extract`; you learn the layout and spot absolute or traversal paths early.
 - Extract into a dedicated empty directory (`dest_dir`) instead of the repo root so you can delete or diff the result as a unit.
 - Choose `zip` when the artifact must open on Windows without extra tooling, `tar.xz` for the smallest size, `tar.gz` for the best compatibility/speed trade-off.
+- Pass `level: 3` (or lower) when packing large trees where speed matters more than the last few percent of size; the default 6 suits delivery artifacts.
 - Keep `source_paths` relative and run from a stable directory so archives are reproducible.
 - After extraction, verify the expected top-level entry exists — a wrong `dest_dir` silently produces an empty directory.
 

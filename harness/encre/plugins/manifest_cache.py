@@ -26,7 +26,8 @@ Parsing 285+ TOML files on every startup is I/O-bound.  This module
 caches the parsed result keyed by file path + mtime, so subsequent
 startups skip re-parsing unchanged files entirely.
 
-Cache file location: ``~/.dunimd/encre/ea_manifest_cache.json``
+Cache file location: ``<data_root>/ea_manifest_cache.json`` (resolved through
+:func:`encre.paths.get_data_dir`; the harness never hardcodes a host path).
 
 **Performance design**: the on-disk JSON is loaded **once** per process
 into an in-memory dict.  All lookups and updates hit the in-memory dict.
@@ -52,8 +53,7 @@ from encre.logging_config import get_logger
 
 logger = get_logger("encre.plugins.cache")
 
-_CACHE_DIR = Path.home() / ".dunimd" / "encre"
-_CACHE_FILE = _CACHE_DIR / "ea_manifest_cache.json"
+_CACHE_FILENAME = "ea_manifest_cache.json"
 
 #: Compact the on-disk mirror once it exceeds this many entries, and keep
 #: at most ``_MAX_ENTRIES`` of the freshest surviving entries.
@@ -66,8 +66,15 @@ _mem_cache: dict[str, Any] | None = None
 _dirty = False
 
 
+def _cache_file() -> Path:
+    """Resolve the cache file through the single data-root helper."""
+    from encre.paths import get_data_dir
+
+    return get_data_dir(_CACHE_FILENAME, ensure=False)
+
+
 def _ensure_cache_dir() -> None:
-    _CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    _cache_file().parent.mkdir(parents=True, exist_ok=True)
 
 
 def _load_cache_once() -> dict[str, Any]:
@@ -81,8 +88,9 @@ def _load_cache_once() -> dict[str, Any]:
     if _mem_cache is not None:
         return _mem_cache
     try:
-        if _CACHE_FILE.exists():
-            with open(_CACHE_FILE, encoding="utf-8") as f:
+        cache_file = _cache_file()
+        if cache_file.exists():
+            with open(cache_file, encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict) and "entries" in data:
                 _mem_cache = data
@@ -134,7 +142,7 @@ def _flush_cache() -> None:
                 )
             _mem_cache["entries"] = entries
         _mem_cache["_built_at"] = time.time()
-        with open(_CACHE_FILE, "w", encoding="utf-8") as f:
+        with open(_cache_file(), "w", encoding="utf-8") as f:
             json.dump(_mem_cache, f, ensure_ascii=False)
         _dirty = False
     except Exception as exc:
@@ -255,7 +263,7 @@ def clear_cache() -> None:
     _mem_cache = None
     _dirty = False
     with contextlib.suppress(Exception):
-        _CACHE_FILE.unlink(missing_ok=True)
+        _cache_file().unlink(missing_ok=True)
 
 
 atexit.register(flush)

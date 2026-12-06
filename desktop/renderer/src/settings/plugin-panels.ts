@@ -1,11 +1,11 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
+ * You may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -15,22 +15,23 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
  */
 
 /**
- * Settings → 插件 panel.
+ * Settings → Plugins panel.
  *
- * This page IS the plugin market: one `Market` instance mounted with
- * `mode: "installed"`, so the top bar, the category tabs, the search box,
- * the tag chips, the rows and the plugin detail page are the very same
- * components as the store.  The only differences are the data plane behind
- * them — this machine's registry instead of the central index — and the two
- * header actions the store alone needs (已安装 leads here; 添加插件 belongs
- * to the store).
+ * The list reuses the market's own components (one list, one set of rules —
+ * the panel mounts a `Market` with `mode: "installed"`), but the page a click
+ * opens is a pure settings sheet rendered by the same class: no store tabs,
+ * no install buttons — the identity header and the plugin's README and
+ * declared capabilities lie flat in one settings-style scroll.
  *
- * Nothing about the list is re-implemented here: install/update,
- * enable/disable, uninstall, search, filtering and the detail page all run
- * through the market's own code paths, so the two surfaces cannot drift.
+ * The store front's Settings button hands over here: `__encreOpenSettings`
+ * opens this panel, then `__encreOpenInstalledPlugin` brings the plugin's
+ * page up.
  */
 
 import { Market } from "../features/market.js";
@@ -45,3 +46,12 @@ export function renderPluginPanelImpl(this: any): void {
   if (!_store) _store = new Market(panel, { mode: "installed", embedded: true });
   _store.mount();
 }
+
+/** Land on one installed plugin's settings page (market Settings hand-off). */
+function openInstalledPlugin(name: string): void {
+  if (!_store) return;
+  _store.mount();
+  _store.openPlugin(name);
+}
+
+(window as any).__encreOpenInstalledPlugin = openInstalledPlugin;

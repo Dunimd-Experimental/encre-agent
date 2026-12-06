@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -34,13 +34,13 @@ import { LOCALE_REGISTRY, LAZY_LOCALE_LOADERS } from "../locales/registry.js";
 
 // esbuild --define:BUILD_LOCALES=["zh","en",...] — set at build time.
 // Falls back to ALL registry locales when undefined (local dev / no flag).
-const BUILD_LOCALES: readonly string[] = ["zh", "en", "zh-Hant", "ja", "ko", "de", "es", "pt", "tr", "ar", "he"] as const;
+const BUILD_LOCALES: readonly string[] = ["ar", "de", "en", "es", "he", "ja", "ko", "pt", "tr", "zh", "zh-Hant"] as const;
 
 /** All UI locales supported by the renderer. */
 export type Locale = "zh" | "en" | "zh-Hant" | "ja" | "ko" | "de" | "es" | "pt" | "tr" | "ar" | "he";
 
 /** Stable list of supported locales (display order in the language picker).
- *  Grouped: CJK first, then Latin-script European, then RTL. */
+ *  Sorted alphabetically by locale code (A→Z); display labels stay native. */
 export const LOCALES = BUILD_LOCALES as readonly Locale[];
 
 export interface LocaleMessages {
@@ -70,7 +70,7 @@ export function getIntlLocale(): string {
 // detect the not-ready state instead of tripping a TDZ ReferenceError.
 var translations: Partial<Record<Locale, LocaleMessages>> = { ...LOCALE_REGISTRY };
 
-var currentLocale: Locale = "zh";
+var currentLocale: Locale = "en";
 
 type LocaleChangeCallback = (locale: Locale) => void;
 const localeChangeCallbacks: Set<LocaleChangeCallback> = new Set();
@@ -105,8 +105,21 @@ export async function ensureLocale(locale: Locale): Promise<void> {
 
 /** Sets the active locale, persists it and notifies subscribers. */
 export function setLocale(locale: Locale): void {
+  applyLocale(locale);
+  _localeSource = "explicit";
+  try {
+    localStorage.setItem("encre-locale", locale);
+    // A persisted, explicitly-chosen locale.  Later backend `config_data`
+    // frames must NOT override this (see adoptBackendLocale).
+    localStorage.setItem("encre-locale-explicit", "1");
+  } catch {}
+}
+
+/** Applies a locale to the DOM and notifies listeners WITHOUT persisting.
+ *  Boot-time resolution uses this so a fallback guess (OS language, or the
+ *  English default) never overwrites a real user choice. */
+export function applyLocale(locale: Locale): void {
   currentLocale = locale;
-  localStorage.setItem("encre-locale", locale);
   document.documentElement.setAttribute("data-locale", locale);
   document.documentElement.lang = intlTagOf(locale);
   // RTL: ar/he get a full mirrored layout. The UI now uses logical CSS
@@ -138,11 +151,18 @@ export function getLocale(): Locale {
   return currentLocale;
 }
 
-/** Initializes the locale from storage/settings, falling back to browser language then `"zh"`. */
+/** Where the active locale came from. Only an "explicit" source (localStorage
+ *  pick or the backend's persisted setting) may never be overridden by the
+ *  async backend push; "cache" (main-process boot cache) and "guess" (OS
+ *  language) are repairable once `config_data` lands. */
+let _localeSource: "explicit" | "cache" | "guess" = "guess";
+
+/** Initializes the locale from storage/settings, falling back to the English product default. */
 export function initLocale(): void {
   const stored = localStorage.getItem("encre-locale") as Locale | null;
   if (stored && (LOCALES as readonly string[]).includes(stored)) {
-    setLocale(stored);
+    applyLocale(stored);
+    _localeSource = "explicit";
     try {
       setSettings({ ...getState().settings, language: stored });
     } catch {}
@@ -152,30 +172,71 @@ export function initLocale(): void {
     const st = getState();
     const settingsLang = st.settings.language as Locale | undefined;
     if (settingsLang && (LOCALES as readonly string[]).includes(settingsLang)) {
-      setLocale(settingsLang);
+      applyLocale(settingsLang);
+      _localeSource = "explicit";
       return;
     }
   } catch {}
-  // App default is English; only use browser language when the user has
-  // never explicitly chosen anything.
-  setLocale("en");
+  // Main-process cache injected by preload (last locale from the previous
+  // session). Real user data, not a guess — it survives a renderer profile
+  // losing its localStorage writes, so the first frame is already in the
+  // user's language and no backend round-trip is needed to fix it. Only
+  // trusted when the main process actually holds a previous session's value
+  // (localeKnown); a bare default like "en" must stay a guess so the
+  // backend's persisted `language` can repair it. "cache" still ranks BELOW
+  // the backend's own persisted setting, which adoptBackendLocale enforces.
+  const injectedAppearance = window.encreInitialAppearance;
+  if (
+    injectedAppearance?.localeKnown &&
+    injectedAppearance.locale &&
+    (LOCALES as readonly string[]).includes(injectedAppearance.locale)
+  ) {
+    applyLocale(injectedAppearance.locale as Locale);
+    _localeSource = "cache";
+    return;
+  }
+  // No stored value, no settings, no boot cache. Product default: English.
+  // This is also the normal state of a SECOND window (the ESD) at boot: it
+  // runs initLocale() before the backend has pushed `config_data`, so
+  // `settings.language` is still empty. Both windows therefore start English
+  // and stay consistent; NOT persisted here — this is a guess, and
+  // adoptBackendLocale() applies the real setting the moment it arrives.
+  applyLocale("en");
+  _localeSource = "guess";
 }
 
-/** Maps a browser language tag to the closest supported UI locale. */
-export function localeFromBrowser(tag: string): Locale {
-  const t = (tag || "").toLowerCase();
-  if (t.startsWith("zh")) {
-    return t.includes("tw") || t.includes("hk") || t.includes("mo") || t.includes("hant") ? "zh-Hant" : "zh";
+/**
+ * Adopts the backend's `language` setting when the current locale did not
+ * come from an explicit, authoritative choice.
+ *
+ * Source ranking (highest wins, each guard required):
+ * 1. "explicit" — the localStorage pick or a locale already resolved from
+ *    the backend setting. Never overridden by an async push.
+ * 2. "cache" — the main-process boot cache from the previous session. It is
+ *    a shadow of the real choice and can go stale (e.g. a hard kill inside
+ *    demo mode's transient English); the backend's persisted `language`
+ *    repairs it as soon as `config_data` lands.
+ * 3. "guess" — the English product default, always repairable.
+ *
+ * The localStorage explicit flag adds a cross-window guard: the ESD and the
+ * main window share it, so neither adopts a backend value over a real pick.
+ * Demo mode is skipped entirely — its transient English appearance must not
+ * fight the backend push.
+ */
+export function adoptBackendLocale(language: unknown): void {
+  if (_localeSource === "explicit") return;
+  try {
+    const dm = getState().settings.demo_mode;
+    if (dm === true || dm === "true") return;
+    if (localStorage.getItem("encre-locale-explicit") === "1") return;
+  } catch {
+    return;
   }
-  if (t.startsWith("ja")) return "ja";
-  if (t.startsWith("ko")) return "ko";
-  if (t.startsWith("de")) return "de";
-  if (t.startsWith("tr")) return "tr";
-  if (t.startsWith("es")) return "es";
-  if (t.startsWith("pt")) return "pt";
-  if (t.startsWith("ar")) return "ar";
-  if (t.startsWith("he") || t.startsWith("iw")) return "he";
-  return "en";
+  if (typeof language !== "string") return;
+  if (!(LOCALES as readonly string[]).includes(language)) return;
+  if (currentLocale === language) return;
+  applyLocale(language as Locale);
+  _localeSource = "explicit";
 }
 
 type StringGetter = () => string;

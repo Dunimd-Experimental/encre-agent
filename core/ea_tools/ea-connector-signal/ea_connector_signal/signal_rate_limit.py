@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,35 +25,34 @@ from __future__ import annotations
 
 """Process-wide attachment rate-limit model for the Signal adapter.
 
-This module is the pacing half of Encre's Signal surface. It belongs to the
-Python gateway layer alongside
-:mod:`encre.gateway.platforms.signal` and
-:mod:`encre.gateway.platforms.signal_format`.
+This module is the pacing half of the Signal surface, sitting in the Python
+gateway layer alongside `encre.gateway.platforms.signal` and
+`encre.gateway.platforms.signal_format`.
 
 Signal-Server enforces a per-account attachment quota that signal-cli surfaces as
-``RateLimitException`` (HTTP 429) responses. Rather than discovering that limit
+`RateLimitException` (HTTP 429) responses. Rather than discovering that limit
 the hard way, this module keeps a token-bucket *model* of the server's capacity so
 bulk image delivery can self-throttle before sending. The server remains the
 source of truth: whenever the model drifts, Signal still returns 429s and the
-model recalibrates from the authoritative ``Retry-After`` hint.
+model recalibrates from the authoritative `Retry-After` hint.
 
 Producers:
-    * :meth:`encre.gateway.platforms.signal.SignalAdapter.send_multiple_images`
-      calls :meth:`SignalAttachmentScheduler.acquire` before each attachment
-      batch, :meth:`SignalAttachmentScheduler.report_rpc_duration` after a
-      successful send, and :meth:`SignalAttachmentScheduler.feedback` on a 429.
+    * `SignalAdapter.send_multiple_images` calls
+      `SignalAttachmentScheduler.acquire` before each attachment batch,
+      `SignalAttachmentScheduler.report_rpc_duration` after a successful send,
+      and `SignalAttachmentScheduler.feedback` on a 429.
 
-Concurrency model: concurrent :meth:`SignalAttachmentScheduler.acquire` calls
-serialise through an :class:`asyncio.Lock`, giving FIFO fairness across the agent
+Concurrency model: concurrent `SignalAttachmentScheduler.acquire` calls
+serialise through an `asyncio.Lock`, giving FIFO fairness across the agent
 sessions that share one signal-cli daemon inside a single process.
 
 Public API:
-    * :class:`SignalAttachmentScheduler` -- the token-bucket model.
-    * :func:`get_scheduler` -- process-wide singleton accessor.
-    * :class:`SignalRateLimitError` / :class:`SignalSchedulerError` -- typed
-      failures that let callers branch on rate-limit vs. misuse.
-    * :func:`_signal_send_timeout` / :func:`_format_wait` -- timeout and pacing
-      helpers used by the adapter's send path.
+    * `SignalAttachmentScheduler` -- the token-bucket model.
+    * `get_scheduler` -- process-wide singleton accessor.
+    * `SignalRateLimitError` / `SignalSchedulerError` -- typed failures that let
+      callers branch on rate-limit vs. misuse.
+    * `_signal_send_timeout` / `_format_wait` -- timeout and pacing helpers used
+      by the adapter's send path.
 """
 
 import asyncio
@@ -98,14 +97,14 @@ SIGNAL_RPC_ERROR_RATELIMIT = -5
 class SignalRateLimitError(Exception):
     """Raised when signal-cli reports that a send hit the attachment quota.
 
-    :meth:`encre.gateway.platforms.signal.SignalAdapter._rpc` raises this for
-    rate-limit responses, but only for callers that opted in with
-    ``raise_on_rate_limit=True``; other callers get a swallowed ``None`` so that
-    best-effort paths such as typing indicators are not interrupted.
+    `SignalAdapter._rpc` raises this for rate-limit responses, but only for
+    callers that opted in with ``raise_on_rate_limit=True``; other callers get a
+    swallowed ``None`` so that best-effort paths such as typing indicators are
+    not interrupted.
 
     The error carries the server-supplied per-token Retry-After window when
     signal-cli reports it (v0.14.3+). Callers feed that value back into
-    :meth:`SignalAttachmentScheduler.feedback` so the model re-derives its refill
+    `SignalAttachmentScheduler.feedback` so the model re-derives its refill
     rate from the authoritative source rather than guessing.
 
     Attributes:
@@ -129,7 +128,7 @@ class SignalRateLimitError(Exception):
 class SignalSchedulerError(Exception):
     """Raised for invalid use of the attachment scheduler.
 
-    Currently only :meth:`SignalAttachmentScheduler.acquire` raises it, when a
+    Currently only `SignalAttachmentScheduler.acquire` raises it, when a
     caller asks for more tokens than the bucket capacity can ever accumulate. Such
     a request would block forever, so it fails fast instead of hanging the event
     loop.
@@ -193,7 +192,7 @@ def _is_signal_rate_limit_error(err: Any) -> bool:
     across versions and code paths:
         * the typed ``RATELIMIT_ERROR`` code (signal-cli v0.14.3+, plain
           RateLimitException);
-        * legacy ``[429]`` / ``RateLimitException`` substrings;
+        * ``[429]`` / ``RateLimitException`` substrings;
         * libsignal-net's ``RetryLaterException`` / ``Retry after N seconds``
           wording, which leaks through ``AttachmentInvalidException`` when the
           limit is hit mid-upload. signal-cli never re-tags these as
@@ -280,26 +279,26 @@ class SignalAttachmentScheduler:
     hint the server sends with a 429. Before any 429 has been observed, the
     documented default of one token per four seconds applies.
 
-    This is deliberately a *model* and not an enforcement point: :meth:`acquire`
+    This is deliberately a *model* and not an enforcement point: `acquire`
     does not deduct tokens, and the bucket only moves when the caller reports a
-    real outcome via :meth:`report_rpc_duration` or :meth:`feedback`. That keeps
+    real outcome via `report_rpc_duration` or `feedback`. That keeps
     the simulation aligned with the server's timeline instead of drifting from it
     on optimistic accounting.
 
     Thread-safety: all state is mutated only while holding ``self._lock``. The
-    two read-only projections (:meth:`estimate_wait` and :method:`state`) are
-    lock-free on purpose, because they feed informational notices and a momentary
-    race against a concurrent acquire is harmless.
+    two read-only projections (`estimate_wait` and `state`) are lock-free on
+    purpose, because they feed informational notices and a momentary race
+    against a concurrent acquire is harmless.
 
-    Lifecycle: constructed via :func:`get_scheduler` (lazily, on first use) and
-    held for the process lifetime. :func:`_reset_scheduler` drops it for tests.
+    Lifecycle: constructed via `get_scheduler` (lazily, on first use) and
+    held for the process lifetime. `_reset_scheduler` drops it for tests.
 
     Attributes:
         capacity: Maximum tokens the bucket can hold.
         tokens: Tokens currently held; a float because refill accrues fractionally.
         refill_rate: Tokens per second, i.e. the reciprocal of the per-token
-            refill window. Recalibrated by :meth:`feedback`.
-        last_refill: :func:`time.monotonic` anchor for the last refill or report.
+            refill window. Recalibrated by `feedback`.
+        last_refill: `time.monotonic` anchor for the last refill or report.
         _lock: Serialises ``acquire`` and the mutating reports.
     """
 
@@ -315,10 +314,10 @@ class SignalAttachmentScheduler:
 
         Args:
             capacity: Maximum tokens the bucket can hold. Defaults to
-                :data:`SIGNAL_RATE_LIMIT_BUCKET_CAPACITY` (50).
+                `SIGNAL_RATE_LIMIT_BUCKET_CAPACITY` (50).
             default_retry_after: Per-token refill window in seconds used until the
                 server supplies an authoritative value. Defaults to
-                :data:`SIGNAL_RATE_LIMIT_DEFAULT_RETRY_AFTER` (4).
+                `SIGNAL_RATE_LIMIT_DEFAULT_RETRY_AFTER` (4).
         """
         self.capacity = float(capacity)
         self.tokens = float(capacity)
@@ -351,7 +350,7 @@ class SignalAttachmentScheduler:
         """Estimate seconds until ``n`` tokens would be available.
 
         Used to decide whether to post a user-facing pacing notice *before*
-        committing to an :meth:`acquire` that might block for a long time. The
+        committing to an `acquire` that might block for a long time. The
         estimate is computed against a projected bucket state rather than the
         stored value, so time elapsed since the last refill is accounted for.
 
@@ -381,7 +380,7 @@ class SignalAttachmentScheduler:
 
         No tokens are deducted here. The bucket is a read-only projection of
         server capacity, so the caller must report the real outcome afterwards:
-        :meth:`report_rpc_duration` on success, :meth:`feedback` on a 429.
+        `report_rpc_duration` on success, `feedback` on a 429.
 
         The simulation is imperfect when many coroutines request large uploads at
         once, because ``report_rpc_duration`` lags the actual server-side
@@ -399,7 +398,7 @@ class SignalAttachmentScheduler:
             The total seconds spent sleeping while waiting.
 
         Raises:
-            SignalSchedulerError: If ``n`` exceeds :attr:`capacity`, which the
+            SignalSchedulerError: If ``n`` exceeds `capacity`, which the
                 bucket can never satisfy and would therefore block forever.
         """
         if n <= 0:
@@ -431,7 +430,7 @@ class SignalAttachmentScheduler:
             if first_pass:
                 logger.info(
                     "Signal scheduler: pausing %.1fs for %d tokens "
-                    "(available=%.1f, deficit=%.1f, refill=%.4f/s 鈮?%.1fs/token)",
+                    "(available=%.1f, deficit=%.1f, refill=%.4f/s ≈%.1fs/token)",
                     wait, n, self.tokens, deficit,
                     self.refill_rate, 1.0 / self.refill_rate,
                 )
@@ -449,8 +448,8 @@ class SignalAttachmentScheduler:
         accumulate drift that eventually triggers 429s on batches the model
         believed were affordable.
 
-        ``last_refill`` advances to now so the next :meth:`acquire` or
-        :meth:`_refill` begins counting from this point rather than re-crediting
+        ``last_refill`` advances to now so the next `acquire` or
+        `_refill` begins counting from this point rather than re-crediting
         the upload interval.
 
         Args:
@@ -469,8 +468,7 @@ class SignalAttachmentScheduler:
         # Large slow uploads are worth surfacing at INFO; small ones stay DEBUG.
         logger.log(
             logging.INFO if rpc_duration > 10 and n_attachments > 5 else logging.DEBUG,
-            "Signal scheduler: RPC for %d att took %.1fs 鈥?"
-            "tokens %.1f 鈫?%.1f (deducted=%d, no upload refill credited, refill=%.4fs鈦宦?",
+            "Signal scheduler: RPC for %d att took %.1fs tokens %.1f →%.1f (deducted=%d, no upload refill credited, refill=%.4fs)",
             n_attachments, rpc_duration,
             token_before, self.tokens,
             n_attachments, self.refill_rate,
@@ -482,7 +480,7 @@ class SignalAttachmentScheduler:
         ``retry_after`` is the per-token refill window the server reports, and the
         server is authoritative, so ``refill_rate`` is re-derived from it. The
         bucket is then drained to zero and the clock re-anchored, which forces the
-        next :meth:`acquire` to wait out the drain the server implied rather than
+        next `acquire` to wait out the drain the server implied rather than
         optimistically assuming capacity.
 
         Args:
@@ -548,13 +546,13 @@ def get_scheduler() -> SignalAttachmentScheduler:
     instances start identically full so the outcome is equivalent.
 
     Returns:
-        The shared :class:`SignalAttachmentScheduler` singleton.
+        The shared `SignalAttachmentScheduler` singleton.
     """
     global _scheduler
     if _scheduler is None:
         _scheduler = SignalAttachmentScheduler()
         logger.info(
-            "Signal scheduler: created (capacity=%d tokens, refill=%.4f/s 鈮?%.1fs/token)",
+            "Signal scheduler: created (capacity=%d tokens, refill=%.4f/s ≈%.1fs/token)",
             int(_scheduler.capacity),
             _scheduler.refill_rate,
             1.0 / _scheduler.refill_rate,
@@ -563,7 +561,7 @@ def get_scheduler() -> SignalAttachmentScheduler:
 
 
 def _reset_scheduler() -> None:
-    """Drop the cached scheduler so the next :func:`get_scheduler` builds a fresh one.
+    """Drop the cached scheduler so the next `get_scheduler` builds a fresh one.
 
     Test-only helper. Never call from production paths, since it discards any
     calibrated refill rate and token state accumulated so far.

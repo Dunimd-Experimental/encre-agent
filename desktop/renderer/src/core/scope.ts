@@ -1,11 +1,11 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
+ * You may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -15,7 +15,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
@@ -40,9 +40,9 @@
  *              switch; never restored.
  *
  * Scope is DECLARED, never inferred from the mount node: `parent` only says
- * where the surface paints. Conflating the two is what made a theme-switch
- * confirm follow the active conversation, and it is why the per-surface close
- * lists in `cleanupContentArea()` could never be complete.
+ * where the surface paints. A surface's owner view and its mount node are
+ * independent concerns, and the per-surface close lists in
+ * `cleanupContentArea()` rely on that separation being explicit.
  *
  * This module must not import `core/state.js` or `ui/dialog.js`: both are
  * above it. The session id / panel id mirrors are pushed in via

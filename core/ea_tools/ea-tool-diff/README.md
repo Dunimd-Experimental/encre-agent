@@ -1,29 +1,26 @@
-# ea-tool-diff
+# Diff
 
-EA (Encre Agent) system-default diff tool.
+Compares text, files, or directories and returns a structured diff.
 
-| Field | Value |
-|-------|-------|
-| Tool | `diff` |
-| Tier | `system-default` (uninstallable) |
-| Package | `ea-tool-diff` |
-| Module | `ea_tool_diff` |
-| Author | Dunimd Team <dunimd@outlook.com> |
-| Version | 0.5.0 |
+## What it does
 
-Compares text, files, or directories and returns a structured diff with
-unified/context/JSON/HTML output, binary hash mode, and directory tree mode.
+A single `diff` tool producing unified diffs with optional statistics and patch views:
 
-## Layout
+- **text** — compare two text strings.
+- **file** — compare two files.
+- **directory** — compare two directory trees.
+- **statistics** — summary counts of insertions/deletions/changes.
 
-```
-ea-tool-diff/
-  pyproject.toml
-  README.md
-  ea_tool_diff/
-    __init__.py
-    tool.py           # diff_tool (build_tool)
-    plugin.py         # EncrePlugin manifest + create_plugin factory
-    skills/
-      tool-diff.md    # Skill instructions
-```
+It supports unified, context, JSON, and HTML output formats for text and file comparisons, and a SHA-256 binary diff for non-text files.
+
+## How to use
+
+The agent calls `diff` with `action`, the two inputs, and `output_format` (unified/context/JSON/HTML). Use it to review changes, generate patches, or summarize how two versions differ.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; stdlib only (`difflib`/`hashlib`). Dev extras: `pytest>=8`, `ruff>=0.5`.

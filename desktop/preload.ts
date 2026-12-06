@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -31,7 +31,19 @@
  * This keeps `nodeIntegration` disabled and `contextIsolation` enabled.
  */
 
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
+
+// Boot-time appearance handshake (locale/skin). Runs synchronously BEFORE any
+// page script: the main process holds the last renderer-reported values, so
+// the pre-paint inline script and initLocale() can restore the user's language
+// on the first frame even when renderer localStorage was lost (hard kill).
+let encreInitialAppearance: { locale: string; skin: string; localeKnown: boolean; interfaceSize: "medium" | "large" };
+try {
+  encreInitialAppearance = ipcRenderer.sendSync("appearance:get-sync");
+} catch {
+  encreInitialAppearance = { locale: "en", skin: "ink", localeKnown: false, interfaceSize: "medium" };
+}
+contextBridge.exposeInMainWorld("encreInitialAppearance", encreInitialAppearance);
 
 // Expose the curated, safe API surface to the renderer under `window.electronAPI`.
 contextBridge.exposeInMainWorld("electronAPI", {
@@ -40,6 +52,16 @@ contextBridge.exposeInMainWorld("electronAPI", {
   pickFiles: (): Promise<string[]> => ipcRenderer.invoke("pickFiles"),
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke("pickFolder"),
   pickDirectory: (): Promise<string | null> => ipcRenderer.invoke("pickDirectory"),
+  getDownloadsPath: (): Promise<string> => ipcRenderer.invoke("getDownloadsPath"),
+  // Absolute path of an OS-dropped File. The sandboxed renderer has no
+  // `File.path`, so resolve it through Electron's webUtils instead.
+  getPathForFile: (file: File): string => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return "";
+    }
+  },
   readFile: (filePath: string) =>
     ipcRenderer.invoke("readFile", filePath),
   statFile: (filePath: string): Promise<{ size: number; mtime: number; isDirectory: boolean } | null> =>
@@ -68,6 +90,12 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.invoke("fs:create-folder", parentDir, name),
   deletePath: (targetPath: string): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke("fs:delete", targetPath),
+  renamePath: (targetPath: string, newName: string): Promise<{ success: boolean; error?: string; path?: string; name?: string }> =>
+    ipcRenderer.invoke("fs:rename", targetPath, newName),
+  movePath: (sourcePath: string, targetDir: string): Promise<{ success: boolean; error?: string; path?: string }> =>
+    ipcRenderer.invoke("fs:move", sourcePath, targetDir),
+  revealPath: (targetPath: string): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke("fs:reveal", targetPath),
 
   getAppPath: (): Promise<string> => ipcRenderer.invoke("getAppPath"),
 
@@ -119,6 +147,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   // Files
   listDirectory: (dirPath: string): Promise<Array<{ name: string; isDirectory: boolean; isFile: boolean }>> =>
     ipcRenderer.invoke("listDirectory", dirPath),
+  // General-mode explorer root: <data>/sessions/<id>/files (created on demand),
+  // resolved by the main process so the tree binds it synchronously.
+  sessionFilesDir: (sessionId: string): Promise<string> =>
+    ipcRenderer.invoke("session-files-dir", sessionId),
   getDrives: (): Promise<string[]> =>
     ipcRenderer.invoke("getDrives"),
 
@@ -139,9 +171,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.invoke("gitPull", repoPath),
   gitBehind: (repoPath: string): Promise<{ behind: number; error?: string }> =>
     ipcRenderer.invoke("gitBehind", repoPath),
+  gitWorktreeList: (repoPath: string): Promise<{ worktrees?: Array<{ path: string; head?: string; branch?: string; detached?: boolean; bare?: boolean }>; error?: string }> =>
+    ipcRenderer.invoke("gitWorktreeList", repoPath),
+  gitWorktreeAdd: (repoPath: string, wtPath: string, branch?: string): Promise<{ output?: string; error?: string }> =>
+    ipcRenderer.invoke("gitWorktreeAdd", repoPath, wtPath, branch),
+  gitWorktreeRemove: (repoPath: string, wtPath: string, force?: boolean): Promise<{ output?: string; error?: string }> =>
+    ipcRenderer.invoke("gitWorktreeRemove", repoPath, wtPath, force),
 
   // Service
-  getServiceStatus: (): Promise<{ running: boolean; pid: number | null; port: number; error: string | null }> =>
+  getServiceStatus: (): Promise<{ running: boolean; pid: number | null; port: number; scheme: string; error: string | null }> =>
     ipcRenderer.invoke("getServiceStatus"),
   restartService: (): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke("restartService"),
@@ -180,6 +218,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
   traySkinUpdate: (skin: string): void => {
     ipcRenderer.send("tray-skin", skin);
+  },
+  appearanceInterfaceSize: (size: "medium" | "large"): void => {
+    ipcRenderer.send("appearance-interface-size", size);
   },
   trayPopupAction: (action: string | null, sessionId: string | null): void => {
     ipcRenderer.send("tray-popup-action", { action, sessionId });
@@ -246,7 +287,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.invoke("browser:get-bookmarks"),
   setBookmarks: (data: any): Promise<{ success: boolean }> =>
     ipcRenderer.invoke("browser:set-bookmarks", data),
-  addBookmark: (entry: { url: string; title: string }): Promise<{ success: boolean }> =>
+  addBookmark: (entry: { url: string; title: string; faviconUrl?: string }): Promise<{ success: boolean }> =>
     ipcRenderer.invoke("browser:add-bookmark", entry),
   removeBookmark: (url: string): Promise<{ success: boolean }> =>
     ipcRenderer.invoke("browser:remove-bookmark", url),
@@ -258,6 +299,29 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.invoke("browser:add-history-entry", entry),
   clearHistory: (): Promise<{ success: boolean }> =>
     ipcRenderer.invoke("browser:clear-history"),
+
+  // Browser downloads history
+  getBrowserDownloads: (): Promise<any[]> =>
+    ipcRenderer.invoke("browser:get-downloads"),
+  browserDownloadOpen: (id: string): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke("browser:download-open", id),
+  browserDownloadShow: (id: string): Promise<{ success: boolean }> =>
+    ipcRenderer.invoke("browser:download-show", id),
+  browserDownloadRemove: (id: string): Promise<{ success: boolean }> =>
+    ipcRenderer.invoke("browser:download-remove", id),
+  browserDownloadPause: (id: string): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke("browser:download-pause", id),
+  browserDownloadResume: (id: string): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke("browser:download-resume", id),
+  browserDownloadRetry: (id: string): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke("browser:download-retry", id),
+  backfillBookmarkIcon: (url: string): Promise<string | null> =>
+    ipcRenderer.invoke("browser:backfill-bookmark-icon", url),
+  onBrowserDownloadProgress: (callback: (rec: any) => void): (() => void) => {
+    const handler = (_e: unknown, rec: any) => callback(rec);
+    ipcRenderer.on("browser-download-progress", handler);
+    return () => ipcRenderer.removeListener("browser-download-progress", handler);
+  },
 
   exportFile: (options: { content: string; defaultName: string; filters: Array<{ name: string; extensions: string[] }> }): Promise<{ success: boolean; canceled?: boolean; filePath?: string; error?: string }> =>
     ipcRenderer.invoke("browser:export-file", options),
@@ -304,6 +368,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
 
   forwardToChild: (channel: string, ...args: any[]): void => {
     ipcRenderer.send("forward-to-child", channel, ...args);
+  },
+
+  /** Browser/ESD Edge-parity shortcuts relayed from the main process when a
+   *  guest webview (which swallows keyboard focus) matched a built-in key. */
+  onBrowserShortcut: (callback: (id: string) => void): (() => void) => {
+    const handler = (_event: any, id: string) => callback(id);
+    ipcRenderer.on("browser-shortcut-relay", handler);
+    return () => { ipcRenderer.removeListener("browser-shortcut-relay", handler); };
   },
 
   onChildEvent: (channel: string, callback: (data: any) => void): (() => void) => {
@@ -357,6 +429,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   clearLogs: (): Promise<{ success: boolean }> => ipcRenderer.invoke("clearLogs"),
 
   setWinKeyCapture: (enabled: boolean): Promise<void> => ipcRenderer.invoke("setWinKeyCapture", enabled),
+  setPreventSleep: (enabled: boolean): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke("setPreventSleep", enabled),
 
   onRestartProgress: (callback: (data: { progress: number }) => void): (() => void) => {
     const handler = (_event: any, data: any) => callback(data);
@@ -380,6 +454,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.send("agent-control", active),
   setAgentTakeover: (taken: boolean): void =>
     ipcRenderer.send("agent-takeover", taken),
+  // Task-completion OS notification (对话流 → 任务完成通知). Fire-and-forget:
+  // main renders the native toast and plays the platform's default sound.
+  taskCompleteNotify: (title: string, body: string): void =>
+    ipcRenderer.send("task-complete-notify", { title, body }),
   respondAgentControlRequest: (granted: boolean): void =>
     ipcRenderer.send("agent-control-request-respond", granted),
   onAgentControl: (callback: (state: { active: boolean; webContentsId: number | null; takenOver?: boolean; request?: string | null }) => void): (() => void) => {

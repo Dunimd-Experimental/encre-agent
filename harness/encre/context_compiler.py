@@ -43,6 +43,7 @@ explicit ``...[truncated N tokens]...`` marker.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -50,7 +51,6 @@ from enum import IntEnum
 from typing import Any
 
 from encre.logging_config import get_logger
-from encre.memory_index import RetrievedFragment
 from encre.utils.tokens import count_message_tokens, estimate_tokens
 
 logger = get_logger(__name__)
@@ -208,6 +208,18 @@ def _join_head_marker_tail(text: str, head_chars: int, tail_chars: int, marker: 
 
 
 @dataclass
+class RetrievedFragment:
+    """One retrieved past-session fragment handed to the context compiler."""
+
+    #: Session id the fragment was retrieved from.
+    doc_id: str
+    #: Relevance score reported by the retrieval layer.
+    score: float
+    #: Query-hit-centred excerpt of the session document.
+    snippet: str
+
+
+@dataclass
 class ContextInputs:
     """Candidate content and budget facts for one :func:`compile_context` call.
 
@@ -238,7 +250,7 @@ class ContextInputs:
     #: Tokens already consumed outside this compile (history, tools schema...).
     used_tokens: int = 0
     #: Model name for the shared token estimator.
-    model: str = "gpt-5.6"
+    model: str = ""
 
 
 @dataclass
@@ -255,6 +267,10 @@ class CompiledContext:
     truncated_tokens: dict[ContextSection, int] = field(default_factory=dict)
     #: Ordered ``(block_name, content)`` list for message-structure layers.
     blocks: list[tuple[str, str]] = field(default_factory=list)
+    #: Content hash per emitted block (post truncation).
+    block_hashes: dict[str, str] = field(default_factory=dict)
+    #: Blocks whose content differs from the previous compile, in emit order.
+    changed_blocks: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def total_tokens(self) -> int:
@@ -332,17 +348,24 @@ def _keep_newest_messages(
     return kept, acc, max(dropped, 0)
 
 
-def compile_context(inputs: ContextInputs) -> CompiledContext:
+def compile_context(
+    inputs: ContextInputs,
+    previous_hashes: dict[str, str] | None = None,
+) -> CompiledContext:
     """Compile candidate content into a budgeted, priority-ordered context.
 
     Args:
         inputs: Candidate content and budget facts (see :class:`ContextInputs`).
+        previous_hashes: Block hashes from the previous compile.  When given,
+            ``changed_blocks`` lists the emitted blocks whose content differs
+            from that snapshot; callers must not run a second change detector.
 
     Returns:
         A :class:`CompiledContext` with the assembled text, kept history
-        messages, per-section token accounting and the ordered block list.
+        messages, per-section token accounting, the ordered block list and
+        the per-block hashes / change set.
     """
-    model = inputs.model or "gpt-5.6"
+    model = inputs.model
     if inputs.context_window > 0:
         total_budget = max(
             inputs.context_window - max(inputs.used_tokens, 0),
@@ -417,47 +440,50 @@ def compile_context(inputs: ContextInputs) -> CompiledContext:
             compiled.truncated_tokens[ContextSection.RECENT_HISTORY] = dropped
     compiled.messages = kept_messages
 
-    # Assemble blocks in priority order.
+    # Assemble blocks in priority order and fingerprint them.  This is the
+    # single change-detection implementation: the prompt phase consumes
+    # ``changed_blocks`` instead of hashing blocks a second time.
     compiled.blocks = rendered
     compiled.text = "\n\n".join(content for _, content in compiled.blocks)
+    previous = previous_hashes or {}
+    for name, content in compiled.blocks:
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        compiled.block_hashes[name] = digest
+        if previous.get(name) != digest:
+            compiled.changed_blocks.append((name, content))
     return compiled
 
 
-def compile_steering_messages(
-    items: Iterable[dict[str, Any]],
-    budget_tokens: int = STEERING_INJECTION_BUDGET_TOKENS,
-) -> list[str]:
-    """Format and budget a batch of drained steering inbox items.
+class ContextCompiler:
+    """Stateful entry point for the context pipeline.
 
-    The compiler owns the steering injection format
-    (``[steering|<source>] <text>``) and the token budget of a steering
-    batch; callers only transport the returned content strings.  Items
-    within budget keep their original format, so behaviour is unchanged
-    unless a message actually overflows.
-
-    Args:
-        items: Drained inbox items (``{"text": ..., "source": ...}``).
-        budget_tokens: Total token budget for the whole batch.
-
-    Returns:
-        One content string per input item (same order); empty strings
-        mark items the caller should skip (blank text).
+    The pure :func:`compile_context` step owns ordering, budgets and
+    truncation; this wrapper owns the cross-turn block snapshot so change
+    detection lives here instead of in a separate renderer.  One instance
+    per loop: :meth:`compile` returns the deltas since the previous call and
+    :meth:`reset` forces the next call to treat every block as changed
+    (used after a history rewrite).
     """
-    items = list(items)
-    if not items:
-        return []
-    per_item = max(budget_tokens // len(items), STEERING_MESSAGE_MIN_BUDGET_TOKENS)
-    out: list[str] = []
-    for item in items:
-        text = str(item.get("text") or "").strip()
-        if not text:
-            out.append("")
-            continue
-        source = str(item.get("source") or "steering")
-        content = f"[steering|{source}] {text}"
-        kept, _ = truncate_to_budget(content, per_item)
-        out.append(kept)
-    return out
+
+    def __init__(self, builder: Any = None) -> None:
+        self.builder = builder
+        self._previous_hashes: dict[str, str] = {}
+
+    def reset(self) -> None:
+        """Forget the previous snapshot so the next compile re-emits all blocks."""
+        self._previous_hashes.clear()
+
+    def compile(self, inputs: ContextInputs) -> CompiledContext:
+        """Compile ``inputs`` and advance the snapshot to this result.
+
+        The snapshot is merged, not replaced: a block that is absent for one
+        turn keeps its previous hash, so an unchanged block that reappears is
+        not re-emitted as if it were new (the frozen system prompt already
+        carries it).
+        """
+        compiled = compile_context(inputs, previous_hashes=self._previous_hashes)
+        self._previous_hashes.update(compiled.block_hashes)
+        return compiled
 
 
 # ── Context usage statistics ─────────────────────────────────────────────────
@@ -505,10 +531,13 @@ def compute_context_usage(
 
     Categories mirror what the frontend context-usage display needs:
     system prompt, conversation messages, tools (split into builtin /
-    MCP / plugin / sub-agent segments) and skills.  Segment counts are
-    logical attributions measured from their producer payloads, so
-    ``skills_tokens`` may overlap blocks that physically live inside the
-    system message or a context-update message.
+    MCP / plugin / sub-agent segments) and skills.  The four top-level
+    segments are an exact partition of one request: the skill surface is
+    physically embedded in the system prompt, so it is subtracted from
+    ``system_prompt_tokens`` and reported under ``skills_tokens``.  This
+    keeps ``system + skills + messages + tools == total_tokens`` -- the
+    UI draws each segment as a share of that total, and any overlap makes
+    the bar and the row percentages overshoot 100%.
 
     Args:
         system_prompt: Final system message string sent this turn.
@@ -528,6 +557,11 @@ def compute_context_usage(
     """
     sys_tokens = estimate_tokens(system_prompt or "", model) if system_prompt else 0
     msg_tokens = count_message_tokens(messages, model) if messages else 0
+    skills_tokens = estimate_tokens(skills_text, model) if skills_text else 0
+    # The skill surface lives inside the system prompt: report it as its own
+    # segment and remove it from the system figure so the four segments stay
+    # mutually exclusive.
+    system_only = max(0, sys_tokens - skills_tokens) if skills_tokens else sys_tokens
 
     segments = {"builtin": 0, "mcp": 0, "plugin": 0, "subagents": 0}
     for tool in tools or []:
@@ -539,12 +573,11 @@ def compute_context_usage(
         segments[tool_segment(name)] += estimate_tokens(serialized, model)
     tools_total = sum(segments.values())
 
-    skills_tokens = estimate_tokens(skills_text, model) if skills_text else 0
-    total = sys_tokens + msg_tokens + tools_total
+    total = system_only + skills_tokens + msg_tokens + tools_total
     free = (context_window - total) if context_window > 0 else None
     return {
         "context_window": int(context_window),
-        "system_prompt_tokens": int(sys_tokens),
+        "system_prompt_tokens": int(system_only),
         "messages_tokens": int(msg_tokens),
         "tools_tokens": {
             "total": int(tools_total),
@@ -557,3 +590,43 @@ def compute_context_usage(
         "total_tokens": int(total),
         "free_tokens": (int(free) if free is not None else None),
     }
+
+
+def adjust_context_usage_for_messages(
+    usage: dict[str, Any] | None,
+    messages: list[dict[str, Any]] | None,
+    model: str = "",
+    message_tokens: int | None = None,
+) -> dict[str, Any] | None:
+    """Refresh the ``messages`` segment of a cached usage breakdown.
+
+    The prompt phase measures the composition once per run, but messages
+    keep growing (tool calls) and compaction shrinks them.  Re-counting just
+    the message segment keeps the gauge honest without paying for a full
+    system/tool re-serialisation on every turn.
+
+    Args:
+        usage: Previously computed breakdown (``None`` is returned as-is).
+        messages: Current model-context messages.
+        model: Model name for the estimator.
+        message_tokens: Pre-computed message tokens, when the caller already
+            counted them (avoids a second pass over a large history).
+
+    Returns:
+        A new breakdown dict, or ``None`` when *usage* is empty.
+    """
+    if not usage:
+        return None
+    new_messages = (
+        int(message_tokens) if message_tokens is not None
+        else count_message_tokens(messages or [], model)
+    )
+    old_messages = int(usage.get("messages_tokens", 0) or 0)
+    total = int(usage.get("total_tokens", 0) or 0) + (new_messages - old_messages)
+    total = max(0, total)
+    updated = dict(usage)
+    updated["messages_tokens"] = new_messages
+    updated["total_tokens"] = total
+    window = int(usage.get("context_window", 0) or 0)
+    updated["free_tokens"] = (window - total) if window > 0 else None
+    return updated

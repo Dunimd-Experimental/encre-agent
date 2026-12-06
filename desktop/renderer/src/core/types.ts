@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -31,6 +31,7 @@
  */
 
 import type { PluginContribution } from "../features/plugin_contributions.js";
+import type { ModuleRows, SessionTracePayload, SurveyPayload } from "../features/datacenter/types.js";
 
 export type ServerEvent =
   | TextDelta
@@ -51,9 +52,6 @@ export type ServerEvent =
   | ConfiguredEvent
   | TelemetryEvent
   | PlanUpdate
-  | PlanProposal
-  | PlanModeChanged
-  | PlanResolved
   | ArtifactsUpdate
   | AssistantBoundaryEvent
   | CompactStartingEvent
@@ -68,6 +66,7 @@ export type ServerEvent =
   | ArchivedSessionsList
   | ConfigData
   | ConfigPatch
+  | SessionFilesDirEvent
   | ModelsUpdated
   | ModelsFetched
   | ModelValidated
@@ -76,6 +75,7 @@ export type ServerEvent =
   | SkillsList
   | SkillDetail
   | SkillFile
+  | PluginReadme
   | SkillInstalled
   | SkillInstallError
   | SkillUninstalled
@@ -93,6 +93,11 @@ export type ServerEvent =
   | DataExportProgress
   | DataImportProgress
   | DataImportDone
+  | DataCenterSurveyEvent
+  | DataCenterRowsEvent
+  | DataCenterTraceEvent
+  | EokStatusEvent
+  | EokVetoEvent
   | SessionRenamed
   | SubAgentsUpdated
   | WorkspaceOpened
@@ -103,9 +108,11 @@ export type ServerEvent =
   | MemoryList
   | MemoryGraph
   | MemoryDetailEvent
+  | EvolutionEventFrame
+  | EokMessageFrame
   | GlobalRulesList
   | ProjectRulesList
-  | ProjectHooksList
+  | ModeHooksList
   | GlobalRuleSaved
   | GlobalRuleDeleted
   | GlobalRuleContentEvent
@@ -144,7 +151,7 @@ export type ServerEvent =
   | ContextUsageEvent
   | ReferencesUpdateEvent
   | SpecUpdateEvent
-  | PlanReviewEvent
+  | ReviewEvent
   | ModeChanged
    | CommandChanged
    | PluginChanged
@@ -152,6 +159,8 @@ export type ServerEvent =
    | PluginInstallError
    | PluginUninstalled
    | PluginUninstallError
+   | PluginConfigLoaded
+   | PluginConfigSaved
    | MarketInstalled
    | MarketInstallError
    | MarketCatalog
@@ -300,7 +309,7 @@ export function defaultSearchFilter(): SearchFilter {
 export interface SearchResults {
   type: "search_results";
   results: SearchResultEntry[];
-  /** Echo of the client's `ClientSearch.seq`; undefined for legacy servers. */
+  /** Echo of the client's `ClientSearch.seq`; undefined for servers that predate it. */
   seq?: number;
 }
 
@@ -410,6 +419,10 @@ export interface SessionReady {
   branches?: BranchMeta[];
   active_branch_id?: string;
   state?: SessionState;
+  /** Persisted slash-command mode replayed with the open (goal/spec/""). */
+  mode?: string;
+  paused?: boolean;
+  drive?: SlashDriveConfig | null;
   /** True when the transcript is longer than the tail shipped here; the rest
    *  follows in a ``session_history_backfill`` frame right behind. */
   has_earlier_history?: boolean;
@@ -419,11 +432,11 @@ export interface SessionReady {
 }
 
 /**
- * Generic sharded bulk-data channel, shared by EVERY large backend payload
- * (session history today; memory graph, file listings, ... tomorrow).
- * ``data_begin`` carries only small metadata, the items arrive in ordered
- * ``data_shard`` frames, ``data_end`` completes the topic. The renderer
- * routes topics by "<kind>:<scope>:<what>".
+ * Generic sharded bulk-data channel, shared by every large backend payload
+ * (session history, memory graph, file listings, ...). ``data_begin`` carries
+ * only small metadata, the items arrive in ordered ``data_shard`` frames,
+ * ``data_end`` completes the topic. The renderer routes topics by
+ * "<kind>:<scope>:<what>".
  */
 export interface DataBegin {
   type: "data_begin";
@@ -485,7 +498,7 @@ export interface UsageStatsSessionEntry {
   tool_calls: number;
   first_active: number;
   /** Timestamp of the session's most recent activity. Falls back to
-   *  `first_active` when the backend predates this field. */
+   *  `first_active` when the backend does not provide a value. */
   last_active?: number;
 }
 
@@ -494,6 +507,10 @@ export interface UsageStatsData {
   total_tokens: number;
   total_input_tokens: number;
   total_output_tokens: number;
+  /** Tokens served from the provider's prompt cache (aggregated). */
+  total_cache_hit_tokens: number;
+  /** ``total_cache_hit_tokens / total_input_tokens``; 0 when nothing cached. */
+  cache_hit_rate: number;
   total_tool_calls: number;
   tool_call_breakdown: Record<string, number>;
   model_breakdown: Record<string, {
@@ -602,8 +619,7 @@ export interface AutomationStreamEvent {
 /** The client→server message union sent over the WebSocket. */
 export type ClientMessage =
   | ClientRun
-  | ClientQueueList
-  | ClientQueuePop
+  | ClientQueueList  | ClientQueuePop
   | ClientQueueRemove
   | ClientQueueMove
   | ClientQueueSteer
@@ -626,9 +642,12 @@ export type ClientMessage =
   | ClientUninstallSkill
   | ClientGetSkillDetail
   | ClientGetSkillFile
+  | ClientGetPluginReadme
   | ClientUpdateSkill
   | ClientUpdateMCP
   | ClientUpdateAgent
+  | ClientPluginConfigGet
+  | ClientPluginConfigSet
   | ClientSearch
   | ClientRollbackLog
   | ClientRollbackCheckout
@@ -640,6 +659,11 @@ export type ClientMessage =
   | ClientExportSessionsBatch
   | ClientExportData
   | ClientImportData
+  | ClientDataCenterSurvey
+  | ClientDataCenterModule
+  | ClientDataCenterSession
+  | ClientEokStatus
+  | ClientEokVeto
   | ClientRenameSession
   | ClientArchiveSession
   | ClientUnarchiveSession
@@ -657,19 +681,25 @@ export type ClientMessage =
   | ClientGetMemoryDetail
   | ClientListGlobalRules
   | ClientListProjectRules
+  | ClientListModeHooks
+  | ClientSaveModeHook
+  | ClientDeleteModeHook
+  | ClientSaveWorkspaceHook
+  | ClientDeleteWorkspaceHook
+  | ClientUpdateWorkspaceHooks
   | ClientSaveGlobalRule
   | ClientDeleteGlobalRule
   | ClientGetGlobalRuleContent
   | ClientGetProfile
   | ClientRespondPermission
   | ClientRespondTakeover
-  | ClientRespondPlan
   | ClientPluginConfirm
-  | ClientPlanApprove
-  | ClientPlanReject
+  | ClientPluginConfigure
+ 
+ 
   | ClientRespondQuestion
-  | ClientSetPlanMode
   | ClientSetMode
+  | ClientSetModeRunState
   | ClientSetCdpUrl
   | ClientRetry
   | ClientSwitchBranch
@@ -763,6 +793,9 @@ export interface PluginDisableAction {
 export interface MarketInstallAction {
   type: "market_install";
   name: string;
+  /** Optional exact release from the index's version history; empty
+   *  installs the index's newest pinned version. */
+  version?: string;
 }
 
 /**
@@ -775,6 +808,8 @@ export interface PluginUiResult {
   kind: string;
   plugin: string;
   action: string;
+  /** Echo of the request id when the action carried one. */
+  request_id?: string;
   ok: boolean;
   data?: unknown;
 }
@@ -920,6 +955,17 @@ export interface ClientNewSession {
 
 export interface ClientGetConfig {
   type: "get_config";
+  /** Explicit target session: the backend resolves the config snapshot (and
+   *  the per-session files directory) for THIS session instead of the
+   *  connection-bound one, so a panel asking about a viewed session always
+   *  gets that session's data even when the socket binding has drifted. */
+  session_id?: string;
+}
+
+export interface ClientGetSessionFilesDir {
+  type: "get_session_files_dir";
+  /** The session whose files directory the caller wants. */
+  session_id: string;
 }
 
 export interface ClientUpdateProviders {
@@ -943,6 +989,8 @@ export interface ClientFetchModels {
   backend_type: string;
   api_key: string;
   base_url: string;
+  /** Extra auth headers some gateways require (merged into the request). */
+  headers?: Record<string, string>;
 }
 
 export interface ClientValidateModel {
@@ -993,6 +1041,13 @@ export interface ClientGetSkillDetail {
   name: string;
 }
 
+/** Read an installed plugin package's own README (the market detail page's
+ *  About tab).  Answered once with `plugin_readme`. */
+export interface ClientGetPluginReadme {
+  type: "get_plugin_readme";
+  name: string;
+}
+
 /** Read one file inside a skill's own directory (its `references/…` docs,
  *  templates, scripts).  `SKILL.md` is only the entry point of the package. */
 export interface ClientGetSkillFile {
@@ -1004,6 +1059,28 @@ export interface ClientGetSkillFile {
 export interface ClientUpdateMCP {
   type: "update_mcp";
   mcp_servers: MCPServerConfig[];
+}
+
+export interface ClientPluginConfigGet {
+  type: "plugin_config_get";
+  key: string;
+}
+
+export interface ClientPluginConfigSet {
+  type: "plugin_config_set";
+  key: string;
+  value?: unknown;
+}
+
+export interface ServerPluginConfigLoaded {
+  type: "plugin_config_loaded";
+  key: string;
+  value?: unknown;
+}
+
+export interface ServerPluginConfigSaved {
+  type: "plugin_config_saved";
+  key: string;
 }
 
 export interface ClientUpdateAgent {
@@ -1079,6 +1156,28 @@ export interface ClientImportData {
   request_id?: string;
 }
 
+/** Ask for the data-center survey: files/bytes per category and module,
+ *  observed directly on the data root. Answered once with `datacenter_survey`. */
+export interface ClientDataCenterSurvey {
+  type: "datacenter_survey";
+}
+
+/** Ask for one data-center module's records (registry id: alphanumerics +
+ *  underscore). Answered once with `datacenter_rows`. */
+export interface ClientDataCenterModule {
+  type: "datacenter_module";
+  module_id: string;
+}
+
+/** Ask for one session's read-only conversation trace. Omitting `turn`
+ *  requests the overview; a turn index requests that turn's full messages.
+ *  Answered once with `datacenter_trace`. */
+export interface ClientDataCenterSession {
+  type: "datacenter_session";
+  session_id: string;
+  turn?: number;
+}
+
 export interface ClientRenameSession {
   type: "rename_session";
   session_id: string;
@@ -1146,9 +1245,12 @@ export interface WorkspaceConfig {
    *  index) so it survives provider edits and restarts; every conversation
    *  in the workspace resolves it to the same model. */
   active_model?: { model_id: string; backend_type: string; base_url: string } | null;
-  /** Per-file enable toggles for workspace context files. Absent key = enabled;
-   *  `{ "CLAUDE.md": false }` disables a file so its contents never reach the model. */
-  context_files?: Record<string, boolean> | null;
+  /** Project-level system prompt; null/absent = inherit the global one. */
+  system_prompt?: string | null;
+  /** Default permission mode for new sessions in this workspace. */
+  permission_mode?: string | null;
+  /** App-language override applied to this workspace's sessions. */
+  language?: string | null;
   permissions?: Record<string, unknown> | null;
   mcp?: Record<string, unknown> | null;
 }
@@ -1161,6 +1263,8 @@ export interface ClientGetWorkspaceConfig {
 export interface ClientSaveWorkspaceConfig {
   type: "save_workspace_config";
   path: string;
+  /** Initial display name, used only when this save registers a new workspace. */
+  name?: string;
   config: WorkspaceConfig;
 }
 
@@ -1168,8 +1272,6 @@ export interface WorkspaceConfigResponse {
   type: "workspace_config";
   path: string;
   config: WorkspaceConfig;
-  /** Which context files (AGENTS.md / CLAUDE.md) exist in this workspace. */
-  files?: Record<string, boolean>;
 }
 
 export interface ClientUpdateSubAgents {
@@ -1192,6 +1294,9 @@ export interface ModelConfigMeta {
   name: string;
   model_id: string;
   backend_type: string;
+  /** OpenAI-family wire protocol: "openai-responses" (default) or
+   *  "openai-chat".  Empty/omitted = the backend family default. */
+  protocol?: string;
   api_key: string;
   base_url: string;
   max_tokens: number;
@@ -1212,7 +1317,11 @@ export interface ModelConfigMeta {
 export interface ProviderModelMeta {
   name: string;
   model_id: string;
-  max_tokens: number;
+  /** OpenAI-family wire protocol override ("openai-responses" |
+   *  "openai-chat"); omitted = backend family default. */
+  protocol?: string;
+  /** Omitted when the catalog/user did not specify an output budget. */
+  max_tokens?: number;
   context_window?: number;
   enabled: boolean;
   multimodal: boolean;
@@ -1229,7 +1338,7 @@ export interface ProviderModelMeta {
   validated_key?: string;
 }
 
-/** One service provider (服务商): credentials + all custom models under it. */
+/** One service provider: credentials plus all custom models under it. */
 export interface ProviderConfigMeta {
   backend_type: string;
   /** User-defined display name (custom providers only; must be unique). */
@@ -1241,8 +1350,8 @@ export interface ProviderConfigMeta {
   /** Provider master switch.  When false every model under this provider is
    *  treated as unavailable, without altering the individual model flags. */
   enabled?: boolean;
-  /** Legacy provider-level sampling overrides (old configs only).  Superseded
-   *  by the per-model fields; kept so old persisted data still loads. */
+  /** Provider-level sampling overrides, read by configs that predate the
+   *  per-model fields; every current config sets sampling per model instead. */
   temperature?: number;
   top_p?: number;
   top_k?: number;
@@ -1418,9 +1527,9 @@ export interface SessionEntryData {
   preview?: string;
   name?: string;
   channel?: string;
-  /** Structured platform origin (Phase 5).  Undefined for desktop/normal
-   *  sessions; populated for adapter-sourced sessions.  Falls back to
-   *  ``channel`` for backward compatibility when absent. */
+  /** Structured platform origin of an adapter-sourced session. Undefined for
+   *  desktop/normal sessions; populated for adapter-sourced sessions. Falls
+   *  back to ``channel`` when absent. */
   source?: SessionSource;
   message_count?: number;
   metadata?: Record<string, unknown>;
@@ -1460,6 +1569,17 @@ export interface ConfigPatch {
   config: Record<string, unknown>;
 }
 
+/**
+ * Reply to a dedicated `get_session_files_dir` request: the absolute
+ * per-session files directory, addressed to the session the renderer asked
+ * about — no config-snapshot layers in between that could drop it.
+ */
+export interface SessionFilesDirEvent {
+  type: "session_files_dir";
+  session_id: string;
+  path: string;
+}
+
 export interface ModelsUpdated {
   type: "models_updated";
   models: ModelConfigMeta[];
@@ -1482,6 +1602,8 @@ export interface ModelValidated {
   reasoning_levels?: string[];
   /** Verified per-endpoint capability map (incl. "reasoning"). */
   capabilities?: Record<string, string>;
+  /** Context window resolved by the backend during validation. */
+  context_window?: number;
 }
 
 export interface ModelValidationError {
@@ -1514,6 +1636,15 @@ export interface SkillDetail {
    *  reads.  Empty when the package ships nothing besides `SKILL.md`. */
   files?: string[];
   body?: string;
+  error?: string;
+}
+
+/** Reply to `get_plugin_readme`: the package's root README text.  An empty
+ *  body means the package ships none — the About tab shows a quiet note. */
+export interface PluginReadme {
+  type: "plugin_readme";
+  name: string;
+  body: string;
   error?: string;
 }
 
@@ -1635,6 +1766,99 @@ export interface DataImportDone {
   kept: number;
 }
 
+/** Reply to `datacenter_survey`: the per-category/per-module statistics, or
+ *  `null` survey + non-empty `error` when the scan failed. */
+export interface DataCenterSurveyEvent {
+  type: "datacenter_survey";
+  survey: SurveyPayload | null;
+  error: string;
+}
+
+/** Reply to `datacenter_module`: one module's records (`id` echoes the
+ *  requested module), or `null` data + non-empty `error` on rejection. */
+export interface DataCenterRowsEvent {
+  type: "datacenter_rows";
+  module_id: string;
+  data: (ModuleRows & { id: string }) | null;
+  error: string;
+}
+
+/** Reply to `datacenter_session`: one session's trace overview or turn
+ *  detail, or `null` data + non-empty `error` on rejection. */
+export interface DataCenterTraceEvent {
+  type: "datacenter_trace";
+  session_id: string;
+  data: SessionTracePayload | null;
+  error: string;
+}
+
+/** Ask for the Eok self-evolution status snapshot. Answered once with
+ *  `eok_status`. */
+export interface ClientEokStatus {
+  type: "eok_status";
+}
+
+/** Apply the user's veto over one self-evolution decision: `task_id`
+ *  targets a pending/landed arbitration task, `entry_id` vetoes one memory
+ *  node directly. Answered once with `eok_veto`. */
+export interface ClientEokVeto {
+  type: "eok_veto";
+  task_id?: string;
+  entry_id?: string;
+  reason?: string;
+}
+
+/** Read or change the Eok authorization package: `get` snapshots it,
+/** One pending arbitration decision from the `eok_status` snapshot; its
+ *  `task_id` is the handle an `eok_veto` aims at. */
+export interface EokPendingTask {
+  task_id: string;
+  kind: string;
+  status: string;
+  created_at: number;
+  attempts: number;
+  subject: Record<string, unknown>;
+}
+
+/** Reply to `eok_status`: the self-evolution snapshot (engine liveness,
+ *  Eok governor heartbeat and work log, queued duties, pending arbitration
+ *  tasks), or `null` status + non-empty `error` when the engine is not
+ *  running. */
+export interface EokStatusEvent {
+  type: "eok_status";
+  status: {
+    engine?: Record<string, unknown>;
+    governor?: {
+      running?: boolean;
+      tick_seconds?: number | null;
+      runs?: EokRunRecord[];
+    } & Record<string, unknown>;
+    pending_tasks?: EokPendingTask[];
+    control_requests?: Record<string, unknown>[];
+  } | null;
+  error: string;
+}
+
+/** One row of the Eok work log (what a self-run actually did). */
+export interface EokRunRecord {
+  at?: number;
+  kind?: string;
+  reason?: string;
+  status?: string;
+  session_id?: string;
+  skill_id?: string;
+  maintenance?: Record<string, number>;
+  arbitration?: Record<string, number>;
+}
+
+/** Reply to `eok_veto`: the veto outcome (ok/stage/restored/archived/
+ *  detail), or `null` result + non-empty `error` on rejection. */
+export interface EokVetoEvent {
+  type: "eok_veto";
+  result: { ok?: boolean; stage?: string; restored?: string[]; archived?: string[]; detail?: string } | null;
+  error: string;
+}
+
 export interface SessionRenamed {
   type: "session_renamed";
   session_id: string;
@@ -1718,6 +1942,45 @@ export interface ClientListProjectRules {
   type: "list_project_rules";
 }
 
+export interface ClientListModeHooks {
+  type: "list_mode_hooks";
+  scope?: string;
+}
+
+export interface ClientSaveModeHook {
+  type: "save_mode_hook";
+  scope: string;
+  hook: Partial<ModeHookEntry> & { command: string; event_type: string };
+}
+
+export interface ClientDeleteModeHook {
+  type: "delete_mode_hook";
+  scope: string;
+  hook_id: string;
+}
+
+/** Save one hook inside a single workspace's bucket. */
+export interface ClientSaveWorkspaceHook {
+  type: "save_workspace_hook";
+  workspace: string;
+  hook: Partial<ModeHookEntry> & { command: string; event_type: string };
+}
+
+/** Delete one hook from a single workspace's bucket. */
+export interface ClientDeleteWorkspaceHook {
+  type: "delete_workspace_hook";
+  workspace: string;
+  hook_id: string;
+}
+
+/** Add, enable/disable or remove a whole workspace bucket. */
+export interface ClientUpdateWorkspaceHooks {
+  type: "update_workspace_hooks";
+  workspace: string;
+  enabled?: boolean;
+  remove?: boolean;
+}
+
 export interface ClientSaveGlobalRule {
   type: "save_global_rule";
   name: string;
@@ -1745,6 +2008,44 @@ export interface MemoryDetailEvent {
   error?: string;
 }
 
+// ── Self-evolution surface ──────────────────────────────────────────────────
+
+/** One mirrored live evolution event (autonomy_run / arbitration_verdict /
+ *  memory_candidate), pushed to every renderer.  The request/response plane
+ *  for evolution data stays on the admin HTTP channel (/evolution/*), which
+ *  the settings panel already uses -- WS carries only this live push. */
+export interface EvolutionEventFrame {
+  type: "evolution_event";
+  kind: string;
+  session_id: string;
+  payload: Record<string, any> | null;
+}
+
+/** Bounded in-state log of recent evolution events (drives the live
+ *  refresh of the evolution graph editor while it is open). */
+export interface EvolutionEventRecord {
+  kind: string;
+  session_id: string;
+  payload: Record<string, any> | null;
+  ts: number;
+}
+
+// ── Eok proactive surface ───────────────────────────────────────────────────
+
+/** One proactive Eok message pushed by the backend from a background Eok
+ *  session.  Flat JSON payload.  The frame is rendered exactly like an
+ *  ordinary assistant message for its own conversation; ``session_id`` is that
+ *  conversation, so the usual session-scope rules apply unchanged. */
+export interface EokMessageFrame {
+  type: "eok_message";
+  session_id: string;
+  text: string;
+  /** task_progress | memory_followup | environment_event | system */
+  kind: string;
+  evidence?: Record<string, any> | null;
+  ts?: number;
+}
+
 export interface GlobalRulesList {
   type: "global_rules_list";
   rules: GlobalRuleEntry[];
@@ -1769,26 +2070,68 @@ export interface ProjectRuleEntry {
   modified: number;
 }
 
-export interface ProjectHooksList {
-  type: "project_hooks_list";
-  hooks: ProjectHookEntry[];
+/** Hook scopes the settings page can manage.  ``idle`` is internal and
+ *  deliberately absent — it reuses whatever ``general`` holds.  Every other
+ *  mode owns its own bucket, workspace included. */
+export type ModeHookScope = "general" | "workspace" | "automation";
+
+/** Where a project hook lives on disk, so an edit rewrites that exact group. */
+export interface ModeHookSource {
+  file: string;
+  event: string;
+  matcher: string;
 }
 
-export interface ProjectHookEntry {
-  handler_id: string;
+/** One editable hook entry in the unified, mode-scoped store. */
+export interface ModeHookEntry {
+  id: string;
   event_type: string;
-  source_path: string;
   matcher: string;
-  command: string;
   hook_type: string;
+  command: string;
   timeout_ms: number;
+  enabled: boolean;
+  name: string;
+  /** Present on workspace entries (they come from the project's own files). */
+  source?: ModeHookSource;
+  /** Edit only: the source the entry had before this edit, so it can be moved. */
+  previous_source?: ModeHookSource;
+  /** Edit only: the command the entry had before this edit, used to find it on disk. */
+  previous_command?: string;
+}
+
+export interface ModeHooksList {
+  type: "mode_hooks_list";
+  scopes: string[];
+  hooks: Record<string, ModeHookEntry[]>;
+  /** Work-mode buckets: one row per configured workspace. */
+  workspaces?: ModeHookWorkspace[];
+}
+
+/** One workspace as the work-mode list shows it: a bucket plus its files. */
+export interface ModeHookWorkspace {
+  /** Absolute workspace path — the bucket key. */
+  path: string;
+  /** Folder name, used as the row title. */
+  name: string;
+  /** Bucket master switch, like a provider's master switch. */
+  enabled: boolean;
+  /** Hooks configured in the app for this workspace. */
+  hooks: ModeHookEntry[];
+  /** Hooks the project declares in its own files (read-only here). */
+  project_hooks?: ModeHookEntry[];
+  /** The file new project hooks land in. */
+  hook_file?: string;
+  /** True for the project this connection currently has open. */
+  current?: boolean;
+  /** False when the row is the open project and has no stored bucket yet. */
+  exists?: boolean;
 }
 
 export interface GlobalRuleSaved {
   type: "global_rule_saved";
   name: string;
 }
-
 export interface GlobalRuleDeleted {
   type: "global_rule_deleted";
   name: string;
@@ -1957,27 +2300,20 @@ export interface ClientPluginConfirm {
   approved: boolean;
 }
 
+/** Flip one capability switch of an installed plugin (settings page):
+ *  ``kind`` — "skill" | "tool" | "mcp" | "surface" | "resource" | "ui";
+ *  ``key`` — the skill/tool/connector name or the grant id. */
+export interface ClientPluginConfigure {
+  type: "plugin_configure";
+  name: string;
+  kind: string;
+  key: string;
+  enabled: boolean;
+}
+
 export interface ClientRespondTakeover {
   type: "respond_takeover";
   decision: boolean;
-}
-
-export interface ClientRespondPlan {
-  type: "respond_plan";
-  proposal_id: string;
-  approved: boolean;
-}
-
-export interface ClientPlanApprove {
-  type: "plan_approve";
-  review_id: string;
-  session_id?: string;
-}
-
-export interface ClientPlanReject {
-  type: "plan_reject";
-  review_id: string;
-  session_id?: string;
 }
 
 export interface ClientRespondQuestion {
@@ -1987,16 +2323,34 @@ export interface ClientRespondQuestion {
   answers: string | string[];
 }
 
-export interface ClientSetPlanMode {
-  type: "set_plan_mode";
-  active: boolean;
-  reason?: string;
+/** How a goal/spec mode is driven after the backend confirms it.
+ *  "file" — the approved goal/spec checklist drives; the mode may end with
+ *  its goal.  "auto" — every clean turn end re-sends `prompt` as a forced
+ *  round; the loop never stops on its own until `max_rounds` rounds ran. */
+export interface SlashDriveConfig {
+  kind: "file" | "auto";
+  prompt?: string;
+  max_rounds?: number;
+  rounds?: number;
 }
 
 export interface ClientSetMode {
   type: "set_mode";
   session_id?: string;
-  mode: string; // "plan" | "spec" | ""
+  mode: string; // "goal" | "spec" | ""
+  /** Goal mode editor: overwrites the goal drive sentence when mode=goal. */
+  prompt?: string;
+}
+
+/** Pause/resume the goal/spec drive state machine for one session.  A pause
+ *  stops the turn already running (the backend cancels it and holds the
+ *  queue) and keeps the backend from pushing the NEXT automatic round.
+ *  Persisted with the session, so a session switch restores the exact run
+ *  state. */
+export interface ClientSetModeRunState {
+  type: "mode_run_state";
+  session_id?: string;
+  paused: boolean;
 }
 
 export interface ClientSetCdpUrl {
@@ -2066,9 +2420,13 @@ export interface Message {
   errorCode?: string;
   errorCategory?: string;
   interruptedReason?: string;
-  turnStatusText?: string;  // e.g. "任务完成" from backend
+  turnStatusText?: string;  // e.g. "task finished" from backend
   cancelledText?: string;   // set when user presses stop button (reason="cancelled")
-  mode?: string;  // "plan" | "spec" | "terminal" | "task_divider" | "compact_marker" | "compact_notice" | "model_switch" for mode-based messages
+  /** 1-based index of the REAL user turn this message belongs to.  A whole
+   *  auto-driven run (goal/spec state machine) shares one turn: its later
+   *  rounds are the same round continued, not new user input. */
+  userTurn?: number;
+  mode?: string;  // "goal" | "spec" | "terminal" | "task_divider" | "compact_marker" | "compact_notice" | "model_switch" for mode-based messages
   /** compact_notice payload: before/after token + message counts. */
   compactStats?: { oldTokens: number; newTokens: number; oldCount: number; newCount: number };
   /** model_switch payload: the switch the notice records. */
@@ -2081,6 +2439,10 @@ export interface Message {
   _index?: number;
   serverId?: string;  // server-side message ID (for retry matching)
   parentId?: string;
+  /** Optimistic bubble the renderer already painted for a prompt that is still
+   *  waiting in the backend queue (Eok shows a message the moment it is sent).
+   *  `queued_run_started` adopts that bubble instead of adding a duplicate. */
+  pendingEcho?: boolean;
 }
 
 /** The resolved state of a single tool call (status, params, result). */
@@ -2137,8 +2499,7 @@ export interface SessionSnapshot {
   tokenUsage: TokenUsage | null;
   telemetry: TelemetryData | null;
   planItems: PlanItem[];
-  planModeActive: boolean;
-  planProposals: PlanProposal[];
+  goalModeActive: boolean;
   artifacts: ArtifactItem[];
   references: ReferenceItem[];
   compactEvents: CompactInfo[];
@@ -2149,7 +2510,7 @@ export interface SessionSnapshot {
   branches: BranchMeta[];
   activeBranchId: string;
   spec: SpecData | null;
-  planReview: PlanReviewData | null;
+  reviewCard: ReviewData | null;
   running: boolean;
   /** Precise session state mirroring the backend ("idle" | "running" |
    *  "awaiting_approval").  `running` is only the coarse boolean derived from
@@ -2177,15 +2538,14 @@ export interface AppState {
   activeToolId: string | null;
   theme: "dark" | "light";
   themePreference: "system" | "dark" | "light";
-  /** Active colour skin (ink / spring / autumn / winter / honey / grass /
-   *  sky / sunset). Mode (light/dark) stays on themePreference. */
+  /** Active colour skin (ink / song / indigo / zhu). Mode (light/dark)
+   *  stays on themePreference. */
   themeSkin: string;
   telemetry: TelemetryData | null;
   usageStats: UsageStatsData | null;
   tokenUsage: TokenUsage | null;
   planItems: PlanItem[];
-  planModeActive: boolean;
-  planProposals: PlanProposal[];
+  goalModeActive: boolean;
   notifications: NotificationItem[];
   availableModels: string[];
   sessionsList: SessionEntryData[];
@@ -2202,7 +2562,7 @@ export interface AppState {
    *  while it lags, the picker must not auto-fallback (that would push a
    *  guessed model onto a conversation that is still loading). */
   modelIndexSessionId: string;
-  /** Provider-centric model configuration (服务商) — canonical write shape. */
+  /** Provider-centric model configuration — canonical write shape. */
   providers: ProviderConfigMeta[];
   skillsList: SkillInfo[];
   enabledSkills: string[];
@@ -2222,9 +2582,6 @@ export interface AppState {
   workspaces: WorkspaceEntry[];
   /** Per-workspace config cache, keyed by workspace path. */
   workspaceConfigs: Record<string, WorkspaceConfig>;
-  /** Per-workspace context-file availability (which of AGENTS.md / CLAUDE.md
-   *  exist in the workspace), keyed by workspace path. */
-  workspaceFiles: Record<string, Record<string, boolean>>;
   activeWorkspace: string;
   /** Per-session files directories (sessions/<sid>/files), keyed by session
    *  id and tagged with the session each config snapshot was built from —
@@ -2249,9 +2606,15 @@ export interface AppState {
   memoryList: MemoryEntry[];
   memoryGraph: { nodes: MemoryGraphNode[]; edges: MemoryGraphEdge[] } | null;
   memoryDetail: { path: string; content: string; error?: string } | null;
+  /** Bounded live log of mirrored evolution events (autonomy runs,
+   *  arbitration verdicts, new candidates). */
+  evolutionEvents: EvolutionEventRecord[];
   globalRules: GlobalRuleEntry[];
   projectRules: ProjectRuleEntry[];
-  projectHooks: ProjectHookEntry[];
+  /** Unified, mode-scoped hook store as last received from the backend. */
+  modeHooks: Record<string, ModeHookEntry[]>;
+  /** Work-mode buckets: one row per configured workspace. */
+  modeHooksWorkspaces: ModeHookWorkspace[];
   viewingGlobalRule: { name: string; content: string; error?: string } | null;
   profile: ProfileData | null;
   inputMode: string;
@@ -2271,7 +2634,7 @@ export interface AppState {
   contextUsageBreakdown: ContextUsageBreakdown | null;
   agentState: AgentStateSnapshot | null;
   spec: SpecData | null;
-  planReview: PlanReviewData | null;
+  reviewCard: ReviewData | null;
 }
 
 export interface WorkflowTaskInfo {
@@ -2372,7 +2735,6 @@ export interface ProviderEntry {
 
 export interface ModelCatalog {
   providers: ProviderEntry[];
-  default_output_tokens: Record<string, number>;
 }
 
 // ── MCP Catalog ──────────────────────────────────────────────────────────────
@@ -2410,34 +2772,17 @@ export interface PlanUpdate {
   session_id?: string;
 }
 
-export interface PlanProposal {
-  type: "plan_proposal";
-  proposal_id: string;
-  tool_call_id: string;
-  tool_name: string;
-  tool_args?: Record<string, unknown>;
-  preview: string;
-  diff_text?: string;
-  file_path?: string;
-  original?: string;
-  proposed?: string;
-  added?: number;
-  removed?: number;
-  risk?: "low" | "medium" | "high";
-  session_id?: string;
-}
-
-export interface PlanModeChanged {
-  type: "plan_mode_changed";
-  active: boolean;
-  reason?: string;
-  session_id?: string;
-}
-
 export interface ModeChanged {
   type: "mode_changed";
-  mode: string; // "plan" | "spec" | ""
+  mode: string; // "goal" | "spec" | ""
   session_id?: string;
+  /** The mode's drive configuration (file-driven default / forced auto). */
+  drive?: SlashDriveConfig | null;
+  /** Backend-persisted run state of the drive machine.  Replayed on every
+   *  mode_changed (including session switches), so the dock never guesses. */
+  paused?: boolean;
+  /** Backend-authoritative elapsed ms of the MSM's persisted clock. */
+  elapsed_ms?: number;
 }
 
 export interface CommandChanged {
@@ -2465,7 +2810,7 @@ export type PluginToolUiCard = "strip" | "item" | "file" | "agent" | "question" 
 
 export type PluginToolUiBody = "pre" | "terminal" | "diff" | "web-results" | "web-fetched";
 
-export type PluginToolUiResult = "text" | "json" | "file" | "match_count" | "file_count" | "discover" | "url";
+export type PluginToolUiResult = "text" | "json" | "file" | "match_count" | "file_count" | "discover" | "url" | "path";
 
 /**
  * One tool's UI declaration, sent from the backend. The renderer owns no tool
@@ -2533,6 +2878,9 @@ export interface PluginStateEntry {
   description?: string;
   /** Short human-friendly name shown to users; blank falls back to `name`. */
   display_name?: string;
+  /** Internal plugin: still registered and active, but never shown on a
+   *  user-facing plugin surface (market, installed list, search). */
+  hidden?: boolean;
   /** Manifest tags — the market derives its category chips from these. */
   tags?: string[];
   /** Declared permission strings shown before install. */
@@ -2567,6 +2915,19 @@ export interface PluginChanged {
   type: "plugin_changed";
   /** Full lifecycle snapshot of every registered plugin after the change. */
   plugins: PluginStateEntry[];
+}
+
+/** One plugin-config value read back (reply to plugin_config_get). */
+export interface PluginConfigLoaded {
+  type: "plugin_config_loaded";
+  key: string;
+  value?: unknown;
+}
+
+/** Acknowledgement for a persisted plugin-config value. */
+export interface PluginConfigSaved {
+  type: "plugin_config_saved";
+  key: string;
 }
 
 /** Install/uninstall results for the settings plugins panel. */
@@ -2621,6 +2982,16 @@ export interface MarketCatalogEntry {
   tags?: string[];
   permissions?: string[];
   provides?: Record<string, string[]>;
+  /** Published version history, newest first — the market lists these so
+   *  any past release can be installed through the same verified path. */
+  releases?: Array<{
+    version: string;
+    artifacts?: Record<string, { sha256?: string; size?: number }>;
+    published_at?: string;
+  }>;
+  /** Each bundled skill's front-matter name/description, so an UNINSTALLED
+   *  plugin introduces its skills exactly as the installed copy does. */
+  skill_details?: Array<{ name: string; description?: string }>;
   min_encre_version?: string;
   /** Distribution file name → digest/size metadata published by CI. */
   artifacts?: Record<string, { sha256?: string; size?: number }>;
@@ -2681,14 +3052,6 @@ export interface PluginPendingEntry {
 export interface PluginConfirmRequest {
   type: "plugin_confirm_request";
   plugins: PluginPendingEntry[];
-}
-
-export interface PlanResolved {
-  type: "plan_resolved";
-  proposal_id: string;
-  tool_call_id: string;
-  approved: boolean;
-  session_id?: string;
 }
 
 export interface ArtifactsUpdate {
@@ -2861,7 +3224,7 @@ export interface SpecUpdateEvent {
   session_id: string;
 }
 
-export interface PlanReviewData {
+export interface ReviewData {
   review_id: string;
   content: string;
   file_path: string;  // primary artifact path
@@ -2875,8 +3238,8 @@ export interface PlanReviewData {
   call_id?: string;
 }
 
-export interface PlanReviewEvent {
-  type: "plan_review";
+export interface ReviewEvent {
+  type: "review";
   review_id: string;
   content: string;
   file_path: string;
@@ -2922,8 +3285,7 @@ export function createEmptySessionSnapshot(): SessionSnapshot {
     tokenUsage: null,
     telemetry: null,
     planItems: [],
-    planModeActive: false,
-    planProposals: [],
+    goalModeActive: false,
     artifacts: [],
     references: [],
     compactEvents: [],
@@ -2933,7 +3295,7 @@ export function createEmptySessionSnapshot(): SessionSnapshot {
     branches: [],
     activeBranchId: "",
     spec: null,
-    planReview: null,
+    reviewCard: null,
     running: false,
     sessionState: "idle",
     agentState: null,
@@ -2976,8 +3338,7 @@ export function createEmptyState(): AppState {
     usageStats: null,
     tokenUsage: sessionSnapshot.tokenUsage,
     planItems: sessionSnapshot.planItems,
-    planModeActive: sessionSnapshot.planModeActive,
-    planProposals: sessionSnapshot.planProposals,
+    goalModeActive: sessionSnapshot.goalModeActive,
     notifications: [],
     availableModels: [],
     sessionsList: [],
@@ -2998,13 +3359,15 @@ export function createEmptyState(): AppState {
     retryNotice: sessionSnapshot.retryNotice,
     systemMessages: sessionSnapshot.systemMessages || [],
     spec: null,
-    planReview: null,
+    reviewCard: null,
     memoryList: [],
     memoryGraph: null,
     memoryDetail: null,
+    evolutionEvents: [],
     globalRules: [],
     projectRules: [],
-    projectHooks: [],
+    modeHooks: {},
+    modeHooksWorkspaces: [],
     viewingGlobalRule: null,
     profile: null,
     inputMode: "",
@@ -3023,7 +3386,6 @@ export function createEmptyState(): AppState {
     automationJobs: [],
     workspaces: [],
     workspaceConfigs: {},
-    workspaceFiles: {},
     activeWorkspace: "",
     sessionFilesDirs: {},
     workspaceMode: "normal",
@@ -3038,7 +3400,7 @@ export function createEmptyState(): AppState {
       by_category: {},
       total_available: 0,
     },
-    modelCatalog: { providers: [], default_output_tokens: {} },
+    modelCatalog: { providers: [] },
     mcpCatalog: { providers: [] },
     branches: sessionSnapshot.branches,
     activeBranchId: sessionSnapshot.activeBranchId,

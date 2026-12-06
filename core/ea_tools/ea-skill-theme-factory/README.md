@@ -1,25 +1,21 @@
-# ea-skill-theme-factory
+# Theme Factory
 
-EA (Encre Agent) system-default skill package.
+Provides a curated set of 10 color-and-font themes as markdown specs for consistent visual design.
 
-| Field | Value |
-| --- | --- |
-| Skill | `theme-factory` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Ten curated themes live in `themes/` as markdown specification files. Each spec gives a hex palette with named **color roles** (primary background, accent, secondary, text), a **header/body font pairing**, and a "Best Used For" note. For example, the *Ocean Depths* theme specifies Deep Navy `#1a2332` as the primary background, Teal `#2d8b8b` as the accent, Seafoam `#a8dadc` as the secondary, and Cream `#f1faee` as the text color.
 
-```
-ea-skill-theme-factory/
-  pyproject.toml
-  ea_skill_theme_factory/
-    __init__.py
-    plugin.py
-    skills/
-      theme-factory/   # SKILL.md + references/assets
-```
+A `theme-showcase.pdf` renders all ten themes side by side so the user can compare them visually before choosing.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Show the showcase PDF as-is, recommend one or two themes with a one-line reason, then **wait for the user's explicit choice** (a brand decision). Once chosen, read that theme's spec hex values and fonts verbatim, apply the same color roles consistently on every page with no drift, and verify the palette landed with readable contrast. A custom theme can be built on the fly if the curated set doesn't fit.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

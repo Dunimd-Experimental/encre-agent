@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,34 +25,35 @@ from __future__ import annotations
 
 """Headless JSONL transport: one JSON object per line over stdin/stdout.
 
-The desktop client drives the agent over a WebSocket, which needs a listening
-port, a handshake, and a client library. A script or a CI job has none of that
-and does not need any of it, so this module is the alternative transport: the
-runtime speaks the same event vocabulary, but the wire is two plain text
-streams.
+The desktop client drives the agent over a WebSocket, which needs a
+listening port, a handshake, and a client library.  A script or a CI job
+has none of that and does not need any of it, so this module is the
+alternative transport: the runtime speaks the same event vocabulary, but
+the wire is two plain text streams.
 
 ::
 
     python -m encre.headless --model gpt-5.6 --backend-type openai
 
 Frame projection is shared with the WebSocket bridge through
-:func:`encre.events.project_event`. Because both transports call the same
-projection, a frame means the same thing on either and a newly added event type
-cannot be delivered by one and silently dropped by the other.
+:func:`encre.events.project_event`.  Because both transports call the
+same projection, a frame means the same thing on either and a newly
+added event type cannot be delivered by one and silently dropped by the
+other.
 
 Protocol
 --------
 
-Every stdout line is a **response frame** shaped ``{"type": ..., ...}`` and
-using the same vocabulary as the WebSocket protocol. Every stdin line is a
-**request**:
+Every stdout line is a **response frame** shaped ``{"type": ..., ...}``
+and using the same vocabulary as the WebSocket protocol.  Every stdin
+line is a **request**:
 
 ``{"type": "run", "prompt": "..."}``
-    Start a turn. Optional fields: ``system_prompt``,
-    ``custom_instructions``, ``slash_command_mode``. The turn is streamed as
-    response frames and terminates with a ``finish`` frame. A second ``run``
-    while one is in flight is rejected with ``code: "busy"``, because a
-    session is a single conversation.
+    Start a turn.  Optional fields: ``system_prompt``,
+    ``custom_instructions``, ``slash_command_mode``.  The turn is
+    streamed as response frames and terminates with a ``finish`` frame.
+    A second ``run`` while one is in flight is rejected with
+    ``code: "busy"``, because a session is a single conversation.
 
 ``{"type": "permission", "decision": true, "remember": false}``
     Answer a pending ``permission_request`` frame.
@@ -60,22 +61,19 @@ using the same vocabulary as the WebSocket protocol. Every stdin line is a
 ``{"type": "question", "answers": "..."}``
     Answer a pending ``question_request`` frame.
 
-``{"type": "plan", "action": "approve"|"reject", "proposal_id": ""}``
-    Resolve a pending plan proposal.
-
 ``{"type": "engine_install", "request_id": "...", "choice": "..."}``
     Resolve a pending ``engine_install_request`` frame.
 
 ``{"type": "cancel"}``
-    Ask the running turn to stop. It terminates with ``finish`` and
+    Ask the running turn to stop.  It terminates with ``finish`` and
     ``reason: "cancelled"``.
 
 ``{"type": "close"}``
-    Shut down cleanly. Reaching EOF on stdin has the same effect.
+    Shut down cleanly.  Reaching EOF on stdin has the same effect.
 
-One process serves exactly one session, because a session is one conversation.
-Branching, workspaces, and history browsing stay on the WebSocket transport,
-where the desktop UI drives them.
+One process serves exactly one session, because a session is one
+conversation.  Branching, workspaces, and history browsing stay on the
+WebSocket transport, where the desktop UI drives them.
 
 Public API:
 
@@ -91,41 +89,38 @@ import threading
 from dataclasses import dataclass
 from typing import Any, TextIO
 
-from encre.computer.engine_bridge import EngineRequester
-from encre.config import EncreConfig
-from encre.events import (
-    SessionSnapshot,
-    project_event,
-    session_snapshot_need,
-)
-from encre.logging_config import get_logger
+from encre import EngineRequester
+from encre import EncreConfig
+from encre import SessionSnapshot, project_event, session_snapshot_need
+from encre import get_logger
 from encre.protocol.render import renderer_session_messages
-from encre.sdk import EncreSDK
-from encre.tools.runtime import get_engine_requester, set_engine_requester
-from encre.utils.types import BackendError, create_finish
+from encre import EncreSDK
+from encre import get_engine_requester, set_engine_requester
+from encre import BackendError, create_finish
 
 logger = get_logger(__name__)
 
-#: Protocol revision announced in the ``ready`` frame. Bumped whenever a
-#: request or response frame changes shape, so a client can compare it with
-#: its own expectation and refuse to talk to a runtime it does not understand.
+#: Protocol revision announced in the ``ready`` frame.  Bumped whenever a
+#: request or response frame changes shape, so a client can compare it
+#: with its own expectation and refuse to talk to a runtime it does not
+#: understand.
 PROTOCOL_VERSION = 1
 
-#: Request type discriminators. These are the ``"type"`` values accepted on
-#: stdin; :meth:`HeadlessSession._handle` dispatches on exactly this set, so
-#: adding a request here without adding a branch there would silently drop it.
+#: Request type discriminators.  These are the ``"type"`` values accepted
+#: on stdin; :meth:`HeadlessSession._handle` dispatches on exactly this
+#: set, so adding a request here without adding a branch there would
+#: silently drop it.
 REQ_RUN = "run"
 REQ_PERMISSION = "permission"
 REQ_QUESTION = "question"
-REQ_PLAN = "plan"
 REQ_ENGINE_INSTALL = "engine_install"
 REQ_CANCEL = "cancel"
 REQ_CLOSE = "close"
 
-#: Error frame codes. ``error`` frames reuse the ``BackendError`` shape
-#: (``type``/``code``/``message``) so a client needs exactly one error path
-#: regardless of whether the failure came from the protocol layer, the agent
-#: loop, or the backend provider.
+#: Error frame codes.  ``error`` frames reuse the ``BackendError`` shape
+#: (``type``/``code``/``message``) so a client needs exactly one error
+#: path regardless of whether the failure came from the protocol layer,
+#: the agent loop, or the backend provider.
 ERR_BAD_JSON = "bad_json"
 ERR_BAD_REQUEST = "bad_request"
 ERR_UNKNOWN_TYPE = "unknown_type"
@@ -137,9 +132,10 @@ ERR_INTERNAL = "internal"
 class _Request:
     """A parsed stdin line.
 
-    Holding the whole mapping alongside the discriminator keeps dispatch flat:
-    :meth:`HeadlessSession._handle` branches on ``kind`` and reads the
-    type-specific fields straight out of ``data`` instead of re-parsing.
+    Holding the whole mapping alongside the discriminator keeps dispatch
+    flat: :meth:`HeadlessSession._handle` branches on ``kind`` and reads
+    the type-specific fields straight out of ``data`` instead of
+    re-parsing.
 
     Attributes:
         kind: The request type, taken from the ``"type"`` field.
@@ -153,30 +149,32 @@ class _Request:
 class HeadlessSession:
     """One agent runtime speaking the JSONL protocol on a pair of streams.
 
-    Owns exactly one agent session for its whole lifetime: construct, serve,
-    shut down. All state is touched from a single asyncio event loop, except
-    the stdin reader, which is a daemon thread that only hands lines to an
-    :class:`asyncio.Queue` via ``call_soon_threadsafe``. :meth:`_write` is
-    therefore always called from the loop, which is what keeps the frame
-    stream line-atomic -- no two frames can interleave.
+    Owns exactly one agent session for its whole lifetime: construct,
+    serve, shut down.  All state is touched from a single asyncio event
+    loop, except the stdin reader, which is a daemon thread that only
+    hands lines to an :class:`asyncio.Queue` via
+    ``call_soon_threadsafe``.  :meth:`_write` is therefore always called
+    from the loop, which is what keeps the frame stream line-atomic -- no
+    two frames can interleave.
 
-    Concurrency rule: one turn at a time. A second ``run`` while the first is
-    in flight is answered with an ``error`` frame carrying
-    ``code: "busy"`` rather than being queued, because a session is a single
-    conversation and interleaved turns would corrupt its history.
+    Concurrency rule: one turn at a time.  A second ``run`` while the
+    first is in flight is answered with an ``error`` frame carrying
+    ``code: "busy"`` rather than being queued, because a session is a
+    single conversation and interleaved turns would corrupt its history.
 
     Every failure is converted into a frame rather than an exception: the
-    client must always be able to tell whether the process is still serving,
-    and a dead stdout is indistinguish from an error otherwise.
+    client must always be able to tell whether the process is still
+    serving, and a dead stdout is indistinguishable from an error
+    otherwise.
 
     Attributes:
-        sdk: The :class:`encre.sdk.EncreSDK` owning the agent runtime, the
-            tool registry, and the config.
-        _turn: The in-flight turn task, or ``None`` when idle. Only set from
-            the event loop.
+        sdk: The :class:`encre.sdk.EncreSDK` owning the agent runtime,
+            the tool registry, and the config.
+        _turn: The in-flight turn task, or ``None`` when idle.  Only set
+            from the event loop.
         _lines: Queue of raw stdin lines; ``None`` marks EOF.
-        _engine: The engine-install requester surfaced as frames instead of
-            blocking forever inside a tool call.
+        _engine: The engine-install requester surfaced as frames instead
+            of blocking forever inside a tool call.
     """
 
     def __init__(
@@ -192,10 +190,10 @@ class HeadlessSession:
     ) -> None:
         """Build the runtime and bind the request/response streams.
 
-        Construction is deliberately synchronous: ``EncreSDK.from_config``
-        resolves config, tools, and backend before any request can arrive, so
-        the very first frame a client reads (``ready``) already describes a
-        live runtime.
+        Construction is deliberately synchronous:
+        ``EncreSDK.from_config`` resolves config, tools, and backend
+        before any request can arrive, so the very first frame a client
+        reads (``ready``) already describes a live runtime.
 
         Args:
             config: The configuration to run under; a default
@@ -209,7 +207,8 @@ class HeadlessSession:
                 :class:`encre.sdk.EncreSDK`.
 
         Raises:
-            Exception: Anything raised by ``EncreSDK.from_config`` propagates.
+            Exception: Anything raised by ``EncreSDK.from_config``
+                propagates.
         """
         # Streams are bound at construction so embedders can point the
         # protocol at pipes or StringIO instead of the real console.
@@ -226,9 +225,10 @@ class HeadlessSession:
         self._lines: asyncio.Queue[str | None] = asyncio.Queue()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._previous_requester: Any = None
-        # Browser/desktop tools ask this requester when a missing engine needs
-        # a decision. Wiring it keeps those tools from hanging forever with
-        # nobody to answer; the request is surfaced as a normal frame.
+        # Browser/desktop tools ask this requester when a missing engine
+        # needs a decision.  Wiring it keeps those tools from hanging
+        # forever with nobody to answer; the request is surfaced as a
+        # normal frame.
         self._engine = EngineRequester(emit=self._emit_engine_event)
 
     # ------------------------------------------------------------------
@@ -239,24 +239,25 @@ class HeadlessSession:
     def session_id(self) -> str:
         """Return the id of the session this process serves.
 
-        Every response frame carries this id so a client can correlate frames
-        even though the process never multiplexes sessions.
+        Every response frame carries this id so a client can correlate
+        frames even though the process never multiplexes sessions.
 
         Returns:
-            The session id string, or ``""`` when the session has not been
-            assigned an id yet.
+            The session id string, or ``""`` when the session has not
+            been assigned an id yet.
         """
         return self.sdk.session.id or ""
 
     def _write(self, message: dict[str, Any]) -> None:
         """Write one response frame as a single JSON line.
 
-        Called from the event loop only, so the bytes of one frame can never
-        interleave with another frame's and a reader can parse stdout line by
-        line safely. Non-JSON values (a dataclass leaking into a payload) are
-        degraded to ``str`` via ``default`` so one odd payload cannot kill the
-        transport, and a total encoding failure falls back to an ``error``
-        frame rather than a traceback on the wire.
+        Called from the event loop only, so the bytes of one frame can
+        never interleave with another frame's and a reader can parse
+        stdout line by line safely.  Non-JSON values (a dataclass leaking
+        into a payload) are degraded to ``str`` via ``default`` so one odd
+        payload cannot kill the transport, and a total encoding failure
+        falls back to an ``error`` frame rather than a traceback on the
+        wire.
 
         Args:
             message: The frame to write.
@@ -291,8 +292,9 @@ class HeadlessSession:
     def _snapshot(self, *, renderer: bool) -> SessionSnapshot:
         """Build the session snapshot for a snapshot-bearing frame.
 
-        The renderer history is an O(n) projection, so it is only computed when
-        the caller asks for it rather than on every snapshot.
+        The renderer history is an O(n) projection, so it is only
+        computed when the caller asks for it rather than on every
+        snapshot.
 
         Args:
             renderer: Whether the O(n) renderer history is needed.
@@ -314,9 +316,9 @@ class HeadlessSession:
         """Project one agent event and write its frame.
 
         Frames that carry session state are the only ones that pay for a
-        snapshot, and only ``finish`` while compacted pays for the renderer
-        history -- the same laziness rule the WebSocket bridge applies, which
-        is why both transports behave identically.
+        snapshot, and only ``finish`` while compacted pays for the
+        renderer history -- the same laziness rule the WebSocket bridge
+        applies, which is why both transports behave identically.
 
         Args:
             event: The agent event to ship.
@@ -333,10 +335,11 @@ class HeadlessSession:
     async def _emit_engine_event(self, event: Any) -> None:
         """Immediate-emit hook for the engine installer.
 
-        Called the moment a tool needs an engine decision, *before* it starts
-        awaiting the answer, so the request reaches the client even though the
-        running turn is blocked inside the tool call. Without this the client
-        would never learn that a choice is needed.
+        Called the moment a tool needs an engine decision, *before* it
+        starts awaiting the answer, so the request reaches the client
+        even though the running turn is blocked inside the tool call.
+        Without this the client would never learn that a choice is
+        needed.
 
         Args:
             event: The engine install event.
@@ -349,10 +352,10 @@ class HeadlessSession:
     def _start_reader(self, event_loop: asyncio.AbstractEventLoop) -> None:
         """Pump stdin lines into the asyncio queue from a helper thread.
 
-        ``sys.stdin`` is a blocking stream; iterating it inline would freeze
-        the event loop and stop the running turn from streaming. A single
-        daemon thread iterates it once and hands each line to the queue,
-        then pushes ``None`` to signal EOF.
+        ``sys.stdin`` is a blocking stream; iterating it inline would
+        freeze the event loop and stop the running turn from streaming.
+        A single daemon thread iterates it once and hands each line to
+        the queue, then pushes ``None`` to signal EOF.
 
         Args:
             event_loop: The loop the queue belongs to.
@@ -364,26 +367,27 @@ class HeadlessSession:
         def _read() -> None:
             """Drain ``sys.stdin`` line by line into the asyncio queue.
 
-            Runs on the daemon thread spawned by :meth:`_start_reader` so that
-            the blocking read of a terminal stream never occupies the event
-            loop. Each line is scheduled back onto the loop with
-            :meth:`asyncio.AbstractEventLoop.call_soon_threadsafe` because the
-            queue belongs to the loop's thread, not this one; calling
-            ``put_nowait`` directly from here would race the queue's internal
-            state.
+            Runs on the daemon thread spawned by :meth:`_start_reader` so
+            that the blocking read of a terminal stream never occupies
+            the event loop.  Each line is scheduled back onto the loop
+            with :meth:`asyncio.AbstractEventLoop.call_soon_threadsafe`
+            because the queue belongs to the loop's thread, not this one;
+            calling ``put_nowait`` directly from here would race the
+            queue's internal state.
 
-            Every exception is logged rather than re-raised -- a dying thread
-            would otherwise be silent -- but the ``finally`` clause always
-            queues ``None`` so the consumer loop sees EOF even on a broken pipe
-            or closed stdin and cannot hang waiting for a line that will never
-            arrive.
+            Every exception is logged rather than re-raised -- a dying
+            thread would otherwise be silent -- but the ``finally``
+            clause always queues ``None`` so the consumer loop sees EOF
+            even on a broken pipe or closed stdin and cannot hang waiting
+            for a line that will never arrive.
 
             Args:
-                None; the stdin stream, queue, and loop are closed over from
-                    the enclosing :meth:`_start_reader` frame.
+                None; the stdin stream, queue, and loop are closed over
+                from the enclosing :meth:`_start_reader` frame.
 
             Returns:
-                ``None``; this is a thread target, not a producer of results.
+                ``None``; this is a thread target, not a producer of
+                results.
             """
             try:
                 for line in self._stdin:
@@ -406,16 +410,16 @@ class HeadlessSession:
         """Parse one stdin line into a request, reporting failures itself.
 
         Blank lines are ignored rather than rejected so a client may send
-        keep-alive newlines without producing an ``error`` frame. Every
-        rejection writes its own ``error`` frame and returns ``None``, so the
-        caller only ever has to handle the success case.
+        keep-alive newlines without producing an ``error`` frame.  Every
+        rejection writes its own ``error`` frame and returns ``None``, so
+        the caller only ever has to handle the success case.
 
         Args:
             line: The raw line.
 
         Returns:
-            The parsed request, or ``None`` when the line was rejected (an
-            ``error`` frame has already been written).
+            The parsed request, or ``None`` when the line was rejected
+            (an ``error`` frame has already been written).
         """
         text = line.strip()
         if not text:
@@ -437,16 +441,16 @@ class HeadlessSession:
     async def _handle(self, request: _Request) -> bool:
         """Dispatch one request.
 
-        Every branch validates its own payload and emits an ``error`` frame
-        before returning, so a malformed request never raises into the serve
-        loop and the session keeps serving.
+        Every branch validates its own payload and emits an ``error``
+        frame before returning, so a malformed request never raises into
+        the serve loop and the session keeps serving.
 
         Args:
             request: The parsed request.
 
         Returns:
-            ``True`` when the session should shut down, ``False`` to keep
-            serving.
+            ``True`` when the session should shut down, ``False`` to
+            keep serving.
         """
         kind = request.kind
         if kind == REQ_RUN:
@@ -469,8 +473,6 @@ class HeadlessSession:
                 return False
             self.sdk.loop.resolve_question(answers)
             self._write({"type": "question_resolved", "session_id": self.session_id})
-        elif kind == REQ_PLAN:
-            self._handle_plan(request.data)
         elif kind == REQ_ENGINE_INSTALL:
             request_id = request.data.get("request_id")
             choice = request.data.get("choice")
@@ -491,36 +493,12 @@ class HeadlessSession:
             self._emit_error(ERR_UNKNOWN_TYPE, f"unknown request type {kind!r}")
         return False
 
-    def _handle_plan(self, data: dict[str, Any]) -> None:
-        """Resolve a plan proposal from a ``plan`` request.
-
-        Args:
-            data: The raw request mapping.
-
-        Returns:
-            None.
-        """
-        action = data.get("action")
-        if action not in ("approve", "reject"):
-            self._emit_error(ERR_BAD_REQUEST, "'action' must be 'approve' or 'reject'")
-            return
-        proposal_id = data.get("proposal_id") or ""
-        if not isinstance(proposal_id, str):
-            self._emit_error(ERR_BAD_REQUEST, "'proposal_id' must be a string")
-            return
-        if action == "approve":
-            self.sdk.loop.approve_plan(proposal_id)
-        else:
-            self.sdk.loop.reject_plan(proposal_id)
-        self._write({"type": "plan_resolved", "action": action,
-                     "proposal_id": proposal_id, "session_id": self.session_id})
-
     def _handle_run(self, data: dict[str, Any]) -> None:
         """Validate a ``run`` request and start its turn.
 
-        The busy check runs before any field validation so a client learns
-        immediately that it must wait, instead of getting a confusing
-        validation error while a turn is mid-flight.
+        The busy check runs before any field validation so a client
+        learns immediately that it must wait, instead of getting a
+        confusing validation error while a turn is mid-flight.
 
         Args:
             data: The raw request mapping.
@@ -572,13 +550,14 @@ class HeadlessSession:
     ) -> None:
         """Stream one turn to the client.
 
-        The loop owns backend-error recovery, so a provider failure surfaces
-        as a ``finish`` frame carrying ``reason``/``error``/``error_code``
-        rather than as an exception. This handler covers the residue: an
-        exception that escapes the loop entirely is reported as an ``error``
-        frame plus a ``finish`` frame with ``reason: "error"``, mirroring the
-        WebSocket bridge. Either way a client always sees a terminal frame and
-        never hangs waiting for one.
+        The loop owns backend-error recovery, so a provider failure
+        surfaces as a ``finish`` frame carrying ``reason``/``error``/
+        ``error_code`` rather than as an exception.  This handler covers
+        the residue: an exception that escapes the loop entirely is
+        reported as an ``error`` frame plus a ``finish`` frame with
+        ``reason: "error"``, mirroring the WebSocket bridge.  Either way a
+        client always sees a terminal frame and never hangs waiting for
+        one.
 
         Args:
             prompt: The user prompt.
@@ -625,9 +604,9 @@ class HeadlessSession:
     def _emit_ready(self) -> None:
         """Announce the runtime to the client.
 
-        Sent immediately after the reader thread starts and before the first
-        request is read, so a client that writes ``run`` as soon as it sees
-        ``ready`` cannot race ahead of the runtime.
+        Sent immediately after the reader thread starts and before the
+        first request is read, so a client that writes ``run`` as soon as
+        it sees ``ready`` cannot race ahead of the runtime.
 
         Returns:
             None.
@@ -647,9 +626,9 @@ class HeadlessSession:
     async def serve(self) -> int:
         """Serve requests until ``close`` or EOF on stdin.
 
-        Registers this session's engine requester as the process-wide one for
-        the duration of the call, so tools spawned outside the explicit
-        ``_engine`` path still reach a live requester.
+        Registers this session's engine requester as the process-wide one
+        for the duration of the call, so tools spawned outside the
+        explicit ``_engine`` path still reach a live requester.
 
         Returns:
             A process exit code: ``0`` on a clean shutdown.
@@ -691,8 +670,9 @@ class HeadlessSession:
     async def wait_turn(self) -> None:
         """Wait for the in-flight turn to finish.
 
-        A no-op when no turn is running. A turn reports its own failures as
-        frames, so this only raises if the waiting task itself is cancelled.
+        A no-op when no turn is running.  A turn reports its own failures
+        as frames, so this only raises if the waiting task itself is
+        cancelled.
 
         Returns:
             None.
@@ -705,9 +685,9 @@ class HeadlessSession:
         """Stop the running turn and release the runtime's resources.
 
         An in-flight turn is cancelled rather than awaited: a client that
-        wants the turn's output sends ``close`` after its ``finish`` frame, and
-        a client that wants to abort should not be able to hang the process by
-        closing early.
+        wants the turn's output sends ``close`` after its ``finish``
+        frame, and a client that wants to abort should not be able to
+        hang the process by closing early.
 
         Returns:
             None.
@@ -735,8 +715,8 @@ class HeadlessSession:
 def build_arg_parser() -> argparse.ArgumentParser:
     """Build the CLI parser for the headless entry point.
 
-    Only overrides are exposed; anything omitted falls back to the config file
-    or the :class:`encre.config.EncreConfig` defaults.
+    Only overrides are exposed; anything omitted falls back to the config
+    file or the :class:`encre.config.EncreConfig` defaults.
 
     Returns:
         The configured parser.
@@ -755,7 +735,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--workspace", default=None, help="Set the workspace root.")
     parser.add_argument("--permission-mode", default=None,
                         choices=["default", "accept_edits", "bypass", "dont_ask",
-                                 "plan", "spec", "auto", "blacklist", "custom"],
+                                 "goal", "spec", "auto", "blacklist", "custom"],
                         help="How tool permissions are gated.")
     parser.add_argument("--mode", default=None,
                         help="Capability profile to run under.")
@@ -767,9 +747,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def _load_config(args: argparse.Namespace) -> EncreConfig:
     """Load the configuration for a headless run.
 
-    A config load failure is degraded to defaults with a warning rather than
-    aborting, because a missing config file should never block a caller that
-    passed every setting on the command line.
+    A config load failure is degraded to defaults with a warning rather
+    than aborting, because a missing config file should never block a
+    caller that passed every setting on the command line.
 
     Args:
         args: Parsed CLI arguments.

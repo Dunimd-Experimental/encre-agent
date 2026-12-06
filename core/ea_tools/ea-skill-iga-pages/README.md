@@ -1,25 +1,24 @@
-# ea-skill-iga-pages
+# IGA Pages
 
-EA (Encre Agent) system-default skill package.
+One-click deploys frontend, full-stack, and AI-Agent apps to Volcengine IGA with online preview links.
 
-| Field | Value |
-| --- | --- |
-| Skill | `iga-pages` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Deploys an app to Volcengine IGA (Integrated Gateway Application) in one step, producing an online preview link. It supports two flows:
 
-```
-ea-skill-iga-pages/
-  pyproject.toml
-  ea_skill_iga_pages/
-    __init__.py
-    plugin.py
-    skills/
-      iga-pages/   # SKILL.md + references/assets
-```
+- **New project** — scaffold the project, then deploy it.
+- **Existing project** — deploy a project already linked to IGA.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+All commands must run from the project root.
+
+## How to use
+
+Authenticate first: a local IDE opens the browser for an OAuth flow (wait for success); remote/headless SSH or CI environments must instead get an AK/SK pair from the Volcengine IAM console. Then run the new-project or existing-project flow. For unsupported frameworks (Nuxt, Remix, Astro), inform the user rather than guessing.
+
+## Configuration
+
+Requires Volcengine IGA credentials (OAuth for local IDE; AK/SK from the IAM console for headless/CI).
+
+## Requirements
+
+Bundled with Encre Agent; requires a Volcengine account with IGA enabled.

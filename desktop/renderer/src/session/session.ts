@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -31,19 +31,30 @@
  */
 
 import { getState, subscribe, setSessionId, clearMessages, setSessionState, setSubAgentView, clearSubAgentBreadcrumb, setTempChat, markTempChatSession, removeSessionById, setActiveWorkspace } from "../core/state.js";
-import { scheduleRender } from "../core/render_scheduler.js";
-import { guardHtml, guardRender } from "../core/ui_boundary.js";
+import { scheduleRender, runRenderPhase } from "../core/render_scheduler.js";
+import { guardHtml } from "../core/ui_boundary.js";
 import { send } from "../core/ws.js";
 import { pluginMenuSpecs } from "../features/plugin_contributions.js";
-import { renderSlot } from "../core/ui_slots.js";
+import { renderPluginSlot, PLUGIN_SLOTS } from "../plugin_sdk/slots.js";
 import { setRequestedSessionId } from "../core/stream.js";
 import { t, onLocaleChange } from "../features/i18n.js";
 import { Dialog } from "../ui/dialog.js";
 import { showContextMenu, hideContextMenu, renderContextMenuItems, renderMenu, type ContextMenuItemSpec } from "../ui/context-menu.js";
 import { nameHue, workspaceIconHtml } from "../chat/session-projection.js";
+import { isDemoMode, demoTaskName } from "../features/demo_mode.js";
 import type { SessionEntryData, SessionSource, WorkspaceEntry } from "../core/types.js";
+import { escapeText as escHtml } from "../core/text.js";
+import { lucideIcon } from "../ui/primitives.js";
+import { EOK_SESSION_ID } from "../chat/eok_profile.js";
 
-/** Lightweight signature of the workspace list for change detection — avoids
+/** Display name for a session: in demo mode the real title/preview is replaced
+ *  with a neutral "Task N" label (stable per session id); real data is kept
+ *  everywhere else. */
+function sessionDisplayName(sid: string, realName: string): string {
+  return isDemoMode() ? demoTaskName(sid) : realName;
+}
+
+/** Lightweight signature of the workspace list for change detection —avoids
  *  stringifying the full icon base64 blobs on every state emit.  The icon's
  *  trailing chars change whenever an icon is uploaded/replaced. */
 function workspacesSig(ws: readonly WorkspaceEntry[]): string {
@@ -63,11 +74,11 @@ export class Session {
   private batchBar: HTMLElement;
   /** Per-session-id cache of the last rendered row markup. Lets render()
    *  skip DOM writes for rows that did not change, so sidebar rows are reused
-   *  instead of being rebuilt (which previously flickered during streaming). */
+   *  instead of being rebuilt (which would flicker during streaming). */
   private rowCache: Map<string, string> = new Map();
   /** How many sessions of the (recency-sorted) list are in the DOM. The
-   *  sidebar used to materialize every session on first paint; a large
-   *  history meant thousands of rows created in one synchronous task. The
+   *  sidebar does not materialize every session on first paint: a large
+   *  history would mean thousands of rows created in one synchronous task. The
    *  active session is always included, and scrolling near the bottom
    *  extends the window. */
   private renderLimit = 80;
@@ -82,9 +93,8 @@ export class Session {
     this.batchBar = document.getElementById("batch-action-bar")!;
     let lastSid = "";
     let lastListRef = getState().sessionsList;
-    let lastWs = getState().activeWorkspace;
     let lastWsMode = getState().workspaceMode;
-    // Workspace icon data lives in state.workspaces, NOT in sessionsList — so
+    // Workspace icon data lives in state.workspaces, NOT in sessionsList —so
     // a late-arriving workspaces_list (or an icon upload) must also re-render
     // the rows, otherwise every row rendered before the icons arrived stays
     // icon-less forever (only the row that later gets patched by a state
@@ -96,23 +106,22 @@ export class Session {
       const wsListSig = workspacesSig(st.workspaces);
       const wsListChanged = wsListSig !== lastWsListSig;
       const sidChanged = st.sessionId !== lastSid;
-      // The iWork sidebar filters by the ACTIVE workspace, so a workspace
-      // switch (even a local setActiveWorkspace sync with no backend round
-      // trip) must re-render; otherwise the list keeps showing the previous
-      // workspace's sessions.
-      const wsChanged = st.activeWorkspace !== lastWs || st.workspaceMode !== lastWsMode;
+      // The backend's iwork snapshot spans EVERY workspace (never filtered
+      // by the active one), so switching the active workspace must NOT
+      // rebuild the list — only a real mode flip (normal <-> iwork) changes
+      // which channel's rows belong here.
+      const wsChanged = st.workspaceMode !== lastWsMode;
       if (listChanged || sidChanged || wsChanged || wsListChanged) {
         lastListRef = st.sessionsList;
         lastWsListSig = wsListSig;
         lastSid = st.sessionId;
-        lastWs = st.activeWorkspace;
         lastWsMode = st.workspaceMode;
-        // A different workspace/channel is a different list; start its
-        // window small again instead of carrying an expanded one over.
+        // A different channel is a different list; start its window small
+        // again instead of carrying an expanded one over.
         if (wsChanged) this.renderLimit = 80;
         this.requestRender();
       }
-    }, ["sessionsList", "workspaces", "sessionId", "activeWorkspace", "workspaceMode"]);
+    }, ["sessionsList", "workspaces", "sessionId", "workspaceMode"]);
     // Extend the rendered window as the user approaches the bottom. Rows are
     // reconciled by id, so this only appends; existing scroll position and
     // row nodes are untouched.
@@ -234,8 +243,8 @@ export class Session {
    *  Rows are reconciled in place by session id: unchanged rows keep their DOM
    *  node (and therefore scroll position / hover / transition state), changed
    *  rows are rebuilt individually, and reordering is done by moving existing
-   *  nodes.  This avoids the whole-list `innerHTML` teardown that previously
-   *  made the sidebar flash while the model streamed or on session switches. */
+   *  nodes.  This avoids the whole-list `innerHTML` teardown that would
+   *  otherwise make the sidebar flash while the model streamed or on session switches. */
   /** Coalesced paint: any number of pushes in one frame produce one render. */
   private requestRender(): void {
     scheduleRender("sidebar", () => this.render(), 20);
@@ -251,11 +260,11 @@ export class Session {
     // what it receives.  Only defence left here: temp-chat sessions are
     // ephemeral and must never appear in the list.
     const filteredSessions = sessions.filter(
-      s => !(s.metadata as Record<string, unknown>)?.temp_chat,
+      s => s.session_id !== EOK_SESSION_ID && !(s.metadata as Record<string, unknown>)?.temp_chat,
     );
 
     const emptyHtml = `<div class="session-empty si-empty-center">
-      <i data-lucide="message-square" class="lucide"></i>
+      ${lucideIcon("message-square")}
       <span class="si-empty-title">${t("session.noHistory")}</span>
     </div>`;
 
@@ -271,7 +280,7 @@ export class Session {
       return;
     }
 
-    // Transitioning from an empty state → drop the empty-state markup once.
+    // Transitioning from an empty state →drop the empty-state markup once.
     if (this.el.querySelector(".session-empty")) this.el.innerHTML = "";
 
     // Materialize only a window of the recency-sorted list. The active
@@ -341,11 +350,11 @@ export class Session {
       } else if (this.rowCache.get(sid) !== html) {
         // Patch the existing row in place rather than swapping in a brand-new
         // element.  Replacing the element would replay the row's one-shot
-        // CSS fade-in (`.ws-tree-session-item` → `sessionItemIn`), which looks
+        // CSS fade-in (`.ws-tree-session-item` →`sessionItemIn`), which looks
         // like a flash every time the active/state highlight changes.
         const target = row;
         if (target) {
-          guardRender("session-row-patch", sid, () => this.patchRow(target, html));
+          runRenderPhase("session-row-patch", sid, () => this.patchRow(target, html));
           this.rowCache.set(sid, html);
         }
       }
@@ -363,7 +372,7 @@ export class Session {
 
   /** Last-resort row when a session's own markup cannot be produced. */
   private faultRowHtml(s: SessionEntryData): string {
-    const label = s.name || s.preview || s.session_id;
+    const label = sessionDisplayName(s.session_id, s.name || s.preview || s.session_id);
     return `<div class="ws-tree-session-item" data-sid="${s.session_id}">
       <div class="session-item-top"><span class="session-preview">${this.esc(label)}</span></div>
     </div>`;
@@ -372,7 +381,7 @@ export class Session {
   /** Builds a single session row's markup for the current (batch/normal) mode. */
   private rowHtml(s: SessionEntryData, active: boolean): string {
     const preview = s.preview || t("general.emptySessionName");
-    const displayName = s.name || preview;
+    const displayName = sessionDisplayName(s.session_id, s.name || preview);
     const runningBadge = s.state && s.state !== "idle"
       ? `<span class="${s.state === "awaiting_approval" ? "session-waiting" : "session-running"}"></span>`
       : "";
@@ -382,12 +391,12 @@ export class Session {
     // forced on for workspace-channel sessions so it NEVER disappears.
     const wsIcon = this.wsIconHtml(wsPathRaw, s.channel === "iwork");
     const batchMode = this.batchMode;
-    // Generic plugin override point ("session.row"): a plugin may replace the
+    // Generic plugin override point (PLUGIN_SLOTS.sessionRow): a plugin may replace the
     // row markup declaratively or via the JS runtime; the markup below is the
     // guarded fallback and MUST stay functionally identical to it (same
     // data-sid / checkbox / classes) for event delegation to keep working.
-    return renderSlot(
-      "session.row",
+    return renderPluginSlot(
+      PLUGIN_SLOTS.sessionRow,
       { sid: s.session_id, name: displayName, preview, state: s.state || "idle", workspace: wsPathRaw, source: s.source?.platform || "" },
       () => {
         if (batchMode) {
@@ -413,7 +422,7 @@ export class Session {
 
   /** Renders the owning workspace's icon for a session row.  iWork rows are
    *  FORCED to always show an icon (neutral avatar when the workspace path
-   *  is missing) so it never disappears — shared with the workspace manager
+   *  is missing) so it never disappears —shared with the workspace manager
    *  archive view. */
   private wsIconHtml(wsPath: string, force: boolean): string {
     return workspaceIconHtml(wsPath, getState().workspaces, force);
@@ -435,12 +444,12 @@ export class Session {
     row.replaceChildren(...Array.from(fresh.childNodes));
   }
 
-  /** Platform-origin badge for adapter-sourced sessions (Phase 5).
+  /** Platform-origin badge for adapter-sourced sessions.
    *
    *  Renders a small pill showing the originating platform (and chat type)
    *  when the session carries a structured {@link SessionSource}.  Returns an
    *  empty string for desktop/normal sessions (no source) -- preserving the
-   *  prior badgeless appearance.  Aligns with Hermes' platform_hint projection
+   *  badgeless appearance.  Aligns with Hermes' platform_hint projection
    *  so a user can see at a glance which IM platform a conversation came from.
    */
   private sourceBadge(source?: SessionSource): string {
@@ -550,7 +559,7 @@ export class Session {
   }
 
   private showContextMenu(x: number, y: number): void {
-    // Archiving is a workspace (iWork) concept — it only appears in the
+    // Archiving is a workspace (iWork) concept —it only appears in the
     // workspace-mode sidebar, not in the normal-mode conversation list.
     const archiveItems: ContextMenuItemSpec[] =
       getState().workspaceMode === "iwork"
@@ -587,12 +596,12 @@ export class Session {
     const sid = this.contextTargetSid;
     if (!sid) return;
     const s = getState().sessionsList.find((x) => x.session_id === sid);
-    const name = s?.name || s?.preview || sid.slice(0, 8);
+    const name = sessionDisplayName(sid, s?.name || s?.preview || sid.slice(0, 8));
     if (!(await Dialog.confirm(t("session.confirmArchiveTitle"), t("session.confirmArchive", { name }), { scope: "app" }))) return;
     send({ type: "archive_session", session_id: sid });
     removeSessionById(sid);
     // If the archived session is currently open, clear the chat area so the
-    // welcome screen shows again — the conversation still exists, just hidden.
+    // welcome screen shows again —the conversation still exists, just hidden.
     if (getState().sessionId === sid) {
       clearMessages();
       setSessionId("");
@@ -611,7 +620,7 @@ export class Session {
     if (!sid) return;
     const sessions = getState().sessionsList;
     const s = sessions.find((x) => x.session_id === sid);
-    const currentName = s?.name || s?.preview || "";
+    const currentName = sessionDisplayName(sid, s?.name || s?.preview || "");
     Dialog.prompt(
       t("session.renameDialogTitle"),
       "",
@@ -644,10 +653,13 @@ export class Session {
     if (!sid) return;
     const sessions = getState().sessionsList;
     const s = sessions.find((x) => x.session_id === sid);
-    const name = s?.name || s?.preview || sid.slice(0, 8);
+    const name = sessionDisplayName(sid, s?.name || s?.preview || sid.slice(0, 8));
     if (await Dialog.confirm(t("session.confirmDeleteTitle"), t("session.confirmDelete", { name }), { scope: "app" })) {
       removeSessionById(sid);
       if (getState().sessionId === sid) {
+        // Same leave-session teardown as a backend-driven deletion, so the
+        // layout does not keep the inner sidebar open / app sidebar folded.
+        (window as any).__appLeaveRemovedSession?.(sid);
         clearMessages();
         setSessionId("");
         setSessionState("idle", "");
@@ -729,7 +741,7 @@ export function showSessionContextMenu(
         }
         const sessions = getState().sessionsList;
         const s = sessions.find((v) => v.session_id === currentSid);
-        const currentName = s?.name || s?.preview || "";
+        const currentName = sessionDisplayName(currentSid, s?.name || s?.preview || "");
         showRenameDialog(currentName, (newName) => {
           send({ type: "rename_session", session_id: currentSid, new_name: newName });
         });
@@ -754,13 +766,17 @@ export function showSessionContextMenu(
       label: escHtml(t("session.archive")),
       onClick: async () => {
         const s = getState().sessionsList.find((v) => v.session_id === currentSid);
-        const name = s?.name || s?.preview || currentSid.slice(0, 8);
+        const name = sessionDisplayName(currentSid, s?.name || s?.preview || currentSid.slice(0, 8));
         if (!(await Dialog.confirm(t("session.confirmArchiveTitle"), t("session.confirmArchive", { name }), { scope: "app" }))) return;
         // Hide the conversation from the sidebar immediately; the backend
         // broadcast refreshes the archive manager view.
         send({ type: "archive_session", session_id: currentSid });
         removeSessionById(currentSid);
         if (getState().sessionId === currentSid) {
+          // The conversation is leaving the active view (deleted or archived):
+          // run the same leave-session teardown as a session switch, so the
+          // inner sidebar folds and the app sidebar re-expands.
+          (window as any).__appLeaveRemovedSession?.(currentSid);
           clearMessages();
           setSessionId("");
           setSessionState("idle", "");
@@ -783,7 +799,7 @@ export function showSessionContextMenu(
       }
       const sessions = getState().sessionsList;
       const s = sessions.find((v) => v.session_id === currentSid);
-      const name = s?.name || s?.preview || currentSid.slice(0, 8);
+      const name = sessionDisplayName(currentSid, s?.name || s?.preview || currentSid.slice(0, 8));
       if (await Dialog.confirm(t("session.confirmDeleteTitle"), t("session.confirmDelete", { name }), { scope: "app" })) {
         // Optimistically remove the session from the local state immediately,
         // so the UI updates even if the server response is delayed or fails.
@@ -791,6 +807,10 @@ export function showSessionContextMenu(
         // If the deleted session is the one currently being viewed, clear the
         // chat area to show the "new task" welcome screen immediately.
         if (getState().sessionId === currentSid) {
+          // The conversation is leaving the active view (deleted or archived):
+          // run the same leave-session teardown as a session switch, so the
+          // inner sidebar folds and the app sidebar re-expands.
+          (window as any).__appLeaveRemovedSession?.(currentSid);
           clearMessages();
           setSessionId("");
           setSessionState("idle", "");
@@ -812,7 +832,7 @@ export function showSessionContextMenu(
 export function showRenameDialogForSession(sid: string): void {
   const sessions = getState().sessionsList;
   const s = sessions.find((x) => x.session_id === sid);
-  const currentName = s?.name || s?.preview || "";
+  const currentName = sessionDisplayName(sid, s?.name || s?.preview || "");
   Dialog.prompt(
     t("session.renameDialogTitle"),
     "",
@@ -830,10 +850,4 @@ export function showRenameDialogForSession(sid: string): void {
       send({ type: "rename_session", session_id: sid, new_name: trimmed });
     }
   });
-}
-
-function escHtml(s: string): string {
-  const el = document.createElement("span");
-  el.textContent = s;
-  return el.innerHTML;
 }

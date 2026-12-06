@@ -1,7 +1,7 @@
-//! Copyright (c) 2025-2026 Wenze Wei. All Rights Reserved.
+//! Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
 //!
-//! This file is part of Encre.
-//! The Encre project belongs to the Dunimd Team.
+//! This file is part of Encre Agent.
+//! The Encre Agent project belongs to the Dunimd Team.
 //!
 //! Licensed under the Apache License, Version 2.0 (the "License");
 //! You may not use this file except in compliance with the License.
@@ -18,15 +18,29 @@
 //! DISCLAIMER: Users must comply with applicable AI regulations.
 //! Non-compliance may result in service termination or legal liability.
 
-//! Vector and text similarity scoring.
+//! Vector and text similarity scoring primitives.
+//!
+//! Two independent measures are provided: [`cosine_similarity`] for dense
+//! embedding vectors and [`text_similarity`] for bag-of-words overlap between
+//! two strings. Both are pure functions with no allocation beyond the caller's
+//! inputs.
 
 use std::collections::HashSet;
 
 
-/// Compute cosine similarity between two equal-length f32 slices.
+/// Compute the cosine similarity between two equal-length `f32` slices.
 ///
-/// Returns a value in [-1.0, 1.0]. Returns 0.0 when the slices have
-/// different lengths, are empty, or both have zero magnitude.
+/// The dot product and both magnitudes are accumulated in `f64` to limit
+/// precision loss, then the result is clamped to `[-1.0, 1.0]` and narrowed
+/// back to `f32`.
+///
+/// Returns `0.0` when the slices differ in length, are empty, or both have
+/// zero magnitude (the denominator would be zero).
+///
+/// # Panics
+///
+/// Does not panic; mismatched lengths return `0.0` rather than indexing out of
+/// bounds.
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() || a.is_empty() {
         return 0.0;
@@ -52,10 +66,14 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
-/// Compute Jaccard similarity between two strings on whitespace-delimited tokens.
+/// Compute the Jaccard similarity between two strings over whitespace-delimited
+/// tokens.
 ///
-/// Jaccard = |A ∩ B| / |A ∪ B|. Returns a value in [0.0, 1.0].
-/// Both strings empty yields 1.0; one empty yields 0.0.
+/// Tokens are compared as sets, so duplicates do not affect the score:
+/// `Jaccard = |A ∩ B| / |A ∪ B|`, yielding a value in `[0.0, 1.0]`.
+///
+/// Two empty strings score `1.0` (identical empty sets); exactly one empty
+/// string scores `0.0`.
 pub fn text_similarity(a: &str, b: &str) -> f32 {
     let tokens_a: HashSet<&str> = a.split_whitespace().collect();
     let tokens_b: HashSet<&str> = b.split_whitespace().collect();

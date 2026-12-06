@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -26,7 +26,7 @@ from __future__ import annotations
 """Rollback side effects: files, memory nodes and plugin lifecycle ops.
 
 Conversation rollback is only honest when the world the discarded turns built
-goes with them.  Three substrates carry that, and each one here had a distinct
+goes with them. Three substrates carry that, and each one here had a distinct
 way of silently doing nothing:
 
 * ``file_snapshots`` -- keyed by the raw model argument while the tools wrote
@@ -37,7 +37,7 @@ way of silently doing nothing:
   survived the purge.
 
 These tests exercise the real :class:`EncreSession`, the real path guard, the
-real :class:`MemoryLayerStore` and the real directory persistence.  Only the
+real :class:`MemoryLayerStore` and the real directory persistence. Only the
 plugin registry inverse (``revert_manage_op``) is stubbed, because activating
 and deactivating real plugins needs an installed package.
 """
@@ -75,8 +75,8 @@ def _write_turn(session: EncreSession, file_path: str, content: str) -> str:
 
     Mirrors the loop: the snapshot the execute phase captures BEFORE the tool
     runs, then the user message, the assistant message carrying the tool call
-    and its result.  The caller writes the file itself -- that is the side
-    effect under test.  Returns the user message id (the rollback point).
+    and its result. The caller writes the file itself -- that is the side effect
+    under test. Returns the user message id (the rollback point).
     """
     session.capture_file_snapshot(file_path)
     session.add_message("user", f"write {file_path}")
@@ -309,7 +309,7 @@ def test_manage_op_from_the_rolled_back_turn_is_reverted(workspace, monkeypatch)
     """Installs made by the discarded turn are undone.
 
     The journal entry is tagged with :attr:`EncreSession.active_turn` (the
-    numbering the end-of-turn records use).  Tagging the mid-turn ``turn_count``
+    numbering the end-of-turn records use). Tagging the mid-turn ``turn_count``
     put it one index early and the revert skipped the whole turn.
     """
     from encre.tools.builtin import manage

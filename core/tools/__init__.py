@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -27,7 +27,7 @@ from __future__ import annotations
 
 This package provides the cross-cutting helpers that platform adapters rely
 on (feature installation, URL safety, gateway approval routing, process and
-delegation introspection, and platform-specific clients).  It is intentionally
-framework-light so it can be imported from any adapter without pulling the
-full agent engine.
+delegation introspection, and platform-specific clients).  It stays
+framework-light so any adapter can import it without pulling in the full
+agent engine.
 """

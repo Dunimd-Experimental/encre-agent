@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -30,6 +30,7 @@ import subprocess
 from threading import Lock
 from typing import Any
 
+from encre.capabilities.process import create_popen
 
 """Low-level JSON-RPC 2.0 client for a single Language Server Protocol server.
 
@@ -68,16 +69,12 @@ class EncreLSPClient:
     async def start(self, command: str, args: list[str], cwd: str) -> None:
         """Spawn the server subprocess and launch the response reader task."""
         self._shutdown_event = asyncio.Event()
-        # On Windows, hide the spawned server's console window if possible.
-        from encre.capabilities.process import hidden_subprocess_kwargs
-        popen_kwargs = hidden_subprocess_kwargs()
-        self._process = subprocess.Popen(
+        self._process = create_popen(
             [command, *args],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=cwd,
-            **popen_kwargs,
         )
         self._reader_task = asyncio.create_task(self._read_responses())
 

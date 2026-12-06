@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,39 +23,39 @@
 
 from __future__ import annotations
 
-"""Structured streaming events -- the agent-to-gateway delivery contract.
+"""Typed streaming events -- the agent-to-gateway delivery contract.
 
 This module defines a typed event vocabulary that names *what happened* during
-an agent turn without prescribing *how* it is delivered. The gateway's stream
+an agent turn without prescribing *how* it is delivered.  The gateway's stream
 consumer is the single sink for these events, while the platform adapter decides
 how each event is rendered to the end user.
 
 Design constraints:
-    * Every event is a plain frozen (immutable) dataclass -- no behavior, no
-      platform knowledge, and no I/O. This keeps construction cheap and makes
-      the objects safe to pass across thread/async boundaries into the consumer
-      queue.
-    * Events are intentionally decoupled from the lower-level ``AgentEvent``
-      union emitted by the runtime; the gateway translates between the two.
+
+* Every event is a plain frozen (immutable) dataclass -- no behavior, no
+  platform knowledge, and no I/O.  This keeps construction cheap and makes the
+  objects safe to pass across thread/async boundaries into the consumer queue.
+* Events are intentionally decoupled from the lower-level ``AgentEvent`` union
+  emitted by the runtime; the gateway translates between the two.
 """
 
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Union
 
-
-# -- Message (assistant text) events -------------------------------------------
+# -- Assistant-text (message) events -------------------------------------------
 
 
 @dataclass(frozen=True)
 class MessageChunk:
-    """A delta of streamed assistant text.
+    """One incremental slice of assistant text produced during a turn.
 
-    ``text`` is the incremental content as it arrives from the model token by
-    token. The stream consumer accumulates these chunks and progressively
-    renders the growing message to the platform.
+    Carries the newest fragment of a growing message, emitted as the model
+    streams tokens.  The stream consumer appends each ``text`` to its running
+    buffer and progressively repaints the platform message, so the user sees
+    the reply being typed out rather than a single large update at the end.
 
     Attributes:
-        text: The incremental piece of assistant text for this chunk.
+        text: The newest fragment of assistant text for this chunk.
     """
 
     text: str
@@ -63,15 +63,15 @@ class MessageChunk:
 
 @dataclass(frozen=True)
 class MessageStop:
-    """Marks the end of the current assistant message segment.
+    """Boundary marker for one completed assistant message segment.
 
-    A turn can emit several message segments (e.g. text, then a tool, then more
-    text). Each segment boundary produces a ``MessageStop``; only the very last
-    one of the whole turn carries ``final=True``.
+    A turn may interleave text and tool activity, so it can emit several message
+    segments.  Every segment boundary is announced by a ``MessageStop``; only
+    the segment that ends the whole turn sets ``final=True``.
 
     Attributes:
-        final: True only for the terminal stop of the entire turn, signaling
-            the consumer that it may finalize delivery.
+        final: True only on the last stop of the turn, telling the consumer it
+            may finalize delivery for the conversation.
     """
 
     final: bool = False
@@ -79,21 +79,22 @@ class MessageStop:
 
 @dataclass(frozen=True)
 class Commentary:
-    """A complete interim assistant message emitted between tool iterations.
+    """A finished intermediate assistant message shown between tool calls.
 
-    Unlike ``MessageChunk`` this is already-complete text rather than an
-    incremental delta. The consumer renders it as its own standalone message so
-    it reads as a distinct beat (e.g. "Let me check the repository--) before the
-    next tool call.
+    Unlike ``MessageChunk``, which is a fragment of text still being streamed,
+    ``Commentary`` carries an entire message that is already complete.  The
+    consumer delivers it as its own standalone message so the user sees a
+    distinct beat (e.g. "Let me check the repository--") before the next tool
+    runs.
 
     Attributes:
-        text: The full, already-finalized commentary text.
+        text: The complete, already-finalized commentary text.
     """
 
     text: str
 
 
-# -- Tool-call events ----------------------------------------------------------
+# -- Tool invocation events ----------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -105,10 +106,10 @@ class ToolCallChunk:
     decide how much detail to present without re-parsing the call.
 
     Attributes:
-        tool_name: The identifier of the invoked tool.
+        tool_name: Identifier of the invoked tool.
         preview: A short, human-friendly preview of the arguments, or None.
         args: The complete argument mapping passed to the tool, or None.
-        index: The zero-based index of this tool call within the turn, used to
+        index: Zero-based position of this call within the turn, used to
             correlate chunks with their matching ``ToolCallFinished``.
     """
 
@@ -126,10 +127,10 @@ class ToolCallFinished:
     gateway can close out any in-progress tool UI.
 
     Attributes:
-        tool_name: The identifier of the finished tool.
+        tool_name: Identifier of the finished tool.
         duration: Wall-clock seconds the tool took to run.
         ok: True if the tool returned without raising an exception.
-        index: The zero-based index matching the originating ``ToolCallChunk``.
+        index: Zero-based index matching the originating ``ToolCallChunk``.
     """
 
     tool_name: str
@@ -138,7 +139,7 @@ class ToolCallFinished:
     index: int = 0
 
 
-# -- Gateway control / lifecycle events ----------------------------------------
+# -- Gateway control and lifecycle events --------------------------------------
 
 
 @dataclass(frozen=True)
@@ -149,8 +150,8 @@ class LongToolHint:
     than assuming the agent is stuck.
 
     Attributes:
-        tool_name: The identifier of the slow-running tool.
-        duration: The elapsed seconds that triggered the hint.
+        tool_name: Identifier of the slow-running tool.
+        duration: Elapsed seconds that triggered the hint.
     """
 
     tool_name: str = ""
@@ -167,10 +168,10 @@ class GatewayNotice:
     when an adapter has no specialized handling.
 
     Attributes:
-        kind: A stable category string identifying the notice type.
-        text: A default human-readable message rendered when no platform-
-            specific treatment exists.
-        extra: An open dict for kind-specific supplementary data.
+        kind: Stable category string identifying the notice type.
+        text: Default human-readable message rendered when no platform-specific
+            treatment exists.
+        extra: Open dict for kind-specific supplementary data.
     """
 
     kind: str
@@ -178,7 +179,7 @@ class GatewayNotice:
     extra: Dict[str, Any] = field(default_factory=dict)
 
 
-# -- Union type ----------------------------------------------------------------
+# -- Stream event union --------------------------------------------------------
 
 StreamEvent = Union[
     MessageChunk,

@@ -1,15 +1,37 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
 from __future__ import annotations
 
 """Generate and serve a review page for eval results.
 
 Reads the workspace directory, discovers runs (directories with outputs/),
-embeds all output data into a self-contained HTML page, and serves it via
-a tiny HTTP server. Feedback auto-saves to feedback.json in the workspace.
+embeds all output data into a self-contained HTML page, and serves it via a
+tiny HTTP server. Feedback auto-saves to feedback.json in the workspace.
 
 Usage:
     python generate_review.py <workspace-path> [--port PORT] [--skill-name NAME]
-    python generate_review.py <workspace-path> --previous-feedback /path/to/old/feedback.json
+    python generate_review.py <workspace-path> --previous-workspace /path/to/prior/workspace
 
 No dependencies beyond the Python stdlib are required.
 """
@@ -60,7 +82,20 @@ def get_mime_type(path: Path) -> str:
 
 
 def find_runs(workspace: Path) -> list[dict]:
-    """Recursively find directories that contain an outputs/ subdirectory."""
+    """Recursively find run directories and sort them by eval id then run id.
+
+    A "run" is any directory (at any depth) that directly contains an
+    `outputs/` subdirectory. Runs are sorted by `eval_id` (with missing ids
+    sorted last) and then by run id so the review page lists them in a stable,
+    chronological order.
+
+    Args:
+        workspace: Root directory to scan for runs.
+
+    Returns:
+        A list of run dicts as produced by `build_run`, sorted by
+        `(eval_id, id)`.
+    """
     runs: list[dict] = []
     _find_runs_recursive(workspace, workspace, runs)
     runs.sort(key=lambda r: (r.get("eval_id", float("inf")), r["id"]))
@@ -85,7 +120,22 @@ def _find_runs_recursive(root: Path, current: Path, runs: list[dict]) -> None:
 
 
 def build_run(root: Path, run_dir: Path) -> dict | None:
-    """Build a run dict with prompt, outputs, and grading data."""
+    """Build a run dict with prompt, outputs, and grading data.
+
+    The prompt is read first from `eval_metadata.json` (in the run dir or its
+    parent) and falls back to the `## Eval Prompt` section of `transcript.md`.
+    Output files under `outputs/` are embedded via `embed_file`, skipping the
+    metadata files, and grading is loaded from `grading.json` in the run dir or
+    its parent.
+
+    Args:
+        root: The workspace root, used to derive the run id.
+        run_dir: A directory containing an `outputs/` subdirectory.
+
+    Returns:
+        A dict with `id`, `prompt`, `eval_id`, `outputs`, and `grading`, or
+        `None` if the run cannot be described (the caller filters these out).
+    """
     prompt = ""
     eval_id = None
 
@@ -149,7 +199,19 @@ def build_run(root: Path, run_dir: Path) -> dict | None:
 
 
 def embed_file(path: Path) -> dict:
-    """Read a file and return an embedded representation."""
+    """Read a file and return an embedded representation.
+
+    Text extensions are inlined as a `text` payload; images become a base64
+    data URI (`image`); PDFs and spreadsheets carry their raw bytes as a
+    base64 string; anything else is offered as a binary download link. Read
+    errors degrade to an `error` payload with a placeholder message.
+
+    Args:
+        path: File to embed.
+
+    Returns:
+        A dict describing the file's embedded form, keyed by `type`.
+    """
     ext = path.suffix.lower()
     mime = get_mime_type(path)
 
@@ -216,6 +278,18 @@ def load_previous_iteration(workspace: Path) -> dict[str, dict]:
     """Load previous iteration's feedback and outputs.
 
     Returns a map of run_id -> {"feedback": str, "outputs": list[dict]}.
+
+    Feedback is read from `feedback.json` in the workspace (only non-empty
+    feedback entries); outputs come from re-scanning the workspace for runs.
+    Feedback entries whose run no longer exists are still included so the
+    previous round's review remains visible.
+
+    Args:
+        workspace: Workspace directory of the previous iteration.
+
+    Returns:
+        A dict keyed by run id, each value holding the prior `feedback` string
+        and `outputs` list.
     """
     result: dict[str, dict] = {}
 
@@ -255,7 +329,23 @@ def generate_html(
     previous: dict[str, dict] | None = None,
     benchmark: dict | None = None,
 ) -> str:
-    """Generate the complete standalone HTML page with embedded data."""
+    """Generate the complete standalone HTML page with embedded data.
+
+    Loads the `viewer.html` template from this script's directory and replaces
+    the `/*__EMBEDDED_DATA__*/` marker with a `const EMBEDDED_DATA = ...`
+    assignment carrying the serialized runs, previous feedback/outputs, and
+    (optionally) the benchmark data.
+
+    Args:
+        runs: Run dicts to embed as the current results.
+        skill_name: Skill name shown in the page header.
+        previous: Optional map of run id -> feedback/outputs from a prior
+            iteration, shown as context.
+        benchmark: Optional benchmark dict to embed for the Benchmark tab.
+
+    Returns:
+        The rendered HTML string.
+    """
     template_path = Path(__file__).parent / "viewer.html"
     template = template_path.read_text()
 

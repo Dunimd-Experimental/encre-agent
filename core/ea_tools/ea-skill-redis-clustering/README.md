@@ -1,25 +1,23 @@
-# ea-skill-redis-clustering
+# Redis Clustering
 
-EA (Encre Agent) system-default skill package.
+Designs and queries Redis Cluster safely.
 
-| Field | Value |
-| --- | --- |
-| Skill | `redis-clustering` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A skill for Redis Cluster correctness and performance:
 
-```
-ea-skill-redis-clustering/
-  pyproject.toml
-  ea_skill_redis_clustering/
-    __init__.py
-    plugin.py
-    skills/
-      redis-clustering/   # SKILL.md + references/assets
-```
+- **Hash tags `{}`** force related keys into the same slot, which is required for multi-key operations such as `MGET`, `SDIFF`, `SUNIONSTORE`, transactions, pipelines, and Lua scripts that touch multiple `KEYS` — otherwise the cluster returns a `CROSSSLOT` error.
+- **Read replicas** can serve read-heavy workloads (caches, analytics, dashboards) to offload the primary.
+- **16384 slots** are computed by hashing the key name (or its hash tag).
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it when working with Redis Cluster. For any multi-key command, wrap the shared key prefix in `{}`; for read-heavy patterns, route reads to replicas.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; requires a Redis Cluster deployment.

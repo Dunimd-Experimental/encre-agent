@@ -1,22 +1,23 @@
-# ea-connector-ntfy
+# Ntfy
 
-System-default ntfy connector plugin for Encre Agent.
+Sends notification messages via the ntfy push service.
 
-Bridges an ntfy topic into the Encre Agent gateway as a first-class platform
-adapter, using no vendor SDK — only `httpx`. Inbound traffic arrives over a
-long-lived `GET {server}/{topic}/json?poll=false` streaming connection;
-outbound traffic is `POST {server}/{publish_topic}`. Ships as a plugin so
-the connector lifecycle (registration, start/stop, teardown) follows the
-plugin system instead of being compiled into the core gateway.
+## What it does
+
+An ntfy platform adapter that maps an ntfy topic onto a bidirectional channel using **no vendor SDK** — only `httpx`, which is already an Encre dependency.
+
+- Inbound messages from the topic are turned into `MessageEvent`s and handed to the agent.
+- Outbound agent output is returned as a `SendResult` consumed by the gateway stream consumer.
+- A single topic acts as both the subscription and the notification target.
+
+## How to use
+
+Enable the Ntfy connector in the gateway config and set the topic. The adapter then subscribes to that topic and sends notifications to it.
 
 ## Configuration
 
-Required environment variables (or per-adapter settings):
+Required environment variable: `NTFY_TOPIC`. Optional dependency group `all`: `httpx>=0.27`.
 
-- `NTFY_TOPIC` — subscribe topic (required)
+## Requirements
 
-Optional extras: `NTFY_SERVER_URL` (default `https://ntfy.sh`),
-`NTFY_PUBLISH_TOPIC`, `NTFY_TOKEN`, `NTFY_MARKDOWN`,
-`NTFY_ALLOWED_USERS`, `NTFY_ALLOW_ALL_USERS`, `NTFY_HOME_CHANNEL`.
-
-Reference: https://ntfy.sh/docs/
+Bundled with Encre Agent; requires an ntfy server or the public ntfy.sh service.

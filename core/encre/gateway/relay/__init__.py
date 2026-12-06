@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -88,10 +88,10 @@ logger = logging.getLogger("encre.gateway.relay")
 # ---------------------------------------------------------------------------
 # Configuration accessors
 #
-# Every accessor reads the environment first and falls back to the settings
+# Each accessor reads the environment first, then falls back to the settings
 # mapping, so a hosted deployment can override a committed config.yaml without
-# editing the file.  Each one returns None for "absent", which the callers treat
-# as "relay not configured" rather than as an error.
+# editing it.  Absent values return None, which callers treat as "relay not
+# configured" rather than as an error.
 # ---------------------------------------------------------------------------
 
 
@@ -117,9 +117,8 @@ def _settings() -> dict[str, Any]:
 def relay_url() -> str | None:
     """Return the connector endpoint the gateway dials out to.
 
-    Environment wins over settings.  The settings key is historically
-    ``gateway_relay_url``; the bare ``relay_url`` alias is still honoured for
-    older deployments.
+    Environment wins over settings.  The settings key is ``gateway_relay_url``,
+    with ``relay_url`` accepted as an alias for the same value.
 
     Returns:
         A stripped, non-empty URL string, or None when relay is not configured.
@@ -170,10 +169,9 @@ def relay_upgrade_secret() -> str | None:
 def relay_wake_url() -> str | None:
     """Return the out-of-band wake URL for scale-to-zero gateways.
 
-    A gateway that suspends itself via
-    :meth:`RelayAdapter.go_dormant` may be unreachable afterwards, so the
-    connector can GET this URL to pull it back up before replaying buffered
-    platform traffic.
+    A gateway that suspends itself via :meth:`RelayAdapter.go_dormant` may be
+    unreachable afterwards, so the connector can GET this URL to pull it back up
+    before replaying buffered platform traffic.
 
     Returns:
         A stripped wake URL, or None when scale-to-zero is not used.
@@ -219,6 +217,10 @@ def relay_platform_identities() -> list[dict[str, Any]]:
 
 # ---------------------------------------------------------------------------
 # Registration
+#
+# Adapter registration lives here: the relay platform has no registry entry, so
+# it is built and inserted into the runner directly rather than through the
+# normal start_adapter lookup.
 # ---------------------------------------------------------------------------
 
 
@@ -268,8 +270,8 @@ async def register_relay_adapter(manager: Any) -> bool:
         from encre.gateway.relay.ws_transport import WebSocketRelayTransport
 
         identities = relay_platform_identities()
-        # One WebSocket fronts N platforms, but the hello frame must advertise
-        # at least one identity; use the first for the transport's primary
+        # One WebSocket fronts N platforms, but the hello frame must advertise at
+        # least one identity; use the first for the transport's primary
         # platform/bot_id and let the connector fan out the rest.
         platform = identities[0].get("platform", "relay") if identities else "relay"
         bot_id = identities[0].get("bot_id") if identities else None
@@ -318,8 +320,8 @@ async def register_relay_adapter(manager: Any) -> bool:
 #
 # Relevance is the connector-side decision of which inbound messages are worth
 # handing to the gateway at all (mentions vs. free channels vs. other bots).
-# It is layered on top of the connector's own authorization gate and is purely
-# an optimization, so pushing it never blocks boot.
+# It sits on top of the connector's own authorization gate and is only an
+# optimization, so pushing it never blocks boot.
 # ---------------------------------------------------------------------------
 
 
@@ -361,38 +363,45 @@ async def send_relay_policy() -> bool:
     Relevance is an optimization layered on the connector's authorization gate,
     never a boot dependency, so a failure logs and boot continues.
 
+    The policy POST itself is not performed in this module; the function only
+    records the intended payload and always reports success so a future delivery
+    implementation can slot in without changing its callers.
+
     Returns:
         True when nothing had to be sent (all-default settings) or when the
-        policy was handed off; False only if a future implementation fails to
-        deliver it.  Never raises.
+        policy was recorded.  Never raises.
     """
     policy = relay_relevance_policy()
     if policy is None:
         # All-default: the connector's absent-row default already matches.
         return True
-    # The actual POST lives on the connector's /relay/policy route; this stub
-    # only records intent, and a full implementation would reuse the upgrade
-    # token plus the relay host to authenticate the call.
+    # The policy would be POSTed to the connector's /relay/policy route,
+    # authenticated with the upgrade token plus the relay host.
     logger.info("[relay] would POST relevance policy: %s", policy)
     return True
 
 
 # ---------------------------------------------------------------------------
 # Self-provisioning (stub)
+#
+# Self-provisioning is not implemented; the function below reports the
+# fallback signal callers expect (manual provisioning required).
 # ---------------------------------------------------------------------------
 
 
 def self_provision_relay() -> bool:
     """Attempt self-provisioning with the connector via ``/relay/provision``.
 
-    A full implementation would POST the wake URL and gateway id to the
-    connector's provision route, then persist the returned per-gateway secret
-    that :func:`relay_upgrade_secret` later reads.
+    A self-provisioning call would POST the wake URL and gateway id to the
+    connector's provision route and persist the returned per-gateway secret that
+    :func:`relay_upgrade_secret` later reads.  That call is not implemented, so
+    the function always returns False, which callers treat as the signal that an
+    externally-provisioned secret is required.
 
     Returns:
-        False today (unimplemented, or no relay URL configured) so callers fall
-        back to an externally-provisioned secret.  A False return is not an
-        error -- it is the expected signal that manual provisioning is required.
+        False always: either relay is not configured, or provisioning has not
+        been implemented.  A False return is not an error -- it is the expected
+        signal that manual provisioning is required.
     """
     if not relay_url():
         return False

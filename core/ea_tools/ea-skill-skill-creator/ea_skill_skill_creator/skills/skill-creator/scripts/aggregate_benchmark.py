@@ -1,3 +1,26 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
 from __future__ import annotations
 
 """
@@ -15,7 +38,7 @@ Example:
 
 The script supports two directory layouts:
 
-    Workspace layout (from skill-creator iterations):
+    Direct layout (eval dirs at the benchmark root):
     <benchmark_dir>/
     └── eval-N/
         ├── with_skill/
@@ -25,7 +48,7 @@ The script supports two directory layouts:
             ├── run-1/grading.json
             └── run-2/grading.json
 
-    Legacy layout (with runs/ subdirectory):
+    Nested layout (eval dirs under a runs/ subdirectory):
     <benchmark_dir>/
     └── runs/
         └── eval-N/
@@ -44,7 +67,18 @@ from pathlib import Path
 
 
 def calculate_stats(values: list[float]) -> dict:
-    """Calculate mean, stddev, min, max for a list of values."""
+    """Calculate mean, stddev, min, max for a list of values.
+
+    Uses sample standard deviation (`n - 1` denominator) when there is more
+    than one value, and 0.0 otherwise. All results are rounded to 4 decimals.
+
+    Args:
+        values: Numeric samples to summarize.
+
+    Returns:
+        A dict with `mean`, `stddev`, `min`, and `max`, all 0.0 for an empty
+        input.
+    """
     if not values:
         return {"mean": 0.0, "stddev": 0.0, "min": 0.0, "max": 0.0}
 
@@ -71,6 +105,15 @@ def load_run_results(benchmark_dir: Path) -> dict:
 
     Returns dict keyed by config name (e.g. "with_skill"/"without_skill",
     or "new_skill"/"old_skill"), each containing a list of run results.
+
+    Args:
+        benchmark_dir: Root directory containing the benchmark evals, either
+            directly or under a `runs/` subdirectory.
+
+    Returns:
+        A dict keyed by config name, each value a list of per-run result
+        dicts. Returns `{}` when no `eval-*` directories are found in either
+        location.
     """
     # Support both layouts: eval dirs directly under benchmark_dir, or under runs/
     runs_dir = benchmark_dir / "runs"
@@ -179,6 +222,15 @@ def aggregate_results(results: dict) -> dict:
     Aggregate run results into summary statistics.
 
     Returns run_summary with stats for each configuration and delta.
+
+    Args:
+        results: Dict keyed by config name, each value a list of per-run
+            result dicts as produced by `load_run_results`.
+
+    Returns:
+        A dict mapping each config name to its `pass_rate`, `time_seconds`,
+        and `tokens` stats, plus a `delta` key comparing the first two
+        configurations (empty stats when fewer than two exist).
     """
     run_summary = {}
     configs = list(results.keys())
@@ -228,6 +280,15 @@ def aggregate_results(results: dict) -> dict:
 def generate_benchmark(benchmark_dir: Path, skill_name: str = "", skill_path: str = "") -> dict:
     """
     Generate complete benchmark.json from run results.
+
+    Args:
+        benchmark_dir: Root directory of the benchmark evals.
+        skill_name: Name of the skill being benchmarked (used as metadata).
+        skill_path: Path to the skill being benchmarked (used as metadata).
+
+    Returns:
+        A benchmark dict with `metadata`, `runs`, `run_summary`, and `notes`
+        (the notes list is left empty for the analyzer to fill).
     """
     results = load_run_results(benchmark_dir)
     run_summary = aggregate_results(results)
@@ -280,7 +341,15 @@ def generate_benchmark(benchmark_dir: Path, skill_name: str = "", skill_path: st
 
 
 def generate_markdown(benchmark: dict) -> str:
-    """Generate human-readable benchmark.md from benchmark data."""
+    """Generate human-readable benchmark.md from benchmark data.
+
+    Args:
+        benchmark: Benchmark dict as produced by `generate_benchmark`.
+
+    Returns:
+        A Markdown string with a summary table comparing the first two
+        configurations and an optional notes section.
+    """
     metadata = benchmark["metadata"]
     run_summary = benchmark["run_summary"]
 

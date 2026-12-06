@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -29,10 +29,11 @@ for any feature that fetches URLs from user input (web search, image
 download, document parsing) where an attacker could craft a URL pointing
 to internal services.
 
-The guard performs DNS resolution to catch hostname-based attacks (e.g.,
-``http://127.0.0.1`` disguised as a friendly domain), and checks both
-IPv4 and IPv6 address ranges. A short TTL DNS cache prevents repeated
-lookups for the same hostname within a short window.
+The verdict kernel -- URL parsing, DNS resolution with a TTL cache, CIDR
+matching for IPv4/IPv6 and internal hostname suffixes -- lives in Encre
+Agent Core's Rust engine (``native/crates/encre-core/src/ssrf.rs``).  This
+module is a thin wrapper that forwards to ``encre.native``; no address
+range or hostname rule is evaluated in Python.
 
 Usage::
 
@@ -46,20 +47,26 @@ Usage::
 from __future__ import annotations
 
 import ipaddress
-import socket
 from typing import ClassVar
-from urllib.parse import urlparse
+
+from encre import native
 
 
+def _compiled_ranges() -> dict:
+    """Read the compiled-in block tables, tolerating a missing extension."""
+    try:
+        return native.ssrf_blocked_ranges()
+    except Exception:
+        return {"v4": [], "v6": [], "suffixes": []}
 
-from encre.logging_config import get_logger
-logger = get_logger(__name__)
+
+_RANGES = _compiled_ranges()
 
 
 class EncreSSRFGuard:
     """Validates URLs against SSRF by blocking private and non-routable IPs.
 
-    The guard maintains two levels of protection:
+    The guard maintains two levels of protection, both enforced in Rust:
 
     1. **IP range blocking** — Blocks all addresses in RFC 1918, link-local,
        loopback, and other non-public ranges. Both IPv4 and IPv6 are checked.
@@ -69,115 +76,60 @@ class EncreSSRFGuard:
 
     Whitelisting is possible via class-level ``ALLOWED_HOSTNAMES`` and
     ``ALLOWED_SUFFIXES`` overrides, or instance-level ``_whitelist_v4`` /
-    ``_whitelist_v6`` network lists. These are checked before blocked
-    ranges, so an explicitly allowed address bypasses the block.
+    ``_whitelist_v6`` network lists. These are passed to the engine and
+    checked before blocked ranges, so an explicitly allowed address
+    bypasses the block.
 
-    A DNS cache with a 300-second TTL avoids repeated resolution lookups
-    for frequently accessed hostnames. Call :meth:`clear_dns_cache` to
-    force a fresh lookup when the network configuration changes.
-
-    Attributes:
-        BLOCKED_V4: IPv4 CIDR blocks that are always blocked.
-        BLOCKED_V6: IPv6 CIDR blocks that are always blocked.
-        BLOCKED_SUFFIXES: Hostname suffixes that indicate internal services.
-        ALLOWED_HOSTNAMES: Exact hostnames (lowercase) to whitelist.
-        ALLOWED_SUFFIXES: Hostname suffixes to whitelist.
+    ``BLOCKED_V4`` / ``BLOCKED_V6`` / ``BLOCKED_SUFFIXES`` mirror the tables
+    compiled into the Rust engine (read back through ``_native``) so the UI
+    and docs stay in sync; they are not consulted for decisions here.
     """
 
-    BLOCKED_V4: ClassVar[list[str]] = [
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "169.254.0.0/16",
-        "100.64.0.0/10",
-        "0.0.0.0/8",
-        "224.0.0.0/4",
-        "240.0.0.0/4",
-        "198.18.0.0/15",
-        "127.0.0.0/8",
-    ]
-    BLOCKED_V6: ClassVar[list[str]] = [
-        "fc00::/7",
-        "fe80::/10",
-        "::1",
-        "::ffff:0:0/96",
-        "2001:db8::/32",
-        "ff00::/8",
-    ]
+    BLOCKED_V4: ClassVar[list[str]] = list(_RANGES.get("v4", []))
+    BLOCKED_V6: ClassVar[list[str]] = list(_RANGES.get("v6", []))
     WHITELIST_V4: ClassVar[list[str]] = []
     WHITELIST_V6: ClassVar[list[str]] = []
     #: Hostname suffixes that must never be fetched (internal/link-local names)
     #: unless explicitly allowed via ``ALLOWED_HOSTNAMES``/``ALLOWED_SUFFIXES``.
-    BLOCKED_SUFFIXES: ClassVar[tuple[str, ...]] = (
-        ".internal", ".local", ".localhost", ".lan", ".intranet",
-    )
+    BLOCKED_SUFFIXES: ClassVar[tuple[str, ...]] = tuple(_RANGES.get("suffixes", []))
     #: Explicitly allowed hostnames (exact match, lowercase) and suffixes.
     ALLOWED_HOSTNAMES: ClassVar[frozenset[str]] = frozenset()
     ALLOWED_SUFFIXES: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self) -> None:
-        """Initialize the guard with parsed CIDR blocks and empty DNS cache.
+        """Bind the instance-level whitelists handed to the Rust engine."""
+        self._whitelist_v4: list[str] = list(self.WHITELIST_V4)
+        self._whitelist_v6: list[str] = list(self.WHITELIST_V6)
 
-        Parses the class-level CIDR string lists into ``ipaddress`` network
-        objects for efficient membership testing. The DNS cache starts empty
-        and fills lazily as hostnames are resolved.
-        """
-        self._blocked_v4: list[ipaddress.IPv4Network] = [ipaddress.IPv4Network(n) for n in self.BLOCKED_V4]
-        self._blocked_v6: list[ipaddress.IPv6Network] = [ipaddress.IPv6Network(n) for n in self.BLOCKED_V6]
-        self._whitelist_v4: list[ipaddress.IPv4Network] = [ipaddress.IPv4Network(n) for n in self.WHITELIST_V4]
-        self._whitelist_v6: list[ipaddress.IPv6Network] = [ipaddress.IPv6Network(n) for n in self.WHITELIST_V6]
-        self._dns_cache: dict[str, tuple[float, list[ipaddress.IPv4Address | ipaddress.IPv6Address]]] = {}
-        self._dns_cache_ttl: float = 300.0
+    def _allow_lists(self) -> tuple[list[str], list[str], list[str], list[str]]:
+        """The four allow lists the engine expects, in call order."""
+        return (
+            [str(h) for h in self.ALLOWED_HOSTNAMES],
+            [str(s) for s in self.ALLOWED_SUFFIXES],
+            self._whitelist_v4,
+            self._whitelist_v6,
+        )
 
     def _resolve_hostname(self, hostname: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
-        """Resolve a hostname to IP addresses, using a TTL-based cache.
-
-        Attempts to parse the hostname as a literal IP address first (for
-        direct IP inputs like ``127.0.0.1``). If that fails, falls back to
-        DNS resolution via ``socket.getaddrinfo``. The result is cached for
-        ``_dns_cache_ttl`` seconds to avoid repeated lookups.
+        """Resolve a hostname through the engine's TTL-cached resolver.
 
         Args:
             hostname: The hostname or IP literal to resolve.
 
         Returns:
-            A list of resolved IP addresses. May be empty if resolution
-            fails or the hostname is a literal that could not be parsed.
+            A list of resolved IP addresses. May be empty when resolution
+            fails.
         """
-        import time
-        now = time.time()
-        if hostname in self._dns_cache:
-            cached_at, addrs = self._dns_cache[hostname]
-            if now - cached_at < self._dns_cache_ttl:
-                return addrs
-        addrs: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
-        try:
-            addr = ipaddress.ip_address(hostname)
-            addrs = [addr]
-        except ValueError:
+        out: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+        for raw in native.ssrf_resolve_hostname(hostname):
             try:
-                infos = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
-                seen: set[str] = set()
-                for _, _, _, _, sockaddr in infos:
-                    ip_str = sockaddr[0]
-                    if ip_str not in seen:
-                        seen.add(ip_str)
-                        addrs.append(ipaddress.ip_address(ip_str))
-            except socket.gaierror:
-                logger.debug("exception suppressed", exc_info=True)
-        self._dns_cache[hostname] = (now, addrs)
-        return addrs
+                out.append(ipaddress.ip_address(raw))
+            except ValueError:
+                continue
+        return out
 
     def is_blocked_hostname(self, hostname: str) -> bool:
         """Check if a hostname resolves to a blocked address or internal suffix.
-
-        Performs a two-stage check:
-
-        1. **Suffix check** — If the hostname ends with one of ``BLOCKED_SUFFIXES``
-           (e.g., ``.internal``, ``.local``), it is blocked immediately unless
-           explicitly whitelisted via ``ALLOWED_HOSTNAMES`` or ``ALLOWED_SUFFIXES``.
-        2. **IP check** — Resolves the hostname and checks each address against
-           the blocked IP ranges.
 
         Args:
             hostname: The hostname to check.
@@ -188,22 +140,11 @@ class EncreSSRFGuard:
         """
         if not hostname:
             return False
-        name = hostname.rstrip(".").lower()
-        if name in self.ALLOWED_HOSTNAMES:
-            return False
-        if any(name.endswith(sfx) for sfx in self.ALLOWED_SUFFIXES):
-            return False
-        if any(name == sfx.lstrip(".") or name.endswith(sfx) for sfx in self.BLOCKED_SUFFIXES):
-            return True
-        addrs = self._resolve_hostname(hostname)
-        return any(self.is_blocked_address(addr) for addr in addrs)
+        allowed, _reason = native.ssrf_check_host(hostname, *self._allow_lists())
+        return not allowed
 
     def is_blocked_address(self, addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
         """Check if an IP address falls within a blocked range.
-
-        Handles IPv4-mapped IPv6 addresses (``::ffff:7f00:1``) by unwrapping
-        the mapped IPv4 address and checking against IPv4 ranges. All other
-        addresses are checked against their native family's blocked ranges.
 
         Args:
             addr: The IP address to check.
@@ -211,48 +152,9 @@ class EncreSSRFGuard:
         Returns:
             ``True`` if the address is in a blocked range, ``False`` otherwise.
         """
-        if isinstance(addr, ipaddress.IPv6Address):
-            if addr.ipv4_mapped:
-                mapped = ipaddress.IPv4Address(addr.ipv4_mapped)
-                return self._is_blocked_v4(mapped)
-            return self._is_blocked_v6(addr)
-        return self._is_blocked_v4(addr)
-
-    def _is_blocked_v4(self, addr: ipaddress.IPv4Address) -> bool:
-        """Check an IPv4 address against whitelist and blocked ranges.
-
-        Whitelist entries are checked first — if the address matches any
-        whitelisted network, it is allowed regardless of blocked ranges.
-        This enables operators to permit specific internal subnets when
-        needed (e.g., for testing).
-
-        Args:
-            addr: The IPv4 address to check.
-
-        Returns:
-            ``True`` if the address is blocked, ``False`` if whitelisted or public.
-        """
-        for net in self._whitelist_v4:
-            if addr in net:
-                return False
-        return any(addr in net for net in self._blocked_v4)
-
-    def _is_blocked_v6(self, addr: ipaddress.IPv6Address) -> bool:
-        """Check an IPv6 address against whitelist and blocked ranges.
-
-        Whitelist entries are checked first — if the address matches any
-        whitelisted network, it is allowed regardless of blocked ranges.
-
-        Args:
-            addr: The IPv6 address to check.
-
-        Returns:
-            ``True`` if the address is blocked, ``False`` if whitelisted or public.
-        """
-        for net in self._whitelist_v6:
-            if addr in net:
-                return False
-        return any(addr in net for net in self._blocked_v6)
+        return bool(
+            native.ssrf_is_blocked_ip(str(addr), self._whitelist_v4, self._whitelist_v6)
+        )
 
     def validate_url(self, url_str: str) -> bool:
         """Validate a URL for SSRF safety.
@@ -261,6 +163,8 @@ class EncreSSRFGuard:
         - Parses successfully with a valid scheme (``http`` or ``https`` only)
         - Has a hostname component
         - Does not resolve to a blocked address
+        - Passes the domain-level fetch policy when one is configured
+          (:meth:`set_domain_policy` / :meth:`check_domain`)
 
         Args:
             url_str: The URL string to validate.
@@ -268,15 +172,88 @@ class EncreSSRFGuard:
         Returns:
             ``True`` if the URL is safe to fetch, ``False`` otherwise.
         """
+        allowed, _reason, _host = native.ssrf_check_url(url_str, *self._allow_lists())
+        if not allowed:
+            return False
+        domain_ok, _policy_reason = self.check_domain(url_str)
+        return domain_ok
+
+    # ── Domain-level fetch policy ───────────────────────────────────────
+
+    def set_domain_policy(
+        self,
+        patterns: dict[str, str],
+        default: str = "allow",
+    ) -> None:
+        """Install the domain-level fetch policy (Codex-style network rules).
+
+        Args:
+            patterns: Mapping of glob pattern -> ``"allow"`` / ``"deny"``.
+                ``*.example.com`` matches the apex domain and all subdomains,
+                ``api.example.com`` matches exactly, ``*`` matches everything.
+            default: Verdict for hosts matching no pattern — ``"allow"``
+                (legacy behaviour) or ``"deny"`` (default-deny posture).
+                Values outside these two are ignored.
+        """
+        self._domain_patterns: tuple[tuple[str, str], ...] = tuple(
+            (str(pat), str(verdict))
+            for pat, verdict in (patterns or {}).items()
+            if str(verdict) in ("allow", "deny")
+        )
+        self._domain_default = default if default in ("allow", "deny") else "allow"
+
+    @staticmethod
+    def _domain_matches(pattern: str, host: str) -> bool:
+        """Return ``True`` when *host* matches *pattern*.
+
+        ``*.example.com`` matches ``example.com`` and every subdomain;
+        any other pattern is a case-insensitive exact match.
+        """
+        host = host.lower().rstrip(".")
+        pattern = pattern.lower()
+        if pattern == "*":
+            return True
+        if pattern.startswith("*."):
+            suffix = pattern[1:]  # ".example.com"
+            return host == pattern[2:] or host.endswith(suffix)
+        return host == pattern
+
+    def check_domain(self, url_str: str) -> tuple[bool, str]:
+        """Evaluate the domain-level fetch policy for one URL.
+
+        Deny always wins over allow; hosts matching no pattern fall through
+        to the configured default.
+
+        Args:
+            url_str: The URL whose hostname is evaluated.
+
+        Returns:
+            ``(allowed, reason)`` — ``reason`` explains a deny verdict and is
+            empty for allow.
+        """
+        patterns = getattr(self, "_domain_patterns", ())
+        if not patterns and getattr(self, "_domain_default", "allow") == "allow":
+            return True, ""
+        host = ""
         try:
-            parsed = urlparse(url_str)
+            from urllib.parse import urlsplit
+            host = (urlsplit(url_str).hostname or "").lower()
         except Exception:
-            return False
-        if not parsed.hostname:
-            return False
-        if parsed.scheme not in ("http", "https"):
-            return False
-        return not self.is_blocked_hostname(parsed.hostname)
+            return False, "unparseable URL"
+        if not host:
+            return False, "URL has no hostname"
+        verdict: str | None = None
+        for pattern, value in patterns:
+            if self._domain_matches(pattern, host):
+                if value == "deny":
+                    return False, f"blocked by fetch domain policy ({pattern})"
+                verdict = "allow"
+        if verdict == "allow":
+            return True, ""
+        default = getattr(self, "_domain_default", "allow")
+        if default == "deny":
+            return False, "blocked by fetch domain default-deny (no allow pattern matched)"
+        return True, ""
 
     def extract_safe_hostname(self, url_str: str) -> str | None:
         """Extract the hostname from a URL if it passes SSRF validation.
@@ -291,22 +268,18 @@ class EncreSSRFGuard:
         Returns:
             The hostname if the URL is valid and not blocked, ``None`` otherwise.
         """
-        try:
-            parsed = urlparse(url_str)
-        except Exception:
-            return None
-        if not parsed.hostname:
-            return None
-        if self.is_blocked_hostname(parsed.hostname):
-            return None
-        return parsed.hostname
+        allowed, _reason, host = native.ssrf_check_url(url_str, *self._allow_lists())
+        return str(host) if allowed and host else None
 
     def clear_dns_cache(self) -> None:
-        """Clear the DNS resolution cache.
+        """Clear the engine's DNS resolution cache.
 
         Forces subsequent hostname checks to perform fresh DNS lookups.
         Useful when the local DNS configuration changes (e.g., switching
         VPN profiles) or when long-running processes need to avoid stale
         resolution results.
         """
-        self._dns_cache.clear()
+        native.ssrf_clear_dns_cache()
+
+
+__all__ = ["EncreSSRFGuard"]

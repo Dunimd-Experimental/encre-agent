@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -66,10 +66,8 @@ from encre.tools.discovery import ToolDiscovery
 from encre.tools.registry import ToolRegistry
 
 
-# ---------------------------------------------------------------------------
 # Test isolation: the data directory always points at tmp_path and never
 # pollutes the real user data directory.
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture(autouse=True)
@@ -80,7 +78,14 @@ def _isolated_data_dir(tmp_path, monkeypatch):
 
 
 def _snapshot(event: LedgerEvent) -> tuple:
-    """Extract the observable fields of an event used for entry-by-entry comparison."""
+    """Extract the observable fields of an event used for entry-by-entry comparison.
+
+    Args:
+        event: Ledger event to snapshot.
+
+    Returns:
+        A tuple of the event's seq, kind, session id, payload, refs and event id.
+    """
     return (
         event.seq,
         event.kind,
@@ -91,9 +96,7 @@ def _snapshot(event: LedgerEvent) -> tuple:
     )
 
 
-# ===========================================================================
 # SubTask 10.1 -- replayable acceptance
-# ===========================================================================
 
 
 class TestReplayRoundTrip:
@@ -328,9 +331,7 @@ class TestCrashRecovery:
         assert [ev.seq for ev in fresh.replay("s")] == [1, 2, 3, 4, 5, 6, 7]
 
 
-# ===========================================================================
 # SubTask 10.2 -- replaceable acceptance
-# ===========================================================================
 
 
 def _real_model_infos() -> list:
@@ -441,7 +442,14 @@ class TestMemoryBackendReplacement:
 
     @staticmethod
     def _seed_store(root) -> tuple[MemoryLayerStore, str, str]:
-        """Build a store with a real association edge: e1 matches the query, e2 is reachable only via spread activation."""
+        """Build a store with a real association edge: e1 matches the query, e2 is reachable only via spread activation.
+
+        Args:
+            root: Directory under which the store's data is written.
+
+        Returns:
+            A tuple of the store and the ids of its two seeded entries.
+        """
         store = MemoryLayerStore(root=root)
         e1 = MemoryEntry(
             content="Deploy pipeline uses Docker containers for releases", type="fact",
@@ -497,7 +505,14 @@ class TestToolsetReplacement:
 
     @staticmethod
     def _discovery(*tools) -> ToolDiscovery:
-        """Build a ToolDiscovery over a fresh registry holding exactly the given tools."""
+        """Build a ToolDiscovery over a fresh registry holding exactly the given tools.
+
+        Args:
+            tools: Tool objects registered in the fresh registry.
+
+        Returns:
+            A ToolDiscovery bound to that registry.
+        """
         registry = ToolRegistry()
         for tool in tools:
             registry.register(tool)

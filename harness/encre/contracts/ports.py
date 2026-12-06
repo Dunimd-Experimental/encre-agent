@@ -42,13 +42,23 @@ from collections.abc import AsyncIterator
 from typing import Any, Protocol, runtime_checkable
 
 from encre.contracts.decisions import PolicyDecision
+from encre.contracts.delegation import (
+    DelegationHandle,
+    DelegationRequest,
+    DelegationResult,
+    DelegationStatus,
+)
 from encre.contracts.events import EventEnvelope
-from encre.contracts.tools import ToolSpec
+from encre.contracts.evolution import EvolutionReport, EvolutionSignal, SleepBudget
+from encre.contracts.storage import StoreEntry
 
 __all__ = [
     "ClockPort",
     "ContextPort",
+    "DelegationPort",
     "EventPort",
+    "EvolutionPort",
+    "EvolutionStrategy",
     "MemoryPort",
     "ModelPort",
     "PolicyPort",
@@ -59,10 +69,20 @@ __all__ = [
 
 @runtime_checkable
 class ModelPort(Protocol):
-    """A streaming model backend."""
+    """A streaming model backend (mirrors ``BaseBackend.chat``)."""
 
-    def stream(self, request: Any) -> AsyncIterator[Any]:
-        """Yield model events for ``request`` (deltas, tool calls, usage)."""
+    def chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str = "auto",
+        temperature: float = 0.0,
+        max_tokens: int = 4096,
+        stream: bool = True,
+        enable_caching: bool = False,
+        cache_edits_state: Any = None,
+    ) -> AsyncIterator[Any]:
+        """Yield backend events (deltas, tool calls, usage, finish)."""
         ...
 
     def context_window_size(self) -> int:
@@ -76,36 +96,75 @@ class ModelPort(Protocol):
 
 @runtime_checkable
 class ToolPort(Protocol):
-    """A tool executor plus its catalogue."""
+    """A tool catalogue plus the per-tool execution contract.
 
-    def list_specs(self) -> list[ToolSpec]:
-        """Return every registered tool's contract."""
+    Tools themselves own execution (:meth:`execute`); this port only
+    resolves them by name.  Retry, idempotency and permission gating happen
+    in the loop's execute phase, never inside the tool.
+    """
+
+    def list_tools(self) -> dict[str, Any]:
+        """Return every registered tool keyed by name."""
         ...
 
-    async def execute(self, call: Any, *, timeout_s: float | None = None) -> Any:
-        """Execute one tool call and return its result."""
+    def get(self, name: str) -> Any | None:
+        """Return one tool by name, or ``None`` when absent."""
         ...
 
 
 @runtime_checkable
 class ContextPort(Protocol):
-    """The single context assembler."""
+    """The single context compiler."""
 
-    def build(self, request: Any) -> Any:
-        """Assemble the model-facing context for ``request``."""
+    def compile(self, inputs: Any) -> Any:
+        """Compile candidate content into a budgeted context."""
+        ...
+
+
+@runtime_checkable
+class DelegationPort(Protocol):
+    """The single delegation engine: spawn, wait, cancel, report.
+
+    ``AGENT`` requests run an isolated child loop through the in-process
+    runner; ``EXTERNAL_CLI`` requests run an external agent CLI.  Callers
+    never spawn either mechanism directly -- they submit a request here.
+    """
+
+    async def delegate(self, request: DelegationRequest) -> DelegationResult:
+        """Run ``request`` to completion and return its normalised result."""
+        ...
+
+    def spawn(self, request: DelegationRequest) -> DelegationHandle:
+        """Start ``request`` in the background and return its handle."""
+        ...
+
+    async def wait(self, handle: DelegationHandle) -> DelegationResult:
+        """Await ``handle`` and return its normalised result."""
+        ...
+
+    def cancel(self, handle: DelegationHandle) -> None:
+        """Request cancellation of ``handle`` (idempotent)."""
+        ...
+
+    def status(self, handle: DelegationHandle) -> DelegationStatus:
+        """Return the current lifecycle state of ``handle``."""
+        ...
+
+    def active(self) -> list[DelegationHandle]:
+        """Return every handle that has not reached a terminal state."""
         ...
 
 
 @runtime_checkable
 class MemoryPort(Protocol):
-    """Recall and persistence of long-term memory."""
+    """Recall and persistence of the layered memory graph."""
 
-    async def recall(self, query: str, *, limit: int = 10) -> list[Any]:
+    def search(self, query: str, *, top_k: int = 10, **kwargs: Any) -> list[Any]:
         """Return the most relevant memory entries for ``query``."""
         ...
 
-    async def remember(self, entry: Any) -> str:
-        """Persist ``entry`` and return its id."""
+    def store(self, entry: Any) -> Any:
+        """Persist one memory entry and return the stored node."""
         ...
 
 
@@ -120,23 +179,104 @@ class EventPort(Protocol):
 
 @runtime_checkable
 class PolicyPort(Protocol):
-    """The single policy decision point."""
+    """The single policy decision point (mirrors ``EncreSafetyEngine``)."""
 
-    def decide(self, action: str, *, context: dict[str, Any] | None = None) -> PolicyDecision:
-        """Decide whether ``action`` may proceed."""
+    async def check_tool_permission(
+        self,
+        tool_name: str,
+        tool_input: dict[str, Any],
+    ) -> PolicyDecision | Any:
+        """Decide whether one tool call may proceed.
+
+        The concrete engine returns its ``PermissionDecision`` union; the
+        kernel accepts any of allow / deny / ask.
+        """
         ...
 
 
 @runtime_checkable
 class StorePort(Protocol):
-    """Byte-oriented persistence used by sessions and checkpoints."""
+    """The only persistence seam the kernel and its features may use.
 
-    async def read(self, key: str) -> bytes | None:
-        """Return the stored bytes for ``key``, or ``None``."""
+    The base harness ships an in-memory implementation and writes nothing to
+    disk by default (see ``AGENTS/70-conventions/ownership.md``).  A host
+    injects a durable implementation through
+    :func:`encre.kernel.services.set_store`; the ``FileStore`` in the product
+    layer encrypts every write with AES-256-GCM.
+
+    Keys are opaque strings.  The file-backed implementation treats them as
+    paths, the in-memory one as dictionary keys, and a third-party store may
+    map them to rows or object names.  Calls are synchronous because session
+    persistence is synchronous end to end; an async host store must wrap its
+    own event loop internally.
+
+    The contract covers three groups:
+
+    * **Key/value** -- :meth:`read` / :meth:`write` / :meth:`delete` /
+      :meth:`exists` / :meth:`is_dir` / :meth:`list` for documents, session
+      turns, metadata and JSON blobs.
+    * **Append log** -- :meth:`append` / :meth:`read_lines` for journals whose
+      records are independent lines (JSONL-style).
+    * **Binary object** -- :meth:`put_object` / :meth:`get_object` /
+      :meth:`object_info` for attachments and snapshots that have no text
+      representation.
+    """
+
+    # ---- key/value -----------------------------------------------------
+    def read(self, key: str) -> bytes | None:
+        """Return the stored document for ``key``, or ``None`` when absent."""
         ...
 
-    async def write(self, key: str, data: bytes) -> None:
-        """Store ``data`` under ``key``."""
+    def write(self, key: str, data: bytes) -> None:
+        """Store ``data`` under ``key`` (UTF-8 document payload)."""
+        ...
+
+    def delete(self, key: str) -> None:
+        """Remove ``key``; missing keys are ignored."""
+        ...
+
+    def exists(self, key: str) -> bool:
+        """Return whether ``key`` names a stored document or directory."""
+        ...
+
+    def is_dir(self, key: str) -> bool:
+        """Return whether ``key`` is a directory (a prefix holding keys)."""
+        ...
+
+    def list(self, key: str) -> list[StoreEntry]:
+        """Return the immediate children of directory ``key`` (``[]`` if absent)."""
+        ...
+
+    # ---- append log ----------------------------------------------------
+    def append(self, key: str, record: bytes) -> None:
+        """Append ``record`` as one line of the log stored at ``key``."""
+        ...
+
+    def read_lines(self, key: str) -> list[bytes]:
+        """Return every log line stored at ``key`` (``[]`` when absent)."""
+        ...
+
+    # ---- binary object -------------------------------------------------
+    def put_object(self, key: str, data: bytes, *, content_type: str = "") -> None:
+        """Store opaque binary ``data`` under ``key``."""
+        ...
+
+    def get_object(self, key: str) -> bytes | None:
+        """Return the binary object stored at ``key``, or ``None``."""
+        ...
+
+    def object_info(self, key: str) -> StoreEntry | None:
+        """Return metadata for the object at ``key``, or ``None``."""
+        ...
+
+    # ---- host-only escape hatch ---------------------------------------
+    def local_root(self, key: str) -> str | None:
+        """Return the filesystem directory backing ``key``, if the store is local.
+
+        Only a local file store returns a path.  The memory store (and remote
+        stores) return ``None``, which tells local-only sidecars -- the SQLite
+        summary database -- to stay disabled.
+        """
         ...
 
 
@@ -146,4 +286,100 @@ class ClockPort(Protocol):
 
     def now(self) -> float:
         """Return the current monotonic time in seconds."""
+        ...
+
+
+@runtime_checkable
+class EvolutionStrategy(Protocol):
+    """One owner of a slice of the self-evolution loop.
+
+    A strategy translates raw evidence into durable claims and supplies the
+    recall text those claims produce.  ``reflect`` is the offline half: it
+    runs while no user turn is active, using the same agent and the same
+    tools -- it is consolidation, not a second agent.
+    """
+
+    name: str
+
+    def observe(self, signal: EvolutionSignal) -> None:
+        """Apply one working-turn signal to this strategy's own substrate."""
+        ...
+
+    def recall(self, query: str, *, limit: int = 5) -> list[str]:
+        """Return query-relevant guidance lines owned by this strategy."""
+        ...
+
+    def reflect(self, budget: SleepBudget) -> EvolutionReport:
+        """Consolidate this strategy's claims under ``budget``."""
+        ...
+
+
+@runtime_checkable
+class EvolutionPort(Protocol):
+    """The single seam between the turn engine and self-evolution.
+
+    Producers (tool phases, the turn tail) emit :class:`EvolutionSignal`
+    values here instead of calling a concrete learner; the port fans the
+    signal out to every registered strategy.  ``reflect`` is the idle-time
+    consolidation pass; ``snapshot_state`` / ``restore_state`` are the
+    safety mechanism that makes a bad pass reversible.
+    """
+
+    def register(self, strategy: EvolutionStrategy) -> None:
+        """Add ``strategy`` (idempotent by ``strategy.name``)."""
+        ...
+
+    def strategies(self) -> list[EvolutionStrategy]:
+        """Return every registered strategy."""
+        ...
+
+    def observe(self, signal: EvolutionSignal) -> None:
+        """Fan one working-turn signal out to every strategy."""
+        ...
+
+    def recall(self, query: str, *, limit: int = 5, profile: bool = False) -> list[str]:
+        """Merge query-relevant guidance from every strategy.
+
+        ``profile=True`` also prepends the user-profile summary, so a caller
+        that wants "what do we know about this user" does not have to reach
+        into the memory subsystem separately.  Optional on purpose: an
+        implementation without a memory store degrades to plain recall.
+        """
+        ...
+
+    def digest_session(self, session_id: str, *, depth: str = "shallow") -> dict[str, Any]:
+        """Re-read a session transcript into memory and report what changed.
+
+        This is the passive half of learning the user: ``depth="deep"`` also
+        re-derives style and preference signals, which is what keeps the model
+        of the user improving across sessions instead of resetting.
+        """
+        ...
+
+    def groom(self, *, manual: bool = False) -> dict[str, int]:
+        """Run an active memory-grooming pass (deduplicate, merge, re-score).
+
+        ``manual=True`` marks a user-initiated pass so the proactive governor
+        does not throttle it.
+        """
+        ...
+
+    def reflect(self, budget: SleepBudget | None = None) -> EvolutionReport:
+        """Run one idle-time consolidation pass (snapshot -> review)."""
+        ...
+
+    def settle(self, task_class: str, outcome: str) -> None:
+        """Settle probationary claims for ``task_class`` after a window."""
+        ...
+
+    def snapshot_state(self, label: str = "") -> str:
+        """Capture the evolution substrate and return the snapshot id."""
+        ...
+
+    def restore_state(self, snapshot_id: str) -> bool:
+        """Restore a previously captured snapshot."""
+        ...
+
+    def status(self) -> dict[str, Any]:
+        """Return a small liveness record for diagnostics."""
         ...

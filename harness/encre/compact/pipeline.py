@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,15 +23,23 @@
 
 """Unified context-compression pipeline.
 
-Replaces the ad-hoc step1/step1a/step1b/step2 inline in loop.py with
-a single :class:`CompactionPipeline`.  Stages run synchronously in
-pipeline order, each feeding its transformed message list into the next,
-so budget/collapse/microcompact/snip effects actually reach the API call.
-Autocompact itself is triggered as a synchronous step in the caller.
+Runs before every API call in the agent loop.  The ORDER matters:
 
-Evidence markers contributed by the loop (verification evidence, plan
-state) can be passed via ``protected_texts`` and survive the
-deterministic stages verbatim.
+1. **Autocompact decision first** -- pure token arithmetic on the real
+   request size (messages + system prompt + tool schemas).  When it fires,
+   the pipeline returns the message list *untouched* and the caller runs
+   the model-driven summary on the ORIGINAL context.  Destructive cleanup
+   must never run first: the summariser needs the raw tool outputs and
+   full history to produce a faithful summary.
+2. **Preventive cleanup** -- only when no compaction is needed: the tool
+   result budget, deterministic context collapse and microcompact.  These
+   keep the request lean early, and because they only trim outputs older
+   than the recent window, nothing the model still needs is affected.
+
+Each stage feeds its transformed message list into the next, so the
+effects actually reach the API call.  Evidence markers contributed by the
+loop (verification evidence, plan state) can be passed via
+``protected_texts`` and survive the deterministic stages verbatim.
 """
 
 from __future__ import annotations
@@ -114,6 +122,49 @@ class CompactionPipeline:
         # against the loop's own engine.  When omitted, an engine is
         # lazily constructed for standalone use.
         self._compact_engine: Any = compact_engine
+        # Cached-microcompact state (Anthropic cache_edits).  Owned here so
+        # the strategy lives in the pipeline instead of the model phase.
+        self._cache_edits_state: Any = None
+
+    def cache_edits_stage(self, messages: list[dict[str, Any]], *, enabled: bool) -> Any:
+        """Register tool results and queue cache evictions for this request.
+
+        This is the pipeline's cached-microcompact strategy: it records the
+        ``tool_use`` ids visible to the outgoing request and, once enough are
+        registered, queues an Anthropic ``cache_edits`` deletion block that
+        the API layer attaches.  Only Anthropic honours the block; other
+        backends receive ``None`` and pay no cost.
+
+        Args:
+            messages: Messages about to be sent to the backend.
+            enabled: Whether prompt caching (and therefore cache editing) is
+                active this turn.
+
+        Returns:
+            The :class:`~encre.backends.cache_edits.CacheEditsState` to hand to the
+            backend, or ``None`` when cache editing is disabled.
+        """
+        if not enabled:
+            return None
+        from encre.backends.cache_edits import (
+            create_cache_edits_block,
+            create_state,
+            get_tool_results_to_delete,
+            register_tool_results,
+        )
+
+        if self._cache_edits_state is None:
+            self._cache_edits_state = create_state()
+        state = self._cache_edits_state
+        register_tool_results(state, messages)
+        to_delete = get_tool_results_to_delete(state)
+        if to_delete:
+            create_cache_edits_block(state, to_delete)
+        return state
+
+    def reset_cache_edits(self) -> None:
+        """Discard the cached-microcompact state (e.g. on session switch)."""
+        self._cache_edits_state = None
 
     async def run(
         self,
@@ -145,42 +196,13 @@ class CompactionPipeline:
         window = backend.context_window_size() if backend else 128_000
         est_tokens = _count_tokens(messages)
 
-        # Stage 0: tool result budget
-        if getattr(config, "enable_tool_result_budget", True):
-            s, messages = await self._stage_budget(messages, config, est_tokens)
-            report.add_stage(s)
-            if s.did_work and s.tokens_after < est_tokens:
-                est_tokens = s.tokens_after
-
-        # Stage 1: context collapse (deterministic, LLM-free)
-        if getattr(config, "enable_context_collapse", True):
-            s, messages = self._stage_collapse(messages, est_tokens)
-            report.add_stage(s)
-            if s.did_work:
-                est_tokens = s.tokens_after
-
-        # Stage 2: microcompact
-        s, messages = await self._stage_microcompact(
-            messages, window, est_tokens, protected_texts=protected_texts,
+        # Stage 0: autocompact decision -- always FIRST and side-effect free.
+        # When the request is over budget, the caller summarises the original
+        # context; running collapse/microcompact beforehand would hand the
+        # summariser already-erased tool outputs and produce a lossy summary.
+        slot_budget = getattr(config, "max_tokens", None) or getattr(
+            config, "max_output_tokens", 32_768,
         )
-        report.add_stage(s)
-        if s.did_work:
-            est_tokens = s.tokens_after
-
-        # Stage 3: snip
-        if getattr(config, "enable_snip_compact", True):
-            s, messages = await self._stage_snip(messages, window, est_tokens)
-            report.add_stage(s)
-            if s.did_work:
-                est_tokens = s.tokens_after
-        else:
-            report.add_stage(StageResult(name="snip", did_work=False, detail="disabled"))
-
-        # Stage 4: autocompact check (trigger only, actual compact runs async)
-        # Use the real output slot budget (config.max_tokens) rather than the
-        # hard-coded 32k default so the trigger matches what the backend will
-        # actually reserve for output.
-        slot_budget = getattr(config, "max_tokens", None) or getattr(config, "max_output_tokens", 32_768)
         s = self._stage_compact_check(
             messages, window, est_tokens,
             max_output_tokens=slot_budget, extra_tokens=extra_tokens,
@@ -189,6 +211,31 @@ class CompactionPipeline:
         if s.did_work:
             report.needs_compact = True
             report.compact_trigger_detail = s.detail
+            # Leave the list untouched for the summariser.
+            report.messages = messages
+            return report
+
+        # Stage 1: tool result budget
+        if getattr(config, "enable_tool_result_budget", True):
+            s, messages = await self._stage_budget(messages, config, est_tokens)
+            report.add_stage(s)
+            if s.did_work and s.tokens_after < est_tokens:
+                est_tokens = s.tokens_after
+
+        # Stage 2: context collapse (deterministic, LLM-free)
+        if getattr(config, "enable_context_collapse", True):
+            s, messages = self._stage_collapse(messages, est_tokens)
+            report.add_stage(s)
+            if s.did_work:
+                est_tokens = s.tokens_after
+
+        # Stage 3: microcompact (only past the high-water mark)
+        s, messages = await self._stage_microcompact(
+            messages, window, est_tokens, protected_texts=protected_texts,
+        )
+        report.add_stage(s)
+        if s.did_work:
+            est_tokens = s.tokens_after
 
         report.messages = messages
         return report
@@ -228,11 +275,18 @@ class CompactionPipeline:
         est_tokens: int,
     ) -> tuple[StageResult, list[dict[str, Any]]]:
         try:
-            from encre.compact.loop_state.collapse import collapse_old_tool_outputs, count_collapsed
+            from encre.loop.turn_state.collapse import collapse_old_tool_outputs, count_collapsed
 
+            # Count only results stubbed by THIS pass.  ``count_collapsed``
+            # also sees the stubs an earlier pass installed (the flags ride
+            # along in the stored view), so a plain count would report work on
+            # every iteration: the loop would then re-install an identical
+            # context view and emit a compaction marker for each assistant
+            # step of the turn.
+            already = count_collapsed(messages)
             collapsed = collapse_old_tool_outputs(messages)
-            n_col = count_collapsed(collapsed)
-            if n_col:
+            n_col = count_collapsed(collapsed) - already
+            if n_col > 0:
                 new_tokens = _count_tokens(collapsed)
                 return (
                     StageResult(
@@ -304,39 +358,6 @@ class CompactionPipeline:
             messages,
         )
 
-    async def _stage_snip(
-        self,
-        messages: list[dict[str, Any]],
-        window: int,
-        est_tokens: int,
-    ) -> tuple[StageResult, list[dict[str, Any]]]:
-        try:
-            from encre.compact.engine import EncreSnipStrategy
-
-            snipper = EncreSnipStrategy()
-            if await snipper.should_compact(messages, window):
-                snipped = await snipper.compact(messages, window)
-                new_tokens = _count_tokens(snipped)
-                return (
-                    StageResult(
-                        name="snip",
-                        msgs_before=len(messages),
-                        msgs_after=len(snipped),
-                        tokens_before=est_tokens,
-                        tokens_after=new_tokens,
-                        did_work=True,
-                        detail=f"msgs {len(messages)}->{len(snipped)}",
-                    ),
-                    snipped,
-                )
-            return (StageResult(name="snip", did_work=False), messages)
-        except Exception as exc:
-            logger.warning("[pipeline] snip failed: %s", exc)
-            return (
-                StageResult(name="snip", did_work=False, detail=f"error: {exc}"),
-                messages,
-            )
-
     def _stage_compact_check(
         self,
         messages: list[dict[str, Any]],
@@ -366,9 +387,6 @@ class CompactionPipeline:
 
 
 def _count_tokens(messages: list[dict[str, Any]]) -> int:
-    try:
-        from encre.utils.tokens import count_message_tokens
+    from encre.utils.tokens import count_message_tokens
 
-        return count_message_tokens(messages or [])
-    except Exception:
-        return sum(len(str(m.get("content", ""))) for m in (messages or [])) // 4
+    return count_message_tokens(messages or [])

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -123,6 +123,10 @@ class BundledSkillDefinition:
         source: :class:`SkillSource` provenance.
         file_path: Path to the source SKILL.md, if loaded from disk.
         body: Raw prompt body loaded from the skill file.
+        resources: Absolute paths of files bundled in the skill's directory
+            (declared by ``resources:`` in the frontmatter); their contents are
+            appended to the activation prompt so the model never needs the host
+            source tree.
         hidden: Hide from user-facing skill listings.
         auto_activate: If true, auto-activate when a referenced file matches ``when_to_use`` extensions.
         license: Agent-Skills standard ``license`` field.
@@ -144,6 +148,7 @@ class BundledSkillDefinition:
     source: SkillSource = SkillSource.BUNDLED
     file_path: str = ""
     body: str = ""
+    resources: list[str] = field(default_factory=list)
     hidden: bool = False
     auto_activate: bool = False
     # Agent Skills standard fields

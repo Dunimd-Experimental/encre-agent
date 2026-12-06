@@ -1,11 +1,27 @@
-# ea-tool-document
+# Document
 
-EA (Encre Agent) system-default tool package.
+Reads, creates, and edits Microsoft Word (.docx) documents, including paragraphs, headings, and tables.
 
-| Tool | Factory var | Tier |
-| --- | --- | --- |
-| `document` | document_tool | system-default |
+## What it does
 
-Auto-discovered by `encre.plugins.ea_scan` from `core/ea_tools/` (deployed into the plugin install dir before scanning). The tool
-implementations are verbatim copies of the corresponding `encre.tools.builtin`
-modules, adapted only by renaming the factory variable for the plugin system.
+A single `document` tool built on `python-docx`:
+
+- **read / extract_text** — extract the document text, preserving paragraph and heading structure.
+- **info** — document metadata (paragraph count, table count, sections, core properties).
+- **create** — create a new document (optionally from an initial text).
+- **add_text** — append paragraphs/headings to an existing document.
+- **add_table** — append a table from rows of cell values.
+- **list_tables** — list the tables in a document.
+- **convert** — convert the document to another format (e.g. Markdown).
+
+## How to use
+
+The agent calls `document` with `action` and the `file_path` (plus content for write actions). Use it to read reports, generate Word deliverables, or add structured content to existing documents.
+
+## Configuration
+
+Optional dependency: `python-docx>=1.1`.
+
+## Requirements
+
+Bundled with Encre Agent; `python-docx>=1.1` is installed on demand when the tool is first used.

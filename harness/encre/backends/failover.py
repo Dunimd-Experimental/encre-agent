@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -53,17 +53,10 @@ from encre.backends.connection import (
     ConnectionHealthMonitor,
     format_connection_error,
 )
-from encre.backends.retry import (
-    DEFAULT_RETRY_CONFIG,
-    ErrorClass,
-    RetryConfig,
-    classify_error,
-)
-from encre.utils.types import BackendError, BackendEvent, BackendFinish
-
-
+from encre.backends.retry import DEFAULT_RETRY_CONFIG, RetryConfig
+from encre.errors import ErrorCode, classify_exception, is_network
 from encre.logging_config import get_logger
-
+from encre.utils.types import BackendError, BackendEvent, BackendFinish
 
 logger = get_logger(__name__)
 
@@ -153,8 +146,8 @@ class FailoverBackend(BaseBackend):
         )
         failover = FailoverBackend(
             backends=[
-                ("gpt-5", OpenAIBackend(model="gpt-5", api_key="...")),
-                ("claude-sonnet", AnthropicBackend(model="claude-sonnet-5", api_key="...")),
+                ("primary", OpenAIBackend(model="<configured-model>", api_key="...")),
+                ("secondary", AnthropicBackend(model="<configured-model>", api_key="...")),
             ],
             retry_config=config,
         )
@@ -211,7 +204,7 @@ class FailoverBackend(BaseBackend):
         stream: bool = True,
         enable_caching: bool = False,
         cache_edits_state: Any = None,
-    ) -> AsyncGenerator[BackendEvent, None]:
+    ) -> AsyncGenerator[BackendEvent]:
         """Send a chat completion request with automatic failover.
 
         Events from each backend attempt are buffered.  If the current
@@ -297,12 +290,8 @@ class FailoverBackend(BaseBackend):
                 failed = True
                 is_overloaded = self._is_overloaded_exception(e)
                 if not is_overloaded:
-                    error_class = classify_error(e)
-                    if error_class in (
-                        ErrorClass.TIMEOUT,
-                        ErrorClass.CONNECTION_ERROR,
-                        ErrorClass.STALE_CONNECTION,
-                    ):
+                    error_class = classify_exception(e)
+                    if is_network(error_class):
                         self._connection_monitor.record_failure(
                             name, format_connection_error(e),
                         )
@@ -371,7 +360,7 @@ class FailoverBackend(BaseBackend):
     def _is_overloaded_exception(exc: Exception) -> bool:
         """Check if an exception represents a 529 / overloaded condition."""
         try:
-            return classify_error(exc) == ErrorClass.OVERLOADED
+            return classify_exception(exc) == ErrorCode.SERVER_OVERLOADED
         except Exception:
             logger.debug("exception suppressed", exc_info=True)
         if hasattr(exc, "response") and hasattr(exc.response, "status_code"):

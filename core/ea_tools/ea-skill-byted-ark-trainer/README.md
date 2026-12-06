@@ -1,25 +1,23 @@
-# ea-skill-byted-ark-trainer
+# Byted Ark Trainer
 
-EA (Encre Agent) system-default skill package.
+Automates model training with `ark_sdk` — SFT, RFT+GRPO, and direct GRPO — plus validation and evaluation.
 
-| Field | Value |
-| --- | --- |
-| Skill | `byted-ark-trainer` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A training-automation skill for the Ark (Volcano Engine) SDK. It guides the training, status-tracking, and evaluation loop:
 
-```
-ea-skill-byted-ark-trainer/
-  pyproject.toml
-  ea_skill_byted_ark_trainer/
-    __init__.py
-    plugin.py
-    skills/
-      byted-ark-trainer/   # SKILL.md + references/assets
-```
+- **Training types** — SFT with user data, RFT+GRPO, and direct GRPO.
+- **Model discovery** — `arktrainerhelper.py` queries all LLM foundation models with a fuzzy name match (contains "doubao").
+- **Dataset validation** — every JSONL line must be valid JSON, the file path must be absolute with no `*?[]`, the sample structure must match the model type, and required fields must exist with correct types. Multimodal resource paths / TOS / base64 formats are checked per the appendix; reasoning_content, thinking, and Function Calling are allowed only where the model type permits.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it when the user wants to fine-tune or train a model on Ark. Run each command with `--help` to see options, validate the dataset, then launch and monitor the training run.
+
+## Configuration
+
+Requires `ark_sdk` credentials (Ark API key) and a valid dataset for the target model.
+
+## Requirements
+
+Bundled with Encre Agent; requires the `ark_sdk` package and an Ark account.

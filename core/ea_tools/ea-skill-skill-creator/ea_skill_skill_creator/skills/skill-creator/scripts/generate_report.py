@@ -1,10 +1,33 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
 from __future__ import annotations
 
 """Generate an HTML report from run_loop.py output.
 
 Takes the JSON output from run_loop.py and generates a visual HTML report
-showing each description attempt with check/x for each test case.
-Distinguishes between train and test queries.
+showing each description attempt with check/x for each test case. Distinguishes
+between train and test queries.
 """
 
 import argparse
@@ -15,7 +38,21 @@ from pathlib import Path
 
 
 def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") -> str:
-    """Generate HTML report from loop output data. If auto_refresh is True, adds a meta refresh tag."""
+    """Generate HTML report from loop output data. If auto_refresh is True, adds a meta refresh tag.
+
+    Args:
+        data: The output dict from `run_loop.run_loop`, containing `history`,
+            `holdout`, `original_description`, `best_description`,
+            `best_score`, `iterations_run`, and optionally `best_test_score`,
+            `best_train_score`, `train_size`, `test_size`.
+        auto_refresh: When `True`, embeds a 5-second meta refresh so the page
+            polls the live report file while the loop is still running.
+        skill_name: Name shown in the report title.
+
+    Returns:
+        A complete HTML string rendering the iteration history as a table with
+        a pass/fail result per query, a summary block, and a legend.
+    """
     history = data.get("history", [])
     holdout = data.get("holdout", 0)
     title_prefix = html.escape(skill_name + " \u2014 ") if skill_name else ""

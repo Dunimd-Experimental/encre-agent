@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -31,12 +31,9 @@ import tempfile
 import time
 import uuid
 
-from encre.sandbox.types import NetworkPolicy, SandboxConfig, SandboxResult
-
-
-
+from encre.capabilities.process import create_subprocess_exec, create_subprocess_run
 from encre.logging_config import get_logger
-
+from encre.sandbox.types import NetworkPolicy, SandboxConfig, SandboxResult
 
 logger = get_logger(__name__)
 
@@ -106,7 +103,7 @@ class EncreContainerSandbox:
         if not name:
             return
         try:
-            subprocess.run(
+            create_subprocess_run(
                 ["docker", "kill", name],
                 capture_output=True, timeout=15,
             )
@@ -114,7 +111,7 @@ class EncreContainerSandbox:
             logger.debug("exception suppressed", exc_info=True)
         # --rm should clean up after kill; force-remove as a backstop.
         try:
-            subprocess.run(
+            create_subprocess_run(
                 ["docker", "rm", "-f", name],
                 capture_output=True, timeout=10,
             )
@@ -165,7 +162,7 @@ class EncreContainerSandbox:
         cmd = self._build_docker_command(command)
         effective_timeout = timeout or self.config.timeout
         try:
-            proc = subprocess.run(
+            proc = create_subprocess_run(
                 cmd,
                 capture_output=True,
                 text=True,
@@ -216,12 +213,10 @@ class EncreContainerSandbox:
         cmd = self._build_docker_command(command)
         effective_timeout = timeout or self.config.timeout
         try:
-            kwargs: dict = {}
-            proc = await asyncio.create_subprocess_exec(
+            proc = await create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                **kwargs,
             )
             try:
                 stdout_bytes, stderr_bytes = await asyncio.wait_for(
@@ -233,7 +228,7 @@ class EncreContainerSandbox:
                     exit_code=proc.returncode or 0,
                     duration_ms=(time.time() - start) * 1000,
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 try:
                     proc.kill()
                     await proc.wait()
@@ -310,7 +305,7 @@ class EncreContainerSandbox:
 
         cmd.extend([self.config.image, "tail", "-f", "/dev/null"])
 
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        result = create_subprocess_run(cmd, capture_output=True, text=True, timeout=30)
         if result.returncode != 0:
             raise RuntimeError(f"Failed to start container: {result.stderr.strip()}")
 
@@ -325,7 +320,7 @@ class EncreContainerSandbox:
         start = time.time()
         cmd = ["docker", "exec", "-w", self.config.workspace_mount, self._container_id, "sh", "-c", command]
         try:
-            proc = subprocess.run(
+            proc = create_subprocess_run(
                 cmd,
                 capture_output=True,
                 text=True,
@@ -360,14 +355,14 @@ class EncreContainerSandbox:
             return
 
         try:
-            subprocess.run(
+            create_subprocess_run(
                 ["docker", "stop", "-t", "5", self._container_id],
                 capture_output=True, timeout=15,
             )
         except Exception:
             logger.debug("exception suppressed", exc_info=True)
         try:
-            subprocess.run(
+            create_subprocess_run(
                 ["docker", "rm", "-f", self._container_id],
                 capture_output=True, timeout=10,
             )
@@ -391,7 +386,7 @@ class EncreContainerSandbox:
 
     def is_available(self) -> bool:
         try:
-            subprocess.run(["docker", "version"], capture_output=True, timeout=5)
+            create_subprocess_run(["docker", "version"], capture_output=True, timeout=5)
             return True
         except Exception:
             return False

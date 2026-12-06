@@ -23,9 +23,9 @@
 
 Usage::
 
-    python harness/tools/arch_check.py            # report only
-    python harness/tools/arch_check.py --strict   # non-zero on regression
-    python harness/tools/arch_check.py --json     # machine-readable
+    python harness/tools/arch_check.py            # blocking gate (non-zero on regression)
+    python harness/tools/arch_check.py --report   # report only, always exit 0
+    python harness/tools/arch_check.py --json     # machine-readable, still blocking
 
 What it checks
 ==============
@@ -36,10 +36,13 @@ What it checks
    may only shrink.  The allowlist is read from ``harness/tests/test_architecture.py``
    so there is exactly one source of truth.
 3. **Debt counters** -- silent ``except`` blocks, oversized files, and duplicate
-   class names are counted against baselines.  ``--strict`` fails when a count
-   grows.
+   class names are counted against baselines; any growth fails the gate.
 4. **Dependency matrix** -- top-level subpackage fan-in/fan-out, printed for
    review and attached to CI artifacts.
+
+The gate is **blocking by default** (phase 2.4): a regression exits non-zero,
+so a merge that widens the dependency graph or grows the debt fails.  Pass
+``--report`` for the old observation-only behaviour.
 
 The script is deliberately dependency-free (stdlib only) so it runs before the
 package is installed.
@@ -56,6 +59,19 @@ from pathlib import Path
 
 HARNESS_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = HARNESS_ROOT / "encre"
+
+#: Product roots that consume the published base.  They may only use the
+#: public ``encre`` surface; the Rust kernel is reachable solely through
+#: ``encre.native_api``.
+REPO_ROOT = HARNESS_ROOT.parent
+PRODUCT_ROOTS: tuple[Path, ...] = (
+    REPO_ROOT / "core" / "encre",
+    REPO_ROOT / "core" / "ea_tools",
+    REPO_ROOT / "cli",
+    REPO_ROOT / "ea-cwh",
+)
+KERNEL_MODULES = frozenset({"encre.native", "encre._native"})
+KERNEL_NAMES = frozenset({"native", "_native"})
 
 #: Counted at the time the gate was introduced.  Lower is better; raising a
 #: baseline is a deliberate, reviewable change.
@@ -141,6 +157,32 @@ def load_ratchet() -> dict[str, frozenset[str]]:
     raise RuntimeError("RATCHET not found in tests/test_architecture.py")
 
 
+def product_kernel_imports() -> list[str]:
+    """Return product imports that bypass the harness kernel seam."""
+    violations: list[str] = []
+    for root in PRODUCT_ROOTS:
+        if not root.is_dir():
+            continue
+        for path in python_files(root):
+            relative = path.relative_to(REPO_ROOT).as_posix()
+            tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom):
+                    if node.module in KERNEL_MODULES:
+                        violations.append(f"{relative}:{node.lineno} -> {node.module}")
+                    elif node.module == "encre":
+                        for alias in node.names:
+                            if alias.name in KERNEL_NAMES:
+                                violations.append(
+                                    f"{relative}:{node.lineno} -> from encre import {alias.name}"
+                                )
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name in KERNEL_MODULES:
+                            violations.append(f"{relative}:{node.lineno} -> {alias.name}")
+    return violations
+
+
 def audit() -> dict[str, object]:
     ratchet = load_ratchet()
 
@@ -203,6 +245,7 @@ def audit() -> dict[str, object]:
 
     duplicates = {name: files for name, files in class_locations.items() if len(files) > 1}
     oversized.sort(reverse=True)
+    product_kernel = product_kernel_imports()
 
     return {
         "matrix": {k: dict(v) for k, v in sorted(matrix.items())},
@@ -210,6 +253,7 @@ def audit() -> dict[str, object]:
         "feature_violations": feature_violations,
         "contract_violations": contract_violations,
         "surface_violations": surface_violations,
+        "product_kernel": product_kernel,
         "silent_excepts": silent,
         "oversized": oversized,
         "duplicates": duplicates,
@@ -218,6 +262,7 @@ def audit() -> dict[str, object]:
             "files_over_800_lines": len(oversized),
             "duplicate_class_names": len(duplicates),
             "loop_to_agent_imports": len(loop_to_agent),
+            "product_kernel_imports": len(product_kernel),
         },
     }
 
@@ -244,6 +289,7 @@ def _print_report(report: dict[str, object]) -> None:
         ("kernel -> feature (new)", "feature_violations"),
         ("contracts -> outside contracts", "contract_violations"),
         ("kernel -> surface", "surface_violations"),
+        ("product -> raw kernel", "product_kernel"),
     ):
         violations = report[key]
         assert isinstance(violations, list | dict)
@@ -281,7 +327,11 @@ def _print_report(report: dict[str, object]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--strict", action="store_true", help="exit 1 on regression")
+    parser.add_argument(
+        "--report",
+        action="store_true",
+        help="report only; never fail (the gate is blocking by default)",
+    )
     parser.add_argument("--json", action="store_true", help="emit JSON")
     args = parser.parse_args(argv)
 
@@ -291,7 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         _print_report(report)
 
-    if not args.strict:
+    if args.report:
         return 0
 
     counts = report["counts"]
@@ -305,16 +355,16 @@ def main(argv: list[str] | None = None) -> int:
     ):
         if counts[key] > BASELINES[key]:
             failures.append(f"{key}: {counts[key]} > baseline {BASELINES[key]}")
-    for key in ("feature_violations", "contract_violations", "surface_violations"):
+    for key in ("feature_violations", "contract_violations", "surface_violations", "product_kernel"):
         if report[key]:
             failures.append(f"{key}: {report[key]}")
 
     if failures:
-        print("\nSTRICT FAILURES:", file=sys.stderr)
+        print("\nGATE FAILURES:", file=sys.stderr)
         for failure in failures:
             print(f"  - {failure}", file=sys.stderr)
         return 1
-    print("\nstrict: OK")
+    print("\ngate: OK")
     return 0
 
 

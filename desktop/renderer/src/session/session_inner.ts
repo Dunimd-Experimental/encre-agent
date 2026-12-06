@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -25,18 +25,21 @@
  *
  * The resizable right-hand sidebar shown inside a session: a draggable tab bar
  * hosting an info/summary panel plus dynamically-opened panels (terminal,
- * code editor, file review, agent, �?, each with its own embedded xterm
+ * code editor, file review, agent, …), each with its own embedded xterm
  * terminal instances. Width is persisted to `localStorage`.
  */
 
 import { getState, subscribe, addAttachments, showToast, openRoutedLink, isEnabled } from "../core/state.js";
 import { scheduleRender } from "../core/render_scheduler.js";
 import { guardHtml, safeCreateIcons } from "../core/ui_boundary.js";
+import { renderPluginSlot, PLUGIN_SLOTS } from "../plugin_sdk/slots.js";
 import { runScheduledRenderNow } from "../core/render_scheduler.js";
 import { registerSurface, unregisterSurface } from "../core/scope.js";
 import type { ArtifactItem, AttachmentMeta, ReferenceItem } from "../core/types.js";
-import { getFileIcon, getFolderIcon, getTerminalIcon } from "../features/files.js";
+import { getFileIcon, getFolderIcon } from "../features/files.js";
+import { terminalIconDataUri } from "../ui/icons.js";
 import { applyTabTooltip, baseName } from "../ui/tab-tooltip.js";
+import { mcpMarkHtml } from "../ui/icons.js";
 import { t, onLocaleChange, getIntlLocale } from "../features/i18n.js";
 import { EALoader } from "../features/ealoader.js";
 import { send } from "../core/ws.js";
@@ -46,8 +49,7 @@ import { Dialog } from "../ui/dialog.js";
 // Heavy on-demand libraries (xterm, xlsx, mammoth, pptx-to-html) are loaded
 // dynamically at first use so they never block startup parsing of bundle.js:
 //   - xterm            -> setupTerminalPanel()  (terminal tabs)
-//   - mammoth / xlsx   -> _renderOfficeDocx() / _renderOfficeXlsx()
-//   - pptx-to-html     -> _renderOfficePptx()
+//   - mammoth / xlsx / pptx-to-html -> office_viewer.ts (office preview tabs)
 import { renderDiffHtml, setupSplitViewScrollSync, expandDiffToFullFile, type DiffRenderOptions } from "../chat/diff_render.js";
 import { showAnchoredDropdown, showContextMenu, hideContextMenu, renderContextMenuItems, type ContextMenuItemSpec } from "../ui/context-menu.js";
 import { pluginMenuSpecs } from "../features/plugin_contributions.js";
@@ -58,6 +60,11 @@ import { MediaViewer } from "../chat/media-viewer.js";
 import { isSubappView, mountSubappView, subappTabIcon } from "../features/subapp.js";
 import { hideAnimated, showAnimated } from "../ui/animate.js";
 import { showSelectionActionBarFor } from "../ui/selection-action-bar.js";
+import { registerDockSource, refreshDocks, type PendingRow, type PendingRowAction } from "../features/pending-dock.js";
+import { escapeText } from "../core/text.js";
+import { parseJson, tryParseJson } from "../core/json.js";
+import { emptyState, emptyStateWithSub, lucideIcon, siPanel } from "../ui/primitives.js";
+import { mountOfficeViewer } from "./office_viewer.js";
 
 /** True in the Encre Agent Desktop Subwindow (ESD). That window has no session
  *  and no chat, so everything here that is scoped to a session (tab-state
@@ -79,8 +86,10 @@ export interface TabDef {
   content?: string;      /** for markdown tabs: initial markdown content */
   title?: string;        /** for markdown tabs: preview title */
   filePath?: string;     /** for editor/markdown tabs: file path */
+  line?: number;         /** for code tabs: 1-based line to reveal on open */
   mediaType?: string;    /** for media tabs: "image" | "video" (when path has no known ext) */
   state?: string;        /** breathing light: "running" | "awaiting_approval" | "permission" | "" */
+  defLabel?: boolean;    /** label is the built-in translated default — re-translated on locale change */
 }
 
 /** One user-configurable tile of the home board.  The whole board (content,
@@ -91,11 +100,15 @@ export interface AssistTileCfg {
   id: string;            // "terminal" | "editor" | "review" | "browser" | "custom-*"
   icon: string;          // lucide icon name
   label: string;         // display name
-  size: "s" | "w" | "h" | "m"; // legacy bucket: "s" = 1×1, "w" = 2×1, "h" = 1×2, "m" = 2×2
+  size: "s" | "w" | "h" | "m"; // size bucket ("s" = 1×1, "w" = 2×1, "h" = 1×2, "m" = 2×2); used when no explicit span is set
   w?: number;            // explicit column span (1..3) — wins over `size` when set
   h?: number;            // explicit row span (1..3) — wins over `size` when set
-  cell?: number;         // explicit top-left cell (0..8) on page 0; absent = auto-packed
+  page?: number;         // board page the pinned `cell` refers to (0 = first)
+  cell?: number;         // explicit top-left cell (0..8) on its page; absent = auto-packed
   hidden?: boolean;      // hidden tiles stay configured but leave the board
+  anchor?: boolean;      // page sentinel: reserves a (possibly empty) page in the pager; never occupies a cell
+  action?: "url" | "plugin" | "command"; // custom-tile binding: open a URL / a plugin settings page / send a prompt
+  target?: string;       // binding payload: the URL, the plugin settings panel id (`plugin-…`), or the prompt text
 }
 
 /** The four built-in launcher ids.  They keep their real panel actions; any
@@ -127,35 +140,35 @@ export function defaultHomeTiles(): AssistTileCfg[] {
  *  bad write. */
 export function parseAssistTiles(raw: unknown): AssistTileCfg[] {
   if (typeof raw !== "string" || raw.trim() === "") return defaultHomeTiles();
-  try {
-    const arr: unknown = JSON.parse(raw);
-    if (!Array.isArray(arr)) return defaultHomeTiles();
-    const out: AssistTileCfg[] = [];
-    // Saved name / icon always win — every tile stays manually editable.
-    // Built-in defaults only fill values that were never saved, so fresh
-    // boards pick up the shipped template (renames included).
-    const defaults = defaultHomeTiles();
-    for (const it of arr) {
-      if (!it || typeof it !== "object") continue;
-      const o = it as Record<string, unknown>;
-      const id = typeof o.id === "string" ? o.id.trim() : "";
-      if (id === "") continue;
-      const builtin = defaults.find((d) => d.id === id);
-      out.push({
-        id,
-        icon: typeof o.icon === "string" && o.icon.trim() !== "" ? o.icon.trim() : builtin ? builtin.icon : "files",
-        label: typeof o.label === "string" && o.label.trim() !== "" ? o.label : builtin ? builtin.label : "",
-        size: o.size === "w" || o.size === "h" || o.size === "m" ? o.size : "s",
-        w: typeof o.w === "number" && Number.isInteger(o.w) && o.w >= 1 && o.w <= 3 ? o.w : undefined,
-        h: typeof o.h === "number" && Number.isInteger(o.h) && o.h >= 1 && o.h <= 3 ? o.h : undefined,
-        cell: typeof o.cell === "number" && Number.isInteger(o.cell) && o.cell >= 0 && o.cell <= 8 ? o.cell : undefined,
-        hidden: o.hidden === true,
-      });
-    }
-    return out.length > 0 ? out : defaultHomeTiles();
-  } catch {
-    return defaultHomeTiles();
+  const arr: unknown = tryParseJson<unknown>(raw);
+  if (!Array.isArray(arr)) return defaultHomeTiles();
+  const out: AssistTileCfg[] = [];
+  // Saved name / icon always win — every tile stays manually editable.
+  // Built-in defaults only fill values that were never saved, so fresh
+  // boards pick up the shipped template (renames included).
+  const defaults = defaultHomeTiles();
+  for (const it of arr) {
+    if (!it || typeof it !== "object") continue;
+    const o = it as Record<string, unknown>;
+    const id = typeof o.id === "string" ? o.id.trim() : "";
+    if (id === "") continue;
+    const builtin = defaults.find((d) => d.id === id);
+    out.push({
+      id,
+      icon: typeof o.icon === "string" && o.icon.trim() !== "" ? o.icon.trim() : builtin ? builtin.icon : "files",
+      label: typeof o.label === "string" && o.label.trim() !== "" ? o.label : builtin ? builtin.label : "",
+      size: o.size === "w" || o.size === "h" || o.size === "m" ? o.size : "s",
+      w: typeof o.w === "number" && Number.isInteger(o.w) && o.w >= 1 && o.w <= 3 ? o.w : undefined,
+      h: typeof o.h === "number" && Number.isInteger(o.h) && o.h >= 1 && o.h <= 3 ? o.h : undefined,
+      page: typeof o.page === "number" && Number.isInteger(o.page) && o.page >= 0 ? o.page : undefined,
+      cell: typeof o.cell === "number" && Number.isInteger(o.cell) && o.cell >= 0 && o.cell <= 8 ? o.cell : undefined,
+      hidden: o.hidden === true,
+      anchor: o.anchor === true,
+      action: o.action === "url" || o.action === "plugin" || o.action === "command" ? o.action : undefined,
+      target: typeof o.target === "string" && o.target.trim() !== "" ? o.target.trim() : undefined,
+    });
   }
+  return out.length > 0 ? out : defaultHomeTiles();
 }
 
 /** Geometric placement of one tile on the home board.  `w` / `h` are the
@@ -171,23 +184,30 @@ export interface PlacedTile {
 
 /** Lay the visible tiles out onto free 3×3 board pages.
  *
- *  On page 0 a tile's saved `cell` wins when it is still free, the rest fill
- *  top-left first (each tile claims its whole shape — any rectangle up to the
+ *  A tile's saved `page` + `cell` wins when that slot is still free (page 0
+ *  when a tile stored no page), the rest fill top-left first
+ *  page by page (each tile claims its whole shape — any rectangle up to the
  *  full 3×3 page), and whatever does not fit opens the next page.
  *  `includeHidden` (the settings preview board) treats hidden tiles as visible
  *  so the manager can show them greyed out on the slot they will retake when
- *  re-enabled. */
-export function layoutHomeTiles(tiles: AssistTileCfg[], opts?: { includeHidden?: boolean }): { placed: PlacedTile[] } {
+ *  re-enabled.
+ *  Page-anchor sentinels (`anchor: true`) never occupy a grid cell and never
+ *  appear in `placed`; they only extend `pages` so an explicitly created
+ *  empty page survives layout and persistence. */
+export function layoutHomeTiles(tiles: AssistTileCfg[], opts?: { includeHidden?: boolean }): { placed: PlacedTile[]; pages: number } {
   const visible = opts?.includeHidden ? tiles.slice() : tiles.filter((tl) => !tl.hidden);
   const shape = (tl: AssistTileCfg): { w: number; h: number } => {
     // Explicit spans win — every shape from 1×1 up to 3×3 is allowed.  The
-    // legacy `size` bucket only answers when no explicit span was saved.
+    // `size` bucket is consulted only when no explicit span was saved.
     if (tl.w != null && tl.h != null) return { w: Math.min(3, Math.max(1, tl.w)), h: Math.min(3, Math.max(1, tl.h)) };
     return tl.size === "m" ? { w: 2, h: 2 } : tl.size === "w" ? { w: 2, h: 1 } : tl.size === "h" ? { w: 1, h: 2 } : { w: 1, h: 1 };
   };
   const placed: PlacedTile[] = [];
-  let page = 0;
-  let cells = new Array<boolean>(9).fill(false);
+  const grids: boolean[][] = [];
+  const gridOf = (pg: number): boolean[] => {
+    while (grids.length <= pg) grids.push(new Array<boolean>(9).fill(false));
+    return grids[pg];
+  };
   const fitsAt = (start: number, w: number, h: number, grid: boolean[]): boolean => {
     if (Math.floor(start / 3) + h > 3 || (start % 3) + w > 3) return false;
     for (let i = 0; i < h; i++) {
@@ -204,22 +224,36 @@ export function layoutHomeTiles(tiles: AssistTileCfg[], opts?: { includeHidden?:
     return -1;
   };
   for (const tl of visible) {
+    // Page anchors reserve a page in the pager but never occupy a cell.
+    if (tl.anchor) continue;
     const sh = shape(tl);
     let at = -1;
-    if (page === 0 && tl.cell != null && fitsAt(tl.cell, sh.w, sh.h, cells)) at = tl.cell;
-    if (at === -1) at = greedy(sh.w, sh.h, cells);
+    let pg = 0;
+    if (tl.cell != null) {
+      // Explicit slot on the tile's own page.
+      pg = Math.max(0, Math.floor(tl.page ?? 0));
+      if (fitsAt(tl.cell, sh.w, sh.h, gridOf(pg))) at = tl.cell;
+    }
     if (at === -1) {
-      page++;
-      cells = new Array<boolean>(9).fill(false);
-      at = greedy(sh.w, sh.h, cells);
+      // Auto-pack: first free spot page by page, then a fresh page.
+      pg = 0;
+      while (pg < grids.length && (at = greedy(sh.w, sh.h, grids[pg])) === -1) pg++;
+      if (at === -1) at = greedy(sh.w, sh.h, gridOf(pg));
     }
     if (at === -1) continue; // unreachable: every shape fits an empty 3×3 page
     for (let i = 0; i < sh.h; i++) {
-      for (let j = 0; j < sh.w; j++) cells[at + i * 3 + j] = true;
+      for (let j = 0; j < sh.w; j++) gridOf(pg)[at + i * 3 + j] = true;
     }
-    placed.push({ tile: tl, r: Math.floor(at / 3), c: at % 3, w: sh.w, h: sh.h, page });
+    placed.push({ tile: tl, r: Math.floor(at / 3), c: at % 3, w: sh.w, h: sh.h, page: pg });
   }
-  return { placed };
+  // Total page count: what the tiles occupy, widened by any page anchor
+  // (an explicitly created empty page) so it survives restarts.
+  const pages = Math.max(
+    1,
+    ...placed.map((p) => p.page + 1),
+    ...visible.filter((tl) => tl.anchor).map((tl) => Math.max(0, Math.floor(tl.page ?? 0)) + 1),
+  );
+  return { placed, pages };
 }
 
 const TABS_STORAGE_KEY = "session-sidebar-tabs";
@@ -227,12 +261,12 @@ const TABS_STORAGE_KEY = "session-sidebar-tabs";
 function _loadTabs(): TabDef[] {
   try {
     const raw = localStorage.getItem(TABS_STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) return parseJson<TabDef[]>(raw, []);
   } catch {}
   return [];
 }
 function _saveTabs(tabs: TabDef[]): void {
-  try { localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(tabs.map(t => ({id: t.id, type: t.type, label: t.label, closable: t.closable})))); } catch {}
+  try { localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(tabs.map(t => ({id: t.id, type: t.type, label: t.label, closable: t.closable, defLabel: t.defLabel === true})))); } catch {}
 }
 
 // ── Settings → panel option helpers (see Settings "Assist" panel) ────────────
@@ -307,8 +341,8 @@ function editorViewOptions(): Record<string, unknown> {
     folding: _settingBool("editor_folding", true),
     glyphMargin: _settingBool("editor_glyph_margin", false),
     formatOnPaste: _settingBool("editor_format_on_paste", false),
-    // Inline code suggestions were a test-phase experiment and have been
-    // removed from the product; never auto-popup completion candidates.
+    // Never auto-popup completion candidates: inline code suggestions are
+    // not part of the product.
     quickSuggestions: false,
     rulers: _settingBool("editor_rulers", true) ? [120] : [],
     cursorStyle: editorCursorStyle(),
@@ -323,6 +357,15 @@ function editorViewOptions(): Record<string, unknown> {
       useShadows: false,
     },
     overviewRulerLanes: 0,
+    // These files are frequently Chinese source: a full-width comma or colon
+    // is ordinary prose, not an ambiguous character.  With the default on,
+    // Monaco frames every one of them, which reads as yellow/red boxes all
+    // over the editor.
+    unicodeHighlight: {
+      ambiguousCharacters: false,
+      invisibleCharacters: false,
+      nonBasicASCII: false,
+    },
   };
 }
 
@@ -376,7 +419,7 @@ interface NewTabOption {
 
 const NEW_TAB_OPTIONS: NewTabOption[] = [
   { id: "terminal", icon: "terminal" },
-  { id: "editor", icon: "files" },
+  { id: "editor", icon: "folder" },
   { id: "review", icon: "git-compare-arrows" },
   { id: "browser", icon: "globe" },
 ];
@@ -398,7 +441,20 @@ function tabLabel(id: string): string {
  *  WSL, bash) — shares the same Material terminal glyph so tabs, cards
  *  and menus render one consistent icon. */
 function termIcon(_shellPath?: string): string {
-  return getTerminalIcon();
+  return terminalIconDataUri();
+}
+
+/** Icon of a built-in launcher as configured on the home board
+ *  (`assist_tiles` setting). Tabs and the new-tab menu follow the tile the
+ *  user customized, falling back to the shipped glyph when the board never
+ *  saved that id. */
+function assistTileIcon(id: string, fallback: string): string {
+  try {
+    const tile = parseAssistTiles(getState().settings.assist_tiles)
+      .find((tl) => tl.id === id);
+    if (tile && typeof tile.icon === "string" && tile.icon.trim() !== "") return tile.icon;
+  } catch { /* malformed setting — shipped glyph */ }
+  return fallback;
 }
 
 /** Non-file, application-level tab icons (lucide). File-backed tabs
@@ -407,9 +463,9 @@ function tabIcon(type: string, shellPath?: string): string {
   if (type === "terminal") return termIcon(shellPath);
   if (isSubappView(type)) return subappTabIcon(type);
   switch (type) {
-    case "review": return "git-compare-arrows";
-    case "browser": return "globe";
-    case "editor": return "files";
+    case "review": return assistTileIcon("review", "git-compare-arrows");
+    case "browser": return assistTileIcon("browser", "globe");
+    case "editor": return assistTileIcon("editor", "folder");
     default: return "square";
   }
 }
@@ -565,6 +621,7 @@ export class SessionInner {
     this._lastInfoHtml = "";
     this._panelMsgSig = "";
     this.renderTabs();
+    refreshDocks();
     // Structural session switch: immediate paint through the scheduler's
     // immediate mode, so there is one paint path and one fault boundary.
     runScheduledRenderNow("right-panel", () => this.render(), 30);
@@ -596,7 +653,7 @@ export class SessionInner {
   private resizeStartX = 0;
   private resizeStartW = 0;
 
-  /* terminals �� each panel can have multiple sub-terminals */
+  /* terminals — each panel can have multiple sub-terminals */
   private panelTerminals = new Map<string, Array<{ ptyId: number; term: any; cleanup: () => void; resizeObs: ResizeObserver; applySizing: () => void }>>();
   private panelActiveTermIdx = new Map<string, number>();
   private panelShellPath = new Map<string, string>();
@@ -654,9 +711,35 @@ export class SessionInner {
     this.tabStrip = this.tabBar;
     this.tabBody = this.el.querySelector(".tab-body")!;
 
-    // Start empty �?the home page (terminal/editor/review cards) shows.
+    // Start empty — the home page (terminal/editor/review cards) shows.
     this.tabs = [];
     this.activeTab = "";
+
+    // The live terminal tabs as an execution-dock source. Rows are read from
+    // `this.tabs` on every dock repaint; the open/close paths below call
+    // refreshDocks() so the square appears and disappears with the tabs.
+    registerDockSource("exec", {
+      id: "terminal",
+      icon: "square-terminal",
+      rowIcon: "",
+      name: () => t("dock.terminalTitle"),
+      status: () => t("dock.terminalStatus"),
+      rows: (): PendingRow[] =>
+        this.tabs
+          .filter((tb) => tb.type === "terminal")
+          .map((tb) => ({
+            text: tb.label,
+            tooltip: `${tb.label} — ${t("dock.terminalOpen")}`,
+            key: tb.id,
+            actions: [
+              {
+                icon: "external-link",
+                tooltip: t("dock.terminalOpen"),
+                run: () => void this.focusTab(tb.id),
+              },
+            ] as PendingRowAction[],
+          })),
+    });
 
     // Width is a user-draggable px value; the hard cap of half the main
     // content area is enforced live by CSS max-width:50% (see styles.css),
@@ -668,7 +751,7 @@ export class SessionInner {
     this.el.style.setProperty("--sidebar-w", this.sidebarWidth + "px");
     document.getElementById("main-body")?.style.setProperty("--sidebar-w", this.sidebarWidth + "px");
 
-    subscribe((changed) => this._onStateChange(changed), ["sessionId", "activeWorkspace", "messages", "telemetry", "planItems", "planModeActive", "planProposals", "artifacts", "references", "branches", "agentState", "planReview", "compactEvents"]);
+    subscribe((changed) => this._onStateChange(changed), ["sessionId", "activeWorkspace", "messages", "telemetry", "planItems", "goalModeActive", "artifacts", "references", "branches", "agentState", "reviewCard", "compactEvents"]);
     // Settings → Assist rows save instantly, so the panels that consume them
     // re-read on the same push.  Terminal binds its own; the code editor and
     // the review panel are pushed from here (see the two `_apply*Settings`).
@@ -677,7 +760,10 @@ export class SessionInner {
       this._applyReviewSettings();
       this._applyHomeTiles();
     }, ["settings"]);
-    onLocaleChange(() => this.requestRender());
+    onLocaleChange(() => {
+      this._relabelBuiltinTabs();
+      this.requestRender();
+    });
     this.renderTabs();
     this.bindAddButton();
     this.bindResize();
@@ -787,10 +873,10 @@ export class SessionInner {
   /* ── Tab Management ─────────────────────────────────────────────── */
 
   /** Serialised tab rendering: concurrent triggers (state subscription,
-   *  poller, user actions, createTab) used to interleave panel builds —
-   *  double setup for the same panel and late `.active` writes left the
+   *  poller, user actions, createTab) would otherwise interleave panel builds —
+   *  double setup for the same panel and late `.active` writes leave the
    *  visible panel out of sync with the tab highlight (the "sometimes stuck
-   *  on the wrong container" symptom).  Calls are now chained: each
+   *  on the wrong container" symptom).  Calls are chained: each
    *  renderTabs() waits for the previous one to finish. */
   private _tabsGate: Promise<void> = Promise.resolve();
   private async renderTabs(): Promise<void> {
@@ -808,13 +894,13 @@ export class SessionInner {
       const isDirty = tab.type === "code" && !!this._dirtyTabs.get(tab.id);
       let iconHtml: string;
       if (tab.type === "browser" && tab.favicon) {
-        iconHtml = `<img class="tab-favicon" src="${this.esc(tab.favicon)}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display=''"/><i data-lucide="globe" class="lucide lucide-sm" style="flex-shrink:0;display:none"></i>`;
+        iconHtml = `<img class="tab-favicon" src="${this.esc(tab.favicon)}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display=''"/>${lucideIcon("globe", "lucide lucide-sm", "flex-shrink:0;display:none")}`;
       } else if (tab.type === "terminal") {
         iconHtml = `<img src="${termIcon(tab.shellPath)}" class="icon" style="width:14px;height:14px;flex-shrink:0">`;
       } else if (tab.filePath) {
         iconHtml = `<img src="${getFileIcon(baseName(tab.filePath) || tab.label)}" class="icon" style="width:14px;height:14px;flex-shrink:0">`;
       } else {
-        iconHtml = `<i data-lucide="${tabIcon(tab.type, tab.shellPath)}" class="lucide lucide-xs" style="flex-shrink:0"></i>`;
+        iconHtml = `${lucideIcon(tabIcon(tab.type, tab.shellPath), "lucide lucide-xs", "flex-shrink:0")}`;
       }
       const stateCls = tab.state === "running" ? "session-running" : tab.state === "awaiting_approval" ? "session-waiting" : tab.state === "permission" ? "session-orange" : "";
       /* mode-chip pattern: NO close element in the DOM.  `closable` arms the
@@ -823,7 +909,7 @@ export class SessionInner {
          shows).  The icon element itself carries the close click. */
       const flagCls = `${tab.closable ? " closable" : ""}${isDirty ? " dirty" : ""}`;
       return `<button class="tab${activeCls}${flagCls}" data-tab="${tab.id}" data-idx="${i}" draggable="true">
-        <span class="tab-icon-wrap">${stateCls ? `<span class="${stateCls} tab-indicator-pos"></span>` : ""}${iconHtml}<i data-lucide="circle" class="lucide tab-dirty-dot"></i></span>
+        <span class="tab-icon-wrap">${stateCls ? `<span class="${stateCls} tab-indicator-pos"></span>` : ""}${iconHtml}${lucideIcon("circle", "lucide tab-dirty-dot")}</span>
         <span class="tab-label">${this.esc(tab.label)}</span>
       </button>`;
     }).join("");
@@ -872,6 +958,12 @@ export class SessionInner {
   public mountTabList(host: HTMLElement): void {
     this.tabStrip = host;
     if (!host.contains(this.tabList)) host.appendChild(this.tabList);
+    // The add-tab button rides with the strip: keeping it inside the same
+    // host as the tab list (rather than the sidebar's `.tab-bar`) puts the
+    // "+" at the end of the tab row.
+    if (this.tabAddBtn && !host.contains(this.tabAddBtn)) {
+      host.appendChild(this.tabAddBtn);
+    }
     void this.renderTabs();
   }
 
@@ -886,8 +978,12 @@ export class SessionInner {
     const btn = document.createElement("button");
     btn.className = "tab-add-btn";
     btn.dataset.tooltip = t("sessionInner.newTab");
-    btn.innerHTML = `<i data-lucide="plus" class="lucide lucide-sm"></i>`;
-    this.tabBar.appendChild(btn);
+    btn.innerHTML = `${lucideIcon("plus", "lucide lucide-sm")}`;
+    // In the subwindow the sidebar's `.tab-bar` is hidden and the tab list is
+    // re-hosted on the title row, so the button must ride along with it —
+    // appended to `tabStrip` it lands right after the last tab, which is
+    // exactly the add-tab slot the browser UI expects.
+    (this.tabStrip || this.tabBar).appendChild(btn);
     this.tabAddBtn = btn;
 
     const dropdown = document.createElement("div");
@@ -901,23 +997,46 @@ export class SessionInner {
         if (opt.id === "terminal" || opt.id === "browser") return true;
         return !openTypes.has(opt.id);
       });
-      if (available.length === 0) {
+      // Custom home-board tiles with a bound action ride along in the same
+      // menu: picking one opens its website / plugin page / prompt exactly
+      // like clicking the card on the home board.
+      const customs = parseAssistTiles(getState().settings.assist_tiles)
+        .filter((tl) => !DEFAULT_TILE_IDS.includes(tl.id) && !tl.hidden && !!tl.action && !!tl.target);
+      if (available.length === 0 && customs.length === 0) {
         dropdown.innerHTML = `<div class="tab-add-empty">${t("sessionInner.newTabEmpty")}</div>`;
       } else {
-        dropdown.innerHTML = available.map((opt) => {
+        const builtins = available.map((opt) => {
           return `<div class="tab-add-item" data-add="${opt.id}">
-            <i data-lucide="${opt.icon}" class="lucide lucide-sm"></i>
+            ${lucideIcon(assistTileIcon(opt.id, opt.icon), "lucide lucide-sm")}
             <span>${this.esc(tabLabel(opt.id))}</span>
           </div>`;
-        }).join("");
+        });
+        const customItems = customs.map((tl) => {
+          return `<div class="tab-add-item" data-add="tile:${this.esc(tl.id)}">
+            ${lucideIcon(this.esc(tl.icon), "lucide lucide-sm")}
+            <span>${this.esc(tl.label || tl.id)}</span>
+          </div>`;
+        });
+        dropdown.innerHTML = builtins.join("") + customItems.join("");
         dropdown.querySelectorAll(".tab-add-item").forEach((item) => {
           item.addEventListener("click", async (e) => {
             e.stopPropagation();
-            const type = (item as HTMLElement).dataset.add!;
-            if (type === "terminal") {
+            const key = (item as HTMLElement).dataset.add!;
+            if (key.startsWith("tile:")) {
+              const tl = customs.find((x) => x.id === key.slice(5));
+              if (tl) {
+                if (tl.action === "url" && tl.target) {
+                  await this.createTab("browser", { startUrl: tl.target, label: tl.label || tl.id });
+                } else if (tl.action === "plugin" && tl.target) {
+                  window.dispatchEvent(new CustomEvent("open-settings-panel", { detail: { panel: tl.target } }));
+                } else if (tl.action === "command" && tl.target) {
+                  this._sendBoundPrompt(tl.target);
+                }
+              }
+            } else if (key === "terminal") {
               await this._showShellSelector(btn);
             } else {
-              await this.createTab(type);
+              await this.createTab(key);
             }
             hideAnimated(dropdown);
           });
@@ -949,6 +1068,16 @@ export class SessionInner {
 
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
+      // In the Encre Agent Desktop Subwindow (ESD) the tab strip is a browser
+      // surface: `+` must open a new page, not the new-tab type menu (a child
+      // window has no terminal/editor/review to offer). `createTab("browser")`
+      // with no startUrl resolves the homepage through getDefaultHomepage() —
+      // the configured `browser_homepage`, else the default search engine's
+      // homepage — exactly as the sidebar's "+" does.
+      if (inChildWindow()) {
+        void this.createTab("browser");
+        return;
+      }
       toggle();
     });
 
@@ -1013,8 +1142,7 @@ export class SessionInner {
       item.addEventListener("click", async () => {
         const el = item as HTMLElement;
         const sp = el.dataset.path || "";
-        let sa: string[] = [];
-        try { sa = JSON.parse(el.dataset.args || "[]"); } catch {}
+        const sa: string[] = parseJson<string[]>(el.dataset.args || "[]", []);
         dismissShellDropdown();
         await this.createTab("terminal", { shellPath: sp, shellArgs: sa });
       });
@@ -1067,15 +1195,17 @@ export class SessionInner {
 
     // Shared packing (identical to the drag-and-drop preview in Settings):
     // every board is the free 3×3 grid, honoring each tile's saved cell
-    // before greedy fill; overflow opens the next page.
-    const { placed } = layoutHomeTiles(tiles);
-    const pageCount = Math.max(1, ...placed.map((p) => p.page + 1));
+    // before greedy fill; overflow opens the next page.  `pages` includes
+    // explicitly created (possibly empty) anchor pages so the pager matches
+    // the settings manager.
+    const { placed, pages } = layoutHomeTiles(tiles);
+    const pageCount = Math.max(1, pages);
     if (this._homePage >= pageCount) this._homePage = pageCount - 1;
     const pageTiles = placed.filter((p) => p.page === this._homePage);
 
     const tileHtml = (tl: AssistTileCfg, style = "") =>
       `<button class="si-grid-tile${DEFAULT_TILE_IDS.includes(tl.id) ? "" : " si-grid-tile--custom"}"${style ? ` style="${style}"` : ""} data-tab="${this.esc(tl.id)}">
-        <i data-lucide="${this.esc(tl.icon)}" class="lucide si-grid-icon"></i>
+        ${lucideIcon(this.esc(tl.icon), "lucide si-grid-icon")}
         <span class="si-grid-label">${this.esc(tl.label || tl.id)}</span>
       </button>`;
     // Free 3×3 grid with explicit grid areas for every tile.
@@ -1084,7 +1214,10 @@ export class SessionInner {
       .join("");
     const used = pageTiles.reduce((acc, p) => acc + p.w * p.h, 0);
     const empties = new Array(9 - used).fill(`<div class="si-grid-empty"></div>`).join("");
-    const boardHtml = `<div class="si-grid si-grid--free">${cellsHtml}${empties}</div>`;
+    // Plugin admission point: the whole home board is overridable through the
+    // `PLUGIN_SLOTS.assistBoard` slot; the first-party grid stays the guarded fallback.
+    const boardHtml = renderPluginSlot(PLUGIN_SLOTS.assistBoard, { page: this._homePage, pageCount }, () =>
+      `<div class="si-grid si-grid--free">${cellsHtml}${empties}</div>`);
 
     // Pagination dots — pinned to the bottom of the sidebar, one per page.
     const dotsHtml = pageCount > 1
@@ -1097,8 +1230,9 @@ export class SessionInner {
       ${dotsHtml}
     </div>`;
 
-    // Built-in launcher tiles open their panel; custom tiles have no panel
-    // behind them yet (the plugin admission point) and say so on click.
+    // Built-in launcher tiles open their panel; custom tiles honor their
+    // binding — a URL opens in the internal browser tab, a plugin target
+    // drills into that plugin's settings page — and unbound ones say so.
     this.tabBody.querySelectorAll(".si-grid-tile").forEach((el) => {
       el.addEventListener("click", () => {
         const type = (el as HTMLElement).dataset.tab!;
@@ -1109,15 +1243,24 @@ export class SessionInner {
             void this.createTab(type);
           }
         } else {
-          showToast(t("sessionInner.tileNotReady"), "", "info");
+          const tile = tiles.find((x) => x.id === type);
+          if (tile?.action === "url" && tile.target) {
+            void this.createTab("browser", { startUrl: tile.target, label: tile.label || tile.id });
+          } else if (tile?.action === "plugin" && tile.target) {
+            window.dispatchEvent(new CustomEvent("open-settings-panel", { detail: { panel: tile.target } }));
+          } else if (tile?.action === "command" && tile.target) {
+            this._sendBoundPrompt(tile.target);
+          } else {
+            showToast(t("sessionInner.tileNotReady"), "", "info");
+          }
         }
       });
     });
 
-    // Dots switch pages on click. The wheel flips pages ONLY while hovering
-    // the dots strip at the bottom — scrolling over the board must never
-    // flip pages — with an accumulator so a single trackpad glide does not
-    // skip through every page at once.
+    // Dots switch pages on click. The wheel flips pages anywhere over the
+    // board — the whole panel scrolls pages freely, the dots stay as a click
+    // target and page indicator — with an accumulator so a single trackpad
+    // glide does not skip through every page at once.
     this.tabBody.querySelectorAll(".si-grid-dot").forEach((el) => {
       el.addEventListener("click", () => {
         this._homePage = parseInt((el as HTMLElement).dataset.page || "0", 10) || 0;
@@ -1125,8 +1268,8 @@ export class SessionInner {
       });
     });
     if (pageCount > 1) {
-      const dots = this.tabBody.querySelector(".si-grid-dots") as HTMLElement | null;
-      dots?.addEventListener("wheel", (e: WheelEvent) => {
+      const home = this.tabBody.querySelector(".si-home") as HTMLElement | null;
+      home?.addEventListener("wheel", (e: WheelEvent) => {
         e.preventDefault();
         this._homeWheelAccum += e.deltaY || e.deltaX;
         if (Math.abs(this._homeWheelAccum) < 50) return;
@@ -1155,7 +1298,26 @@ export class SessionInner {
     if (changed && this.tabs.length === 0) this.renderHomePage();
   }
 
-  public async createTab(type: string, opts?: { shellPath?: string; shellArgs?: string[]; startUrl?: string; content?: string; title?: string; filePath?: string; mediaType?: string; label?: string }): Promise<void> {
+  /** Fire a bound prompt action: the text (a plain prompt or a slash
+   *  command) is dropped into the composer and submitted through the real
+   *  send button, so chips, slash parsing and queueing all behave exactly
+   *  like a hand-typed message.  Replaces any unsent draft in the box. */
+  private _sendBoundPrompt(text: string): void {
+    const input = document.getElementById("prompt-input") as HTMLElement | null;
+    const btn = document.getElementById("btn-send") as HTMLButtonElement | null;
+    if (!input || !btn) {
+      showToast(t("sessionInner.tileNotReady"), "", "info");
+      return;
+    }
+    input.querySelectorAll("br").forEach((br) => br.remove());
+    input.textContent = text;
+    // One synthetic input event runs the composer's own draft-save, auto-grow,
+    // placeholder and send-button bookkeeping (see bindInput in app.ts).
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    btn.click();
+  }
+
+  public async createTab(type: string, opts?: { shellPath?: string; shellArgs?: string[]; startUrl?: string; content?: string; title?: string; filePath?: string; mediaType?: string; label?: string; line?: number }): Promise<void> {
     this.revealPanel();
     // Subwindow views are one-per-key: re-opening "privacy" from About focuses
     // the document that is already open instead of stacking a second copy.
@@ -1207,17 +1369,24 @@ export class SessionInner {
     // Explicit label wins over the per-type default (routed child-view tabs).
     if (opts?.label !== undefined) label = opts.label;
     const tab: TabDef = { id, type, label, closable: true };
+    // `defLabel` marks tabs whose label is still the built-in translated
+    // default: those re-translate on a locale change. Custom labels, page
+    // titles and file names are content-owned and never touched.
+    const hasCustom = opts?.label !== undefined || opts?.title !== undefined || opts?.filePath !== undefined;
+    tab.defLabel = !hasCustom && (type !== "terminal" || opts?.shellPath === undefined);
     if (opts?.shellPath !== undefined) tab.shellPath = opts.shellPath;
     if (opts?.shellArgs !== undefined) tab.shellArgs = opts.shellArgs;
     if (opts?.startUrl !== undefined) tab.startUrl = opts.startUrl;
     if (opts?.content !== undefined) tab.content = opts.content;
     if (opts?.title !== undefined) tab.title = opts.title;
     if (opts?.filePath !== undefined) tab.filePath = opts.filePath;
+    if (opts?.line !== undefined) tab.line = opts.line;
     if (opts?.mediaType !== undefined) tab.mediaType = opts.mediaType;
     this.tabs.push(tab);
     _saveTabs(this.tabs);
     this.activeTab = id;
     await this.renderTabs();
+    refreshDocks();
   }
 
   private async renderPanels(): Promise<void> {
@@ -1246,7 +1415,7 @@ export class SessionInner {
       } else if (t.type === "binary") {
         this.setupBinaryPanel(panel);
       } else if (t.type === "code") {
-        await this.setupCodePanel(panel, t.id, t.content || "", t.filePath || "");
+        await this.setupCodePanel(panel, t.id, t.content || "", t.filePath || "", t.line);
       } else if (t.type === "media") {
         this.setupMediaPanel(panel, t.id, t.filePath || "", t.mediaType);
       } else if (t.type === "office") {
@@ -1366,7 +1535,7 @@ export class SessionInner {
 
     const api = (window as any).electronAPI;
     if (!api) {
-      body.innerHTML = `<div class="si-empty-center"><i data-lucide="terminal" class="lucide"></i><span class="si-empty-title">${t("sessionInner.termEmpty")}</span></div>`;
+      body.innerHTML = emptyState("terminal", t("sessionInner.termEmpty"));
       if (typeof (window as any).lucide !== "undefined") {
         (window as any).lucide.createIcons({ root: body });
       }
@@ -1410,7 +1579,7 @@ export class SessionInner {
     try {
       const result = await api.terminalSpawn(sh || undefined, args.length ? args : undefined, getSpawnCwd());
       if (result.error) {
-        body.innerHTML = `<div class="si-empty-center"><i data-lucide="alert-triangle" class="lucide"></i><span class="si-empty-title">${t("sessionInner.termError")}: ${this.esc(result.error)}</span></div>`;
+        body.innerHTML = emptyState("alert-triangle", `${t("sessionInner.termError")}: ${this.esc(result.error)}`);
         if (typeof (window as any).lucide !== "undefined") {
           (window as any).lucide.createIcons({ root: body });
         }
@@ -1418,7 +1587,7 @@ export class SessionInner {
       }
       ptyId = result.id as number;
     } catch (e: any) {
-      body.innerHTML = `<div class="si-empty-center"><i data-lucide="alert-triangle" class="lucide"></i><span class="si-empty-title">${t("sessionInner.termError")}: ${this.esc(e?.message || String(e))}</span></div>`;
+      body.innerHTML = emptyState("alert-triangle", `${t("sessionInner.termError")}: ${this.esc(e?.message || String(e))}`);
       if (typeof (window as any).lucide !== "undefined") {
         (window as any).lucide.createIcons({ root: body });
       }
@@ -1681,10 +1850,15 @@ export class SessionInner {
    *  light (or the reverse) is exactly the mismatch that made the panel look
    *  broken, so the palette follows whatever theme is active right now. */
   private _terminalTheme(): Record<string, string> {
+    // Selection follows the active skin's --selection-bg so the terminal
+    // highlight matches the app-wide text selection instead of a fixed mint
+    // green. xterm takes CSS colours as-is, so the raw token value works.
+    const selection = getComputedStyle(document.documentElement)
+      .getPropertyValue("--selection-bg").trim() || "rgba(128, 128, 128, 0.25)";
     const isLight = getState().theme === "light";
     return isLight ? {
       background: "#ffffff", foreground: "#1a1a1a", cursor: "#1a1a1a",
-      selectionBackground: "rgba(150, 240, 200, 0.25)",
+      selectionBackground: selection,
       black: "#000000", red: "#cd3131", green: "#00bc00",
       yellow: "#949800", blue: "#0451a5", magenta: "#bc05bc",
       cyan: "#0598bc", white: "#555555",
@@ -1693,7 +1867,7 @@ export class SessionInner {
       brightCyan: "#0598bc", brightWhite: "#a5a5a5",
     } : {
       background: "#000000", foreground: "#f5f5f7", cursor: "#f5f5f7",
-      selectionBackground: "rgba(150, 240, 200, 0.25)",
+      selectionBackground: selection,
       black: "#000000", red: "#cd3131", green: "#0dbc79",
       yellow: "#e5e510", blue: "#2472c8", magenta: "#bc3fbc",
       cyan: "#11a8cd", white: "#e5e5e5",
@@ -1747,7 +1921,10 @@ export class SessionInner {
     this._themeUnsubs.delete(panelId);
     this._themeUnsubs.set(
       panelId,
-      subscribe(() => this._applyTerminalSettings(panelId), ["theme", "themePreference", "settings"]),
+      // "themeSkin" is included because the terminal selection colour is
+      // resolved from the active skin's --selection-bg; a skin switch must
+      // re-push the theme like a mode switch does.
+      subscribe(() => this._applyTerminalSettings(panelId), ["theme", "themePreference", "themeSkin", "settings"]),
     );
     // Re-attaching an existing panel can happen long after the settings were
     // last touched -- apply once so the reopened grid is never stale.
@@ -1836,26 +2013,26 @@ export class SessionInner {
       <div class="settings-dropdown-wrap">
         <button class="settings-dropdown-trigger" type="button">
           <span>${this.esc(t(getState().activeWorkspace ? "sessionInner.reviewAllChanges" : "sessionInner.reviewLastRound"))}</span>
-          <i data-lucide="chevron-down" class="lucide settings-dropdown-chevron"></i>
+          ${lucideIcon("chevron-down", "lucide settings-dropdown-chevron")}
         </button>
         <div class="settings-dropdown"></div>
       </div>
       <div class="settings-dropdown-wrap si-review-actions" style="margin-inline-start:auto">
         <button class="settings-dropdown-trigger si-review-action-trigger" type="button">
-          <i data-lucide="more-horizontal" class="lucide lucide-sm"></i>
+          ${lucideIcon("more-horizontal", "lucide lucide-sm")}
         </button>
         <div class="settings-dropdown si-review-action-dropdown" style="inset-inline-end:0;inset-inline-start:auto;min-width:210px"></div>
       </div>
       <button class="settings-dropdown-trigger si-review-action-trigger si-review-collapse-btn" type="button" data-tooltip="${t("sessionInner.reviewCollapse")}">
-        <i data-lucide="minus" class="lucide lucide-sm"></i>
+        ${lucideIcon("minus", "lucide lucide-sm")}
       </button>
       <button class="settings-dropdown-trigger si-review-action-trigger si-review-split-btn" type="button" data-tooltip="${t("sessionInner.reviewSplitView")}">
-        <i data-lucide="list" class="lucide lucide-sm"></i>
+        ${lucideIcon("list", "lucide lucide-sm")}
       </button>
       <div class="settings-dropdown-wrap si-review-git-wrap">
         <button class="settings-dropdown-trigger si-review-git-trigger" type="button">
-          <i data-lucide="git-commit-horizontal" class="lucide lucide-sm si-review-git-icon"></i>
-          <i data-lucide="chevron-down" class="lucide settings-dropdown-chevron"></i>
+          ${lucideIcon("git-commit-horizontal", "lucide lucide-sm si-review-git-icon")}
+          ${lucideIcon("chevron-down", "lucide settings-dropdown-chevron")}
         </button>
         <div class="settings-dropdown si-review-git-dropdown" style="inset-inline-end:0;inset-inline-start:auto;min-width:170px"></div>
       </div>
@@ -1863,7 +2040,7 @@ export class SessionInner {
 <div class="si-review-commit-overlay hidden">
   <div class="search-palette">
     <div class="search-overlay-inner" style="align-items:flex-start">
-      <i data-lucide="git-commit-horizontal" class="search-overlay-icon" style="margin-top:10px"></i>
+      ${lucideIcon("git-commit-horizontal", "search-overlay-icon", "margin-top:10px")}
       <textarea class="si-review-commit-input" placeholder="${this.esc(t("sessionInner.reviewCommitPrompt"))}" rows="2" style="flex:1;font-size:14px"></textarea>
       <kbd class="search-esc-hint" style="flex-shrink:0;margin-top:10px">${this.esc(t("sessionInner.reviewCommitBtn"))}</kbd>
     </div>
@@ -1895,7 +2072,7 @@ export class SessionInner {
     const actionWrap = allDropdownWraps[1] as HTMLElement;
     const actionTrigger = actionWrap.querySelector(".settings-dropdown-trigger") as HTMLButtonElement;
     const actionDropdown = actionWrap.querySelector(".settings-dropdown") as HTMLElement;
-    // Collapse / split / git-action buttons (added after the �?menu).
+    // Collapse / split / git-action buttons (added after the action menu).
     const collapseBtn = panel.querySelector(".si-review-collapse-btn") as HTMLButtonElement;
     const splitBtn = panel.querySelector(".si-review-split-btn") as HTMLButtonElement;
     const gitWrap = panel.querySelector(".si-review-git-wrap") as HTMLElement;
@@ -1905,9 +2082,9 @@ export class SessionInner {
     // Inline commit input area.
     const commitWrap = document.getElementById("review-commit-overlay") as HTMLElement;
     const commitInput = document.getElementById("review-commit-input") as HTMLInputElement;
-    // The toolbar stats element was removed (it duplicated the +/- counts
-    // already shown in the diff header). Keep a no-op stub so the legacy
-    // statsEl.innerHTML = ... assignments don't throw if re-added.
+    // The toolbar stats element is gone (it duplicated the +/- counts already
+    // shown in the diff header); keep a no-op stub so any statsEl.innerHTML
+    // assignment cannot throw.
     const statsEl: { innerHTML: string } = (panel.querySelector(".si-review-stats") as HTMLElement | null)
       || { innerHTML: "" };
     const emptyEl = panel.querySelector(".si-empty-center") as HTMLElement;
@@ -2141,17 +2318,15 @@ export class SessionInner {
         return;
       }
 
-      // (artifact/lastRound already handled above �?only git modes reach here)
+      // (artifact/lastRound already handled above — only git modes reach here)
       
 
       if (!ws) {
-        showEmptyState(`<i data-lucide="git-pull-request" class="lucide"></i>
-          <span class="si-empty-title">${t("sessionInner.reviewNoChanges")}</span>`);
+        showEmptyState(emptyState("git-pull-request", t("sessionInner.reviewNoChanges")));
         return;
       }
       if (!api) {
-        showEmptyState(`<i data-lucide="alert-circle" class="lucide"></i>
-          <span class="si-empty-title">${t("sessionInner.apiNotAvailable")}</span>`);
+        showEmptyState(emptyState("alert-circle", t("sessionInner.apiNotAvailable")));
         return;
       }
 
@@ -2175,15 +2350,13 @@ export class SessionInner {
         const statusRes = await api.gitStatus(ws);
         if (requestSeq !== this._reviewRequestSeq) return;
         if (statusRes.error) {
-            showEmptyState(`<i data-lucide="alert-triangle" class="lucide"></i>
-              <span class="si-empty-title">${this.esc(statusRes.error)}</span>`);
+            showEmptyState(emptyState("alert-triangle", this.esc(statusRes.error)));
           return;
         }
 
         const { branch, entries } = parseStatus(statusRes.output);
         if (!branch && entries.length === 0) {
-          showEmptyState(`<i data-lucide="folder-git-2" class="lucide"></i>
-            <span class="si-empty-title">${t("sessionInner.reviewNoGit")}</span>`);
+          showEmptyState(emptyState("folder-git-2", t("sessionInner.reviewNoGit")));
           return;
         }
         cachedBranch = branch;
@@ -2226,14 +2399,14 @@ export class SessionInner {
         if (requestSeq !== this._reviewRequestSeq) return;
         if (diffRes.error) {
           EALoader.destroyMounted(diffEl);
-          diffEl.innerHTML = `<div class="si-empty-center"><i data-lucide="alert-triangle" class="lucide"></i><span class="si-empty-title">${this.esc(diffRes.error)}</span></div>`;
+          diffEl.innerHTML = emptyState("alert-triangle", this.esc(diffRes.error));
           if (typeof (window as any).lucide !== "undefined") {
             (window as any).lucide.createIcons({ root: diffEl });
           }
         } else {
-          // "加载完整文件" (default): merge the on-disk file content into the
-          // compact diff so unchanged lines are shown as context too.
-          // "不加载完整文件": keep the compact hunk-only view.
+          // "Load full file" (default): merge the on-disk file content into
+          // the compact diff so unchanged lines are shown as context too.
+          // "Do not load full file": keep the compact hunk-only view.
           let diffOut = diffRes.output;
           if (this._reviewFullFile && diffOut && !/^(Binary files |GIT binary patch)/.test(diffOut)) {
             try {
@@ -2322,9 +2495,9 @@ export class SessionInner {
         }
         const checked = item.toggle && isChecked(item.action) ? " checked" : "";
         return `<div class="settings-dropdown-item review-action-item${checked}" data-action="${item.action}">
-          <i data-lucide="${item.icon}" class="lucide lucide-xs"></i>
+          ${lucideIcon(item.icon, "lucide lucide-xs")}
           <span>${this.esc(t("sessionInner." + item.labelKey))}</span>
-          <i data-lucide="check" class="lucide lucide-xs review-check"></i>
+          ${lucideIcon("check", "lucide lucide-xs review-check")}
         </div>`;
       }).join("");
       if (typeof (window as any).lucide !== "undefined") {
@@ -2333,9 +2506,9 @@ export class SessionInner {
     };
     buildActionItems();
 
-    // Responsive overflow: as the sidebar narrows, merge buttons into the �?
-    // menu from left to right (collapse -> split -> git module). The �?menu
-    // and the mode selector are always kept. Button sizes never change.
+    // Responsive overflow: as the sidebar narrows, merge buttons into the
+    // overflow menu from left to right (collapse -> split -> git module). The
+    // overflow menu and the mode selector are always kept. Button sizes never change.
     const setOverflow = (count: number) => {
       const n = Math.max(0, Math.min(3, count));
       if (n === this._reviewOverflow) return;
@@ -2348,13 +2521,13 @@ export class SessionInner {
       buildActionItems();
     };
     // Measure by the sidebar panel width, which is the real constraint.
-    // Sidebar default is 280px; mode selector + �?need ~170px.
+    // Sidebar default is 280px; mode selector + overflow button need ~170px.
     const measureOverflow = () => {
       // Normal mode (no workspace): no buttons to merge, all hidden.
       if (!getState().activeWorkspace) { setOverflow(0); return; }
       const w = panel.clientWidth;
       let need = 0;
-      if (w < 230) need = 3;       // everything merged, only mode + �?left
+      if (w < 230) need = 3;       // everything merged, only mode + overflow button left
       else if (w < 270) need = 2;  // git + split merged
       else if (w < 310) need = 1; // collapse merged
       else need = 0;
@@ -2428,10 +2601,10 @@ export class SessionInner {
 
     // Update the collapse/split button icons to reflect the current state.
     // Lucide's createIcons() replaces <i> with <svg>, so the icon element
-    // no longer has data-lucide on the next call �?rebuild the inner HTML.
+    // no longer has data-lucide on the next call — rebuild the inner HTML.
     const updateToolIcons = () => {
-      collapseBtn.innerHTML = `<i data-lucide="${this._reviewCollapsed ? "plus" : "minus"}" class="lucide lucide-sm"></i>`;
-      splitBtn.innerHTML = `<i data-lucide="${this._reviewSplitView ? "columns" : "list"}" class="lucide lucide-sm"></i>`;
+      collapseBtn.innerHTML = `${lucideIcon(this._reviewCollapsed ? "plus" : "minus", "lucide lucide-sm")}`;
+      splitBtn.innerHTML = `${lucideIcon(this._reviewSplitView ? "columns" : "list", "lucide lucide-sm")}`;
       if (typeof (window as any).lucide !== "undefined") {
         (window as any).lucide.createIcons({ root: collapseBtn });
         (window as any).lucide.createIcons({ root: splitBtn });
@@ -2478,7 +2651,7 @@ export class SessionInner {
     const buildGitActionItems = () => {
       gitDropdown.innerHTML = gitActionItems.map((item) =>
         `<div class="settings-dropdown-item review-action-item${item.action === this._reviewGitAction ? " checked" : ""}${item.action === "push" ? " si-review-git-disabled" : ""}" data-git-action="${item.action}">
-          <i data-lucide="${item.icon}" class="lucide lucide-xs"></i>
+          ${lucideIcon(item.icon, "lucide lucide-xs")}
           <span>${this.esc(t("sessionInner." + item.labelKey))}</span>
         </div>`
       ).join("");
@@ -2656,7 +2829,7 @@ export class SessionInner {
       actionDropdown.classList.remove("open");
     });
 
-    // Build filter dropdown items (left dropdown �?mode/filter selection)
+    // Build filter dropdown items (left dropdown — mode/filter selection)
     const buildFilterItems = () => {
       const ws = getState().activeWorkspace;
       const items: Array<{ filter: string; labelKey: string }> = [];
@@ -2701,7 +2874,7 @@ export class SessionInner {
     };
     buildFilterItems();
 
-    // Filter dropdown �?delegation
+    // Filter dropdown — delegation
     modeTrigger.addEventListener("click", (e) => {
       e.stopPropagation();
       const isOpen = modeDropdown.classList.contains("open");
@@ -2767,8 +2940,10 @@ export class SessionInner {
     container.style.cssText = "display:flex;flex-direction:column;flex:1;min-height:0;height:100%;";
     panel.appendChild(container);
     const url = startUrl || getDefaultHomepage();
-    const bv = new BrowserView(container, {
-      startUrl: url,
+    let bv: BrowserView;
+    try {
+      bv = new BrowserView(container, {
+        startUrl: url,
       // The compact chrome is sized for a 280px side panel. In the subwindow
       // the page owns the whole window, so it gets the full nav bar.
       compact: !inChildWindow(),
@@ -2776,6 +2951,8 @@ export class SessionInner {
         const tab = this.tabs.find(t => t.id === tabId);
         if (tab && title) {
           tab.label = title;
+          // The page title now owns the label: no longer the translated default.
+          tab.defLabel = false;
           this.renderTabLabels();
         }
       },
@@ -2788,6 +2965,9 @@ export class SessionInner {
       },
       onNewWindow: (newUrl: string) => {
         this.createTab("browser", { startUrl: newUrl });
+      },
+      onNewBlankTab: () => {
+        void this.createTab("browser");
       },
       onDialog: (type, message, _defaultPromptText, respond) => {
         this.setTabState(tabId, "awaiting_approval");
@@ -2825,7 +3005,22 @@ export class SessionInner {
           if (tab && tab.state === "awaiting_approval") this.setTabState(tabId, "");
         });
       },
-    });
+      });
+    } catch (err) {
+      // A constructor failure must never propagate out of the tab-restore
+      // loop and leave every later tab without a panel — that would show an
+      // empty ESD window with just the loader. Contain it: one broken tab
+      // must never take the whole subwindow down.
+      console.error("[session] BrowserView construction failed", err);
+      container.textContent = "";
+      const fail = document.createElement("div");
+      fail.style.cssText =
+        "display:flex;align-items:center;justify-content:center;flex:1;padding:24px;" +
+        "color:var(--text-secondary);font-size:12.5px;text-align:center;";
+      fail.textContent = t("browserNav.failedToLoad");
+      container.appendChild(fail);
+      return;
+    }
     this.panelBrowsers.set(tabId, bv);
     if (typeof (window as any).lucide !== "undefined") {
       (window as any).lucide.createIcons({ root: panel });
@@ -2934,6 +3129,25 @@ export class SessionInner {
     });
 
     void this.refreshTabTooltips();
+  }
+
+  /** Re-translate the labels of tabs still showing a built-in default. Labels
+   *  owned by content (page titles, file names, caller-pinned custom labels)
+   *  carry no `defLabel` flag and are left untouched. */
+  private _relabelBuiltinTabs(): void {
+    let touched = false;
+    for (const tab of this.tabs) {
+      if (!tab.defLabel) continue;
+      if (tab.type === "terminal") {
+        // Instance label: "<terminal> N" — the counter lives in the tab id.
+        const n = tab.id.startsWith("terminal-") ? tab.id.slice("terminal-".length) : "";
+        tab.label = n !== "" ? `${t("sessionInner.tabTerminal")} ${n}` : t("sessionInner.tabTerminal");
+      } else {
+        tab.label = tabLabel(tab.type);
+      }
+      touched = true;
+    }
+    if (touched) this.renderTabLabels();
   }
 
   private renderTabIcons(): void {
@@ -3060,7 +3274,7 @@ export class SessionInner {
 
     const agentState = getState().agentState;
     if (!agentState) {
-      root.innerHTML = `<div class="si-empty-center"><i data-lucide="bot" class="lucide"></i><span class="si-empty-title">${this.esc(t("sessionInner.agentNoState"))}</span></div>`;
+      root.innerHTML = emptyState("bot", this.esc(t("sessionInner.agentNoState")));
       if (typeof (window as any).lucide !== "undefined") (window as any).lucide.createIcons({ root });
       return;
     }
@@ -3075,10 +3289,7 @@ export class SessionInner {
     const stages = Array.isArray(agentState.task_stage_history) ? agentState.task_stage_history.slice(-8).reverse() : [];
 
     root.innerHTML = `<div class="si-panels">
-      <div class="si-panel">
-        ${this.panelHeader("agent-overview", t("sessionInner.agentOverview"), "bot")}
-        <div class="si-panel-body${this.collapsedPanels.has("agent-overview") ? " hidden" : ""}">
-          <div class="si-panel-inner">
+      ${siPanel(this.panelHeader("agent-overview", t("sessionInner.agentOverview"), "bot"), `
             <div class="si-agent-stage-row">
               <span class="si-agent-label">${this.esc(t("sessionInner.agentCurrentStage"))}</span>
               <span class="si-agent-stage-badge">${this.esc(agentState.task_stage || t("sessionInner.agentUnknown"))}</span>
@@ -3087,46 +3298,24 @@ export class SessionInner {
               <div class="si-agent-kv"><span class="si-agent-k">${this.esc(t("sessionInner.agentDelegations"))}</span><span class="si-agent-v">${delegates.length}</span></div>
               <div class="si-agent-kv"><span class="si-agent-k">${this.esc(t("sessionInner.agentStuckEvents"))}</span><span class="si-agent-v">${stuckEvents.length}</span></div>
               <div class="si-agent-kv"><span class="si-agent-k">${this.esc(t("sessionInner.tools"))}</span><span class="si-agent-v">${tools.length}</span></div>
-              <div class="si-agent-kv"><span class="si-agent-k">${this.esc(t("sessionInner.agentPlanItems"))}</span><span class="si-agent-v">${planItems.length}</span></div>
+              <div class="si-agent-kv"><span class="si-agent-k">${this.esc(t("sessionInner.agentTaskItems"))}</span><span class="si-agent-v">${planItems.length}</span></div>
             </div>
-          </div>
-        </div>
-      </div>
-      <div class="si-panel">
-        ${this.panelHeader("agent-working-set", t("sessionInner.agentWorkingSet"), "layers")}
-        <div class="si-panel-body${this.collapsedPanels.has("agent-working-set") ? " hidden" : ""}">
-          <div class="si-panel-inner">
+          `, this.collapsedPanels.has("agent-overview"))}
+      ${siPanel(this.panelHeader("agent-working-set", t("sessionInner.agentWorkingSet"), "layers"), `
             ${this.renderAgentListSection(t("sessionInner.agentSectionTools"), tools)}
             ${this.renderAgentListSection(t("sessionInner.agentSectionArtifacts"), artifacts)}
             ${this.renderAgentListSection(t("sessionInner.agentSectionReferences"), references)}
-            ${this.renderAgentListSection(t("sessionInner.agentSectionPlan"), planItems)}
-          </div>
-        </div>
-      </div>
-      <div class="si-panel">
-        ${this.panelHeader("agent-delegates", t("sessionInner.agentDelegation"), "git-branch", delegates.length > 0 ? String(delegates.length) : undefined)}
-        <div class="si-panel-body${this.collapsedPanels.has("agent-delegates") ? " hidden" : ""}">
-          <div class="si-panel-inner">
+            ${this.renderAgentListSection(t("sessionInner.agentSectionTasks"), planItems)}
+          `, this.collapsedPanels.has("agent-working-set"))}
+      ${siPanel(this.panelHeader("agent-delegates", t("sessionInner.agentDelegation"), "git-branch", delegates.length > 0 ? String(delegates.length) : undefined), `
             ${this.renderAgentEventList(delegates, t("sessionInner.agentNoDelegation"))}
-          </div>
-        </div>
-      </div>
-      <div class="si-panel">
-        ${this.panelHeader("agent-stuck", t("sessionInner.agentRecovery"), "siren", stuckEvents.length > 0 ? String(stuckEvents.length) : undefined)}
-        <div class="si-panel-body${this.collapsedPanels.has("agent-stuck") ? " hidden" : ""}">
-          <div class="si-panel-inner">
+          `, this.collapsedPanels.has("agent-delegates"))}
+      ${siPanel(this.panelHeader("agent-stuck", t("sessionInner.agentRecovery"), "siren", stuckEvents.length > 0 ? String(stuckEvents.length) : undefined), `
             ${this.renderAgentEventList(stuckEvents, t("sessionInner.agentNoRecovery"))}
-          </div>
-        </div>
-      </div>
-      <div class="si-panel">
-        ${this.panelHeader("agent-stages", t("sessionInner.agentStageHistory"), "route", stages.length > 0 ? String(stages.length) : undefined)}
-        <div class="si-panel-body${this.collapsedPanels.has("agent-stages") ? " hidden" : ""}">
-          <div class="si-panel-inner">
+          `, this.collapsedPanels.has("agent-stuck"))}
+      ${siPanel(this.panelHeader("agent-stages", t("sessionInner.agentStageHistory"), "route", stages.length > 0 ? String(stages.length) : undefined), `
             ${this.renderAgentEventList(stages, t("sessionInner.agentNoStages"))}
-          </div>
-        </div>
-      </div>
+          `, this.collapsedPanels.has("agent-stages"))}
     </div>`;
 
     this.bindAgentPanel(panel);
@@ -3210,13 +3399,12 @@ export class SessionInner {
 
   /** Inner content (icon + title) shared by every "no changes" empty state. */
   private reviewEmptyInner(): string {
-    return `<i data-lucide="check-circle-2" class="lucide"></i>
-      <span class="si-empty-title">${t("sessionInner.reviewNoChanges")}</span>`;
+    return emptyState("check-circle-2", t("sessionInner.reviewNoChanges"));
   }
 
   /** Full .si-empty-center block for embedding inside the diff/tree area. */
   private reviewEmptyMarkup(): string {
-    return `<div class="si-empty-center">${this.reviewEmptyInner().replace(/\n\s*/g, " ")}</div>`;
+    return this.reviewEmptyInner();
   }
 
   private parseDiff(output: string, overrides?: Partial<DiffRenderOptions>): string {
@@ -3230,10 +3418,7 @@ export class SessionInner {
       SessionInner._mediaExts.has(ext) || SessionInner._binaryExts.has(ext)
     );
     if (isBinary || /Binary files |GIT binary patch/.test(output)) {
-      return `<div class="si-empty-center">
-        <i data-lucide="file-x-2" class="lucide"></i>
-        <span class="si-empty-title">${t("sessionInner.binaryFileNotShown")}</span>
-      </div>`;
+      return emptyState("file-x-2", t("sessionInner.binaryFileNotShown"));
     }
 
     return renderDiffHtml(output, {
@@ -3297,10 +3482,10 @@ export class SessionInner {
     // of stalling forever until the tab is reopened.
     panel.innerHTML = `<div class="si-editor-wrap" style="display:flex;flex-direction:column;height:100%">
       <span class="si-editor-head-actions">
-        <button class="si-editor-head-btn" data-act="new-file" data-tooltip="${this.esc(t("sessionInner.newFile"))}"><i data-lucide="file-plus" class="lucide lucide-xs"></i></button>
-        <button class="si-editor-head-btn" data-act="new-folder" data-tooltip="${this.esc(t("sessionInner.newFolder"))}"><i data-lucide="folder-plus" class="lucide lucide-xs"></i></button>
-        <button class="si-editor-head-btn" data-act="refresh" data-tooltip="${this.esc(t("sessionInner.treeRefresh"))}"><i data-lucide="refresh-cw" class="lucide lucide-xs"></i></button>
-        <button class="si-editor-head-btn" data-act="collapse-all" data-tooltip="${this.esc(t("sessionInner.treeCollapseAll"))}"><i data-lucide="chevrons-down" class="lucide lucide-xs"></i></button>
+        <button class="si-editor-head-btn" data-act="new-file" data-tooltip="${this.esc(t("sessionInner.newFile"))}">${lucideIcon("file-plus", "lucide lucide-xs")}</button>
+        <button class="si-editor-head-btn" data-act="new-folder" data-tooltip="${this.esc(t("sessionInner.newFolder"))}">${lucideIcon("folder-plus", "lucide lucide-xs")}</button>
+        <button class="si-editor-head-btn" data-act="refresh" data-tooltip="${this.esc(t("sessionInner.treeRefresh"))}">${lucideIcon("refresh-cw", "lucide lucide-xs")}</button>
+        <button class="si-editor-head-btn" data-act="collapse-all" data-tooltip="${this.esc(t("sessionInner.treeCollapseAll"))}">${lucideIcon("chevrons-down", "lucide lucide-xs")}</button>
       </span>
       <div class="si-editor-tree" style="flex:1;overflow:auto;max-width:none;width:100%">
         <div class="si-editor-tree-body"></div>
@@ -3314,7 +3499,7 @@ export class SessionInner {
     // fresh config snapshot when the current session has none yet.
     const st0 = getState();
     if (!st0.activeWorkspace && !st0.sessionFilesDirs[st0.sessionId]) {
-      void send({ type: "get_config" });
+      void send({ type: "get_session_files_dir", session_id: st0.sessionId } as any);
     }
 
     /* context menu for tree */
@@ -3322,6 +3507,21 @@ export class SessionInner {
     treeCtxMenu.className = "context-menu hidden";
     treeCtxMenu.id = "editor-tree-ctx-menu";
     const treeApi = (window as any).electronAPI;
+    // Paths handed to the OS clipboard by "Cut".  They are trashed once a
+    // paste succeeds, which is exactly what a move is; a plain copy clears
+    // the marker so a later paste duplicates instead of moving.
+    const cutPaths = new Set<string>();
+    /** Drops every cached listing at or below `target`; used after moves,
+     *  renames and deletions so a whole stale subtree cannot resurface. */
+    const purgeTreeCache = (target: string): void => {
+      const lower = target.toLowerCase();
+      for (const key of Array.from(dirCache.keys())) {
+        const k = key.toLowerCase();
+        if (k === lower || k.startsWith(`${lower}/`) || k.startsWith(`${lower}\\`)) {
+          dirCache.delete(key);
+        }
+      }
+    };
     document.body.appendChild(treeCtxMenu);
 
     const showTreeCtx = (ev: MouseEvent, path: string, isDir: boolean, target: HTMLElement | null) => {
@@ -3362,15 +3562,71 @@ export class SessionInner {
           ]);
         });
       };
+      // ── Shared entry actions (VS Code parity) ──────────────────────
+      /** Path relative to the tree root, always with "/" separators. */
+      const relativePath = (): string => {
+        const root = (rootPath || "").replace(/[/\\]+$/, "");
+        if (root && path.toLowerCase().startsWith(root.toLowerCase())) {
+          return path.slice(root.length).replace(/^[/\\]+/, "").replace(/\\/g, "/");
+        }
+        return path;
+      };
+      const copyText = (text: string): void => {
+        void navigator.clipboard.writeText(text).catch(() => {});
+      };
+      const copyEntry = async (cut: boolean): Promise<void> => {
+        if (!api?.copyFilesToClipboard) return;
+        await api.copyFilesToClipboard([path]);
+        if (cut) cutPaths.add(path);
+        else cutPaths.delete(path);
+      };
+      const renameEntry = async (): Promise<void> => {
+        if (!api?.renamePath) return;
+        // Inline rename in the row itself (VS Code F2) — no dialog.
+        inlineCreate = null;
+        inlineRename = { path };
+        inlineValue = baseName;
+        inlineFresh = true;
+        forceTreeRender = true;
+        lastTreeHtml = "";
+        await renderTree();
+      };
+      const duplicateEntry = async (): Promise<void> => {
+        if (!api?.readFile) return;
+        const parent = path.replace(/[/\\][^/\\]+$/, "") || rootPath;
+        const src = await api.readFile(path);
+        if (!src) return;
+        // createFile de-duplicates the name, so the copy never clobbers a
+        // sibling; the content is written straight after creation.
+        const created = await api.createFile(parent, baseName);
+        if (created && created.success && created.path) {
+          await api.writeFile(created.path, src.content);
+          dirCache.delete(parent);
+          lastTreeHtml = "";
+          await renderTree();
+        }
+      };
+      const revealEntry = (): void => {
+        void api?.revealPath?.(path);
+      };
+
       const items: ContextMenuItemSpec[] = [];
       if (isDir) {
-        // Folder: new file/folder, paste into it, send, delete.
+        // Folder: create, clipboard, paths, transfer, rename, delete.
         items.push({ action: "new-file", icon: "file-plus", label: t("sessionInner.newFile") });
         items.push({ action: "new-folder", icon: "folder-plus", label: t("sessionInner.newFolder") });
         items.push({ divider: true });
         items.push({ action: "paste", icon: "clipboard", label: t("sessionInner.pasteFile") });
+        items.push({ action: "copy", icon: "copy", label: t("sessionInner.copyFile"), onClick: () => void copyEntry(false) });
+        items.push({ action: "cut", icon: "scissors", label: t("sessionInner.cutFile"), onClick: () => void copyEntry(true) });
+        items.push({ divider: true });
+        items.push({ action: "copy-path", icon: "link", label: t("sessionInner.copyPath"), onClick: () => copyText(path) });
+        items.push({ action: "copy-rel-path", icon: "corner-down-right", label: t("sessionInner.copyRelativePath"), onClick: () => copyText(relativePath()) });
         items.push({ divider: true });
         items.push({ action: "send-folder", icon: "send", label: t("sessionInner.termSendToChat"), onClick: sendToChat });
+        items.push({ divider: true });
+        items.push({ action: "rename", icon: "pencil", label: t("sessionInner.rename"), onClick: () => void renameEntry() });
+        items.push({ action: "reveal", icon: "folder-open", label: t("sessionInner.revealInExplorer"), onClick: revealEntry });
         items.push({ divider: true });
         items.push({ action: "delete", icon: "trash-2", danger: true, label: t("sessionInner.delete") });
       } else if (!path) {
@@ -3380,8 +3636,14 @@ export class SessionInner {
         items.push({ divider: true });
         items.push({ action: "paste", icon: "clipboard", label: t("sessionInner.pasteFile") });
       } else {
-        // File: copy it, send to conversation, preview (.md), delete.
-        items.push({ action: "copy", icon: "copy", label: t("sessionInner.copyFile") });
+        // File: open, clipboard, paths, transfer, rename/copy, delete.
+        items.push({ action: "open", icon: "file-text", label: t("sessionInner.openFile"), onClick: () => this.openFileInEditor(path) });
+        items.push({ divider: true });
+        items.push({ action: "copy", icon: "copy", label: t("sessionInner.copyFile"), onClick: () => void copyEntry(false) });
+        items.push({ action: "cut", icon: "scissors", label: t("sessionInner.cutFile"), onClick: () => void copyEntry(true) });
+        items.push({ divider: true });
+        items.push({ action: "copy-path", icon: "link", label: t("sessionInner.copyPath"), onClick: () => copyText(path) });
+        items.push({ action: "copy-rel-path", icon: "corner-down-right", label: t("sessionInner.copyRelativePath"), onClick: () => copyText(relativePath()) });
         items.push({ divider: true });
         items.push({ action: "send-file", icon: "send", label: t("sessionInner.termSendToChat"), onClick: sendToChat });
         if (isMd) {
@@ -3399,6 +3661,10 @@ export class SessionInner {
             },
           });
         }
+        items.push({ divider: true });
+        items.push({ action: "rename", icon: "pencil", label: t("sessionInner.rename"), onClick: () => void renameEntry() });
+        items.push({ action: "duplicate", icon: "copy-plus", label: t("sessionInner.duplicate"), onClick: () => void duplicateEntry() });
+        items.push({ action: "reveal", icon: "folder-open", label: t("sessionInner.revealInExplorer"), onClick: revealEntry });
         items.push({ divider: true });
         items.push({ action: "delete", icon: "trash-2", danger: true, label: t("sessionInner.delete") });
       }
@@ -3447,68 +3713,46 @@ export class SessionInner {
           // the parent of the right-clicked file — never a default root.
           const destDir = isDir ? path : (path.replace(/[/\\][^/\\]+$/, "") || rootPath);
           const res = await api.pasteFiles(sources, destDir);
-          if (res && res.success) await renderTree();
+          if (res && res.success) {
+            // A paste of previously cut entries is a move: the sources are
+            // trashed only after the copy landed, so a failed paste keeps them.
+            if (cutPaths.size > 0) {
+              for (const src of sources) {
+                if (cutPaths.has(src)) {
+                  await api.deletePath(src);
+                  purgeTreeCache(src);
+                  dirCache.delete(src.replace(/[/\\][^/\\]+$/, "") || rootPath);
+                }
+              }
+              cutPaths.clear();
+              lastTreeHtml = "";
+            }
+            // The destination listing is cached; drop it (and anything below)
+            // or the pasted entries stay invisible until the poller notices.
+            purgeTreeCache(destDir);
+            lastTreeHtml = "";
+            await renderTree();
+          } else if (res && res.error) {
+            Dialog.alert(t("dialog.error"), res.error, { container: this.el });
+          }
         }
       } else if ((action === "new-file" || action === "new-folder") && api) {
         // Lock to the right-clicked entry: a directory receives the new item
         // itself, a file delegates to its own parent folder, empty space
         // means the tree root. Never fall back to the left-click selection.
         const parentDir = isDir ? path : (path.replace(/[/\\][^/\\]+$/, "") || rootPath);
-        const label = action === "new-file" ? t("sessionInner.newFile") : t("sessionInner.newFolder");
-        // Offer a default that does not collide with an existing sibling, so
-        // the dialog never suggests the very name dedup would have to rename.
-        const siblings = new Set((await fetchDir(parentDir)).map((e) => e.name.toLowerCase()));
-        const bumpDefault = (base: string): string => {
-          if (!siblings.size || !siblings.has(base.toLowerCase())) return base;
-          const m = base.match(/^(.*?)(\.[^./\\]*)?$/);
-          const stem = m?.[1] || base;
-          const ext = m?.[2] || "";
-          for (let i = 1; i < 1000; i++) {
-            const cand = `${stem} (${i})${ext}`;
-            if (!siblings.has(cand.toLowerCase())) return cand;
-          }
-          return base;
-        };
-        const defVal = bumpDefault(action === "new-file" ? "untitled.txt" : "untitled");
-        const name = await Dialog.promptIn(
-          this.el,
-          label,
-          action === "new-file" ? t("sessionInner.newFileHint") : t("sessionInner.newFolderHint"),
-          defVal,
-          { primary: t("dialog.save") },
-        );
-        if (name && name.trim()) {
-          // Normalise CJK full-width brackets to ASCII: the auto-dedup
-          // suffix ("name (1).ext") uses ASCII and the tree mixes both
-          // conventions otherwise.
-          const cleanedName = name.trim().replace(/（/g, "(").replace(/）/g, ")");
-          // Never silently absorb a forced duplicate: tell the user the
-          // backend will append a numbered suffix and let them cancel.
-          if (siblings.has(cleanedName.toLowerCase())) {
-            const cont = await Dialog.confirmIn(
-              this.el,
-              t("sessionInner.treeNameExists"),
-              t("sessionInner.treeNameExistsMsg", { name: cleanedName }),
-            );
-            if (!cont) return;
-          }
-          const res = action === "new-file"
-            ? await api.createFile(parentDir, cleanedName)
-            : await api.createFolder(parentDir, cleanedName);
-          if (res && res.success) {
-            // The poller keeps dirCache warm: drop the parent's cached
-            // listing or the new entry stays invisible until the cache is
-            // invalidated elsewhere, and expand the parent so it shows.
-            dirCache.delete(parentDir);
-            expandedDirs.add(parentDir);
-            persistExpandState();
-            lastTreeHtml = "";
-            await renderTree();
-            if (action === "new-file" && res.path) {
-              this.openFileInEditor(res.path);
-            }
-          }
-        }
+        // VS Code-style: no dialog. Expand the target folder and mount an
+        // inline input row whose default name is preselected.
+        dirCache.delete(parentDir);
+        expandedDirs.add(parentDir);
+        persistExpandState();
+        inlineRename = null;
+        inlineCreate = { parent: parentDir, isDir: action === "new-folder" };
+        inlineValue = action === "new-file" ? "untitled.txt" : "untitled";
+        inlineFresh = true;
+        forceTreeRender = true;
+        lastTreeHtml = "";
+        await renderTree();
       } else if (action === "delete" && api) {
         // Show the path RELATIVE to the tree root in the confirm dialog:
         // long absolute paths are noise and hard to compare at a glance.
@@ -3529,8 +3773,9 @@ export class SessionInner {
         if (await Dialog.confirmIn(this.el, t(titleKey), t(msgKey, { name: relPath }))) {
           const res = await api.deletePath(path);
           if (res && res.success) {
-            // Invalidate the containing directory's cached listing so the
-            // removal shows on the next render instead of from the cache.
+            // Invalidate the removed entry's own subtree and its containing
+            // directory's cached listing so the removal shows immediately.
+            purgeTreeCache(path);
             dirCache.delete(path.replace(/[/\\][^/\\]+$/, "") || rootPath);
             lastTreeHtml = "";
             await renderTree();
@@ -3559,6 +3804,40 @@ export class SessionInner {
     const expandedDirs = new Set<string>();
     const dirCache = new Map<string, DirEntry[]>();
     let lastTreeHtml = "";
+    /* Inline editor state (VS Code-style): creating and renaming happen in
+       the row itself, never in a modal dialog.  `inlineValue` mirrors the
+       live input so the row's icon updates with the typed extension. */
+    let inlineCreate: { parent: string; isDir: boolean } | null = null;
+    let inlineRename: { path: string } | null = null;
+    let inlineValue = "";
+    let inlineFresh = false;
+    /* The 2s poller must not rebuild the tree while an inline editor is
+       mounted (innerHTML replacement would kill the input mid-typing);
+       explicit actions set this to render anyway. */
+    let forceTreeRender = false;
+    /* Absolute path of the tree row being dragged, or null. */
+    let treeDragPath: string | null = null;
+
+    /* Moves the dragged entry into `destDir` (tree drag-and-drop).  The
+       path-safety checks (into itself, name collision) live in the main
+       process, so their messages are surfaced verbatim. */
+    const moveTreeEntry = async (destDir: string): Promise<void> => {
+      const src = treeDragPath;
+      treeDragPath = null;
+      if (!src || src === destDir || !api?.movePath) return;
+      const srcParent = src.replace(/[/\\][^/\\]+$/, "");
+      if (srcParent === destDir) return;
+      const res = await api.movePath(src, destDir);
+      if (!res || !res.success) {
+        if (res?.error) showToast(res.error, "", "error", t("sessionInner.tabEditor"));
+        return;
+      }
+      purgeTreeCache(src);
+      dirCache.delete(srcParent);
+      dirCache.delete(destDir);
+      lastTreeHtml = "";
+      await renderTree();
+    };
     /* Write-through snapshot of the expansion set: closing the tab rebuilds
        the panel with an empty instance set, so every fold/unfold must be
        persisted immediately — persisting only on root switch restored stale
@@ -3571,6 +3850,29 @@ export class SessionInner {
       const sep = base.includes("\\") ? "\\" : "/";
       return base.replace(/[/\\]+$/, "") + sep + name;
     };
+
+    /* General-mode root, resolved by the MAIN process (one IPC call, no WS
+       frames): <data>/sessions/<id>/files. Memoised per session id so the 2s
+       poller does not re-invoke it, and so a session switch immediately
+       rebinds to that session's own directory. */
+    let sessionRootSid = "";
+    let sessionRootDir = "";
+    const resolveSessionRoot = async (sid: string): Promise<string> => {
+      if (!sid) return "";
+      if (sessionRootSid === sid && sessionRootDir) return sessionRootDir;
+      let dir = "";
+      try {
+        dir = (await api?.sessionFilesDir?.(sid)) || "";
+      } catch {
+        dir = "";
+      }
+      // Fall back to the backend-pushed value if the IPC is unavailable.
+      if (!dir) dir = getState().sessionFilesDirs[sid] || "";
+      sessionRootSid = sid;
+      sessionRootDir = dir;
+      return dir;
+    };
+    const invalidateSessionRoot = () => { sessionRootSid = ""; sessionRootDir = ""; };
 
     const fetchDir = async (dirPath: string): Promise<DirEntry[]> => {
       if (dirCache.has(dirPath)) return dirCache.get(dirPath)!;
@@ -3592,12 +3894,48 @@ export class SessionInner {
         return a.name.localeCompare(b.name);
       });
       const indent = depth * 8;
+      /* A row that is currently an inline editor: either the entry being
+         created inside this folder, or an entry being renamed in place. */
+      const inlineRowHtml = (entryIsDir: boolean, isExpanded = false): string => {
+        const name = inlineValue || (entryIsDir ? "untitled" : "untitled.txt");
+        const icon = entryIsDir ? getFolderIcon(name, isExpanded) : getFileIcon(name);
+        const chevron = entryIsDir
+          ? `<span class="si-tree-chevron${isExpanded ? " expanded" : ""}">${lucideIcon("chevron-right", "lucide lucide-xs")}</span>`
+          : `<span class="si-tree-chevron" style="visibility:hidden">${lucideIcon("chevron-right", "lucide lucide-xs")}</span>`;
+        return `<div class="si-tree-entry si-tree-inline" style="padding-left:${indent}px">
+            ${chevron}
+            <span class="si-tree-icon"><img src="${icon}" class="icon" style="width:14px;height:14px"></span>
+            <input class="si-tree-inline-input" type="text" spellcheck="false" autocomplete="off" value="${this.esc(name)}">
+          </div>`;
+      };
+      /* The inline row goes to its sorted position — folders above files —
+         instead of always sitting on top of the folder's children. */
+      const inlineName = inlineValue || (inlineCreate?.isDir ? "untitled" : "untitled.txt");
+      let inlinePlaced = !inlineCreate || inlineCreate.parent !== dirPath;
       for (const entry of sorted) {
+        if (!inlinePlaced) {
+          const createIsDir = inlineCreate!.isDir;
+          const before = createIsDir === entry.isDirectory
+            ? inlineName.localeCompare(entry.name) <= 0
+            : createIsDir && !entry.isDirectory;
+          if (before) {
+            out.push(inlineRowHtml(createIsDir));
+            inlinePlaced = true;
+          }
+        }
         const fullPath = joinPath(dirPath, entry.name);
+        if (inlineRename && inlineRename.path === fullPath) {
+          const isExp = entry.isDirectory && expandedDirs.has(fullPath);
+          out.push(inlineRowHtml(entry.isDirectory, isExp));
+          if (isExp) {
+            await renderRecursive(fullPath, depth + 1, out);
+          }
+          continue;
+        }
         if (entry.isDirectory) {
           const isExp = expandedDirs.has(fullPath);
           out.push(`<div class="si-tree-entry" data-path="${this.esc(fullPath)}" data-dir="true" style="padding-left:${indent}px">
-            <span class="si-tree-chevron${isExp ? " expanded" : ""}"><i data-lucide="chevron-right" class="lucide lucide-xs"></i></span>
+            <span class="si-tree-chevron${isExp ? " expanded" : ""}">${lucideIcon("chevron-right", "lucide lucide-xs")}</span>
             <span class="si-tree-icon"><img src="${getFolderIcon(entry.name, isExp)}" class="icon" style="width:14px;height:14px"></span>
             <span class="si-tree-name">${this.esc(entry.name)}</span>
           </div>`);
@@ -3606,48 +3944,79 @@ export class SessionInner {
           }
         } else {
           out.push(`<div class="si-tree-entry" data-path="${this.esc(fullPath)}" data-file="true" style="padding-left:${indent}px">
-            <span class="si-tree-chevron" style="visibility:hidden"><i data-lucide="chevron-right" class="lucide lucide-xs"></i></span>
+            <span class="si-tree-chevron" style="visibility:hidden">${lucideIcon("chevron-right", "lucide lucide-xs")}</span>
             <span class="si-tree-icon"><img src="${getFileIcon(entry.name)}" class="icon" style="width:14px;height:14px"></span>
             <span class="si-tree-name">${this.esc(entry.name)}</span>
           </div>`);
         }
       }
+      // Empty folder (or a name sorting last): the inline row still shows.
+      if (!inlinePlaced) out.push(inlineRowHtml(inlineCreate!.isDir));
+    };
+
+    /* True only when the path exists and is a directory. Used to reject a
+       stale workspace binding (the backend service keeps a global workspace
+       path, and restored view state can carry an old one) before it is
+       allowed to become the tree root. */
+    const isDirectory = async (p: string): Promise<boolean> => {
+      if (!p) return false;
+      try {
+        // readDirectory resolves to null for non-directories / missing paths.
+        return !!(await api?.readDirectory?.(p));
+      } catch {
+        return false;
+      }
     };
 
     const renderTree = async () => {
-      const ws = getState().activeWorkspace;
-      // General mode falls back to the CURRENT session's files directory
-      // (backend-resolved via config_data, keyed by session id), so the
-      // editor tree operates on the same per-session sandbox the agent
-      // writes into — and never on another session's files.
-      const root = ws || getState().sessionFilesDirs[getState().sessionId] || "";
+      if ((inlineCreate || inlineRename) && !forceTreeRender) return;
+      forceTreeRender = false;
+      const st = getState();
+      // Root selection, in priority order, each candidate VALIDATED on disk:
+      //   1. the bound workspace, but only in iwork mode (a stale workspace
+      //      path or a lingering "iwork" flag must not hijack general mode),
+      //   2. this session's files directory.
+      // Both feed the same tree component; only the root differs. An
+      // unvalidated root would win the race and leave general mode blank.
+      const sid = st.sessionId;
+      const candidates: string[] = [];
+      if (st.workspaceMode === "iwork" && st.activeWorkspace) {
+        candidates.push(st.activeWorkspace);
+      }
+      const sessionDir = sid ? await resolveSessionRoot(sid) : "";
+      if (sessionDir) candidates.push(sessionDir);
+      let root = "";
+      for (const cand of candidates) {
+        if (await isDirectory(cand)) { root = cand; break; }
+      }
+      // No candidate validated (e.g. a brand-new session dir is created by the
+      // IPC only on first call): fall back to the preferred one so the empty
+      // state, retry loop and diagnostics below still run.
+      if (!root) root = candidates[0] || "";
       if (!root) {
-        // No workspace and no files dir for this session yet: render the
-        // same subtle empty-tree view an empty directory gets — never the
-        // large empty-state placeholder. Ask the backend for a config
-        // snapshot (once per session) so the tree appears promptly.
+        // No workspace and no session id yet (fresh boot before any session
+        // is bound): show the subtle empty-tree view and, once a session id
+        // exists, ask the backend as a secondary source. The main-process
+        // IPC above is the primary resolver.
         rootPath = "";
         lastTreeHtml = "";
-        const sid = getState().sessionId;
         if (sid && configReqSid !== sid) {
           configReqSid = sid;
           configReqAt = 0;
           configReqCount = 0;
         }
         if (sid) {
+          invalidateSessionRoot();
           if (!configReqSid) configReqSid = sid;
-          // Bounded retry: a config snapshot can be dropped by the session
-          // filters or a WS reconnect, and a one-shot request per session
-          // used to leave the tree stuck on the empty view forever.
           const now = Date.now();
-          if (configReqCount < 8 && now - configReqAt > 5000) {
+          if (configReqCount < 30 && now - configReqAt > 3000) {
             configReqAt = now;
             configReqCount++;
-            void send({ type: "get_config" });
+            void send({ type: "get_session_files_dir", session_id: sid } as any);
           }
         }
         if (!treeBody.querySelector(".si-empty-center")) {
-          treeBody.innerHTML = `<div class="si-empty-center"><i data-lucide="folder-open" class="lucide"></i><span class="si-empty-title">${t("sessionInner.filesEmpty")}</span></div>`;
+          treeBody.innerHTML = emptyState("folder-open", t("sessionInner.filesEmpty"));
           if (typeof (window as any).lucide !== "undefined") {
             (window as any).lucide.createIcons({ root: treeBody });
           }
@@ -3673,7 +4042,12 @@ export class SessionInner {
       configReqCount = 0;
       const out: string[] = [];
       await renderRecursive(rootPath, 0, out);
-      const html = out.length ? out.join("") : `<div class="si-empty-center"><i data-lucide="folder-open" class="lucide"></i><span class="si-empty-title">${t("sessionInner.filesEmpty")}</span></div>`;
+      const html = out.length
+        ? out.join("")
+        // Show the BOUND root under the empty text: it makes the binding
+        // visible, so "no files" can be told apart from "bound to the wrong
+        // folder" at a glance.
+        : emptyStateWithSub("folder-open", t("sessionInner.filesEmpty"), this.esc(rootPath));
       if (html === lastTreeHtml) return;
       const prevScroll = treeBody.scrollTop;
       const selEl = treeBody.querySelector(".si-tree-entry.selected") as HTMLElement | null;
@@ -3712,8 +4086,163 @@ export class SessionInner {
         });
       });
 
+      /* Drag-and-drop: rows are drag sources; folder rows and the empty tree
+         area are drop targets (move the entry there).  Dropping on the chat
+         composer attaches the path — see the drop handler in files.ts. */
+      treeBody.querySelectorAll<HTMLElement>(".si-tree-entry[data-path]").forEach((el) => {
+        el.setAttribute("draggable", "true");
+        el.addEventListener("dragstart", (ev: DragEvent) => {
+          const srcPath = el.dataset.path;
+          if (!srcPath || !ev.dataTransfer) return;
+          treeDragPath = srcPath;
+          ev.dataTransfer.effectAllowed = "copyMove";
+          ev.dataTransfer.setData("application/x-encre-path", srcPath);
+          ev.dataTransfer.setData("text/plain", srcPath);
+          el.classList.add("dragging");
+          // Drag preview: the default snapshot is the whole full-width row,
+          // which reads as a stray translucent bar.  Snapshot a chip-shaped
+          // clone of the row instead, so the cursor carries the same object
+          // it will become on drop.
+          const name = el.querySelector(".si-tree-name")?.textContent ?? "";
+          const isDir = el.hasAttribute("data-dir");
+          const ghost = document.createElement("span");
+          ghost.className = "si-drag-chip";
+          ghost.innerHTML = `<img src="${isDir ? getFolderIcon(name) : getFileIcon(name)}" style="width:14px;height:14px;flex-shrink:0"><span>${this.esc(name)}</span>`;
+          document.body.appendChild(ghost);
+          ev.dataTransfer.setDragImage(ghost, 16, 14);
+          window.setTimeout(() => ghost.remove(), 0);
+        });
+        el.addEventListener("dragend", () => {
+          el.classList.remove("dragging");
+          treeDragPath = null;
+        });
+      });
+      treeBody.querySelectorAll<HTMLElement>(".si-tree-entry[data-dir]").forEach((el) => {
+        el.addEventListener("dragover", (ev: DragEvent) => {
+          if (!treeDragPath || treeDragPath === el.dataset.path) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+          el.classList.add("drag-over");
+        });
+        el.addEventListener("dragleave", () => el.classList.remove("drag-over"));
+        el.addEventListener("drop", async (ev: DragEvent) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          el.classList.remove("drag-over");
+          const target = el.dataset.path;
+          if (target) await moveTreeEntry(target);
+        });
+      });
+      if (!treeBody.dataset.dndWired) {
+        treeBody.dataset.dndWired = "1";
+        treeBody.addEventListener("dragover", (ev: DragEvent) => {
+          if (!treeDragPath) return;
+          ev.preventDefault();
+          if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+          treeBody.classList.add("drag-root");
+        });
+        treeBody.addEventListener("dragleave", (ev: DragEvent) => {
+          if (ev.target === treeBody) treeBody.classList.remove("drag-root");
+        });
+        treeBody.addEventListener("drop", async (ev: DragEvent) => {
+          treeBody.classList.remove("drag-root");
+          if (!treeDragPath || !rootPath) return;
+          ev.preventDefault();
+          await moveTreeEntry(rootPath);
+        });
+        // A drag that ends outside the tree (composer, another panel, or the
+        // OS) never fires the tree's own leave/drop handlers, which used to
+        // leave the drop-target plate painted over the whole explorer.  Clear
+        // every drag decoration on dragend, and on bubbling drop as a backup.
+        const clearDragState = (): void => {
+          treeBody.classList.remove("drag-root");
+          treeBody.querySelectorAll(".drag-over, .dragging").forEach((node) => {
+            node.classList.remove("drag-over", "dragging");
+          });
+          treeDragPath = null;
+        };
+        document.addEventListener("dragend", clearDragState);
+        document.addEventListener("drop", clearDragState);
+      }
+
       if (typeof (window as any).lucide !== "undefined") {
         (window as any).lucide.createIcons({ root: treeBody });
+      }
+
+      /* Inline editor wiring: Enter commits, Escape cancels, losing focus
+         commits (exactly like the VS Code explorer), and a detached input
+         (tree rebuilt for another reason) is ignored instead of committing. */
+      const inlineInput = treeBody.querySelector<HTMLInputElement>(".si-tree-inline-input");
+      if (inlineInput) {
+        let settled = false;
+        const finish = async (commit: boolean): Promise<void> => {
+          if (settled) return;
+          settled = true;
+          const raw = inlineValue.trim().replace(/（/g, "(").replace(/）/g, ")");
+          const creating = inlineCreate;
+          const renaming = inlineRename;
+          inlineCreate = null;
+          inlineRename = null;
+          inlineValue = "";
+          lastTreeHtml = "";
+          if (!commit || !raw) {
+            await renderTree();
+            return;
+          }
+          if (creating) {
+            const parentDir = creating.parent;
+            const res = creating.isDir
+              ? await api?.createFolder(parentDir, raw)
+              : await api?.createFile(parentDir, raw);
+            if (res && res.success) {
+              dirCache.delete(parentDir);
+              expandedDirs.add(parentDir);
+              persistExpandState();
+            } else if (res && res.error) {
+              Dialog.alert(t("dialog.error"), res.error, { container: this.el });
+            }
+          } else if (renaming) {
+            const currentName = renaming.path.split(/[/\\]/).pop() || renaming.path;
+            if (raw !== currentName) {
+              const res = await api?.renamePath(renaming.path, raw);
+              if (res && res.success) {
+                purgeTreeCache(renaming.path);
+                dirCache.delete(renaming.path.replace(/[/\\][^/\\]+$/, "") || rootPath);
+              } else if (res && res.error) {
+                Dialog.alert(t("dialog.error"), res.error, { container: this.el });
+              }
+            }
+          }
+          await renderTree();
+        };
+        inlineInput.addEventListener("input", () => { inlineValue = inlineInput.value; });
+        inlineInput.addEventListener("click", (ev) => ev.stopPropagation());
+        inlineInput.addEventListener("mousedown", (ev) => ev.stopPropagation());
+        inlineInput.addEventListener("contextmenu", (ev) => ev.stopPropagation());
+        inlineInput.addEventListener("keydown", (ev: KeyboardEvent) => {
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            void finish(true);
+          } else if (ev.key === "Escape") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            void finish(false);
+          }
+        });
+        inlineInput.addEventListener("blur", () => {
+          if (!document.contains(inlineInput)) return;
+          void finish(true);
+        });
+        if (inlineFresh) {
+          inlineFresh = false;
+          inlineInput.focus();
+          // Select the stem only, so typing replaces the name but keeps ".ext".
+          const value = inlineInput.value;
+          const dot = value.lastIndexOf(".");
+          inlineInput.setSelectionRange(0, dot > 0 ? dot : value.length);
+        }
       }
 
       if (selPath) {
@@ -3726,26 +4255,43 @@ export class SessionInner {
     /* Initial render (empty state or tree depending on active workspace). */
     await renderTree();
 
+    // State-driven refresh: in general mode the tree root (the session files
+    // directory) arrives ASYNCHRONOUSLY — from the boot config push, the
+    // session_ready reply, or the dedicated get_session_files_dir round trip.
+    // Rendering only on mount + a poller left the tree stuck on the empty
+    // state whenever that reply landed after the first render, which is
+    // exactly what happened in general mode. Drive re-renders off the state
+    // itself so a late root always paints.
+    const offTreeState = subscribe(() => {
+      if (!panel.isConnected) {
+        offTreeState();
+        return;
+      }
+      void renderTree();
+    }, ["sessionFilesDirs", "sessionId", "activeWorkspace"]);
+
     // Expose an immediate refresh hook so switching back to this tab can
     // update the tree without waiting for the next poll tick.
     (panel as any)._siRefreshTree = () => { void renderTree(); };
 
-    // Keep the file tree fresh: re-render every 2s while the sidebar is
-    // connected and visible, so files created/removed on disk appear in real
-    // time without manual refresh.  Deliberately not gated on the panel's
+    // Keep the file tree fresh: re-render every 2s while the panel is mounted
+    // and visible, so files created/removed on disk appear in real time
+    // without manual refresh.  Deliberately not gated on the panel's
     // "active" class — panels rebuilt after a session/mode switch can lose
     // that class and silently stall the poller.
+    //
+    // NOTE: the poller must NOT be gated on the left shell sidebar's
+    // "sidebar-hidden" class.  This tree lives in the CONTENT area, which
+    // stays visible when the left sidebar is collapsed; honouring that flag
+    // here froze the tree forever for users who hide the sidebar.
     const panelTimer = window.setInterval(() => {
       if (!panel.isConnected) return;
       if (document.hidden) return;
-      // The child-window (ESD) shell never clears the #main-body
-      // "sidebar-hidden" boot state (restoreSidebarVisibility early-returns
-      // there) even while the panel is visible, so the gate below would
-      // stall the poller forever.  Only honour it in the main window.
-      if (!inChildWindow()) {
-        const mainBody = document.getElementById("main-body");
-        if (mainBody && mainBody.classList.contains("sidebar-hidden")) return;
-      }
+      // A panel parked in a background tab has no laid-out box; its next
+      // activation re-renders via _siRefreshTree, so skipping is safe.
+      // (getClientRects, not offsetParent: the latter is null for panels
+      // inside any position:fixed ancestor even when fully visible.)
+      if (panel.getClientRects().length === 0) return;
       // External changes must show up too: the warm dirCache would otherwise
       // hide files created/removed outside this panel forever.  Re-list from
       // disk every tick; tree HTML identical to lastFrame is still skipped
@@ -3792,7 +4338,7 @@ export class SessionInner {
     }
   }
 
-  private static _imgExts = new Set(["png","jpg","jpeg","gif","webp","ico","bmp","svg"]);
+  private static _imgExts = new Set(["png","jpg","jpeg","gif","webp","ico","bmp","svg","avif","tif","tiff","heic","heif"]);
   private static _videoExts = new Set(["mp4","avi","mov","wmv","flv","mkv","webm"]);
   private static _mediaExts = new Set([...SessionInner._imgExts, ...SessionInner._videoExts]);
 
@@ -3815,17 +4361,38 @@ export class SessionInner {
    *  to race two readFile→createTab chains into duplicate code tabs. */
   private _openFileLocks = new Set<string>();
 
-  async openFileInEditor(filePath: string): Promise<void> {
-    if (this._openFileLocks.has(filePath)) return;
-    this._openFileLocks.add(filePath);
+  async openFileInEditor(filePath: string, line?: number): Promise<void> {
+    const lockKey = line ? `${filePath}#${line}` : filePath;
+    if (this._openFileLocks.has(lockKey)) return;
+    this._openFileLocks.add(lockKey);
     try {
-      await this._openFileInEditor(filePath);
+      await this._openFileInEditor(filePath, line);
     } finally {
-      this._openFileLocks.delete(filePath);
+      this._openFileLocks.delete(lockKey);
     }
   }
 
-  private async _openFileInEditor(filePath: string): Promise<void> {
+  /** Reveal a 1-based line in an already-mounted code tab. */
+  private revealLineInTab(tabId: string, line: number): void {
+    const view = this.panelCodeEditors.get(tabId) as any;
+    if (!view || typeof view.revealLineInCenter !== "function") return;
+    view.revealLineInCenter(line);
+    if (typeof view.setPosition === "function") {
+      view.setPosition({ lineNumber: line, column: 1 });
+    }
+    if (typeof view.focus === "function") view.focus();
+  }
+
+  /** Focus an already-open sidebar tab (e.g. a terminal opened from the
+   *  execution dock). No-op when the id is unknown. */
+  public async focusTab(id: string): Promise<void> {
+    if (!this.tabs.some((tb) => tb.id === id)) return;
+    this.revealPanel();
+    this.activeTab = id;
+    await this.renderTabs();
+  }
+
+  private async _openFileInEditor(filePath: string, line?: number): Promise<void> {
     const api = (window as any).electronAPI;
     if (!api) return;
     const name = filePath.split(/[/\\]/).pop() || filePath;
@@ -3855,9 +4422,10 @@ export class SessionInner {
       this.activeTab = existing.id;
       this.revealPanel();
       await this.renderTabs();
+      if (line) this.revealLineInTab(existing.id, line);
       return;
     }
-    await this.createTab("code", { content: result.content, title: name, filePath });
+    await this.createTab("code", { content: result.content, title: name, filePath, line });
   }
 
   private async _openBinaryPreview(name: string, filePath: string): Promise<void> {
@@ -3940,6 +4508,7 @@ export class SessionInner {
     this.panelOfficeControllers.set(tabId, container);
 
     const ext = filePath.split(".").pop()?.toLowerCase() || "";
+    const name = baseName(filePath) || filePath;
     const api = (window as any).electronAPI;
     if (!api) return;
 
@@ -3951,159 +4520,37 @@ export class SessionInner {
       // Any outcome below replaces the loading state outright.
       EALoader.destroyMounted(container);
       if (!r || !r.data) {
-        container.innerHTML = `<div class="si-empty-center"><i data-lucide="file-x-2" class="lucide"></i><span class="si-empty-title">${this.esc(t("sessionInner.binaryFileNotShown"))}</span></div>`;
-        if (typeof (window as any).lucide !== "undefined") {
-          (window as any).lucide.createIcons({ root: container });
-        }
+        container.innerHTML = emptyState("file-x-2", this.esc(t("sessionInner.binaryFileNotShown")));
+        safeCreateIcons(container);
         return;
       }
       const bin = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0));
-      const buffer = bin.buffer;
       try {
-        if (ext === "doc" || ext === "docx") {
-          await this._renderOfficeDocx(container, buffer);
-        } else if (ext === "xls" || ext === "xlsx") {
-          await this._renderOfficeXlsx(container, buffer);
-        } else if (ext === "ppt" || ext === "pptx") {
-          await this._renderOfficePptx(container, buffer);
-        } else {
-          container.innerHTML = `<div class="si-empty-center"><i data-lucide="file-x-2" class="lucide"></i><span class="si-empty-title">${this.esc(t("sessionInner.binaryFileNotShown"))}</span></div>`;
-        }
+        // O365-style chrome + per-app view (outline/find/zoom, sheets/present,
+        // grid overview) — all rendering lives in office_viewer.ts.
+        const handle = await mountOfficeViewer(container, {
+          ext,
+          buffer: bin.buffer as ArrayBuffer,
+          fileName: name,
+        });
+        (container as any)._officeCleanup = handle.destroy;
       } catch (e) {
-        container.innerHTML = `<div class="si-empty-center"><i data-lucide="alert-triangle" class="lucide"></i><span class="si-empty-title">${this.esc(String(e))}</span></div>`;
-      }
-      if (typeof (window as any).lucide !== "undefined") {
-        (window as any).lucide.createIcons({ root: container });
+        container.innerHTML = emptyState("alert-triangle", this.esc(String(e)));
+        safeCreateIcons(container);
       }
     });
-  }
-
-  private async _renderOfficeDocx(container: HTMLElement, buffer: ArrayBuffer): Promise<void> {
-    // Lazy-load mammoth on first .docx preview.
-    const mammoth = (await import("mammoth")).default;
-    const result = await mammoth.convertToHtml({ arrayBuffer: buffer });
-    container.innerHTML = `<div class="si-office-page docx">${result.value}</div>`;
-  }
-
-  private async _renderOfficeXlsx(container: HTMLElement, buffer: ArrayBuffer): Promise<void> {
-    // Lazy-load SheetJS on first .xlsx preview.
-    const XLSX = await import("xlsx");
-    const wb = XLSX.read(buffer, { type: "array" });
-    const sheet = wb.Sheets[wb.SheetNames[0]];
-    const html = XLSX.utils.sheet_to_html(sheet, { id: "xlsx-table" });
-    container.innerHTML = `<div class="si-office-page xlsx-wrap">${html}</div>`;
-  }
-
-  private async _renderOfficePptx(container: HTMLElement, buffer: ArrayBuffer): Promise<void> {
-    // Lazy-load pptx-to-html on first .pptx preview.
-    const { pptxToHtml } = await import("@jvmr/pptx-to-html");
-    const slides = await pptxToHtml(buffer, { width: 960, height: 540, scaleToFit: true });
-    const total = slides.length;
-
-    const viewer = document.createElement("div");
-    viewer.className = "si-office-ppt-viewer";
-
-    const rail = document.createElement("div");
-    rail.className = "si-office-ppt-rail";
-
-    const stage = document.createElement("div");
-    stage.className = "si-office-ppt-stage";
-
-    const stageSlides: HTMLElement[] = [];
-
-    slides.forEach((slideHtml, idx) => {
-      const thumb = document.createElement("div");
-      thumb.className = "si-office-ppt-thumb" + (idx === 0 ? " active" : "");
-      thumb.dataset.idx = String(idx);
-      thumb.innerHTML = `<div class="si-office-ppt-thumb-inner">${slideHtml}</div>`;
-      rail.appendChild(thumb);
-
-      const stageSlide = document.createElement("div");
-      stageSlide.className = "si-office-ppt-stage-slide" + (idx === 0 ? " active" : "");
-      stageSlide.innerHTML = `<div class="si-office-ppt-stage-inner">${slideHtml}</div>`;
-      stage.appendChild(stageSlide);
-      stageSlides.push(stageSlide);
-    });
-
-    const fitStage = () => {
-      const active = stage.querySelector(".si-office-ppt-stage-slide.active");
-      if (!active) return;
-      const w = active.clientWidth;
-      if (!w) return;
-      const scale = w / 960;
-      active.querySelectorAll<HTMLElement>(".si-office-ppt-stage-inner").forEach((inner) => {
-        inner.style.transform = `scale(${scale})`;
-      });
-    };
-
-    const selectSlide = (idx: number) => {
-      rail.querySelectorAll(".si-office-ppt-thumb").forEach((el, i) => {
-        el.classList.toggle("active", i === idx);
-      });
-      stageSlides.forEach((el, i) => {
-        el.classList.toggle("active", i === idx);
-      });
-      updateCounter();
-      fitStage();
-    };
-
-    rail.querySelectorAll(".si-office-ppt-thumb").forEach((el, idx) => {
-      el.addEventListener("click", () => selectSlide(idx));
-    });
-
-    // Prev / next navigation.
-    const nav = document.createElement("div");
-    nav.className = "si-office-ppt-nav";
-    const prev = document.createElement("button");
-    prev.type = "button";
-    prev.innerHTML = `<i data-lucide="chevron-left" class="lucide"></i>`;
-    const next = document.createElement("button");
-    next.type = "button";
-    next.innerHTML = `<i data-lucide="chevron-right" class="lucide"></i>`;
-    const counter = document.createElement("span");
-    counter.className = "si-office-ppt-counter";
-    const updateCounter = () => {
-      const activeIdx = [...stageSlides].findIndex((el) => el.classList.contains("active"));
-      counter.textContent = `${activeIdx + 1} / ${total}`;
-    };
-    prev.addEventListener("click", () => {
-      const activeIdx = [...stageSlides].findIndex((el) => el.classList.contains("active"));
-      if (activeIdx > 0) selectSlide(activeIdx - 1);
-    });
-    next.addEventListener("click", () => {
-      const activeIdx = [...stageSlides].findIndex((el) => el.classList.contains("active"));
-      if (activeIdx < total - 1) selectSlide(activeIdx + 1);
-    });
-    updateCounter();
-    nav.appendChild(prev);
-    nav.appendChild(counter);
-    nav.appendChild(next);
-
-    viewer.appendChild(rail);
-    viewer.appendChild(stage);
-    viewer.appendChild(nav);
-    container.innerHTML = "";
-    container.appendChild(viewer);
-
-    requestAnimationFrame(fitStage);
-    const ro = new ResizeObserver(() => fitStage());
-    ro.observe(stage);
-    (container as any)._officeCleanup = () => ro.disconnect();
   }
 
   private setupBinaryPanel(panel: HTMLElement): void {
-    panel.innerHTML = `<div class="si-empty-center">
-      <i data-lucide="file-x-2" class="lucide"></i>
-      <span class="si-empty-title">${t("sessionInner.binaryFileNotShown")}</span>
-    </div>`;
+    panel.innerHTML = emptyState("file-x-2", t("sessionInner.binaryFileNotShown"));
     if (typeof (window as any).lucide !== "undefined") {
       (window as any).lucide.createIcons({ root: panel });
     }
   }
 
-  private async setupCodePanel(panel: HTMLElement, tabId: string, content: string, filePath: string): Promise<void> {
+  private async setupCodePanel(panel: HTMLElement, tabId: string, content: string, filePath: string, line?: number): Promise<void> {
     panel.style.overflow = "hidden";
-    panel.style.background = "var(--bg-primary)";
+    panel.style.background = "var(--editor-bg)";
 
     const existing = this.panelCodeEditors.get(tabId);
     if (existing) {
@@ -4115,7 +4562,7 @@ export class SessionInner {
     }
 
     const container = document.createElement("div");
-    container.style.cssText = "width:100%;height:100%;background:var(--bg-primary);";
+    container.style.cssText = "width:100%;height:100%;background:var(--editor-bg);";
     panel.appendChild(container);
 
     const ext = filePath.split(".").pop()?.toLowerCase() || "";
@@ -4156,13 +4603,21 @@ export class SessionInner {
       padding: { top: 8 },
     });
 
+    // Deep-link: a reference chip carrying `line` opens with that line
+    // centred and the caret on it. Only on first mount — later re-renders
+    // reuse the live view and must not steal the user's scroll.
+    if (line && line > 0) {
+      view.revealLineInCenter(line);
+      view.setPosition({ lineNumber: line, column: 1 });
+    }
+
     // Selection strip for the code editor. Monaco keeps its own selection
     // model, so there is no DOM range to read here, and `.si-code-container`
     // is dead CSS — this anonymous div is the real host. A mouseup that ends
     // the drag is the only trigger, which is what keeps the strip one-shot.
     container.addEventListener("mouseup", (e: MouseEvent) => {
       // Left button only. Monaco reports the same selection for a right-press,
-      // which used to make the strip appear together with the editor's own
+      // which would make the strip appear together with the editor's own
       // context menu — visibly the same copy action twice.
       if (e.button !== 0) return;
       const selection = view.getSelection();
@@ -4267,7 +4722,11 @@ export class SessionInner {
         ],
         { container: ctxMenu },
       );
-      showContextMenu(ctxMenu, ev.clientX, ev.clientY, { target: container });
+      // No `target` here: the target highlight is a translucent wash that
+      // would cover the whole Monaco surface and visibly recolour the editor
+      // background while the menu is open. A code pane needs no "which pane
+      // did I click" affordance — the menu already opens where the pointer is.
+      showContextMenu(ctxMenu, ev.clientX, ev.clientY);
     }, true);
 
     const outsideClick = (e: MouseEvent) => {
@@ -4336,7 +4795,7 @@ export class SessionInner {
   private _reviewContextKey = "";
   // Selected git action for the commit/push/pr trigger.
   private _reviewGitAction: "commit" | "push" | "pull" = "commit";
-  // How many side buttons are currently merged into the �?overflow menu.
+  // How many side buttons are currently merged into the overflow menu.
   private _reviewOverflow = 0;
   private _reviewDiffEl: HTMLElement | null = null;  // ref for CSS class toggling
   // Live re-apply hook owned by the mounted review panel: it re-reads the two
@@ -4390,7 +4849,7 @@ export class SessionInner {
   private openReviewTab(filePath?: string): void {
     const createNew = !this.tabs.some((t) => t.type === "review");
     if (createNew) {
-      this.tabs.push({ id: "review", type: "review", label: tabLabel("review"), closable: true });
+      this.tabs.push({ id: "review", type: "review", label: tabLabel("review"), closable: true, defLabel: true });
       this._reviewFilePending = filePath;
     }
     this.activeTab = "review";
@@ -4706,9 +5165,14 @@ export class SessionInner {
       this.tabs = [];
       this.activeTab = "";
     } else if (this.activeTab === id) {
-      this.activeTab = this.tabs[0].id;
+      // After closing the active tab, activation moves to the tab that took
+      // the closed one's index (its right neighbour, unchanged when the tab
+      // was last) — browsers activate. Falling back to `tabs[0]` yanked focus
+      // to the leftmost tab and threw away the user's reading position.
+      this.activeTab = this.tabs[Math.min(idx, this.tabs.length - 1)].id;
     }
     this.renderTabs();
+    refreshDocks();
   }
 
   /* ── Drag overlay ──────────────────────────────────────────────── */
@@ -4797,6 +5261,23 @@ export class SessionInner {
     this._sessionSidebarVisible.set(this._tabKey, !panel.classList.contains("hidden"));
   }
 
+  /**
+   * Drop the tab/visibility memory of a session the backend deleted.
+   *
+   * Called (one task after the session switch) by the app-level
+   * leaveRemovedSession() path. Only the lightweight descriptors are purged:
+   * the browser and terminal maps hold live webviews/ptys whose teardown
+   * belongs to closeTab(), so they are left referenced rather than silently
+   * orphaned. A deleted id is never reused, so no stale tab can resurface.
+   */
+  forgetSession(sid: string): void {
+    if (!sid) return;
+    const key = "session:" + sid;
+    this._sessionTabs.delete(key);
+    this._sessionSidebarVisible.delete(key);
+    this._sessionReviewState.delete(key);
+  }
+
   /** Record whether the user manually collapsed the inner sidebar. Persisted
    *  so a browser tool call never auto-reopens the panel against the user's
    *  will — the flag survives restarts and is only cleared by a manual
@@ -4862,7 +5343,6 @@ export class SessionInner {
     const addPanel = (id: string, render: () => string) =>
       panels.push(guardHtml("session-panel", id, render, ""));
     addPanel("rules", () => this.renderProjectRulesPanel(st));
-    addPanel("hooks", () => this.renderHooksPanel(st));
     addPanel("progress", () => this.renderProgressPanel(st));
     addPanel("artifacts", () => this.renderArtifactsPanel(st));
     addPanel("references", () => this.renderReferencesPanel(st));
@@ -4920,21 +5400,21 @@ export class SessionInner {
     const chevron = this.collapsedPanels.has(id) ? "chevron-right" : "chevron-down";
     const badgeHTML = badge ? `<span class="si-panel-badge">${this.esc(badge)}</span>` : "";
     return `<div class="si-panel-header${collapsed}" data-panel="${id}">
-      <i data-lucide="${icon}" class="lucide si-panel-header-icon"></i>
+      ${icon === "mcp" ? mcpMarkHtml("lucide si-panel-header-icon") : `${lucideIcon(icon, "lucide si-panel-header-icon")}`}
       <span class="si-panel-title">${label}</span>
       ${badgeHTML}
-      <i data-lucide="${chevron}" class="lucide si-panel-chevron"></i>
+      ${lucideIcon(chevron, "lucide si-panel-chevron")}
     </div>`;
   }
 
-  /* ── Progress Panel (Todo / Plan Items) ─────────────────────────── */
+  /* ── Progress Panel (Todo / Task Items) ─────────────────────────── */
 
   private renderProgressPanel(st: ReturnType<typeof getState>): string {
     const items = st.planItems || [];
     let bodyHTML = "";
 
     if (items.length === 0) {
-      bodyHTML = `<div class="si-empty-center"><i data-lucide="list-checks" class="lucide"></i><span class="si-empty-title">${t("sessionInner.noProgress")}</span></div>`;
+      bodyHTML = emptyState("list-checks", t("sessionInner.noProgress"));
     } else {
       bodyHTML = items.map((item) => {
         let iconClass = "si-todo-pending";
@@ -4942,16 +5422,13 @@ export class SessionInner {
         if (item.status === "done") { iconClass = "si-todo-done"; iconSvg = "check-circle-2"; }
         else if (item.status === "active") { iconClass = "si-todo-active"; iconSvg = "loader"; }
         return `<div class="si-todo-item ${iconClass}">
-          <i data-lucide="${iconSvg}" class="lucide lucide-sm si-todo-icon"></i>
+          ${lucideIcon(iconSvg, "lucide lucide-sm si-todo-icon")}
           <span class="si-todo-text">${this.esc(item.text)}</span>
         </div>`;
       }).join("");
     }
 
-    return `<div class="si-panel">
-      ${this.panelHeader("progress", t("sessionInner.progress"), "list-checks")}
-      <div class="si-panel-body${this.collapsedPanels.has("progress") ? " hidden" : ""}"><div class="si-panel-inner">${bodyHTML}</div></div>
-    </div>`;
+    return siPanel(this.panelHeader("progress", t("sessionInner.progress"), "list-checks"), bodyHTML, this.collapsedPanels.has("progress"));
   }
 
   /* ── Artifacts Panel (File Changes) ─────────────────────────────── */
@@ -4961,12 +5438,12 @@ export class SessionInner {
     let bodyHTML = "";
 
     if (!artifacts || artifacts.length === 0) {
-      bodyHTML = `<div class="si-empty-center"><i data-lucide="file-code-2" class="lucide"></i><span class="si-empty-title">${t("sessionInner.noArtifacts")}</span></div>`;
+      bodyHTML = emptyState("file-code-2", t("sessionInner.noArtifacts"));
     } else {
       const countBadge = `${t("sessionInner.changedFiles")} ${artifacts.length}`;
       bodyHTML = `<div class="si-artifacts-header">
         <span>${countBadge}</span>
-        <a class="si-artifacts-link" id="si-view-all-changes" href="#">${t("sessionInner.viewAllChanges")} <i data-lucide="arrow-up-right" class="lucide lucide-xs"></i></a>
+        <a class="si-artifacts-link" id="si-view-all-changes" href="#">${t("sessionInner.viewAllChanges")} ${lucideIcon("arrow-up-right", "lucide lucide-xs")}</a>
       </div>
       <div class="si-diff-list">${artifacts.map((a) => {
         const extIcon = getFileIcon(a.name);
@@ -4977,15 +5454,12 @@ export class SessionInner {
             <span class="si-diff-add">+${a.diff_text ? (a.diff_text.match(/^\+/gm) || []).length : (a.size > 0 ? Math.min(a.size, 9999) : 0)}</span>
             <span class="si-diff-remove">-${a.diff_text ? (a.diff_text.match(/^-/gm) || []).length : 0}</span>
           </span>
-          <a class="si-diff-review" href="#" data-path="${this.esc(a.path)}">${t("sessionInner.viewAllChanges")} <i data-lucide="file-search" class="lucide lucide-xs"></i></a>
+          <a class="si-diff-review" href="#" data-path="${this.esc(a.path)}">${t("sessionInner.viewAllChanges")} ${lucideIcon("file-search", "lucide lucide-xs")}</a>
         </div>`;
       }).join("")}</div>`;
     }
 
-    return `<div class="si-panel">
-      ${this.panelHeader("artifacts", t("sessionInner.artifacts"), "file-code-2")}
-      <div class="si-panel-body${this.collapsedPanels.has("artifacts") ? " hidden" : ""}"><div class="si-panel-inner">${bodyHTML}</div></div>
-    </div>`;
+    return siPanel(this.panelHeader("artifacts", t("sessionInner.artifacts"), "file-code-2"), bodyHTML, this.collapsedPanels.has("artifacts"));
   }
 
   /* ── References Panel ───────────────────────────────────────────── */
@@ -4998,11 +5472,8 @@ export class SessionInner {
     });
 
     if (filteredRefs.length === 0) {
-      const bodyHTML = `<div class="si-empty-center"><i data-lucide="link-2" class="lucide"></i><span class="si-empty-title">${t("sessionInner.noRefs")}</span></div>`;
-      return `<div class="si-panel">
-        ${this.panelHeader("references", t("sessionInner.references"), "link-2")}
-        <div class="si-panel-body${this.collapsedPanels.has("references") ? " hidden" : ""}"><div class="si-panel-inner">${bodyHTML}</div></div>
-      </div>`;
+      const bodyHTML = emptyState("link-2", t("sessionInner.noRefs"));
+      return siPanel(this.panelHeader("references", t("sessionInner.references"), "link-2"), bodyHTML, this.collapsedPanels.has("references"));
     }
 
     // Show most recent references first, limit to 50
@@ -5012,7 +5483,7 @@ export class SessionInner {
     const groups: { key: string; label: string; icon: string; refs: ReferenceItem[] }[] = [
       { key: "ref-group-web", label: t("sessionInner.referencesWeb") || "Web", icon: "globe", refs: [] },
       { key: "ref-group-memory", label: t("sessionInner.referencesMemory") || "Memory", icon: "brain", refs: [] },
-      { key: "ref-group-mcp", label: t("sessionInner.referencesMcp") || "MCP", icon: "cable", refs: [] },
+      { key: "ref-group-mcp", label: t("sessionInner.referencesMcp") || "MCP", icon: "mcp", refs: [] },
     ];
     for (const r of shown) {
       const t = r.tool.toLowerCase();
@@ -5032,7 +5503,7 @@ export class SessionInner {
           const icon = r.icon || "";
           const toolLabel = r.tool.startsWith("mcp__") ? r.tool.split("__").slice(0, 2).join(":") : r.tool;
           return `<div class="si-ref-item">
-            ${icon ? `<i data-lucide="${icon}" class="lucide si-ref-icon"></i>` : ""}
+            ${icon ? `${lucideIcon(icon, "lucide si-ref-icon")}` : ""}
             <div class="si-ref-content">
               <span class="si-ref-tool">${this.esc(toolLabel)}</span>
               <span class="si-ref-summary">${this.esc(r.summary)}</span>
@@ -5045,10 +5516,7 @@ export class SessionInner {
         </div>`;
       }).join("");
 
-    return `<div class="si-panel">
-      ${this.panelHeader("references", t("sessionInner.references"), "link-2", String(filteredRefs.length))}
-      <div class="si-panel-body${this.collapsedPanels.has("references") ? " hidden" : ""}"><div class="si-panel-inner">${bodyHTML}</div></div>
-    </div>`;
+    return siPanel(this.panelHeader("references", t("sessionInner.references"), "link-2", String(filteredRefs.length)), bodyHTML, this.collapsedPanels.has("references"));
   }
 
   /* ── Canvas Panel (Context / Tokens / Info) ─────────────────────── */
@@ -5141,12 +5609,9 @@ export class SessionInner {
 
     const bodyHTML = rows.length > 0
       ? `<div class="si-canvas-grid">${rows.join("")}</div>`
-      : `<div class="si-empty-center"><i data-lucide="sliders" class="lucide"></i><span class="si-empty-title">${t("sessionInner.noData")}</span></div>`;
+      : emptyState("sliders", t("sessionInner.noData"));
 
-    return `<div class="si-panel">
-      ${this.panelHeader("canvas", t("sessionInner.canvas"), "sliders")}
-      <div class="si-panel-body${this.collapsedPanels.has("canvas") ? " hidden" : ""}"><div class="si-panel-inner">${bodyHTML}</div></div>
-    </div>`;
+    return siPanel(this.panelHeader("canvas", t("sessionInner.canvas"), "sliders"), bodyHTML, this.collapsedPanels.has("canvas"));
   }
 
   private renderProjectRulesPanel(st: ReturnType<typeof getState>): string {
@@ -5154,7 +5619,7 @@ export class SessionInner {
     const rules = st.projectRules || [];
     let bodyHTML: string;
     if (rules.length === 0) {
-      bodyHTML = `<div class="si-empty-center"><i data-lucide="book-open-check" class="lucide"></i><span class="si-empty-title">${t("sessionInner.noProjectRules")}</span></div>`;
+      bodyHTML = emptyState("book-open-check", t("sessionInner.noProjectRules"));
     } else {
       const rows = rules.map((r) => {
         const mod = new Date(r.modified * 1000).toLocaleString();
@@ -5170,38 +5635,7 @@ export class SessionInner {
       }).join("");
       bodyHTML = `<div class="si-rule-list">${rows}</div>`;
     }
-    return `<div class="si-panel">
-      ${this.panelHeader("project-rules", t("sidebar.projectRules"), "book-open-check")}
-      <div class="si-panel-body${this.collapsedPanels.has("project-rules") ? " hidden" : ""}"><div class="si-panel-inner">${bodyHTML}</div></div>
-    </div>`;
-  }
-
-  private renderHooksPanel(st: ReturnType<typeof getState>): string {
-    if (st.workspaceMode !== "iwork") return "";
-    const hooks = st.projectHooks || [];
-    let bodyHTML: string;
-    if (hooks.length === 0) {
-      bodyHTML = `<div class="si-empty-center"><i data-lucide="webhook" class="lucide"></i><span class="si-empty-title">${t("sessionInner.noProjectHooks")}</span></div>`;
-    } else {
-      const rows = hooks.map((h) => {
-        const evt = this.esc(h.event_type);
-        const matcher = this.esc(h.matcher || "*");
-        const cmd = this.esc(h.command || "");
-        const src = this.esc(h.source_path || "");
-        return `<div class="si-hook-row" data-tooltip="${src}">
-          <i data-lucide="zap" class="lucide lucide-sm si-hook-icon"></i>
-          <div class="si-hook-body">
-            <div class="si-hook-event">${evt} <span class="si-hook-matcher">${matcher}</span></div>
-            <div class="si-hook-cmd">${cmd}</div>
-          </div>
-        </div>`;
-      }).join("");
-      bodyHTML = `<div class="si-hook-list">${rows}</div>`;
-    }
-    return `<div class="si-panel">
-      ${this.panelHeader("hooks", t("sidebar.hooks"), "webhook")}
-      <div class="si-panel-body${this.collapsedPanels.has("hooks") ? " hidden" : ""}"><div class="si-panel-inner">${bodyHTML}</div></div>
-    </div>`;
+    return siPanel(this.panelHeader("project-rules", t("sidebar.projectRules"), "book-open-check"), bodyHTML, this.collapsedPanels.has("project-rules"));
   }
 
   private fmtNum(n: number): string {
@@ -5211,9 +5645,7 @@ export class SessionInner {
   }
 
   private esc(s: string): string {
-    const el = document.createElement("span");
-    el.textContent = s;
-    return el.innerHTML;
+    return escapeText(s);
   }
 }
 

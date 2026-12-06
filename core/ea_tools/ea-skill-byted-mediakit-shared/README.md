@@ -1,25 +1,26 @@
-# ea-skill-byted-mediakit-shared
+# Byted MediaKit Shared
 
-EA (Encre Agent) system-default skill package.
+Shared rules for operating on media resources via Volcengine AI MediaKit's `mediakit-cli`.
 
-| Field | Value |
-| --- | --- |
-| Skill | `byted-mediakit-shared` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+This skill is the shared foundation for the MediaKit family: it documents how to operate on media resources through `mediakit-cli` and the rules that apply to every call — environment checks, initialization config, command structure, authentication, async task responses, and error handling.
 
-```
-ea-skill-byted-mediakit-shared/
-  pyproject.toml
-  ea_skill_byted_mediakit_shared/
-    __init__.py
-    plugin.py
-    skills/
-      byted-mediakit-shared/   # SKILL.md + references/assets
-```
+Key shared rules:
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+- **Install** — confirm `mediakit-cli` is installed before first use; verify the version.
+- **Authentication** — priority: environment variables > config file (path: `~/.mediakit/config.json`).
+- **Async tasks** — cloud tools return a `task_id` resolved via `shared query-task`.
+- **Constraints** — `client_token` ≤ 64 chars; reuse for retries of the same request, fresh for a deliberate re-run; `callback_args` is opaque echo data.
+
+## How to use
+
+Load this skill first whenever using any MediaKit domain skill (audio, editing, image, video). It provides the install/verify/authenticate steps and the source-reporting constraints that all `mediakit-cli` calls inherit.
+
+## Configuration
+
+Requires `mediakit-cli` installed; credentials come from environment variables or `~/.mediakit/config.json` (env vars take priority).
+
+## Requirements
+
+Bundled with Encre Agent; requires `mediakit-cli` and Volcengine credentials.

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,10 +25,11 @@ from __future__ import annotations
 
 """Tests for :mod:`encre.improve.verification`, the skill verification gate.
 
-These tests lock in the core guarantee of the gate: a generated skill is
-proposed first and is never injected into the main prompt until it passes
-verification. Failing artifacts are rejected with recorded reasons, remain
-auditable, and never change regular agent behaviour.
+These tests pin the core guarantee of the gate: a generated skill is proposed
+first and is never injected into the main prompt until it passes verification.
+Rejected artifacts are recorded with their reasons, stay auditable, and never
+alter regular agent behaviour. Promotion, rollback and the event backbone are
+covered alongside the learning-engine integration.
 """
 
 import time
@@ -43,7 +44,7 @@ from encre.improve.verification import (
     SkillStatus,
     SkillVerifier,
 )
-from encre.loop_skills import SkillManager
+from encre.loop.skills import SkillManager
 from encre.skills.registry import EncreSkillRegistry
 from encre.skills.types import BundledSkillDefinition, SkillSource
 from encre.tools.base import build_tool
@@ -56,7 +57,14 @@ async def _noop(**kwargs) -> str:
 
 
 def _make_tool(name: str):
-    """Build a real tool object for the given name."""
+    """Build a real tool object for the given name.
+
+    Args:
+        name: Tool name used for the identifier and the description string.
+
+    Returns:
+        A configured tool object with an empty input schema and ``_noop`` body.
+    """
     return build_tool(
         name=name,
         description=f"{name} tool",
@@ -69,7 +77,11 @@ class FakeAgent:
     """Minimal agent exposing the two registries the verifier consults."""
 
     def __init__(self, tool_names: tuple[str, ...] = ()) -> None:
-        """Register the given tool names and expose an empty skill registry."""
+        """Register the given tool names and expose an empty skill registry.
+
+        Args:
+            tool_names: Tool names registered on the agent's tool registry.
+        """
         self.tool_registry = ToolRegistry()
         for name in tool_names:
             self.tool_registry.register(_make_tool(name))
@@ -83,7 +95,19 @@ def _skill_def(
     description: str = "Automatically generated skill for reading files.",
     body: str | None = None,
 ) -> dict:
-    """Build a well-formed skill definition like SkillGenerator produces."""
+    """Build a well-formed skill definition like SkillGenerator produces.
+
+    Args:
+        name: Skill name used in the front matter and the heading.
+        tools: Tool names recorded and listed in the generated body.
+        description: One-line description placed under the heading.
+        body: Full markdown body to use; when omitted a standard body is built
+            from ``name``, ``description`` and ``tools``.
+
+    Returns:
+        A skill definition dict with the ``auto_generated`` source, an alias
+        matching the name, the current timestamp and a fixed trigger reason.
+    """
     if body is None:
         tool_lines = "\n".join(f"- `{t}` (used 3 times)" for t in tools)
         body = (
@@ -104,7 +128,14 @@ def _skill_def(
 
 
 def _catalogue(agent: FakeAgent) -> str:
-    """Render the skill catalogue exactly as the main prompt builder would."""
+    """Render the skill catalogue exactly as the main prompt builder would.
+
+    Args:
+        agent: Agent whose skill registry supplies the rendered skills.
+
+    Returns:
+        The rendered catalogue string produced by ``SkillManager``.
+    """
     return SkillManager(agent.skill_registry).render_skill_catalogue()
 
 
@@ -115,8 +146,8 @@ class TestProposalGate:
         """Validate that proposing an artifact keeps it out of the registry and the catalogue.
 
         The artifact must land in the PROPOSED state, stay absent from both the
-        registry lookup and the rendered catalogue, and appear in pending() so a
-        later verify() call can promote or reject it.
+        registry lookup and the rendered catalogue, and appear in ``pending()``
+        so a later ``verify()`` call can promote or reject it.
         """
         agent = FakeAgent(("file_read",))
         verifier = SkillVerifier(agent, skills_dir=tmp_path)
@@ -132,8 +163,8 @@ class TestProposalGate:
     async def test_generator_register_writes_to_proposed_not_registry(self, tmp_path):
         """Validate that SkillGenerator.register() proposes a skill instead of activating it.
 
-        Confirms the generator's register() call returns a PROPOSED artifact that
-        is neither registered nor present in the rendered catalogue.
+        Confirms the generator's ``register()`` call returns a PROPOSED artifact
+        that is neither registered nor present in the rendered catalogue.
         """
         agent = FakeAgent(("file_read", "glob"))
         verifier = SkillVerifier(agent, skills_dir=tmp_path)
@@ -156,7 +187,7 @@ class TestVerification:
 
         Checks the passed flag, the ACTIVE status, registry presence, catalogue
         injection, an empty pending queue, the active list, and that the on-disk
-        markdown is written with an active status line so it survives a restart.
+        markdown is written with an active status line so it reloads on startup.
         """
         agent = FakeAgent(("file_read", "glob"))
         verifier = SkillVerifier(agent, skills_dir=tmp_path)
@@ -170,7 +201,7 @@ class TestVerification:
         assert artifact.name in _catalogue(agent)
         assert verifier.pending() == []
         assert verifier.active() == [artifact]
-        # The active markdown carries a status line so it reloads as active.
+        # The promoted markdown gains a status line so it reloads as active.
         md = (tmp_path / f"{artifact.name}.md").read_text(encoding="utf-8")
         assert "status: active" in md
 
@@ -249,8 +280,8 @@ class TestVerification:
     def test_verify_history_check_rejects_high_failure_tool(self, tmp_path):
         """Validate that a tool with a high historical failure rate blocks promotion.
 
-        Wires a failure_stats provider reporting a 0.9 failure rate for the only
-        tool in the skill, and asserts the verification fails with a reason
+        Wires a ``failure_stats`` provider reporting a 0.9 failure rate for the
+        only tool in the skill, and asserts the verification fails with a reason
         mentioning the failure rate.
         """
         agent = FakeAgent(("file_read",))
@@ -333,8 +364,8 @@ class TestRollback:
         """Validate that disabling by rollback id removes the skill from registry, prompt and disk.
 
         Confirms the artifact becomes DISABLED, disappears from the registry and
-        catalogue, and that the markdown file is renamed to a .disabled sibling
-        rather than deleted.
+        catalogue, and that the markdown file is renamed to a ``.disabled``
+        sibling rather than deleted.
         """
         agent = FakeAgent(("file_read",))
         verifier = SkillVerifier(agent, skills_dir=tmp_path)
@@ -476,7 +507,7 @@ Legacy skill written before the verification gate existed.
 
 
 class TestLegacyMigration:
-    """Pre-verification auto_generated skills are marked proposed."""
+    """Pre-verification auto_generated skills are marked proposed by migrate_legacy()."""
 
     def test_migrate_legacy_marks_file_proposed_and_unregisters(self, tmp_path):
         """Validate that migrate_legacy() demotes an active legacy skill to proposed and unregisters it.
@@ -490,7 +521,7 @@ class TestLegacyMigration:
         legacy = tmp_path / "auto-bash-deadbeef.md"
         legacy.write_text(LEGACY_MD, encoding="utf-8")
 
-        # Simulate the pre-fix world: the legacy file was loaded as active.
+        # Load the legacy file as active so the migration has something to demote.
         agent.skill_registry.load_from_dir(str(tmp_path), source=SkillSource.USER)
         assert agent.skill_registry.lookup("auto-bash-deadbeef") is not None
 

@@ -1,25 +1,29 @@
-# ea-skill-whatsapp-styling-guide
+# WhatsApp Styling Guide
 
-EA (Encre Agent) system-default skill package.
+Formats text for WhatsApp: `*bold*`, `_italic_`, `~strike~`, monospace, bullets, and quotes — with no markdown headings or tables.
 
-| Field | Value |
-| --- | --- |
-| Skill | `whatsapp-styling-guide` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+WhatsApp renders a small, strict subset of formatting. Markdown that looks fine elsewhere (`**bold**`, `# heading`, tables) arrives as literal asterisks and hashes. This skill keeps outgoing WhatsApp text readable by converting a normal draft into WhatsApp-safe formatting.
 
-```
-ea-skill-whatsapp-styling-guide/
-  pyproject.toml
-  ea_skill_whatsapp_styling_guide/
-    __init__.py
-    plugin.py
-    skills/
-      whatsapp-styling-guide/   # SKILL.md + references/assets
-```
+## How to use
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Use before sending any styled message to WhatsApp. The conversion workflow:
+
+1. Draft the message normally.
+2. Convert headings to bold caps lines; drop the `#`.
+3. Convert `**text**` → `*text*`.
+4. Flatten tables into `* Label: value` lines.
+5. Wrap identifiers, commands, and numbers in triple backticks.
+6. Keep lines short (under ~60 characters) — long lines wrap badly on phones.
+7. Re-read once, checking that no `#`, `**`, `|---|`, or `---` survived.
+
+Prohibited patterns: markdown headings and tables must never be sent to WhatsApp.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

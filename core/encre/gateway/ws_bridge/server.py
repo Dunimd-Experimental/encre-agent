@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -29,23 +29,23 @@ This module implements :class:`WsBridgeServer`, a localhost WebSocket
 server that accepts connections from remote or plugin adapters and
 routes their traffic into
 :class:`encre.gateway.run.GatewayRunner`.  Each accepted connection is
-wrapped as a :class:`~encre.gateway.ws_bridge.remote_adapter.RemotePlatformAdapter`
+wrapped as a
+:class:`~encre.gateway.ws_bridge.remote_adapter.RemotePlatformAdapter`
 so the runner drives it exactly like an in-process adapter.
 
-It is used ONLY for adapters that cannot run in-process.  Core adapters
-(:mod:`encre.gateway.platforms`) run in the same process and interact
-directly with the runner, bypassing this server entirely.  Note that
-this server is unrelated to
+The bridge is used only for adapters that cannot run in-process.  Core
+adapters (:mod:`encre.gateway.platforms`) run in the same process and
+interact directly with the runner, bypassing this server entirely.  This
+server is unrelated to
 :class:`encre.transport.ws.EncreWSHandler`, which serves the desktop
 renderer over a different protocol.
 
 The server is the bridge's server half: it owns the listening socket,
 performs the HELLO handshake, tracks live connections, answers
-heartbeats, enforces the connection cap, and routes inbound
-``SUBMIT`` / ``SUBMIT_STREAM`` / ``CANCEL`` / ``ADAPTER_UPDATE`` /
-``SHUTDOWN`` frames into the runner while streaming the runner's reply
-events back out as ``TEXT_DELTA`` / ``TOOL_RESULT`` / ``FINISH``
-frames.
+heartbeats, enforces the connection cap, and routes inbound ``SUBMIT`` /
+``SUBMIT_STREAM`` / ``CANCEL`` / ``ADAPTER_UPDATE`` / ``SHUTDOWN``
+frames into the runner while streaming the runner's reply events back
+out as ``TEXT_DELTA`` / ``TOOL_RESULT`` / ``FINISH`` frames.
 
 Architecture::
 
@@ -63,18 +63,19 @@ import logging
 import time
 from typing import Any
 
-from encre.gateway.ws_bridge.protocol import GatewayMessage, GatewayOp
 from encre.gateway.session import SessionSource
-from encre.utils.types import Finish, TextDelta, ToolResult
+from encre.gateway.ws_bridge.protocol import GatewayMessage, GatewayOp
+from encre import TextDelta, ToolResult
+from encre import Finish
 
 logger = logging.getLogger("encre.gateway.ws_bridge.server")
 
-# Seconds a connection may be missing before it is considered dead (currently
-# informational; heartbeats use the websockets library's own ping machinery).
+# Maximum silence a connection may show before it is considered dead.
+# Informational only; the websockets library runs its own ping cycle.
 RECONNECT_TIMEOUT = 30.0
-# Seconds between server->client heartbeat pings.
+# Delay between server->client heartbeat pings.
 HEARTBEAT_INTERVAL = 15.0
-# Maximum number of in-flight request frames queued before backpressure.
+# Maximum in-flight request frames queued before backpressure applies.
 MAX_PENDING = 256
 
 
@@ -89,10 +90,20 @@ class _AdapterConnection:
     adapter registry under the adapter's name, and dropped when the
     socket closes.
 
-    Everything here is intentionally a plain mutable attribute rather
-    than a dataclass field with validation, because ADAPTER_UPDATE
-    frames rewrite ``status`` and ``capabilities`` in place over the
-    connection's lifetime.
+    The fields are deliberately plain mutable attributes rather than a
+    validated dataclass, because ``ADAPTER_UPDATE`` frames rewrite
+    ``status`` and ``capabilities`` in place over the connection's
+    lifetime.
+
+    Attributes:
+        name: The adapter name; a provisional ``remote-N`` value until
+            the adapter declares its real name in the HELLO frame.
+        ws: The connected WebSocket object for this adapter.
+        connected_at: Unix timestamp (seconds) of the accept.
+        last_heartbeat: Unix timestamp (seconds) of the last HEARTBEAT
+            frame received.
+        status: Current adapter status string, e.g. ``"connected"``.
+        capabilities: Capability names the adapter advertised.
     """
 
     def __init__(self, name: str, ws: Any) -> None:
@@ -155,12 +166,12 @@ class WsBridgeServer:
 
     * :attr:`_adapters` maps adapter name to
       :class:`_AdapterConnection` and is the single source of truth for
-      "which remote adapters are live".  Every exit path of the per-
-      connection coroutine removes its entry, so the registry never
+      which remote adapters are live.  Every exit path of the
+      per-connection coroutine removes its entry, so the registry never
       holds a dead socket.
     * :attr:`_seq` is monotonic across the server's whole lifetime and
-      shared by all connections, because it exists only for cross-
-      connection log correlation.
+      shared by all connections, because it exists only for
+      cross-connection log correlation.
     * Background submit tasks are added to :attr:`_background_tasks` so
       they cannot be garbage-collected mid-flight; the set is a plain
       reference holder, not a cancellation mechanism.
@@ -168,15 +179,17 @@ class WsBridgeServer:
     Attributes:
         _runner: The :class:`encre.gateway.run.GatewayRunner` that
             executes submitted prompts.  Accessed through its private
-            ``_router``, ``_instances`` attributes, so this server is
+            ``_router`` and ``_instances`` attributes, so this server is
             coupled to the runner's internals by design.
-        _host, _port: Listen address of the bridge endpoint.
+        _host: Interface to listen on (default ``127.0.0.1``).
+        _port: TCP port for the bridge endpoint.
         _max_connections: Hard cap on simultaneous adapter sockets.
         _server: The bound :class:`asyncio.AbstractServer`, ``None``
             before :meth:`start` or after :meth:`stop`.
         _running: Whether the server is serving.
-        _adapters: Registry of live remote adapter connections.
-        _seq: Monotonic send counter for log correlation.
+        _adapters: Registry of live remote adapter connections, keyed by
+            adapter name.
+        _seq: Monotonic counter used for log correlation.
         _background_tasks: Owned submit background tasks.
     """
 
@@ -249,7 +262,7 @@ class WsBridgeServer:
     async def start(self) -> None:
         """Begin listening for WebSocket connections.
 
-        Imports :mod:`websockets` lazily so that deployments which never
+        Imports :mod:`websockets` lazily so deployments that never
         enable the bridge do not pay for the dependency import, then
         serves :meth:`_handle_connection` for every inbound socket.
 
@@ -480,9 +493,9 @@ class WsBridgeServer:
                 else:
                     if not session_id:
                         # A remote adapter that omits a structured source cannot
-                        # be routed per-conversation; fall back to a per-adapter
-                        # source so the session is still persisted rather than
-                        # held only in process memory.
+                        # be routed per-conversation, so fall back to a
+                        # per-adapter source and keep the session persisted
+                        # rather than held only in process memory.
                         source = SessionSource(platform=conn.name, chat_id=conn.name, chat_type="dm")
                         session_id = await self._runner.resolve_session(conn.name, source)
                     channel_name = conn.name
@@ -553,8 +566,8 @@ class WsBridgeServer:
                     channel_name = source.platform
                 else:
                     if not session_id:
-                        # See _handle_submit: a source-less remote adapter gets a
-                        # persisted per-adapter fallback instead of an in-memory
+                        # Source-less adapters get the same persisted per-adapter
+                        # fallback as in _handle_submit, instead of an in-memory
                         # shared session.
                         source = SessionSource(platform=conn.name, chat_id=conn.name, chat_type="dm")
                         session_id = await self._runner.resolve_session(conn.name, source)
@@ -605,12 +618,12 @@ class WsBridgeServer:
 
         Raises:
             Nothing; a runner without an event router or without a
-            ``set_connected_adapters`` hook is silently ignored, which
-            is how older runner shapes stay compatible.
+            ``set_connected_adapters`` hook is silently ignored.
         """
         router = getattr(self._runner, "_router", None)
         if router and hasattr(router, "set_connected_adapters"):
-            # Merge in-process adapters + remote adapters
+            # Merge in-process adapter names with the remote adapter names
+            # currently registered with this bridge.
             in_process = list(getattr(self._runner, "_instances", {}).keys())
             remote = list(self._adapters.keys())
             router.set_connected_adapters(in_process + remote)

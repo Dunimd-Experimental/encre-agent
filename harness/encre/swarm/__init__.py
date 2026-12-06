@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,16 +21,21 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-from __future__ import annotations
+"""Multi-agent "swarm" orchestration.
 
-# Public surface of the multi-agent "swarm" package.
-#
-# A swarm decomposes a high-level goal into a DAG of tasks (``planner``),
-# assigns each task to a role-specialised agent (``roles``), and executes the
-# tree through the single DAG engine (``encre.dag.executor``) with dependency
-# awareness, bounded parallelism, a shared ``blackboard``, per-node
-# point-to-point ``mailbox`` channels, and an optional reviewer gate.
-# ``session`` ties the pieces together into a single ``execute`` call.
+Orchestration boundary (see ``encre.loop.runner``): every agent loop is an
+:class:`encre.loop.runner.EncreLoop` instance -- the single loop entry.  A
+swarm decomposes a high-level goal into a DAG of tasks (``planner``), assigns
+each task to a role-specialised agent (``roles``), and executes the tree
+through the single DAG engine (``encre.dag.executor``) with dependency
+awareness, bounded parallelism, a shared ``blackboard``, per-node
+point-to-point ``mailbox`` channels, and an optional reviewer gate.
+``session`` ties the pieces together into a single ``execute`` call.  Node
+execution delegates to the injected ``delegate`` callable (the parent loop's
+public delegation entry); this package owns no loop of its own.
+"""
+
+from __future__ import annotations
 
 from encre.swarm.blackboard import BlackboardEntry, EncreBlackboard
 from encre.swarm.mailbox import EncreMailbox, MailboxMessage

@@ -1,25 +1,31 @@
-# ea-skill-byted-mediakit-image
+# Byted MediaKit Image
 
-EA (Encre Agent) system-default skill package.
+Runs Volcengine AI MediaKit image tools via `mediakit-cli` — OCR, erase & inpaint, background removal, quality enhancement, and aesthetic scoring.
 
-| Field | Value |
-| --- | --- |
-| Skill | `byted-mediakit-image` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Five cloud image capabilities exposed by `mediakit-cli image <tool> [flags]`:
 
-```
-ea-skill-byted-mediakit-image/
-  pyproject.toml
-  ea_skill_byted_mediakit_image/
-    __init__.py
-    plugin.py
-    skills/
-      byted-mediakit-image/   # SKILL.md + references/assets
-```
+- **OCR** — read text out of an image.
+- **Erase & inpaint** — remove unwanted content (icons, text, regions).
+- **Cutout** — remove the background, with optional contour (e.g. a white 10px contour) or crop to the subject.
+- **Enhance / upscale** — restore and upscale quality.
+- **Score** — rate how good an image looks (aesthetic/quality score).
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Every tool in this domain is **synchronous and cloud only** — the final result comes back in the same call, so no `query-task` polling is needed. All five accept `callback_args` and `client_token` (≤ 64 chars, reused for retries of the same logical request).
+
+## How to use
+
+1. Read `reference/shared.md`; confirm credentials with `mediakit-cli config show`.
+2. Confirm the parameter surface for the installed version: `mediakit-cli image <tool> --schema`.
+3. Call the tool directly (no polling) and parse the returned `image_url` / text payload.
+4. For chained work, feed the returned URL into the next tool, or download it to disk with `terminal` before further local processing.
+5. Report the output URL plus the fields that matter (format, width/height, size, scores).
+
+## Configuration
+
+Requires `mediakit-cli` installed and authenticated (see `byted-mediakit-shared`).
+
+## Requirements
+
+Bundled with Encre Agent; requires `mediakit-cli` and Volcengine credentials.

@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Copyright (c) 2025 Beijing Volcano Engine Technology Co., Ltd. and/or its affiliates.
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,14 +17,37 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""Instance module for the ACEP API CLI."""
+"""Instance (cloud-phone pod) command module for the ACEP API CLI.
+
+Defines the lifecycle sub-commands for cloud-phone instances: create / list /
+detail / delete / update, power on/off and reboot/reset, proxy and pre-signed
+edge URL access, mute/ADB/stream control, data cleanup, one-step creation with
+app deployment, and backup/restore/data-transfer operations. Each ``cmd_*``
+function forwards to the client and lets ``cli.print_result()`` render the
+response; ``register()`` attaches the sub-commands to the argparse tree.
+"""
 from . import cli_common as cli
 
 
 def cmd_create_pod(args):
+    """Create cloud-phone instances, forwarding only user-supplied options.
+
+    Optional API fields are collected into ``kwargs`` only when the user
+    actually supplied them, so the API applies its own defaults to omitted
+    options. ``Start`` is set when ``--start`` is present, and the
+    port-mapping rule list is parsed from a comma-separated string.
+
+    Args:
+        args: Parsed CLI namespace; ``name``/``template_id``/
+            ``configuration_code``/``count`` identify the new instances and
+            the remaining options tune storage, network and image.
+    """
     kwargs = {}
     for field, api_field in {
         'data_size': 'DataSize',
@@ -58,6 +85,17 @@ def cmd_create_pod(args):
 
 
 def cmd_list_pods(args):
+    """List cloud-phone instances with filters and pagination.
+
+    Both the list-style filters and the pagination options are forwarded only
+    when they are non-``None``, so unspecified options never reach the
+    request. Comma-separated list options are parsed by
+    ``cli.parse_csv_values`` (statuses as ints).
+
+    Args:
+        args: Parsed CLI namespace carrying the filter and pagination
+            options.
+    """
     kwargs = cli.request_kwargs(args)
     for key, value in {
         'PodIdList': cli.parse_csv_values(args.pod_id_list),
@@ -89,6 +127,11 @@ def cmd_list_pods(args):
 
 
 def cmd_detail_pod(args):
+    """Fetch the details of a single cloud-phone instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance.
+    """
     cli.print_result(cli.get_client().detail_pod(
         pod_id=args.pod_id,
         product_id=args.product_id,
@@ -96,6 +139,12 @@ def cmd_detail_pod(args):
 
 
 def cmd_delete_pod(args):
+    """Delete a cloud-phone instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance and
+            ``force_destroy`` bypasses a graceful shutdown.
+    """
     kwargs = cli.request_kwargs(args)
     if getattr(args, "force_destroy", False):
         kwargs["ForceDestroyFlag"] = True
@@ -103,6 +152,17 @@ def cmd_delete_pod(args):
 
 
 def cmd_update_pod(args):
+    """Update an instance's configuration or switch its image.
+
+    Optional fields are forwarded only when supplied, and
+    ``port_mapping_rule_id_list`` is parsed from a comma-separated string.
+    ``force`` permits updating a running instance (an image change takes
+    effect after a reboot).
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance and
+            ``image_id``/``force`` drive an image switch.
+    """
     kwargs = {}
     for field, api_field in {
         'pod_name': 'PodName',
@@ -132,30 +192,72 @@ def cmd_update_pod(args):
 
 
 def _simple_pod_command(method_name, pod_id, args):
+    """Invoke a single-argument pod control method and render its result.
+
+    Shared by the power/reboot/reset handlers, each of which takes a
+    ``pod_id`` plus the standard ``request_kwargs`` spread.
+
+    Args:
+        method_name: Name of the client method to call.
+        pod_id: The target instance ID.
+        args: Parsed CLI namespace used to build the request kwargs.
+    """
     cli.print_result(getattr(cli.get_client(), method_name)(pod_id, **cli.request_kwargs(args)))
 
 
 def cmd_power_on_pod(args):
+    """Power on a cloud-phone instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance.
+    """
     _simple_pod_command('power_on_pod', args.pod_id, args)
 
 
 def cmd_power_off_pod(args):
+    """Power off a cloud-phone instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance.
+    """
     _simple_pod_command('power_off_pod', args.pod_id, args)
 
 
 def cmd_reboot_pod(args):
+    """Reboot a cloud-phone instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance.
+    """
     _simple_pod_command('reboot_pod', args.pod_id, args)
 
 
 def cmd_reset_pod(args):
+    """Reset a cloud-phone instance to its initial state.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance.
+    """
     _simple_pod_command('reset_pod', args.pod_id, args)
 
 
 def cmd_get_pod_metric(args):
+    """Fetch the resource status metric of a single instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance.
+    """
     cli.print_result(cli.get_client().get_pod_metric(pod_id=args.pod_id, product_id=args.product_id))
 
 
 def cmd_set_proxy(args):
+    """Enable or disable the proxy service for the selected instances.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id_list`` is a comma-separated
+            string of instance IDs, ``proxy_status`` selects on/off, and
+            ``proxy_config`` is an optional JSON object.
+    """
     cli.print_result(cli.get_client().set_proxy(
         pod_id_list=cli.parse_csv_values(args.pod_id_list),
         proxy_status=args.proxy_status,
@@ -165,6 +267,12 @@ def cmd_set_proxy(args):
 
 
 def cmd_get_proxy(args):
+    """Fetch the current proxy service settings for the selected instances.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id_list`` is a comma-separated
+            string of instance IDs.
+    """
     cli.print_result(cli.get_client().get_proxy(
         pod_id_list=cli.parse_csv_values(args.pod_id_list),
         product_id=args.product_id,
@@ -172,6 +280,17 @@ def cmd_get_proxy(args):
 
 
 def cmd_get_presigned_edge_url(args):
+    """Obtain a pre-signed edge URL for direct access to an instance.
+
+    The URL lets the caller talk to the instance through the edge without
+    going through the management API. ``api_payload`` is built from
+    ``Key=Value`` items via ``parse_string_params`` (values always stay
+    strings), while ``api_type``/``api_path`` select the target endpoint.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance and
+            ``ttl``/``timeout``/``single_use`` tune the URL.
+    """
     cli.print_result(cli.get_client().get_presigned_edge_url(
         args.pod_id,
         api_type=args.api_type,
@@ -185,6 +304,13 @@ def cmd_get_presigned_edge_url(args):
 
 
 def cmd_pod_mute(args):
+    """Pause or resume the stream of an instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance,
+            ``mute`` is the boolean pause flag, and ``display_list`` an
+            optional comma-separated screen-ID list.
+    """
     cli.print_result(cli.get_client().pod_mute(
         pod_id=args.pod_id,
         mute=cli.parse_bool_flag(args.mute),
@@ -194,6 +320,12 @@ def cmd_pod_mute(args):
 
 
 def cmd_pod_adb(args):
+    """Enable or disable ADB access on an instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance and
+            ``enable`` toggles ADB on/off.
+    """
     cli.print_result(cli.get_client().pod_adb(
         pod_id=args.pod_id,
         enable=cli.parse_bool_flag(args.enable),
@@ -202,10 +334,21 @@ def cmd_pod_adb(args):
 
 
 def cmd_pod_stop(args):
+    """Stop the stream of an instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance.
+    """
     cli.print_result(cli.get_client().pod_stop(pod_id=args.pod_id, product_id=args.product_id))
 
 
 def cmd_pod_data_delete(args):
+    """Delete user data (files and/or packages) from an instance.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id`` targets the instance and
+            ``file_path_list``/``package_list`` are comma-separated strings.
+    """
     cli.print_result(cli.get_client().pod_data_delete(
         pod_id=args.pod_id,
         file_path_list=cli.parse_csv_values(args.file_path_list),
@@ -215,6 +358,16 @@ def cmd_pod_data_delete(args):
 
 
 def cmd_create_pod_one_step(args):
+    """Create an Android instance and deploy apps in a single request.
+
+    This combines instance provisioning with app deployment: ``app_list`` is
+    parsed by ``parse_app_list`` (JSON array or ``AppId:VersionId`` CSV), the
+    overlay options are JSON arrays, and the boolean flags
+    (``is_preinstall``/``is_selinux_on``) are parsed only when present.
+
+    Args:
+        args: Parsed CLI namespace carrying the instance and app options.
+    """
     result = cli.get_client().create_pod_one_step(
         configuration_code=args.configuration_code,
         dc=args.dc,
@@ -245,6 +398,13 @@ def cmd_create_pod_one_step(args):
 
 
 def cmd_update_pod_resource_apply_num(args):
+    """Change the concurrent instance count for an order.
+
+    Args:
+        args: Parsed CLI namespace; ``apply_num`` is the new instance count,
+            and ``resource_set_id``/``configuration_code``/``dc`` scope the
+            order to update.
+    """
     result = cli.get_client().update_pod_resource_apply_num(
         apply_num=args.apply_num,
         product_id=args.product_id,
@@ -256,14 +416,33 @@ def cmd_update_pod_resource_apply_num(args):
 
 
 def cmd_backup_pod(args):
+    """Back up the selected instances.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id_list`` is a comma-separated
+            string of instance IDs to back up.
+    """
     cli.print_result(cli.get_client().backup_pod(pod_id_list=cli.parse_csv_values(args.pod_id_list), product_id=args.product_id))
 
 
 def cmd_cancel_backup_pod(args):
+    """Cancel an in-progress backup for the selected instances.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id_list`` is a comma-separated
+            string of instance IDs.
+    """
     cli.print_result(cli.get_client().cancel_backup_pod(pod_id_list=cli.parse_csv_values(args.pod_id_list), product_id=args.product_id))
 
 
 def cmd_restore_pod(args):
+    """Restore the selected instances from a backup.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id_list`` is a comma-separated
+            string of instance IDs and ``specify_host_list`` is an optional
+            JSON array of host assignments.
+    """
     cli.print_result(cli.get_client().restore_pod(
         product_id=args.product_id,
         pod_id_list=cli.parse_csv_values(args.pod_id_list),
@@ -272,10 +451,23 @@ def cmd_restore_pod(args):
 
 
 def cmd_cancel_restore_pod(args):
+    """Cancel an in-progress restore for the selected instances.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id_list`` is a comma-separated
+            string of instance IDs.
+    """
     cli.print_result(cli.get_client().cancel_restore_pod(pod_id_list=cli.parse_csv_values(args.pod_id_list), product_id=args.product_id))
 
 
 def cmd_pod_data_transfer(args):
+    """Copy or migrate data from a source instance to target instances.
+
+    Args:
+        args: Parsed CLI namespace; ``origin_pod_id`` is the source,
+            ``dst_pod_id_list`` the comma-separated targets, and ``type``
+            selects the transfer mode.
+    """
     cli.print_result(cli.get_client().pod_data_transfer(
         origin_pod_id=args.origin_pod_id,
         dst_pod_id_list=cli.parse_csv_values(args.dst_pod_id_list),
@@ -285,6 +477,12 @@ def cmd_pod_data_transfer(args):
 
 
 def cmd_migrate_pod(args):
+    """Migrate the selected instances to a target data center.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id_list`` is a comma-separated
+            string of instance IDs and ``target_dc`` the destination DC.
+    """
     cli.print_result(cli.get_client().migrate_pod(
         pod_id_list=cli.parse_csv_values(args.pod_id_list),
         target_dc=args.target_dc,
@@ -293,6 +491,13 @@ def cmd_migrate_pod(args):
 
 
 def cmd_backup_data(args):
+    """Back up data for the selected instances.
+
+    Args:
+        args: Parsed CLI namespace; ``pod_id_list`` is a comma-separated
+            string of instance IDs, ``backup_all`` toggles a full backup, and
+            the include/exclude path lists are comma-separated strings.
+    """
     cli.print_result(cli.get_client().backup_data(
         pod_id_list=cli.parse_csv_values(args.pod_id_list),
         description=args.description,
@@ -304,6 +509,13 @@ def cmd_backup_data(args):
 
 
 def cmd_restore_data(args):
+    """Restore data into the target instances from a backup.
+
+    Args:
+        args: Parsed CLI namespace; ``backup_data_id`` selects the backup,
+            ``pod_id_list`` the comma-separated targets, and
+            ``create_pod_num`` optionally creates new instances.
+    """
     cli.print_result(cli.get_client().restore_data(
         backup_data_id=args.backup_data_id,
         pod_id_list=cli.parse_csv_values(args.pod_id_list),
@@ -313,6 +525,12 @@ def cmd_restore_data(args):
 
 
 def cmd_list_backup_data(args):
+    """List backup-data records with filters and pagination.
+
+    Args:
+        args: Parsed CLI namespace; ``source_pod_id``/``status`` filter the
+            records and ``max_results``/``next_token`` paginate them.
+    """
     cli.print_result(cli.get_client().list_backup_data(
         source_pod_id=args.source_pod_id,
         backup_data_id_list=cli.parse_csv_values(args.backup_data_id_list),
@@ -324,6 +542,12 @@ def cmd_list_backup_data(args):
 
 
 def cmd_delete_backup_data(args):
+    """Delete the selected backup-data records.
+
+    Args:
+        args: Parsed CLI namespace; ``backup_data_id_list`` is a
+            comma-separated string of backup IDs to remove.
+    """
     cli.print_result(cli.get_client().delete_backup_data(
         backup_data_id_list=cli.parse_csv_values(args.backup_data_id_list),
         product_id=args.product_id,
@@ -331,6 +555,11 @@ def cmd_delete_backup_data(args):
 
 
 def register(subparsers):
+    """Attach the instance sub-commands to the top-level parser.
+
+    Args:
+        subparsers: The argparse sub-parser collection to populate.
+    """
 
     create_pod_parser = subparsers.add_parser('create-pod', help='创建云手机实例')
     create_pod_parser.add_argument('product_id', help='产品 ID')

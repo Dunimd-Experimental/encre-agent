@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -34,7 +34,7 @@ loader. It returns a fully configured plugin instance without requiring
 the caller to know about the internal ``_DiagramPlugin`` class.
 """
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_diagram.tool import diagram_tool
 
 
@@ -75,7 +75,7 @@ class _DiagramPlugin(EncrePlugin):
         name="ea-tool-diagram",
         display_name="Diagram",
         icon="git-fork",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: diagram.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

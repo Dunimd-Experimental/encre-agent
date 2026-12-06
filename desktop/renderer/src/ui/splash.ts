@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -21,7 +21,7 @@
  */
 
 import { EALoader } from "../features/ealoader.js";
-import { t, setLocale, type Locale } from "../features/i18n.js";
+import { t, applyLocale, type Locale } from "../features/i18n.js";
 import { getState, setTheme, setThemePreference } from "../core/state.js";
 import { flashCopyButton } from "../chat/chat_tool_display.js";
 
@@ -216,7 +216,11 @@ export class SplashScreen {
     } catch {
       this.prevThemePref = this.prevTheme;
     }
-    setLocale(SPLASH_LOCALE);
+    // applyLocale (not setLocale): the error state is a transient display
+    // mode. setLocale would persist "en" into localStorage, the explicit-flag
+    // and the main-process locale cache — and a hard kill inside the error
+    // state would then boot the next session in English for real.
+    applyLocale(SPLASH_LOCALE);
     setThemePreference(SPLASH_THEME);
     setTheme(SPLASH_THEME);
   }
@@ -224,7 +228,7 @@ export class SplashScreen {
   private unlockAppearance(): void {
     if (!this.locked) return;
     this.locked = false;
-    if (this.prevLocale) setLocale(this.prevLocale);
+    if (this.prevLocale) applyLocale(this.prevLocale);
     if (this.prevThemePref) setThemePreference(this.prevThemePref);
     if (this.prevTheme) setTheme(this.prevTheme);
     this.prevLocale = null;

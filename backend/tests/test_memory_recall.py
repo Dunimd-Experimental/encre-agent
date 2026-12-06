@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -55,7 +55,7 @@ from encre.memdir.layers import (
 from encre.memdir.recall import EmbeddingBackend, RecallEngine, RecallHit
 from encre.secure_io import read_jsonl
 
-#: An entry that is never retrieved or referenced, created this far in the past.
+# An entry that is never retrieved or referenced, created this far in the past.
 _LONG_AGO = time.time() - 400 * 24 * 3600.0
 
 
@@ -66,19 +66,39 @@ def store(tmp_path, monkeypatch):
     return MemoryLayerStore(root=tmp_path / "memory")
 
 
+def _file_backed_store() -> bool:
+    """Whether the active store actually writes to disk.
+
+    The harness default keeps documents in an in-memory store; the product's
+    ``FileStore`` is what adds encryption at rest.  Tests that assert on-disk
+    records therefore only apply when the file store is installed.
+    """
+    from encre.kernel.services import get_store
+
+    return type(get_store()).__name__ == "FileStore"
+
+
 def _entry(
     store: MemoryLayerStore,
     content: str,
     *,
     memory_type: str = MemoryType.FACT.value,
     importance: float = 0.7,
+    confidence: float = 0.5,
     created_at: float | None = None,
 ) -> MemoryEntry:
-    """Persist a fully-formed long-term memory and return the stored entry."""
+    """Persist a fully-formed long-term memory and return the stored entry.
+
+    ``confidence`` is explicit because spreading activation damps reception by
+    the target's belief strength -- a hop through a barely-believed node
+    legitimately dies at the activation floor, so tests that exercise hop
+    *depth* must state the belief they intend to traverse.
+    """
     entry = MemoryEntry(
         content=content,
         type=memory_type,
         importance=importance,
+        confidence=confidence,
         source="test",
     )
     if created_at is not None:
@@ -136,8 +156,8 @@ def test_spreading_activation_recalls_linked_memories(store, relation):
 def test_spread_hit_is_traceable_through_multiple_hops(store):
     """A two-hop hit carries the complete link path back to its seed."""
     seed = _entry(store, "alpha deploy pipeline orchestrator", importance=0.9)
-    middle = _entry(store, "beta caching subsystem internal", importance=0.8)
-    far = _entry(store, "gamma telemetry collector endpoint", importance=0.8)
+    middle = _entry(store, "beta caching subsystem internal", importance=0.8, confidence=0.9)
+    far = _entry(store, "gamma telemetry collector endpoint", importance=0.8, confidence=0.9)
     store.link(seed.id, middle.id, LinkRelation.CAUSES)
     store.link(middle.id, far.id, LinkRelation.SUPPORTS)
 
@@ -159,9 +179,9 @@ def test_spread_hit_is_traceable_through_multiple_hops(store):
 def test_max_hops_boundary_stops_spreading(store):
     """Nothing beyond ``max_hops`` is recalled."""
     a = _entry(store, "alpha deploy pipeline orchestrator", importance=0.9)
-    b = _entry(store, "beta caching subsystem internal", importance=0.8)
-    c = _entry(store, "gamma telemetry collector endpoint", importance=0.8)
-    d = _entry(store, "delta retention compaction schedule", importance=0.8)
+    b = _entry(store, "beta caching subsystem internal", importance=0.8, confidence=0.9)
+    c = _entry(store, "gamma telemetry collector endpoint", importance=0.8, confidence=0.9)
+    d = _entry(store, "delta retention compaction schedule", importance=0.8, confidence=0.9)
     store.link(a.id, b.id, LinkRelation.CAUSES)
     store.link(b.id, c.id, LinkRelation.CAUSES)
     store.link(c.id, d.id, LinkRelation.CAUSES)
@@ -248,13 +268,15 @@ def test_recently_accessed_memory_survives_decay(store):
 
 def test_archived_memory_invisible_but_auditable_and_persisted(store):
     """Archiving hides a memory from recall without deleting any record."""
+    if not _file_backed_store():
+        pytest.skip("the active store is memory-backed; on-disk audit needs a FileStore")
     stale = _entry(
         store,
         "obsolete deployment convention",
         importance=0.1,
         created_at=_LONG_AGO,
     )
-    layer_file = store.layers_dir / "semantic.jsonl"
+    layer_file = store.layers_dir / "fact.jsonl"
     records_before = len(read_jsonl(layer_file))
     assert records_before >= 1
 
@@ -363,12 +385,12 @@ def test_invalid_backend_is_rejected(store):
 
 
 # ----------------------------------------------------------------------
-# 6. Recall feeds the promotion trigger
+# 6. Recall records retrieval; outcomes decide promotion
 # ----------------------------------------------------------------------
 
 
-def test_recall_hit_records_access_and_promotes_buffered(store):
-    """Recalling a buffered candidate records an access and promotes it."""
+def test_recall_hit_records_retrieval_and_does_not_promote(store):
+    """Recalling a buffered candidate is relevance, never evidence."""
     candidate = MemoryCandidate(
         content="the cache layer uses redis",
         significance=0.7,
@@ -384,20 +406,30 @@ def test_recall_hit_records_access_and_promotes_buffered(store):
     hits = engine.recall("the cache layer uses redis")
 
     assert buffered.id in {hit.entry_id for hit in hits}
-    assert store.buffer() == []
-    promoted = store.get(buffered.id)
-    assert promoted is not None
-    assert promoted.decay.access_count >= 2
+    # The hit is still short-term: retrieval cannot promote.
+    assert [entry.id for entry in store.buffer()] == [buffered.id]
+    stored = store.buffer()[0]
+    assert stored.decay.retrieval_hits >= 1
+    assert stored.decay.access_count == 0
+    assert stored.decay.confirmations == 0
+
+    # The engine retained what it delivered so the outcome binder can score it.
+    drained = engine.drain_recalled()
+    assert buffered.id in {entry_id for entry_id, _seed in drained}
+    assert engine.drain_recalled() == []
 
 
-def test_recall_records_access_on_long_term_memory(store):
-    """A long-term hit bumps that entry's access bookkeeping."""
+def test_recall_records_retrieval_on_long_term_memory(store):
+    """A long-term hit bumps the retrieval counter, not the evidence counter."""
     entry = _entry(store, "the deploy pipeline uses blue environment", importance=0.9)
-    assert entry.decay.access_count == 0
+    assert entry.decay.retrieval_hits == 0
 
     RecallEngine(store).recall("deploy pipeline blue environment")
 
-    assert store.get(entry.id).decay.access_count == 1
+    stored = store.get(entry.id)
+    assert stored.decay.retrieval_hits == 1
+    assert stored.decay.access_count == 0
+    assert stored.confidence == entry.confidence
 
 
 def test_recall_hit_serialises_for_auditing(store):

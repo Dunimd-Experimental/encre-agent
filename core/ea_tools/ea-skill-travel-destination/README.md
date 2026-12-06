@@ -1,25 +1,19 @@
-# ea-skill-travel-destination
+# Travel Destination
 
-EA (Encre Agent) system-default skill package.
+Discovers travel destinations — attractions, points of interest, neighborhoods, food, and things to do.
 
-| Field | Value |
-| --- | --- |
-| Skill | `travel-destination` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A travel-research skill that finds destination highlights. Because there is no open API for this data, it uses **search + fetch** against aggregator sites to gather attraction lists, POI details, neighborhood guides, and local food recommendations. It pairs with the other `travel-*` skills to build a complete trip plan.
 
-```
-ea-skill-travel-destination/
-  pyproject.toml
-  ea_skill_travel_destination/
-    __init__.py
-    plugin.py
-    skills/
-      travel-destination/   # SKILL.md + references/assets
-```
+## How to use
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Trigger it when the user asks what to do or see in a destination. Run the search workflow, fetch the most relevant results, and render a concise, well-structured answer. Follow the skill's best practices and avoid its listed pitfalls.
+
+## Configuration
+
+None required; relies on the agent's web search and fetch tools.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

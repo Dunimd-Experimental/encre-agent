@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
@@ -28,15 +28,15 @@
  * allowed models in Settings -> Gateway).  This module is the UI + value
  * handling counterpart of ``encre.model_selection`` on the backend:
  *
- * * :func:`renderTargetModelSelection` -- build the selection card HTML
+ * - ``renderTargetModelSelection`` -- build the selection card HTML
  *   (a toggle switch that reveals a multi-select list of enabled models).
- * * :func:`bindTargetModelSelection` -- wire up the toggle + click handlers
+ * - ``bindTargetModelSelection`` -- wire up the toggle + click handlers
  *   after the HTML is inserted into the DOM.
- * * :func:`readTargetModelSelection` -- collect the currently selected
- *   model ids from the DOM.
- * * :func:`parseTargetModelSelection` / :func:`serializeTargetModelSelection`
- *   -- convert between the JSON string stored in settings (``adapter_<id>_models``)
- *   and the ``string[]`` in memory.
+ * - ``readTargetModelSelection`` -- collect the currently selected model
+ *   ids from the DOM.
+ * - ``parseTargetModelSelection`` / ``serializeTargetModelSelection`` --
+ *   convert between the JSON string stored in settings
+ *   (``adapter_<id>_models``) and the ``string[]`` in memory.
  *
  * The module is framework-agnostic and has no dependency on the settings
  * page: pass in the configured models, the initially selected ids and a
@@ -44,7 +44,15 @@
  */
 
 import type { ModelConfigMeta } from "../core/types.js";
+import { escapeHtml } from "../core/text.js";
+import { isDemoMode, demoModelName } from "../features/demo_mode.js";
+import { tryParseJson } from "../core/json.js";
+import { modelProviderDisplayNameImpl } from "../app-model-selector.js";
+import { settingsCard, settingsItemInfo, settingsItemRow, settingsItemControl } from "../ui/primitives.js";
+import { setCollapsed } from "../ui/motion.js";
 
+/** Options for {@link renderTargetModelSelection}: the selectable model list,
+ * its current selection and the i18n / state flags that shape the widget. */
 export interface TargetModelSelectionOptions {
   /** Unique id suffix for DOM ids (e.g. a gateway adapter id). */
   id: string;
@@ -72,24 +80,12 @@ export interface TargetModelSelectionOptions {
   emptyKey?: string;
 }
 
-function escapeHtml(str: string): string {
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
+
 
 /** Parse a stored selection (JSON string) into a string[]; never throws. */
 export function parseTargetModelSelection(raw: string | undefined | null): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
+  const parsed = tryParseJson<unknown>(raw);
+  return Array.isArray(parsed) ? parsed.map(String) : [];
 }
 
 /** Serialize a selection into the JSON string persisted in settings. */
@@ -116,9 +112,17 @@ export function renderTargetModelSelection(opts: TargetModelSelectionOptions): s
     ? `<span style="color:var(--text-muted);font-size:13px">${t(emptyKey)}</span>`
     : enabledModels.map(m => {
         const isSel = selected.includes(m.model_id);
+        const displayName = isDemoMode() ? demoModelName(m.model_id) : (m.name || m.model_id);
+        // Provider label mirrors every model picker: dimmed, right-aligned
+        // after the name, hidden when the provider snapshot cannot resolve it.
+        const provider = modelProviderDisplayNameImpl.call(null, opts.models.indexOf(m));
+        const providerHtml = provider
+          ? `<span class="auto-push-gw-provider">${escapeHtml(provider)}</span>`
+          : "";
         return `<div class="auto-push-gw-item${isSel ? " selected" : ""} ${disabled ? "disabled" : ""}" data-model-id="${escapeHtml(m.model_id)}">
-              <span class="auto-push-gw-name">${escapeHtml(m.name || m.model_id)}</span>
-              <span class="auto-push-gw-dot" title="${escapeHtml(m.model_id)}"></span>
+              <span class="auto-push-gw-name">${escapeHtml(displayName)}</span>
+              ${providerHtml}
+              <span class="auto-push-gw-dot" data-tooltip="${isDemoMode() ? "" : escapeHtml(m.model_id)}"></span>
               <span class="auto-push-gw-check"></span>
             </div>`;
       }).join("");
@@ -127,23 +131,15 @@ export function renderTargetModelSelection(opts: TargetModelSelectionOptions): s
   const disabledClass = disabled ? " model-selection-card--disabled" : "";
 
   return `
-      <div class="settings-card model-selection-card${disabledClass}" style="overflow:hidden">
-        <div class="settings-item-row">
-          <div class="settings-item-info">
-            <div class="settings-item-title">
-              <span>${title}</span>
-            </div>
-            <div class="settings-item-desc">${disabled ? t("settings.modelPoolGlobalDisabled") : hint}</div>
-          </div>
-          <div class="settings-item-control">
-            <label class="toggle-switch" title="${title}">
+      ${settingsCard(` style="overflow:hidden"`, ` model-selection-card${disabledClass}`)}
+        ${settingsItemRow(settingsItemInfo(`<span>${title}</span>`, disabled ? t("settings.modelPoolGlobalDisabled") : hint), `${settingsItemControl()}
+            <label class="toggle-switch" data-tooltip="${title}">
               <input type="checkbox" id="adapter-model-toggle-${id}" ${on ? "checked" : ""} ${disabledAttr} />
               <span class="toggle-slider"></span>
             </label>
-          </div>
-        </div>
-        <div id="adapter-models-row-${id}" class="model-selection-row${on && !disabled ? " model-selection-row--open" : ""}">
-          <div class="model-selection-row-inner">
+          </div>`)}
+        <div id="adapter-models-row-${id}" class="ea-collapse${on && !disabled ? "" : " is-collapsed"}">
+          <div class="ea-collapse-inner">
             <div class="auto-push-gateways">
               <div class="auto-push-gateways-label">${title}</div>
               <div id="dlg-models-${id}" class="model-selection-list">${listHtml}</div>
@@ -154,8 +150,8 @@ export function renderTargetModelSelection(opts: TargetModelSelectionOptions): s
 }
 
 /** Bind the toggle switch and model item clicks inside the dialog.
- *  Skips binding when the parent card has class model-selection-card--disabled
- *  (global pool master switch is off). */
+ * Skips binding when the parent card has class model-selection-card--disabled
+ * (global pool master switch is off). */
 export function bindTargetModelSelection(
   root: HTMLElement,
   id: string,
@@ -173,7 +169,7 @@ export function bindTargetModelSelection(
   if (disabled) return;
   if (row) {
     toggle.addEventListener("change", () => {
-      row.classList.toggle("model-selection-row--open", toggle.checked);
+      setCollapsed(row, !toggle.checked);
       emit();
     });
   }

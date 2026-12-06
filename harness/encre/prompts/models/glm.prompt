@@ -1,7 +1,0 @@
-## Operational Guidance
-
-### Tool Use Discipline
-
-- **Narrating an intention instead of issuing the call.** The drift is a sentence describing the next action where the tool call belongs. The call is the sentence.
-- **Project facts from recall.** File contents, versions and configuration of this repository are read, not remembered.
-- **Re-reading what is already on screen.** Content already in the conversation counts as retrieved.

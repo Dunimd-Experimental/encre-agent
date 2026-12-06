@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -37,18 +37,20 @@ are atomic: install or uninstall the whole thing.
 import json
 from typing import Any
 
-from encre.tools.base import build_tool
-
+from encre.pluginapi.tools import build_tool
 
 # ── Action: info ─────────────────────────────────────────────────────────
+
 
 async def _device_info(**kwargs: Any) -> str:
     """Return system hardware information — CPU, RAM, disk, GPU."""
     detail = kwargs.get("detail", False)
 
-    from encre.device.context.providers.hardware import HardwareInfoProvider
-    from encre.device.context.providers.gpu import GPUInfoProvider
-    from encre.device.context.providers.platform_ import PlatformInfoProvider
+    from encre.pluginapi.device import (
+        GPUInfoProvider,
+        HardwareInfoProvider,
+        PlatformInfoProvider,
+    )
 
     data: dict[str, Any] = {}
 
@@ -70,21 +72,25 @@ async def _device_info(**kwargs: Any) -> str:
         total = sum(p.get("total_gb", 0) for p in parts)
         cwd = disk.get("current_working_directory", "")
 
-        return json.dumps({
-            "cpu": f"{cpu.get('model', '')} ({cpu.get('logical_cores', '')} cores)",
-            "ram": f"{mem.get('total_gb', '')} GB",
-            "disk": f"{total:.0f} GB total across {len(parts)} partition(s)",
-            "current_directory": cwd,
-        }, ensure_ascii=False)
+        return json.dumps(
+            {
+                "cpu": f"{cpu.get('model', '')} ({cpu.get('logical_cores', '')} cores)",
+                "ram": f"{mem.get('total_gb', '')} GB",
+                "disk": f"{total:.0f} GB total across {len(parts)} partition(s)",
+                "current_directory": cwd,
+            },
+            ensure_ascii=False,
+        )
 
     return json.dumps(data, ensure_ascii=False, default=str)
 
 
 # ── Action: battery ──────────────────────────────────────────────────────
 
+
 async def _device_battery(**_kwargs: Any) -> str:
     """Return the current battery state of the host."""
-    from encre.device.context.providers.battery import BatteryInfoProvider
+    from encre.pluginapi.device import BatteryInfoProvider
 
     p = BatteryInfoProvider()
     data = await p.collect_async()
@@ -97,9 +103,10 @@ async def _device_battery(**_kwargs: Any) -> str:
 
 # ── Action: location ─────────────────────────────────────────────────────
 
+
 async def _device_location(**_kwargs: Any) -> str:
     """Return geographic location and timezone data."""
-    from encre.device.context.providers.location import LocationInfoProvider
+    from encre.pluginapi.device import LocationInfoProvider
 
     p = LocationInfoProvider()
     data = await p.collect_async()
@@ -112,9 +119,10 @@ async def _device_location(**_kwargs: Any) -> str:
 
 # ── Action: network ──────────────────────────────────────────────────────
 
+
 async def _device_network(**_kwargs: Any) -> str:
     """Return network interface and adapter info."""
-    from encre.device.context.providers.network import NetworkInfoProvider
+    from encre.pluginapi.device import NetworkInfoProvider
 
     p = NetworkInfoProvider()
     data = await p.collect_async()
@@ -127,9 +135,10 @@ async def _device_network(**_kwargs: Any) -> str:
 
 # ── Action: sensor ───────────────────────────────────────────────────────
 
+
 async def _device_sensor(**_kwargs: Any) -> str:
     """Return live readings from hardware sensors."""
-    from encre.device.context.providers.sensors import SensorInfoProvider
+    from encre.pluginapi.device import SensorInfoProvider
 
     p = SensorInfoProvider()
     data = await p.collect_async()
@@ -141,6 +150,7 @@ async def _device_sensor(**_kwargs: Any) -> str:
 
 
 # ── Unified dispatcher ───────────────────────────────────────────────────
+
 
 async def _device_execute(**kwargs: Any) -> str:
     """Dispatch the device action and return the result."""

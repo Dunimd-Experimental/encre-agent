@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -29,11 +29,10 @@ import subprocess
 import sys
 from typing import Any
 
+from encre.capabilities.process import create_subprocess_run
 from encre.device.context.base import DeviceProvider
-
-
-
 from encre.logging_config import get_logger
+
 logger = get_logger(__name__)
 
 
@@ -53,11 +52,12 @@ class GPUInfoProvider(DeviceProvider):
 
         # NVIDIA via nvidia-smi
         try:
-            out = subprocess.check_output(
+            out = create_subprocess_run(
                 ["nvidia-smi", "--query-gpu=name,memory.total,driver_version",
                  "--format=csv,noheader,nounits"],
-                timeout=5, text=True, stderr=subprocess.DEVNULL,
-            )
+                timeout=5, text=True, check=True,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            ).stdout
             for line in out.strip().splitlines():
                 parts = [p.strip() for p in line.split(",")]
                 if len(parts) >= 2:
@@ -94,10 +94,11 @@ class GPUInfoProvider(DeviceProvider):
         # macOS: system_profiler
         if sys.platform == "darwin":
             try:
-                out = subprocess.check_output(
+                out = create_subprocess_run(
                     ["system_profiler", "SPDisplaysDataType", "-detailLevel", "mini"],
-                    timeout=10, text=True, stderr=subprocess.DEVNULL,
-                )
+                    timeout=10, text=True, check=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                ).stdout
                 current: dict[str, Any] = {}
                 for line in out.splitlines():
                     stripped = line.strip()

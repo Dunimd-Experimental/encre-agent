@@ -1,7 +1,0 @@
-## Operational Guidance
-
-### Tool Persistence
-
-- **Invented paths.** This family sometimes constructs a plausible file path instead of confirming one exists. `glob` / `grep` first, then reference the path you saw.
-- **Assumed dependencies.** Check the actual manifest (`package.json`, `requirements.txt`, `pyproject.toml`, `Cargo.toml`) before importing; do not infer availability from a name.
-- **Relative-path resolution.** Resolve a path against the working directory named in the Environment section rather than assuming the current one.

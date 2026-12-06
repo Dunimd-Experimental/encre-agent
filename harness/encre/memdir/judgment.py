@@ -75,10 +75,25 @@ from encre.logging_config import get_logger
 
 logger = get_logger(__name__)
 
+# ----------------------------------------------------------------------
+# Native memmath kernels (Encre Agent Core, via the _native extension)
+# ----------------------------------------------------------------------
+
+#: The compiled extension is mandatory: every kernel below is the native
+#: implementation (import-time reexport; missing symbols raise on call).
+from encre import native as _native_bridge
+
+_MEMMATH_TOKENIZE = _native_bridge.memmath_tokenize
+_MEMMATH_DF_ADD = _native_bridge.memmath_df_add
+_MEMMATH_DF_REMOVE = _native_bridge.memmath_df_remove
+_MEMMATH_INFO_DENSITY = _native_bridge.memmath_info_density
+
 __all__ = [
+    "REPLAY_SIGNIFICANCE_LO",
     "Experience",
     "MemoryCandidate",
     "SignificanceJudge",
+    "looks_like_correction",
 ]
 
 
@@ -276,6 +291,13 @@ _MAX_MESSAGE_MEMORY = 512
 #: Content shorter than this is never a memory candidate.
 _MIN_CONTENT_CHARS = 8
 
+#: Lower bound of the *edge band*: a rejected experience whose significance
+#: lands in ``[REPLAY_SIGNIFICANCE_LO, threshold)`` is too thin for the
+#: per-turn math to admit but too real to silently forget -- it is handed to
+#: the arbitration funnel (:mod:`encre.memdir.arbitration`) for a model's
+#: second look.  Below this bound the content is genuinely noise.
+REPLAY_SIGNIFICANCE_LO = 0.35
+
 
 # ----------------------------------------------------------------------
 # Statistical CJK lexicon (unsupervised, corpus-derived, no word lists)
@@ -314,9 +336,30 @@ _LEXICON_MIN_INDEPENDENCE = 0.1
 #: first :func:`refresh_lexicon`; the tokenizer then falls back to bigrams.
 _LEXICON_SET: set[str] = set()
 
+#: List view of :data:`_LEXICON_SET` handed to the native tokenizer; order
+#: is irrelevant (the native side builds a set).  Kept in sync by
+#: :func:`refresh_lexicon` via :func:`_sync_lexicon_list`.
+_LEXICON_LIST: list[str] = []
+
 #: Fingerprint of the corpus the current lexicon was built from; repeated
 #: refreshes with an unchanged corpus are skipped entirely.
 _LEXICON_SIG: str = ""
+
+
+def _sync_lexicon_list() -> None:
+    """Mirror :data:`_LEXICON_SET` into the list view used by native calls."""
+    global _LEXICON_LIST
+    _LEXICON_LIST = list(_LEXICON_SET)
+
+
+def _lexicon_list() -> list[str]:
+    """Current statistical lexicon as a list for native kernel calls."""
+    return _LEXICON_LIST
+
+
+# Precompiled CJK run pattern: the lexicon census calls findall per text and
+# fullmatch per assisted word -- the per-word calls dominate.
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 
 
 def refresh_lexicon(texts: Any, assisted: Any = None) -> None:
@@ -354,7 +397,7 @@ def refresh_lexicon(texts: Any, assisted: Any = None) -> None:
     for text in texts:
         if not text:
             continue
-        for run in re.findall(r"[\u4e00-\u9fff]+", text.lower()):
+        for run in _CJK_RUN_RE.findall(text.lower()):
             total_chars += len(run)
             for n in range(1, _LEXICON_STAT_GRAM + 1):
                 for i in range(len(run) - n + 1):
@@ -367,7 +410,7 @@ def refresh_lexicon(texts: Any, assisted: Any = None) -> None:
             return
         for word in assisted:
             w = str(word or "").strip().lower()
-            if 2 <= len(w) <= _LEXICON_MAX_GRAM and re.fullmatch(r"[\u4e00-\u9fff]+", w) and freq.get(w, 0) >= 1:
+            if 2 <= len(w) <= _LEXICON_MAX_GRAM and _CJK_RUN_RE.fullmatch(w) and freq.get(w, 0) >= 1:
                 target.add(w)
 
     # Coverage census: for every gram, the largest count of an (n+1)-gram
@@ -389,6 +432,7 @@ def refresh_lexicon(texts: Any, assisted: Any = None) -> None:
         # Corpus unchanged, but fresh model suggestions still get admitted
         # into the existing word set (validated against the census above).
         _admit_assisted(_LEXICON_SET)
+        _sync_lexicon_list()
         return
     words: set[str] = set()
     for gram, count in freq.items():
@@ -412,6 +456,7 @@ def refresh_lexicon(texts: Any, assisted: Any = None) -> None:
     _admit_assisted(words)
     _LEXICON_SET = words
     _LEXICON_SIG = sig
+    _sync_lexicon_list()
     logger.debug(
         "[memdir.judgment] lexicon refreshed: {} statistical words from {} chars",
         len(words),
@@ -419,7 +464,7 @@ def refresh_lexicon(texts: Any, assisted: Any = None) -> None:
     )
 
 
-def _tokenize(text: str) -> list[str]:
+def _lexicon_tokenize(text: str) -> list[str]:
     """Split text into normalised tokens for distributional statistics.
 
     Lowercases the input and extracts runs of at least two alphanumeric or
@@ -437,33 +482,39 @@ def _tokenize(text: str) -> list[str]:
     Returns:
         List of lowercased token strings.
     """
-    text = text.lower()
-    tokens: list[str] = []
-    tokens.extend(re.findall(r"[A-Za-z0-9_]{2,}", text))
-    for run in re.findall(r"[\u4e00-\u9fff]+", text):
-        pos = 0
-        n = len(run)
-        while pos < n:
-            matched = ""
-            if _LEXICON_SET:
-                for length in range(min(_LEXICON_MAX_GRAM, n - pos), 1, -1):
-                    candidate = run[pos : pos + length]
-                    if candidate in _LEXICON_SET:
-                        matched = candidate
-                        break
-            if matched:
-                tokens.append(matched)
-                pos += len(matched)
-            elif n - pos >= 2:
-                # Un-covered region: keep the legacy bigram granularity so
-                # cold-start behaviour and single-occurrence names still
-                # contribute tokens.
-                tokens.append(run[pos : pos + 2])
-                pos += 2
-            else:
-                tokens.append(run[pos])
-                pos += 1
-    return tokens
+    return _MEMMATH_TOKENIZE(text, _LEXICON_LIST)
+
+
+def _df_update(df: dict[str, int], tokens: Any) -> dict[str, int]:
+    """Add one document share per distinct token to the DF table.
+
+    Mirrors the ``self._msg_df.update(counts.keys())`` step of
+    :meth:`SignificanceJudge._remember_message`.
+
+    Args:
+        df: Current document-frequency table.
+        tokens: Tokens of the message being folded in (duplicates ignored).
+
+    Returns:
+        The updated document-frequency table.
+    """
+    return _MEMMATH_DF_ADD(dict(df), list(tokens))
+
+
+def _df_prune(df: dict[str, int], counts: dict[str, int]) -> dict[str, int]:
+    """Subtract an evicted message's counts from the DF table.
+
+    Entries whose remaining count reaches zero are dropped, mirroring the
+    eviction step of :meth:`SignificanceJudge._remember_message`.
+
+    Args:
+        df: Current document-frequency table.
+        counts: Per-token counts of the evicted message.
+
+    Returns:
+        The updated document-frequency table.
+    """
+    return _MEMMATH_DF_REMOVE(dict(df), dict(counts))
 
 
 #: Content longer than this is truncated when forming a candidate.
@@ -527,6 +578,8 @@ class MemoryCandidate:
     Args:
         content: Refined statement (not raw stream output).
         significance: Aggregate significance in ``[0.0, 1.0]``.
+        confidence: Optional initial belief for internal reorganisation paths.
+            Ordinary candidates omit it and start at the provisional floor.
         reasons: The signals that fired, each with its contribution, e.g.
             ``"user_correction (w=0.85, s=1.00)"``.
         source_refs: Source references (event id / tool call id / message id).
@@ -539,6 +592,7 @@ class MemoryCandidate:
 
     content: str
     significance: float
+    confidence: float | None = None
     reasons: list[str] = field(default_factory=list)
     source_refs: list[str] = field(default_factory=list)
     suggested_type: str = "episode"
@@ -551,6 +605,7 @@ class MemoryCandidate:
         return {
             "content": self.content,
             "significance": self.significance,
+            "confidence": self.confidence,
             "reasons": list(self.reasons),
             "source_refs": list(self.source_refs),
             "suggested_type": self.suggested_type,
@@ -565,6 +620,11 @@ class MemoryCandidate:
         return cls(
             content=str(data.get("content", "")),
             significance=float(data.get("significance", 0.0)),
+            confidence=(
+                float(data["confidence"])
+                if data.get("confidence") is not None
+                else None
+            ),
             reasons=[str(r) for r in (data.get("reasons") or [])],
             source_refs=[str(r) for r in (data.get("source_refs") or [])],
             suggested_type=str(data.get("suggested_type", "episode")),
@@ -601,6 +661,13 @@ class SignificanceJudge:
             one; it is not used for retrieval (the facade has none).
         weights: Optional per-signal weight overrides.  Unknown keys are
             ignored; known keys not supplied keep their default.
+        replay_sink: Optional callable ``(experience, significance)`` -- the
+            arbitration funnel's producer door
+            (:meth:`~encre.memdir.arbitration.ArbitrationQueue.enqueue_replay`).
+            When a *user message* is rejected with a significance inside the
+            edge band ``[REPLAY_SIGNIFICANCE_LO, threshold)``, it is handed
+            here for a model's second look instead of being silently
+            forgotten.  Sink failures are logged, never raised.
     """
 
     #: Signals recognised by :meth:`judge`.
@@ -617,6 +684,7 @@ class SignificanceJudge:
         verifier: Any = None,
         memory_system: Any = None,
         weights: dict[str, float] | None = None,
+        replay_sink: Any = None,
     ) -> None:
         self.threshold = float(threshold)
         self._recall_engine = recall_engine
@@ -627,6 +695,8 @@ class SignificanceJudge:
         # Retained only so existing constructors keep working; retrieval no
         # longer flows through the file facade.
         self._memory_system = memory_system
+        # The arbitration funnel's producer door (see the class docstring).
+        self._replay_sink = replay_sink
         self._weights: dict[str, float] = dict(DEFAULT_WEIGHTS)
         if weights:
             for key, value in weights.items():
@@ -747,6 +817,8 @@ class SignificanceJudge:
             self.record(experience)
             if candidate is not None:
                 out.append(candidate)
+            else:
+                self._maybe_replay(experience)
         return out
 
     def record(self, experience: Experience) -> None:
@@ -766,6 +838,32 @@ class SignificanceJudge:
         per_session = self._session_fingerprints.setdefault(experience.session_id, {})
         fingerprint = _fingerprint(text)
         per_session[fingerprint] = per_session.get(fingerprint, 0) + 1
+
+    def _maybe_replay(self, experience: Experience) -> None:
+        """Hand a rejected edge-band user message to the arbitration funnel.
+
+        Only user messages are eligible (tool noise never deserves a second
+        look), and only inside ``[REPLAY_SIGNIFICANCE_LO, threshold)`` --
+        below the band the content is genuinely noise, above it the judge
+        already admitted it.  The scorer is pure offline math, so this costs
+        one extra pass only on the rejected path.  Fully exception-isolated:
+        the funnel is an optimisation, never a judgement dependency.
+
+        Args:
+            experience: The rejected experience.
+        """
+        sink = self._replay_sink
+        if sink is None or experience is None:
+            return
+        if str(experience.kind or "") not in ("user_message", "user"):
+            return
+        try:
+            signals, _ = self._score(experience)
+            significance = self._aggregate(signals)
+            if REPLAY_SIGNIFICANCE_LO <= significance < self.threshold:
+                sink(experience, significance)
+        except Exception:
+            logger.debug("[judge] replay hand-off failed", exc_info=True)
 
     # ------------------------------------------------------------------
     # Signal scoring
@@ -812,35 +910,19 @@ class SignificanceJudge:
         first mention scores high; stock phrases drain towards zero as the
         rolling history fills.
         """
-        unique = set(tokens)
-        if len(tokens) < 4 or not unique:
-            return 0.0
-        n = len(self._msg_counters) + 1
-        max_idf = math.log(n + 1)
-        if max_idf <= 0.0:
-            return 0.0
-        idf_sum = sum(math.log((n + 1) / (self._msg_df.get(token, 0) + 1)) for token in unique)
-        density = (idf_sum / len(unique)) / max_idf
-        if density < 0.7:
-            return 0.0
-        # The normalised density itself is the signal strength: no second
-        # mapping, so a 0.9-density message keeps 90% of the weight.
-        return min(1.0, density)
+        return _MEMMATH_INFO_DENSITY(
+            tokens, dict(self._msg_df), len(self._msg_counters)
+        )
 
     def _remember_message(self, tokens: list[str]) -> None:
         """Fold one message into the rolling distributional history."""
         counts = Counter(tokens)
         norm = math.sqrt(sum(v * v for v in counts.values()))
         self._msg_counters.append((counts, norm))
-        self._msg_df.update(counts.keys())
+        self._msg_df = _df_update(self._msg_df, counts.keys())
         while len(self._msg_counters) > _MAX_MESSAGE_MEMORY:
             old, _ = self._msg_counters.popleft()
-            for token in old:
-                remaining = self._msg_df.get(token, 0) - old[token]
-                if remaining > 0:
-                    self._msg_df[token] = remaining
-                else:
-                    self._msg_df.pop(token, None)
+            self._msg_df = _df_prune(self._msg_df, old)
 
     def _score(self, experience: Experience) -> tuple[dict[str, float], dict[str, str]]:
         """Return ``({signal: score}, {signal: explanation})`` for one experience."""
@@ -878,7 +960,7 @@ class SignificanceJudge:
 
         rule = experience.kind in _USER_KINDS
         if rule:
-            tokens = _tokenize(text)
+            tokens = _lexicon_tokenize(text)
             assertion = self._assertion_score(tokens)
             if assertion > 0.0:
                 scores["standing_assertion"] = assertion
@@ -1132,6 +1214,7 @@ class SignificanceJudge:
         candidate = self.judge(experience)
         self.record(experience)
         if candidate is None:
+            self._maybe_replay(experience)
             return
         self.publish_candidate(self._attached_bus, candidate)
 
@@ -1354,3 +1437,23 @@ def _unwrap_event_payload(payload: dict[str, Any]) -> dict[str, Any]:
 def _matches(text: str, patterns: tuple[str, ...]) -> bool:
     """Return ``True`` when ``text`` matches any regex in ``patterns``."""
     return any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
+
+
+def looks_like_correction(text: str) -> bool:
+    """Whether ``text`` reads as a correction or constraint from the user.
+
+    Exposes the *same* pattern set the significance judge uses for its
+    ``user_correction`` signal, so the turn-outcome binder and the memory
+    judge agree on one definition of "the user corrected me" instead of two
+    drifting ones.  An empty or whitespace-only prompt is never a correction.
+
+    Args:
+        text: The user's new prompt.
+
+    Returns:
+        ``True`` when a correction/constraint phrase is present.
+    """
+    lowered = str(text or "").strip().lower()
+    if not lowered:
+        return False
+    return _matches(lowered, _CORRECTION_PATTERNS)

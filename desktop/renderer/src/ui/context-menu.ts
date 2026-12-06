@@ -1,3 +1,25 @@
+/**
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ * 
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Context Menu — positioning helpers + unified declarative component.
 //
@@ -16,6 +38,7 @@
 
 import { hideAnimated, showAnimated } from "./animate.js";
 import { registerSurface, unregisterSurface } from "../core/scope.js";
+import { escapeQuotes as escAttr } from "../core/text.js";
 
 const FLOAT_MARGIN = 8;
 export { FLOAT_MARGIN };
@@ -143,7 +166,7 @@ export function hideContextMenu(menu: HTMLElement): void {
 // reasons: (1) the terminal and code-editor panes paint an opaque canvas over
 // their own background, so a background painted on the target would never
 // show; (2) the in-place row reconcilers (Session.render → patchRow) rewrite
-// the whole `class` attribute, which used to wipe a class-based highlight
+// the whole `class` attribute, which would wipe a class-based highlight
 // while the menu was still open. The overlay tracks the target's box every
 // frame — the list can scroll or stream underneath it — and disappears the
 // moment the target leaves the DOM or the menu closes.
@@ -205,8 +228,6 @@ function followTarget(): void {
  * previous target is cleared first and the new target is marked, so the
  * highlighted container always tracks the open menu. `opts.onClose` fires once
  * the menu hides (item click, outside click, outside right-click or Esc).
- *
- * The 3-argument signature is unchanged for existing callers.
  */
 export function showContextMenu(
   menu: HTMLElement,
@@ -342,12 +363,12 @@ export function contextMenuItemHtml(spec: ContextMenuItemSpec): string {
   ]
     .filter(Boolean)
     .join(" ");
-  const icon = spec.icon ? `<i class="lucide lucide-sm" data-lucide="${escAttr(spec.icon)}"></i>` : "";
+  // Every row reserves the same leading icon slot, so labels stay aligned
+  // whether or not the caller supplied a glyph (VS Code-style indentation).
+  const icon = spec.icon
+    ? `<i class="lucide lucide-sm" data-lucide="${escAttr(spec.icon)}"></i>`
+    : `<span class="context-menu-icon-spacer" aria-hidden="true"></span>`;
   return `<div class="${cls.join(" ")}" ${attrs}>${icon}<span>${spec.label ?? ""}</span></div>`;
-}
-
-function escAttr(v: string): string {
-  return v.replace(/"/g, "&quot;");
 }
 
 /**
@@ -425,9 +446,8 @@ export function clearContextTargets(): void {
     _followRaf = 0;
   }
   _overlayEl?.classList.remove("visible");
-  // Defensive sweep: earlier builds marked the target with a class on the
-  // element itself. Drop any that are still lying around so no stale
-  // highlight survives the switch to the overlay.
+  // Defensive sweep: remove any stray `.context-target` class still present on
+  // an element, so no stale highlight can survive alongside the overlay.
   document.querySelectorAll<HTMLElement>(".context-target").forEach((el) => {
     el.classList.remove("context-target");
   });

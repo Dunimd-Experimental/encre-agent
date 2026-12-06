@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,16 +25,12 @@ from __future__ import annotations
 
 """Synchronous scan-to-configure (QR code onboard) flow for QQ Bot.
 
-Attribution: inspired by the Hermes Agent project
-(https://github.com/NousResearch/hermes-agent.git).
-
 This module lets a first-time Encre operator obtain QQ Bot credentials
 without ever touching the QQ Open Platform web console. A human scans a
 QR code with the QQ mobile app; the portal binds their existing bot to the
 session and hands the ``client_secret`` back encrypted. The encrypted
 secret is decryptable only by the CLI process, because the AES-256 key is
-generated locally and sent up front (see
-:mod:`ea_connector_qqbot.crypto`).
+generated locally and sent up front (see :mod:`ea_connector_qqbot.crypto`).
 
 Unlike the rest of the gateway layer, this module is deliberately
 synchronous. It runs from an interactive terminal during setup, not inside
@@ -59,8 +55,6 @@ Public API:
     :func:`qr_register`
     :func:`build_connect_url`
     :class:`BindStatus`
-
-Reference: https://bot.q.qq.com/wiki/develop/api-v2/
 """
 
 import logging
@@ -170,8 +164,7 @@ def _create_bind_task(timeout: float = ONBOARD_API_TIMEOUT) -> Tuple[str, str]:
     Generates a fresh AES-256 key locally, posts it to the portal's
     ``create_bind_task`` endpoint, and returns the assigned ``task_id``
     together with the key. The key must be retained by the caller because it
-    is the only material that can later decrypt
-    ``bot_encrypt_secret``.
+    is the only material that can later decrypt ``bot_encrypt_secret``.
 
     Sequence:
 
@@ -264,10 +257,9 @@ def _poll_bind_result(
 def build_connect_url(task_id: str) -> str:
     """Build the QR code target URL for *task_id*.
 
-    URL-encodes the task ID and substitutes it into
-    :const:`QR_URL_TEMPLATE`. The resulting page is meant to be opened by
-    the QQ mobile app after a camera scan, where the operator confirms the
-    bot binding.
+    URL-encodes the task ID and substitutes it into :const:`QR_URL_TEMPLATE`.
+    The resulting page is meant to be opened by the QQ mobile app after a
+    camera scan, where the operator confirms the bot binding.
 
     Encoding matters: the portal keys the bind task by this exact string, so
     any character the task ID contributes (such as ``&`` or ``?``) must be
@@ -336,7 +328,7 @@ def qr_register(timeout_seconds: int = 600) -> Optional[dict]:
     deadline = time.monotonic() + timeout_seconds
 
     for refresh_count in range(_MAX_REFRESHES + 1):
-        # Create bind task
+        # Issue a fresh bind task for this refresh attempt.
         try:
             task_id, aes_key = _create_bind_task()
         except Exception as exc:
@@ -345,7 +337,7 @@ def qr_register(timeout_seconds: int = 600) -> Optional[dict]:
 
         url = build_connect_url(task_id)
 
-        # Display QR code + URL
+        # Present the code (or its URL) to the operator.
         print()
         if _render_qr(url):
             print(f"  Scan the QR code above, or open this URL directly:\n  {url}")
@@ -354,7 +346,7 @@ def qr_register(timeout_seconds: int = 600) -> Optional[dict]:
             print("  Tip: pip install qrcode  to display a scannable QR code here")
         print()
 
-        # Poll loop
+        # Keep polling until the operator scans or the overall budget runs out.
         while time.monotonic() < deadline:
             try:
                 status, app_id, encrypted_secret, user_openid = _poll_bind_result(task_id)
@@ -376,7 +368,7 @@ def qr_register(timeout_seconds: int = 600) -> Optional[dict]:
 
             if status == BindStatus.EXPIRED:
                 if refresh_count >= _MAX_REFRESHES:
-                    logger.warning("[QQBot onboard] QR code expired %d times 鈥?giving up", _MAX_REFRESHES)
+                    logger.warning("[QQBot onboard] QR code expired %d times —giving up", _MAX_REFRESHES)
                     return None
                 print(f"\n  QR code expired, refreshing... ({refresh_count + 1}/{_MAX_REFRESHES})")
                 break  # next for-loop iteration creates a new task

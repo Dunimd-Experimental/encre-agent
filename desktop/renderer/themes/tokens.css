@@ -23,35 +23,146 @@
  * list; nothing else should need to know the file names. */
 
 @import "ink.css";
-@import "spring.css";
-@import "autumn.css";
-@import "winter.css";
-@import "honey.css";
-@import "grass.css";
-@import "sky.css";
-@import "sunset.css";
+@import "song.css";
+@import "indigo.css";
+@import "zhu.css";
 
 /* ── Mode-level interaction surfaces (NOT skin-dependent) ───────────
-   Hover and selection plates are neutral ink/paper overlays. They are
-   shared by the main window and the tray popup and never carry a skin
-   tint: a tinted plate over the universal neutral paper is what made
-   hovering a control look like a coloured blob, in every skin and in
-   both modes. Skin identity stays on accents, text and borders.
+   Hover and selection plates are neutral ink/paper overlays, shared by
+   the main window and the tray.
 
-   Ladder (hover < right-click target < selected). */
+   --bg-hover is a TRANSLUCENT wash, not an opaque grey step.  The old
+   opaque values (#f0f0f0 light / #222222 dark) were byte-identical to
+   --bg-tertiary, which broke hover both ways: zero contrast on any
+   raised surface (the wash equalled the plate underneath it) and a hard
+   grey chip pasted onto paper in the other direction — most jarring over
+   the tinted skins, whose paper is warm or cool rather than neutral, so
+   a fixed grey rectangle read as a foreign object.  A low-alpha black/
+   white overlay instead tints WHATEVER surface it lands on, so one
+   token stays correct on paper, chassis and raised plates across all
+   eight skins, and the wash keeps its "faintest step" rank below
+   --item-target-bg and --item-selected-bg. */
+/* --focus-ring is the keyboard-focus ring.  Its colour comes from the
+   skin: every themes/<skin>.css sets --focus-ring (and the soft
+   --focus-ring-halo) inside its own light and dark blocks, so clicking a
+   control outlines it in a shade of the current theme, never in a fixed
+   blue.
+   The ring is NOT --accent, though.  Every skin's --warning is amber
+   (hue 36-42°) and zhu's vermilion accent sits close to it, so a raw
+   accent ring would read as a permanently stuck alert frame in the warm
+   skin.  Each skin therefore keeps its accent hue in light mode but
+   deepens/saturates it, and in dark mode lifts it and rotates away from
+   that skin's own warning.  ink is neutral, so it gets a quiet indigo.
+   Every value clears 4.5:1 against the skin's own paper (measured
+   ring/paper: light 4.61-6.32:1, dark 6.60-12.39:1).  The two blocks
+   below are only the fallback for a page with no data-skin yet (before
+   the skin is restored); they follow --accent. */
+/* ── Surface roles ───────────────────────────────────────────────────
+   --bg-primary is the CONTENT PAPER: chat, settings, the session panels
+   and editors. It stays white / near-black in every skin. The chassis and
+   control ramp are separate so a theme can tint the window frame without
+   dyeing the reading surface. Every skin overrides the --surface-* and
+   --seg-* steps in its own file; the values below are the fallbacks. */
+:root[data-theme="light"] {
+  --paper-primary: #ffffff;
+  --surface-chassis: #f5f5f5;
+  --surface-secondary: #f5f5f5;
+  --surface-input: #ffffff;
+  --surface-tertiary: #f0f0f0;
+  --bg-primary: var(--paper-primary);
+  --bg-secondary: var(--surface-secondary);
+  --bg-input: var(--surface-input);
+  --bg-tertiary: var(--surface-tertiary);
+  --seg-bg: var(--seg-track, var(--surface-tertiary));
+  --seg-active-bg: var(--seg-pill, var(--paper-primary));
+  --seg-text: var(--seg-inactive-text, var(--text-muted));
+  --seg-text-hover: var(--seg-hover-text, var(--text-primary));
+  --seg-active-text: var(--seg-active-text-color, var(--text-primary));
+  --shadow-sm: var(--elev-sm, 0 1px 3px rgba(0, 0, 0, 0.06));
+  --shadow-md: var(--elev-md, 0 4px 12px rgba(0, 0, 0, 0.08));
+  --shadow-lg: var(--elev-lg, 0 8px 30px rgba(0, 0, 0, 0.12));
+  --shadow-xl: var(--elev-xl, 0 16px 48px rgba(0, 0, 0, 0.16));
+  /* User message bubble: a neutral step above the content paper so it stays
+     visible in every skin. Concrete colors, never a colour-mix chain, so a
+     missing token can never resolve to a transparent bubble. */
+  --bubble-bg: #ececec;
+  /* Glass fallbacks for skins that do not declare their own ramp. The ink
+     skin overrides every one of these; anything else still gets a sane
+     material instead of a transparent surface on the first frame. */
+  --glass-tint: rgba(252, 252, 252, 0.45);
+}
+
+:root[data-theme="dark"] {
+  --paper-primary: #0e0e0e;
+  --surface-chassis: #1a1a1a;
+  --surface-secondary: #1a1a1a;
+  --surface-input: #1f1f1f;
+  --surface-tertiary: #222222;
+  --bg-primary: var(--paper-primary);
+  --bg-secondary: var(--surface-secondary);
+  --bg-input: var(--surface-input);
+  --bg-tertiary: var(--surface-tertiary);
+  --seg-bg: var(--seg-track, var(--surface-secondary));
+  --seg-active-bg: var(--seg-pill, var(--surface-tertiary));
+  --seg-text: var(--seg-inactive-text, var(--text-muted));
+  --seg-text-hover: var(--seg-hover-text, var(--text-primary));
+  --seg-active-text: var(--seg-active-text-color, var(--text-primary));
+  --shadow-sm: var(--elev-sm, 0 1px 3px rgba(0, 0, 0, 0.12));
+  --shadow-md: var(--elev-md, 0 4px 12px rgba(0, 0, 0, 0.15));
+  --shadow-lg: var(--elev-lg, 0 8px 30px rgba(0, 0, 0, 0.25));
+  --shadow-xl: var(--elev-xl, 0 16px 48px rgba(0, 0, 0, 0.40));
+  --bubble-bg: #242424;
+  --glass-tint: rgba(28, 28, 28, 0.52);
+}
+
 html:root[data-theme="light"] {
-  /* Light plates sit on a near-white paper, so the overlay steps are
-     deliberately deeper than the dark-mode ones: at 4.5% they were
-     indistinguishable from the paper in the ink skin. */
-  --bg-hover: rgba(0, 0, 0, 0.07);
-  --bg-modifier-hover: rgba(0, 0, 0, 0.10);
-  --item-target-bg: rgba(0, 0, 0, 0.09);
-  --item-selected-bg: rgba(0, 0, 0, 0.12);
+  --bg-hover: rgba(0, 0, 0, 0.045);
+  --bg-modifier-hover: rgba(0, 0, 0, 0.09);
+  --item-target-bg: rgba(0, 0, 0, 0.04);
+  --item-selected-bg: rgba(0, 0, 0, 0.06);
+  --focus-ring: var(--focus-ring-accent, var(--accent));
+  --focus-ring-halo: var(--focus-ring-halo-accent, var(--accent-light));
 }
 
 html:root[data-theme="dark"] {
-  --bg-hover: rgba(255, 255, 255, 0.06);
-  --bg-modifier-hover: rgba(255, 255, 255, 0.09);
-  --item-target-bg: rgba(255, 255, 255, 0.08);
-  --item-selected-bg: rgba(255, 255, 255, 0.11);
+  --bg-hover: rgba(255, 255, 255, 0.07);
+  --bg-modifier-hover: rgba(255, 255, 255, 0.14);
+  --item-target-bg: rgba(255, 255, 255, 0.055);
+  --item-selected-bg: rgba(255, 255, 255, 0.08);
+  --focus-ring: var(--focus-ring-accent, var(--accent));
+  --focus-ring-halo: var(--focus-ring-halo-accent, var(--accent-light));
+}
+
+/* Control-level semantics: foreground on accent/error fills and the shared
+   raised-surface shadow. Both are theme-overridable, so no control owns a
+   private colour. */
+html:root {
+  --control-on-accent: var(--accent-contrast, #fff);
+  --control-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+}
+html:root[data-theme="dark"] {
+  --control-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+
+/* ── Semantic status colours — the ONE vocabulary for "what state is this in" ──
+   Four intents, one colour each. Every status indicator, dot, badge, pill and
+   chart series in the app MUST read one of these tokens instead of a literal
+   hex, so a state reads the same way everywhere and follows the active skin.
+
+     --success  green   task executing / completed / healthy
+     --warning  amber   needs the user's attention or action (the "orange/yellow"
+                        dot); also the caution/degraded state
+     --info     blue    selected / informational / neutral in-progress hint
+     --error    red     failure / danger / destructive
+
+   --success / --warning / --error are hue-tuned per skin (themes/<skin>.css)
+   so they sit right against that skin's paper. --info is a fixed blue that
+   does not shift with the skin hue, so it stays a consistent "informational"
+   cue across all eight skins; both modes are set below. Consume via
+   .badge-success / -warning / -info / -error or color-mix(...) for tints. */
+html:root[data-theme="light"] {
+  --info: var(--info-accent, hsl(212 72% 42%));
+}
+html:root[data-theme="dark"] {
+  --info: var(--info-accent, hsl(212 80% 62%));
 }

@@ -1,25 +1,28 @@
-# ea-skill-obsidian-bases
+# Obsidian Bases
 
-EA (Encre Agent) system-default skill package.
+Creates and edits Obsidian Bases (`.base` files) — views, filters, formulas, and summaries.
 
-| Field | Value |
-| --- | --- |
-| Skill | `obsidian-bases` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Obsidian Bases are declarative database views over your vault. This skill builds and validates them:
 
-```
-ea-skill-obsidian-bases/
-  pyproject.toml
-  ea_skill_obsidian_bases/
-    __init__.py
-    plugin.py
-    skills/
-      obsidian-bases/   # SKILL.md + references/assets
-```
+1. Create the file with valid YAML.
+2. Define the **scope filters** (tag / folder / property / date).
+3. Add **formulas** (computed properties).
+4. Configure **views** (table / cards / list / map, with ordering).
+5. Validate the YAML — no syntax errors, all referenced properties and formulas exist, and common issues fixed (unquoted special YAML chars, mismatched quotes, referencing `formula.X` without defining `X`).
+6. Test in Obsidian.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Global filters apply to all views; a single filter string or a recursive filter object with exactly one key (`and`/`or`/`not`). Formula properties can be shared across views with display names and settings, plus custom summary formulas.
+
+## How to use
+
+Trigger it when the user wants to create or edit an Obsidian Base. Follow the create → scope → formulas → views → validate → test workflow.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; requires Obsidian with the Bases feature.

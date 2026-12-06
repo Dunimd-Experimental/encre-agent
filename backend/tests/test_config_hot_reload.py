@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,7 +23,7 @@
 
 from __future__ import annotations
 
-"""P1.6 -- configuration hot reload.
+"""Configuration hot reload end-to-end tests.
 
 These tests exercise the **real** runtime: a real
 :class:`~encre.loop.runner.EncreLoop`, a real
@@ -87,7 +87,11 @@ class _ScriptedBackend(BaseBackend):
     """A real backend that scripts a deterministic stream per request."""
 
     def __init__(self, text: str = "reloaded") -> None:
-        """Store the scripted reply text and zero the call and close counters."""
+        """Store the scripted reply text and zero the call and close counters.
+
+        Args:
+            text: The message streamed on every chat() call.
+        """
         self.text = text
         self.chat_calls = 0
         self.closed = 0
@@ -103,21 +107,48 @@ class _ScriptedBackend(BaseBackend):
         enable_caching: bool = False,
         cache_edits_state: Any = None,
     ):
-        """Count the call and stream the scripted text followed by a stop finish."""
+        """Count the call and stream the scripted text followed by a stop finish.
+
+        Args:
+            messages: The conversation sent to the backend; ignored by the script.
+            tools: Tool schemas; ignored by the script.
+            tool_choice: Tool selection mode; ignored by the script.
+            temperature: Sampling temperature; ignored by the script.
+            max_tokens: Token budget; ignored by the script.
+            stream: Whether to stream; ignored by the script.
+            enable_caching: Prompt-caching flag; ignored by the script.
+            cache_edits_state: Cache edit state; ignored by the script.
+
+        Yields:
+            BackendText: The scripted reply text.
+            BackendFinish: A stop finish carrying a minimal usage payload.
+        """
         self.chat_calls += 1
         yield BackendText(text=self.text)
         yield BackendFinish(reason="stop", usage={"input_tokens": 1, "output_tokens": 1})
 
     def supports_tool_calling(self) -> bool:
-        """Advertise full tool-calling support."""
+        """Advertise full tool-calling support.
+
+        Returns:
+            bool: Always True, so the loop routes tool calls to this backend.
+        """
         return True
 
     def context_window_size(self) -> int:
-        """Report a one-million-token context window."""
+        """Report a one-million-token context window.
+
+        Returns:
+            int: The 1_000_000-token window the loop uses for budgeting.
+        """
         return 1_000_000
 
     def supports_prompt_caching(self) -> bool:
-        """Report that prompt caching is unavailable."""
+        """Report that prompt caching is unavailable.
+
+        Returns:
+            bool: Always False, so the loop never requests cached prefixes.
+        """
         return False
 
     async def aclose(self) -> None:
@@ -133,7 +164,11 @@ class _WedgedRulesLoader:
     """
 
     def clear_cache(self) -> None:
-        """Always fail, simulating a rules cache that cannot be flushed."""
+        """Always fail, simulating a rules cache that cannot be flushed.
+
+        Raises:
+            RuntimeError: Always, to force the reload's rules surface to fail.
+        """
         raise RuntimeError("rules cache is wedged")
 
 
@@ -150,7 +185,14 @@ class _CountingReflow:
 
 
 def _config(**overrides: Any) -> EncreConfig:
-    """A minimal real configuration for an isolated run."""
+    """A minimal real configuration for an isolated run.
+
+    Args:
+        **overrides: Field overrides merged over the minimal defaults.
+
+    Returns:
+        EncreConfig: A configuration that runs without touching a real provider.
+    """
     base: dict[str, Any] = {
         "model": "reload-model",
         "backend_type": "openai",
@@ -169,7 +211,15 @@ def _config(**overrides: Any) -> EncreConfig:
 
 @pytest.fixture
 def data_root(tmp_path, monkeypatch):
-    """Isolate the encrypted data root to ``tmp_path``."""
+    """Isolate the encrypted data root to ``tmp_path``.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Yields:
+        pathlib.Path: The redirected data directory.
+    """
     monkeypatch.setenv("ENCRE_DATA_DIR", str(tmp_path / "data"))
     return tmp_path / "data"
 
@@ -180,7 +230,16 @@ def _loop(
     *,
     skill_registry: EncreSkillRegistry | None = None,
 ) -> EncreLoop:
-    """Build a real loop whose backend is the scripted stream."""
+    """Build a real loop whose backend is the scripted stream.
+
+    Args:
+        data_root: The isolated data directory.
+        config: Optional configuration; a minimal one is used when omitted.
+        skill_registry: Optional skill registry; a fresh one is used when omitted.
+
+    Returns:
+        EncreLoop: A loop wired to the scripted backend.
+    """
     cfg = config if config is not None else _config()
     with patch("encre.loop.create_backend", return_value=_ScriptedBackend()):
         return EncreLoop(
@@ -192,7 +251,17 @@ def _loop(
 
 
 def _write_skill(workspace, name: str, description: str, body: str):
-    """Create ``<workspace>/.encre/skills/<name>/SKILL.md``."""
+    """Create ``<workspace>/.encre/skills/<name>/SKILL.md``.
+
+    Args:
+        workspace: The workspace directory that receives the skill tree.
+        name: The skill directory name.
+        description: The skill description written into the front matter.
+        body: The markdown body written after the front matter.
+
+    Returns:
+        pathlib.Path: The created SKILL.md file.
+    """
     skill_dir = workspace / ".encre" / "skills" / name
     skill_dir.mkdir(parents=True, exist_ok=True)
     path = skill_dir / "SKILL.md"
@@ -209,7 +278,12 @@ def _write_skill(workspace, name: str, description: str, body: str):
 
 
 def test_config_fingerprint_tracks_content_not_identity():
-    """Two equal configurations share a fingerprint; a changed one does not."""
+    """Two equal configurations share a fingerprint; a changed one does not.
+
+    Raises:
+        AssertionError: If equal configs differ in fingerprint, a changed config
+        matches, or ``None`` does not fingerprint to the empty string.
+    """
     first = _config(model="same")
     second = _config(model="same")
 
@@ -225,6 +299,10 @@ def test_config_fingerprint_ignores_api_key_ciphertext():
     ``to_dict`` encrypts ``api_key`` with a fresh AES-GCM nonce every call, so
     a fingerprint taken over the encrypted form would report a change on every
     reload of an unchanged configuration.
+
+    Raises:
+        AssertionError: If the ciphertext differs for the same key, or the
+        fingerprint does not ignore the ciphertext while still separating keys.
     """
     config = _config(api_key="sk-not-a-real-key")
 
@@ -247,7 +325,15 @@ def test_config_fingerprint_ignores_api_key_ciphertext():
 
 
 def _sampling_config(**overrides: Any) -> EncreConfig:
-    """A configuration whose active model carries sampling overrides."""
+    """A configuration whose active model carries sampling overrides.
+
+    Args:
+        **overrides: Field overrides merged over the minimal defaults.
+
+    Returns:
+        EncreConfig: A config whose single model entry sets temperature, top_p,
+        and top_k explicitly.
+    """
     base: dict[str, Any] = {
         "backend_type": "openai",
         "api_key": "sk-not-a-real-key",
@@ -280,6 +366,12 @@ def test_loop_initial_backend_receives_sampling_overrides(data_root):
     Relays that force-require ``temperature`` / ``top_p`` / ``top_k`` reject
     every turn when these never reach ``backend.sampling_overrides`` -- the
     rebuild-on-settings-change path alone is not enough.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If the captured backend kwargs lack the sampling values.
     """
     cfg = _sampling_config()
     captured: dict[str, Any] = {}
@@ -299,9 +391,16 @@ def test_loop_initial_backend_receives_sampling_overrides(data_root):
 def test_loop_initial_backend_ignores_stale_backend_kwargs_sampling(data_root):
     """Model-level sampling wins over a stale backend_kwargs copy.
 
-    ``backend_kwargs`` may still carry a legacy ``temperature`` key from an
-    old config; spreading it after the explicit sampling kwargs would both
+    ``backend_kwargs`` may still carry a stale ``temperature`` key from an
+    older config; spreading it after the explicit sampling kwargs would both
     collide (TypeError) and shadow the authoritative per-model value.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If the stale backend_kwargs temperature shadows the
+        model-level sampling value.
     """
     cfg = _sampling_config(backend_kwargs={"temperature": 0.3})
     captured: dict[str, Any] = {}
@@ -322,7 +421,15 @@ def test_loop_initial_backend_ignores_stale_backend_kwargs_sampling(data_root):
 
 
 def test_reload_puts_the_new_config_in_force(data_root):
-    """The configuration is swapped on the loop and on its session."""
+    """The configuration is swapped on the loop and on its session.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If the reload does not swap the config on both objects,
+        or the report does not describe a genuine change.
+    """
     loop = _loop(data_root)
     original = loop.config
     new = _config(model="reload-model-v2")
@@ -341,7 +448,15 @@ def test_reload_puts_the_new_config_in_force(data_root):
 
 
 def test_reload_without_an_argument_re_applies_the_held_config(data_root):
-    """``reload()`` with no argument is the "re-read my files" case."""
+    """``reload()`` with no argument is the "re-read my files" case.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If the no-argument reload does not keep the held config
+        or reports a spurious change.
+    """
     loop = _loop(data_root)
     held = loop.config
 
@@ -353,7 +468,14 @@ def test_reload_without_an_argument_re_applies_the_held_config(data_root):
 
 
 def test_reload_reports_no_change_for_an_equivalent_config(data_root):
-    """A different object with the same content is not a change."""
+    """A different object with the same content is not a change.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If reloading an equivalent config reports a change.
+    """
     loop = _loop(data_root)
     loop.reload(_config(model="v2"))
 
@@ -368,6 +490,12 @@ def test_reload_does_not_swap_the_backend(data_root):
 
     A turn in flight streams through this object, so replacing it would tear
     the stream down -- that is ``EncreAgent.rebuild_backend()``'s job.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If a reload replaces the backend client.
     """
     loop = _loop(data_root)
     backend = loop.backend
@@ -383,7 +511,14 @@ def test_reload_does_not_swap_the_backend(data_root):
 
 
 def test_reload_re_derives_the_mode_profile_and_tool_set(data_root):
-    """A stale profile / tool set is replaced by the freshly derived one."""
+    """A stale profile / tool set is replaced by the freshly derived one.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If the profile or tool set is not re-derived on reload.
+    """
     from encre.modes.mode_profiles import get_mode_profile
 
     loop = _loop(data_root)
@@ -398,7 +533,15 @@ def test_reload_re_derives_the_mode_profile_and_tool_set(data_root):
 
 
 def test_reload_re_resolves_thinking_and_drops_the_prompt_cache(data_root):
-    """Thinking config and the memoised system prompt are both refreshed."""
+    """Thinking config and the memoised system prompt are both refreshed.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If thinking config is not re-resolved or the prompt
+        cache is not dropped on reload.
+    """
     loop = _loop(data_root)
     sentinel = object()
     loop._thinking_config = sentinel
@@ -413,7 +556,14 @@ def test_reload_re_resolves_thinking_and_drops_the_prompt_cache(data_root):
 
 
 def test_reload_clears_the_rules_cache(data_root):
-    """Rule files are re-read from disk on the next prompt build."""
+    """Rule files are re-read from disk on the next prompt build.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If the rules cache is not emptied on reload.
+    """
     loop = _loop(data_root)
     loop._rules_loader._cache["global"] = ((1,), [])
 
@@ -423,7 +573,16 @@ def test_reload_clears_the_rules_cache(data_root):
 
 
 def test_reload_re_reads_an_edited_skill(data_root, tmp_path):
-    """An edited ``SKILL.md`` replaces the definition already registered."""
+    """An edited ``SKILL.md`` replaces the definition already registered.
+
+    Args:
+        data_root: The isolated data directory.
+        tmp_path: Pytest temporary directory holding the workspace.
+
+    Raises:
+        AssertionError: If the edited skill body or description is not picked up,
+        or the reload does not report exactly one skill re-read.
+    """
     workspace = tmp_path / "ws"
     skill_file = _write_skill(workspace, "reload-probe", "before", "body-before")
 
@@ -453,7 +612,14 @@ def test_reload_re_reads_an_edited_skill(data_root, tmp_path):
 
 
 def test_reload_re_pushes_learned_policies_on_every_call(data_root):
-    """The learned permission policies are re-pushed, once per reload."""
+    """The learned permission policies are re-pushed, once per reload.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If the policy reflow is not refreshed once per reload.
+    """
     loop = _loop(data_root)
     reflow = _CountingReflow()
     loop._policy_reflow = reflow
@@ -475,6 +641,14 @@ def test_reload_is_idempotent(data_root, tmp_path):
     The surfaces are derived, so the second call must leave the same state --
     in particular the skill re-scan must replace the definition rather than
     register a second copy of it.
+
+    Args:
+        data_root: The isolated data directory.
+        tmp_path: Pytest temporary directory holding the workspace.
+
+    Raises:
+        AssertionError: If the second reload diverges, duplicates the skill, or
+        reports a change.
     """
     workspace = tmp_path / "ws"
     _write_skill(workspace, "reload-probe", "stable", "body")
@@ -503,7 +677,15 @@ def test_reload_is_idempotent(data_root, tmp_path):
 
 
 def test_reload_is_audited_on_the_append_only_backbone(data_root):
-    """The reload lands in the ledger with its outcome."""
+    """The reload lands in the ledger with its outcome.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If the reload is not audited once with the expected
+        kind, session id, fingerprint, change flag, surfaces, and warnings.
+    """
     loop = _loop(data_root)
     seen: list[Any] = []
     loop.event_bus.subscribe(KIND_CONFIG_RELOADED, seen.append)
@@ -521,7 +703,14 @@ def test_reload_is_audited_on_the_append_only_backbone(data_root):
 
 
 async def test_reload_is_mirrored_on_the_typed_event_stream(data_root):
-    """Plugin / telemetry taps see the reload through the typed contract."""
+    """Plugin / telemetry taps see the reload through the typed contract.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If the typed event does not carry the report fields.
+    """
     loop = _loop(data_root)
     subscription = loop.event_stream.subscribe()
 
@@ -542,7 +731,15 @@ async def test_reload_is_mirrored_on_the_typed_event_stream(data_root):
 
 
 def test_a_failing_surface_degrades_the_reload_to_partial(data_root):
-    """One broken surface is reported, not fatal to the others."""
+    """One broken surface is reported, not fatal to the others.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If the reload is not flagged partial, the warning is not
+        emitted, or the surfaces after the failure do not still run.
+    """
     loop = _loop(data_root)
     loop._rules_loader = _WedgedRulesLoader()
     loop._sys_prompt_cache = "stale"
@@ -569,7 +766,15 @@ def test_a_failing_surface_degrades_the_reload_to_partial(data_root):
 
 
 def _manager(data_root, config: EncreConfig):
-    """Build a real session manager holding one real agent session."""
+    """Build a real session manager holding one real agent session.
+
+    Args:
+        data_root: The isolated data directory.
+        config: The configuration applied to the created session.
+
+    Returns:
+        tuple: The SessionManager and the SessionInfo it created.
+    """
     from encre.server.session_manager import SessionManager
 
     manager = SessionManager(sessions_dir=str(data_root / "sessions"))
@@ -579,7 +784,15 @@ def _manager(data_root, config: EncreConfig):
 
 
 def test_handle_admin_reload_applies_the_stored_config(data_root):
-    """``/reload`` re-reads the store and puts it in force on idle sessions."""
+    """``/reload`` re-reads the store and puts it in force on idle sessions.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If the admin reload does not apply the stored config or
+        the response body is not shaped as expected.
+    """
     from encre.server.admin import handle_admin
 
     manager, info = _manager(data_root, _config(model="before-reload"))
@@ -600,7 +813,14 @@ def test_handle_admin_reload_applies_the_stored_config(data_root):
 
 
 async def test_handle_admin_reload_skips_a_session_with_a_turn_in_flight(data_root):
-    """A running turn is skipped and reported, not reloaded underneath."""
+    """A running turn is skipped and reported, not reloaded underneath.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If the busy session is reloaded or not reported as skipped.
+    """
     from encre.server.admin import handle_admin
 
     manager, info = _manager(data_root, _config(model="busy"))
@@ -621,7 +841,14 @@ async def test_handle_admin_reload_skips_a_session_with_a_turn_in_flight(data_ro
 
 
 def test_handle_admin_reload_rejects_cross_origin(data_root):
-    """The existing local-origin authorization still guards ``/reload``."""
+    """The existing local-origin authorization still guards ``/reload``.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If a cross-origin request is not rejected with 403.
+    """
     from encre.server.admin import handle_admin
 
     manager, info = _manager(data_root, _config())
@@ -641,7 +868,15 @@ def test_handle_admin_reload_rejects_cross_origin(data_root):
 
 
 def test_iter_sessions_returns_records_not_a_listing(data_root):
-    """``iter_sessions`` yields the records ``list_sessions`` filters out."""
+    """``iter_sessions`` yields the records ``list_sessions`` filters out.
+
+    Args:
+        data_root: The isolated data directory.
+
+    Raises:
+        AssertionError: If the archived record is hidden from iter_sessions or
+        is not filtered from list_sessions.
+    """
     manager, info = _manager(data_root, _config())
     info.metadata["archived"] = True
 

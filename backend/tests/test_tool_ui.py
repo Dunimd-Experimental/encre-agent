@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -73,6 +73,13 @@ def _table(tools=(), plugin_entries=()):
 
     Wraps collect_tool_meta so individual tests can look entries up by tool
     name instead of scanning a flat list every time.
+
+    Args:
+        tools: Iterable of registered tool objects to merge.
+        plugin_entries: Iterable of plugin meta contributions to merge.
+
+    Returns:
+        A dict mapping each tool name to its merged metadata entry.
     """
     return {e["name"]: e for e in collect_tool_meta(tools=tools, plugin_entries=plugin_entries)}
 
@@ -87,7 +94,11 @@ class _FakePlugin:
     """Declarative plugin exposing one tool UI contribution."""
 
     def get_tool_meta(self):
-        """Return the single 'party' entry this fake plugin contributes."""
+        """Return the single 'party' entry this fake plugin contributes.
+
+        Returns:
+            A list with one metadata entry naming the party tool.
+        """
         return [{"name": "party", "meta": {"icon": "party-popper"}}]
 
 
@@ -118,8 +129,8 @@ def test_hidden_tools_also_carry_the_hidden_card():
     """Assert the hidden flag and the 'hidden' card are used in lockstep.
 
     The renderer used to hide tools by hardcoding a name list, so the set of
-    hidden tools must be a superset of that legacy family and every hidden
-    entry must also carry the hidden card value.
+    hidden tools must be a superset of that family and every hidden entry must
+    also carry the hidden card value.
     """
     table = _table()
     hidden = {n for n, e in table.items() if e["meta"].get("hidden") is True}
@@ -237,7 +248,11 @@ def test_plugin_get_tool_meta_failure_is_skipped():
         """Plugin stub whose metadata hook always raises to simulate a bad plugin."""
 
         def get_tool_meta(self):
-            """Raise to simulate a plugin that crashes while reporting its tools."""
+            """Raise to simulate a plugin that crashes while reporting its tools.
+
+            Raises:
+                RuntimeError: Always, to model a broken plugin hook.
+            """
             raise RuntimeError("boom")
 
     table = _table(plugin_entries=[_BrokenPlugin()])

@@ -1,25 +1,25 @@
-# ea-skill-slack-gif-creator
+# Slack GIF Creator
 
-EA (Encre Agent) system-default skill package.
+Knowledge and utilities for creating animated GIFs optimized for Slack.
 
-| Field | Value |
-| --- | --- |
-| Skill | `slack-gif-creator` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A toolkit providing utilities and knowledge for creating animated GIFs that meet Slack's constraints. The core workflow:
 
-```
-ea-skill-slack-gif-creator/
-  pyproject.toml
-  ea_skill_slack_gif_creator/
-    __init__.py
-    plugin.py
-    skills/
-      slack-gif-creator/   # SKILL.md + references/assets
-```
+1. **Create builder** — initialize the GIF frame builder.
+2. **Generate frames** — draw the animation using PIL primitives (circles, polygons, lines, etc.).
+3. **Save with optimization** — write the optimized GIF for Slack.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+It also covers drawing graphics and working with user-uploaded images, which are loaded with PIL (`from PIL import Image; uploaded = Image.open('file.png')`) and used directly or as color/style references.
+
+## How to use
+
+Trigger when users request animated GIFs for Slack, e.g. "make me a GIF of X doing Y for Slack."
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; requires Pillow for image primitives.

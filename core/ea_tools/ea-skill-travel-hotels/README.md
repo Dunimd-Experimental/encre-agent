@@ -1,25 +1,19 @@
-# ea-skill-travel-hotels
+# Travel Hotels
 
-EA (Encre Agent) system-default skill package.
+Compares lodging prices, reads reviews, and finds short-stay rentals.
 
-| Field | Value |
-| --- | --- |
-| Skill | `travel-hotels` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A travel-research skill for accommodation. It compares hotel prices, reads guest reviews, and surfaces short-stay rentals. With no open API, it uses **search + fetch** against aggregator and booking sites to gather current availability and pricing.
 
-```
-ea-skill-travel-hotels/
-  pyproject.toml
-  ea_skill_travel_hotels/
-    __init__.py
-    plugin.py
-    skills/
-      travel-hotels/   # SKILL.md + references/assets
-```
+## How to use
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Trigger it when the user asks about hotels, lodging, or short-stay rentals. Run the search workflow, compare options by price and review quality, and present a shortlist with the key details.
+
+## Configuration
+
+None required; relies on the agent's web search and fetch tools.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

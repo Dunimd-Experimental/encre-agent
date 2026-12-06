@@ -1,25 +1,24 @@
-# ea-skill-canvas-design
+# Canvas Design
 
-EA (Encre Agent) system-default skill package.
+Creates original poster-quality art as a single `.pdf` or `.png`, in two steps: write a named design philosophy (`.md`), then render it on canvas.
 
-| Field | Value |
-| --- | --- |
-| Skill | `canvas-design` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Builds a piece of visual art in exactly two steps:
 
-```
-ea-skill-canvas-design/
-  pyproject.toml
-  ea_skill_canvas_design/
-    __init__.py
-    plugin.py
-    skills/
-      canvas-design/   # SKILL.md + references/assets
-```
+1. **Design philosophy (`.md`)** — write a small aesthetic movement into a markdown file: the philosophy, the visual language, the subtle reference it deduces. It's a visual philosophy, not a layout template.
+2. **Express it on the canvas** — render that philosophy as a single, museum-quality page in `.pdf` or `.png`. For PNG, draw at 2× with Pillow then downsample for smooth edges.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+The result is roughly 90% visual design and 10% essential text. Hard rules govern the philosophy (a clear aesthetic stance, a deliberate visual language, a subtle reference) and the render recipe (dimensions, palette, typography, composition).
+
+## How to use
+
+Trigger it for posters, artwork, covers, and static visual pieces — not interactive, 3D, UI, or photo work. First write the `.md` philosophy, then render it; the skill carries the render recipe and canvas conventions.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; uses Pillow for canvas rendering (installed on demand).

@@ -1,34 +1,22 @@
-# ea-connector-homeassistant
+# Home Assistant
 
-System-default Home Assistant connector plugin for Encre Agent.
+Treats a Home Assistant instance as a bidirectional local-device channel rather than a chat surface.
 
-Treats Home Assistant as a bidirectional local-device channel: inbound
-`state_changed` events are watched over the WebSocket API and filtered by
-domain/entity allow-lists, a deny-list, and a per-entity cooldown before
-reaching the agent; outbound replies are posted as persistent
-notifications on a separate REST session so a write never contends with
-the socket being read. Ships as a plugin so the connector lifecycle
-(registration, start/stop, teardown) follows the plugin system instead of
-being compiled into the core gateway.
+## What it does
+
+Device state changes are watched as events and turned into agent input, and agent output is delivered back as a persistent notification. The two directions use different transports on purpose, because they have different contention profiles.
+
+- **Inbound:** the adapter holds a single WebSocket to `/api/websocket`, authenticates with a long-lived access token, and subscribes to `state_changed` events. Every event is funneled through `_handle_ha_event`, which applies an allow-list of domains and entities, a deny-list, and a per-entity cooldown before mapping the change onto a `MessageEvent`.
+- Filtering happens because a busy home reports hundreds of state changes a minute — passing all of them to the agent would turn a presence sensor into a conversation spawner.
+
+## How to use
+
+Enable the Home Assistant connector in the gateway config and set the long-lived access token. The adapter then watches device state and routes relevant changes to the agent.
 
 ## Configuration
 
-Required:
+Required environment variable: `HASS_TOKEN` (long-lived access token from the Home Assistant profile). Optional dependency group `all`: `aiohttp>=3.9`.
 
-- `HASS_TOKEN` — long-lived access token
+## Requirements
 
-Optional:
-
-- `HASS_URL` — instance address (default `http://homeassistant.local:8123`)
-- Per-platform extras under `platforms.homeassistant` in `config.yaml`:
-  `url`, `watch_domains`, `watch_entities`, `ignore_entities`,
-  `watch_all`, `cooldown_seconds`.
-
-Note: with no filters configured the adapter forwards nothing (closed by
-default), so a noisy install cannot flood the agent.
-
-## Optional dependencies
-
-- `aiohttp` (install with the `all` extra)
-
-Reference: https://www.home-assistant.io/docs/authentication/
+Bundled with Encre Agent; requires a reachable Home Assistant instance with a long-lived access token.

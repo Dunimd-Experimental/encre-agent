@@ -5,8 +5,7 @@
  * The Encre project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
- * You may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
+ * you may not use this file except in compliance with the License.
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -20,68 +19,94 @@
  * Non-compliance may result in service termination or legal liability.
  */
 
-/* Theme skin "ink" (水墨) — the pure black-and-white palette the app
- * shipped with.  One file per skin; the mode ("light" / "dark") stays on
- * [data-theme], the skin on [data-skin]. This is the default skin and
- * doubles as the no-skin fallback.  Surfaces (content paper, chassis,
- * form-control background) and the neutral hover/selection plates are
- * NOT defined here — styles.css and themes/tokens.css own them and
- * keep them identical across every skin. */
+/* Theme skin "ink" (水墨) — neutral ink and paper only. Content paper stays
+ * the app's original #ffffff / #0e0e0e; the tinted ramp belongs to the
+ * chassis, controls and floating materials. One file per skin; the mode
+ * ("light" / "dark") stays on [data-theme], the skin on [data-skin]. */
 
-/* ═══ 水墨 · 浅（纯白）═══ */
+/* ═══ 水墨 · 浅（纸白 / 墨灰）═══ */
 html[data-skin="ink"]:not([data-theme="dark"]),
 html:not([data-skin])[data-theme="light"] {
-  --text-primary: #1a1a1a;
-  --text-secondary: #5b6066;
-  --text-tertiary: #797d83;
-  --text-muted: #85898f;
-  --tool-text: #4a4f55;
-  --accent: #666666;
-  --accent-hover: #444444;
-  --accent-light: rgba(102, 102, 102, 0.10);
-  --accent-contrast: #ffffff;
-  --success: #0d7a55;
-  --error: #c0352b;
-  --warning: #a16207;
+  --paper-primary: #ffffff;
+  --surface-chassis: #f5f5f5;
+  --surface-secondary: #fafafa;
+  --surface-input: #ffffff;
+  --surface-tertiary: #ebebeb;
+  --text-primary: #202020;
+  --text-secondary: #646464;
+  --text-tertiary: #838383;
+  --text-muted: #8d8d8d;
+  --tool-text: #4a4a4a;
+  --accent: #646464;
+  --accent-hover: #202020;
+  --accent-light: rgba(100, 100, 100, 0.10);
+  --accent-contrast: #fcfcfc;
+  --success: #208368;
+  --error: #ce2c31;
+  --warning: #ab6400;
+  --info-accent: #3a5bc7;
+  --focus-ring-accent: rgba(100, 100, 100, 0.55);
+  --focus-ring-halo-accent: rgba(100, 100, 100, 0.22);
+  --page: var(--surface-chassis);
   --border: #d9d9d9;
-  --border-light: #dedee1;
-  --card-border: #d2d2d6;
-  --card-fill: #e3e5ea;
-  --border-control: #c2c2c7;
-  --checkbox-border: #b6b6bb;
-  --selection-bg: hsl(0 0% 30% / .18);
-  --seg-bg: #eeeeee;
-  --seg-active-bg: #ffffff;
-  --seg-text: #666666;
-  --seg-text-hover: #1f1f1f;
-  --seg-active-text: #1f1f1f;
+  --border-light: #e0e0e0;
+  --card-border: #d9d9d9;
+  --card-fill: rgba(255, 255, 255, 0.62);
+  --border-control: #cecece;
+  --checkbox-border: #bbbbbb;
+  --selection-bg: rgba(100, 100, 100, 0.16);
+  --seg-track: #f0f0f0;
+  --seg-inactive-text: #646464;
+  --seg-hover-text: #202020;
+  --seg-active-text-color: #202020;
+  --elev-sm: 0 1px 2px hsl(220 15% 8% / 0.06), 0 1px 1px hsl(220 15% 8% / 0.04);
+  --elev-md: 0 2px 4px hsl(220 15% 8% / 0.05), 0 8px 24px -8px hsl(220 15% 8% / 0.12);
+  --elev-lg: 0 4px 8px hsl(220 15% 8% / 0.04), 0 20px 48px -16px hsl(220 15% 8% / 0.18);
+  --elev-xl: 0 8px 16px hsl(220 15% 8% / 0.05), 0 32px 80px -24px hsl(220 15% 8% / 0.24);
+  /* ONE tint for every pane. Tiered densities were what made neighbouring
+     surfaces come out a different shade; the backdrop is blurred, so a single
+     value stays readable everywhere. */
+  --glass-tint: rgba(252, 252, 252, 0.45);
 }
 
-/* ═══ 水墨 · 深（纯黑）═══ */
+/* ═══ 水墨 · 深（夜墨 / 中性炭灰）═══ */
 html[data-skin="ink"][data-theme="dark"],
 html:not([data-skin]):not([data-theme="light"]) {
-  --text-primary: #f5f5f7;
-  --text-secondary: #a1a1aa;
-  --text-tertiary: #7d7d86;
-  --text-muted: #6b6b73;
-  --tool-text: #f5f5f7;
-  --accent: #999999;
-  --accent-hover: #bbbbbb;
-  --accent-light: rgba(153, 153, 153, 0.15);
+  --paper-primary: #0e0e0e;
+  --surface-chassis: #1c1c1c;
+  --surface-secondary: #232323;
+  --surface-input: #232323;
+  --surface-tertiary: #2a2a2a;
+  --text-primary: #eeeeee;
+  --text-secondary: #b4b4b4;
+  --text-tertiary: #8a8a8a;
+  --text-muted: #6e6e6e;
+  --tool-text: #eeeeee;
+  --accent: #b4b4b4;
+  --accent-hover: #eeeeee;
+  --accent-light: rgba(180, 180, 180, 0.14);
   --accent-contrast: #111111;
-  --success: #22c55e;
-  --error: #ef4444;
-  --warning: #f59e0b;
-  --border: #2f2f31;
-  --border-light: #353537;
-  --card-border: #353537;
-  --card-fill: #111111;
-  --border-control: #3f3f42;
-  --checkbox-border: #4a4a4d;
-  --selection-bg: hsl(0 0% 80% / .26);
-  --seg-bg: #2a2a2a;
-  --seg-active-bg: #3a3a3a;
-  --seg-text: #999999;
-  --seg-text-hover: #f5f5f5;
-  --seg-active-text: #f5f5f5;
+  --success: #1fd8a4;
+  --error: #ff9592;
+  --warning: #ffca16;
+  --info-accent: #9eb1ff;
+  --focus-ring-accent: rgba(180, 180, 180, 0.60);
+  --focus-ring-halo-accent: rgba(180, 180, 180, 0.24);
+  --page: var(--surface-chassis);
+  --border: #3a3a3a;
+  --border-light: #313131;
+  --card-border: #3a3a3a;
+  --card-fill: rgba(255, 255, 255, 0.035);
+  --border-control: #484848;
+  --checkbox-border: #606060;
+  --selection-bg: rgba(180, 180, 180, 0.20);
+  --seg-track: #262626;
+  --seg-inactive-text: #b4b4b4;
+  --seg-hover-text: #eeeeee;
+  --seg-active-text-color: #eeeeee;
+  --elev-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --elev-md: 0 2px 6px rgba(0, 0, 0, 0.35), 0 10px 28px -10px rgba(0, 0, 0, 0.55);
+  --elev-lg: 0 4px 10px rgba(0, 0, 0, 0.35), 0 22px 52px -16px rgba(0, 0, 0, 0.65);
+  --elev-xl: 0 10px 24px rgba(0, 0, 0, 0.40), 0 36px 88px -24px rgba(0, 0, 0, 0.75);
+  --glass-tint: rgba(28, 28, 28, 0.52);
 }

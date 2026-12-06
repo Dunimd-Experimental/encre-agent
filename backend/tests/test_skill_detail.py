@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -26,7 +26,7 @@ from __future__ import annotations
 """Tests for the market's per-skill read (get_skill_detail).
 
 The boot catalogue hides bundled and managed skills, so the plugin market asks
-for a skill's own text by name.  These tests pin that reply: the skill's own
+for a skill's own text by name. These tests pin that reply: the skill's own
 description and ``SKILL.md`` body go out untouched, and a name the registry
 does not know comes back as an error frame rather than a silent drop.
 """

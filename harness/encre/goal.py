@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -62,6 +62,7 @@ from encre.session import EncreSession
 from encre.skills.registry import EncreSkillRegistry
 from encre.telemetry import EncreTelemetry
 from encre.tools.registry import ToolRegistry
+from encre.utils.text import extract_json_object
 from encre.utils.types import (
     TextDelta,
     ToolProgress,
@@ -432,10 +433,9 @@ class EncreGoalRunner:
                     break
 
             # Parse JSON from response
-            json_start = full_response.find("{")
-            json_end = full_response.rfind("}") + 1
-            if json_start >= 0 and json_end > json_start:
-                return json.loads(full_response[json_start:json_end])
+            parsed = extract_json_object(full_response)
+            if parsed is not None:
+                return parsed
             return {"met": False, "confidence": 0.0, "reasoning": "Could not parse evaluator response", "feedback": full_response[:500]}
 
         except json.JSONDecodeError as e:

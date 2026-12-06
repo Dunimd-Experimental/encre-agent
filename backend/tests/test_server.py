@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -65,8 +65,8 @@ from encre.crypto import decrypt
 def decode(frame: str) -> dict:
     """Decrypt a server frame back into its JSON document.
 
-    Every server frame is AES-256-GCM transport ciphertext — there is no
-    plaintext mode — so assertions about wire shape must decrypt first.
+    Every server frame is AES-256-GCM transport ciphertext -- there is no
+    plaintext mode -- so assertions about wire shape must decrypt first.
     """
     return json.loads(decrypt(frame))
 
@@ -125,7 +125,7 @@ class TestClientRun:
     def test_verify_from_dict_missing_keys_uses_defaults(self):
         """Validate that ``from_dict`` uses ``.get()`` defaults for absent keys.
 
-        The parser must stay resilient to malformed or legacy client messages,
+        The parser must stay resilient to malformed or partial client messages,
         so an empty dict must not raise and must resolve every field.
         """
         msg = ClientRun.from_dict({})
@@ -280,7 +280,7 @@ class TestClientPing:
 
     Covers default construction and dict-based factory patterns to confirm the
     ping message is a zero-cost heartbeat whose extra payload fields are
-    intentionally ignored for backward compatibility.
+    intentionally ignored.
     """
 
     def test_verify_defaults_are_safe(self):

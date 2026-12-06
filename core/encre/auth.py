@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,23 +21,25 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
+from __future__ import annotations
+
 """Credential validation utilities.
 
-The harness has many places where a user-supplied value is compared against
-the shape of a real secret before it is sent to an upstream service: when
-loading ``config.yaml``, when picking up a token from an environment
-variable, and when a CLI subcommand echoes a masked preview. Rather than
-each of those sites inventing its own rule, they call
+The harness has many places where a user-supplied value is compared
+against the shape of a real secret before it is sent to an upstream
+service: when loading ``config.yaml``, when picking up a token from an
+environment variable, and when a CLI subcommand echoes a masked preview.
+Rather than each of those sites inventing its own rule, they call
 :func:`has_usable_secret` here and share one definition of "looks like a
 real secret".
 
 A value is considered usable when it passes four cheap heuristics:
 
-1. It is a non-empty ``str`` (``None`` and non-string values are rejected
-   immediately — a common source of subtle bugs otherwise).
+1. It is a non-empty ``str`` (``None`` and non-string values are
+   rejected immediately — a common source of subtle bugs otherwise).
 2. Its length is at least ``min_length`` characters (default 16). This
-   keeps the check from mistaking a short demo string such as ``sk-test``
-   for a real credential.
+   keeps the check from mistaking a short demo string such as
+   ``sk-test`` for a real credential.
 3. It does not match a well-known placeholder pattern. The placeholder
    regex covers the strings people copy-paste from documentation
    (``changeme``, ``your-api-key``, ``sk-1234``, ``xxxxxxxx``, etc.) so
@@ -55,18 +57,16 @@ ones so callers can produce a helpful error message instead of a
 confusing ``401 Unauthorized`` from a remote service.
 """
 
-from __future__ import annotations
-
 import re
 
 # Case-insensitive regex that matches well-known placeholder strings that
 # appear in tutorials, .env.example files, and framework templates. The
-# match is anchored at both ends and strips surrounding whitespace first
-# (in the caller), so ``changeme!`` in a config is treated the same as
-# ``changeme`` — trailing punctuation would otherwise let it slip through.
-# The ``sk-[a-f0-9]{4}`` branch catches the OpenAI-style demo prefix, and
-# the trailing ``[a-f0-9]{8}`` branch is a defensive backstop for any
-# hex-looking stub that is not already covered.
+# match is anchored at both ends; the caller strips surrounding whitespace
+# first, so ``changeme!`` in a config is treated the same as ``changeme``
+# (trailing punctuation would otherwise let it slip through). The
+# ``sk-[a-f0-9]{4}`` branch catches the OpenAI-style demo prefix, and the
+# trailing ``[a-f0-9]{8}`` branch is a defensive backstop for any
+# hex-looking stub not already covered.
 _PLACEHOLDER_RE = re.compile(
     r"(?i)^"
     r"(?:changeme|change_me|changeme!|changeme123|"
@@ -83,10 +83,10 @@ _PLACEHOLDER_RE = re.compile(
 def has_usable_secret(value: str | None, min_length: int = 16) -> bool:
     """Return ``True`` if *value* looks like a real secret, not a placeholder.
 
-    See the module docstring for the full rationale and design choices.
-    The four checks run in order of increasing cost so the common
-    failures (``None``, empty, too short) short-circuit before the regex
-    match is attempted.
+    The four heuristics are described in the module docstring. They are
+    evaluated in order of increasing cost so the common failures
+    (``None``, empty, too short) short-circuit before the regex match is
+    attempted.
 
     Args:
         value: The candidate secret. ``None`` and non-``str`` values are

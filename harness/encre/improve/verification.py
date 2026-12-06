@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -90,13 +90,14 @@ import re
 import secrets
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from encre.logging_config import get_logger
-from encre.secure_io import read_json, read_text, write_json, write_text
+from encre.storage.io import read_json, read_text, write_json, write_text
 
 logger = get_logger("encre.improve.verification")
 
@@ -145,7 +146,7 @@ class VerificationCheck:
         return {"name": self.name, "passed": self.passed, "detail": self.detail}
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "VerificationCheck":
+    def from_dict(cls, data: dict[str, Any]) -> VerificationCheck:
         """Rebuild a check from :meth:`to_dict` output."""
         return cls(
             name=str(data.get("name", "")),
@@ -184,7 +185,7 @@ class VerificationRecord:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "VerificationRecord":
+    def from_dict(cls, data: dict[str, Any]) -> VerificationRecord:
         """Rebuild a record from :meth:`to_dict` output."""
         return cls(
             passed=bool(data.get("passed", False)),
@@ -254,7 +255,7 @@ class SkillArtifact:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "SkillArtifact":
+    def from_dict(cls, data: dict[str, Any]) -> SkillArtifact:
         """Rebuild an artifact from :meth:`to_dict` output."""
         raw_status = str(data.get("status", SkillStatus.PROPOSED.value))
         try:
@@ -380,7 +381,7 @@ class SkillVerifier:
 
     #: Bumped whenever the verification rules change, so stored verdicts can be
     #: interpreted against the rule set that produced them.
-    VERIFIER_VERSION = "1.0"
+    VERIFIER_VERSION = "0.5.1"
 
     def __init__(
         self,

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -37,15 +37,14 @@ so the agent can be reminded of past mistakes and proven approaches before
 it acts.  State is persisted to an (optionally encrypted) JSON file.
 """
 
-import contextlib
 import json
-import os
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from encre.crypto import decrypt, encrypt
+from encre.storage.io import read_text as read_stored_text, write_text as write_stored_text
+from encre.utils.text import truncate_ellipsis as _truncate
 
 
 @dataclass
@@ -77,7 +76,7 @@ class SuccessRecord:
         }
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "SuccessRecord":
+    def from_dict(cls, d: dict[str, Any]) -> SuccessRecord:
         """Reconstruct a record from a dictionary produced by :meth:`to_dict`."""
         return cls(
             tool_name=d["tool_name"],
@@ -119,7 +118,7 @@ class ErrorRecord:
         }
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ErrorRecord":
+    def from_dict(cls, d: dict[str, Any]) -> ErrorRecord:
         """Reconstruct a record from a dictionary produced by :meth:`to_dict`."""
         return cls(
             tool_name=d["tool_name"],
@@ -397,25 +396,16 @@ class EncreEvolutionLearner:
             "errors": [r.to_dict() for r in self._errors],
         }
         payload = json.dumps(data, ensure_ascii=False, indent=2)
-        try:
-            payload = encrypt(payload)
-        except Exception:
-            # Fail-closed: never persist experience records as plaintext.
-            raise
-        os.makedirs(os.path.dirname(self._storage_path), exist_ok=True)
-        with open(self._storage_path, "w", encoding="utf-8") as f:
-            f.write(payload)
+        # Fail-closed: the store encrypts before persisting; an encryption
+        # failure propagates instead of writing plaintext.
+        write_stored_text(self._storage_path, payload)
 
     def load(self) -> bool:
         """Load persisted state; returns ``True`` on success."""
-        if not os.path.exists(self._storage_path):
+        raw = read_stored_text(self._storage_path, default="").strip()
+        if not raw:
             return False
         try:
-            with open(self._storage_path, encoding="utf-8") as f:
-                raw = f.read().strip()
-            if raw and not raw.startswith("{"):
-                with contextlib.suppress(Exception):
-                    raw = decrypt(raw)
             data = json.loads(raw)
             self._successes = [SuccessRecord.from_dict(d) for d in data.get("successes", [])]
             self._errors = [ErrorRecord.from_dict(d) for d in data.get("errors", [])]
@@ -463,10 +453,3 @@ def _token_similarity(a: str, b: str) -> float:
     intersection = tokens_a & tokens_b
     union = tokens_a | tokens_b
     return len(intersection) / len(union)
-
-
-def _truncate(s: str, max_len: int) -> str:
-    """Truncate a string to ``max_len`` characters with an ellipsis."""
-    if len(s) <= max_len:
-        return s
-    return s[:max_len - 3] + "..."

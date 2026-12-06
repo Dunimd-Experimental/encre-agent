@@ -60,10 +60,20 @@ from typing import Any
 
 from encre.logging_config import get_logger
 from encre.memdir import judgment as _judgment
-from encre.memdir.judgment import MemoryCandidate, _tokenize, refresh_lexicon
+from encre.memdir.judgment import MemoryCandidate, _lexicon_list, _lexicon_tokenize, refresh_lexicon
 from encre.memdir.layers import LinkRelation, MemoryEntry, MemoryLayerStore, MemoryType
 
 logger = get_logger(__name__)
+
+# ----------------------------------------------------------------------
+# Native memmath kernels (Encre Agent Core, via the _native extension)
+# ----------------------------------------------------------------------
+
+#: The compiled extension is mandatory: every kernel below is the native
+#: implementation (import-time reexport; missing symbols raise on call).
+from encre import native as _native_bridge
+
+_MEMMATH_TOKEN_COVERAGE = _native_bridge.memmath_token_coverage
 
 __all__ = [
     "DEFAULT_REINFORCE_DELTA",
@@ -172,11 +182,7 @@ def _token_coverage(candidate_text: str, matched_text: str) -> float:
         ``|tokens(matched) & tokens(candidate)| / |tokens(matched)|`` in
         ``[0, 1]``; ``0.0`` when the matched node has no tokens.
     """
-    old = set(_tokenize(matched_text))
-    if not old:
-        return 0.0
-    new = set(_tokenize(candidate_text))
-    return len(old & new) / len(old)
+    return _MEMMATH_TOKEN_COVERAGE(candidate_text, matched_text, _lexicon_list())
 
 
 class MemoryCurator:
@@ -193,6 +199,13 @@ class MemoryCurator:
         weaken_delta: Confidence cut applied on corrections/failures.
         skill_confidence: Lesson confidence threshold for skill candidacy.
         skill_min_uses: Lesson access threshold for skill candidacy.
+        arbitration: Optional arbitration funnel
+            (:class:`~encre.memdir.arbitration.ArbitrationQueue`-shaped, with
+            ``enqueue_contradiction``).  When present, every direct
+            correction-contradiction pair is also handed to the funnel for a
+            model's second look -- the per-turn weakening stays the safe
+            immediate action, the arbitrator may reverse it through the same
+            feedback path.  Absent, curation is unchanged.
     """
 
     def __init__(
@@ -204,9 +217,12 @@ class MemoryCurator:
         weaken_delta: float = DEFAULT_WEAKEN_DELTA,
         skill_confidence: float = DEFAULT_SKILL_CONFIDENCE,
         skill_min_uses: int = DEFAULT_SKILL_MIN_USES,
+        arbitration: Any = None,
     ) -> None:
         self._store = store
         self._recall_engine = recall_engine
+        # The contradiction producer door (duck-typed, optional).
+        self._arbitration = arbitration
         # Outcome feedback matches on direct content similarity plus the
         # entity-hub family expansion: a correction reaches the belief it
         # contradicts through the statistical entity they share (one
@@ -227,6 +243,11 @@ class MemoryCurator:
         self._lock = threading.RLock()
         self._attached: set[int] = set()
         self._bus: Any = None
+        # Sessions whose curation pass is queued on the background worker, and
+        # the worker itself (``None`` when idle, so a fresh one is started for
+        # the next trigger).
+        self._curation_pending: set[str] = set()
+        self._curation_thread: threading.Thread | None = None
 
     # ------------------------------------------------------------------
     # Introspection
@@ -261,7 +282,7 @@ class MemoryCurator:
             logger.warning("[memdir.curator] failed to subscribe to bus", exc_info=True)
 
     def _on_event(self, event: Any) -> None:
-        """Bus observer: collect candidates, curate when a turn ends."""
+        """Bus observer: collect candidates, queue curation when a turn ends."""
         try:
             kind = str(getattr(event, "kind", "") or "")
             payload = getattr(event, "payload", None)
@@ -269,9 +290,52 @@ class MemoryCurator:
             if kind == "memory_candidate" and isinstance(payload, dict):
                 self.note_candidate(MemoryCandidate.from_dict(payload))
             elif kind == CURATE_TRIGGER_EVENT and session_id:
-                self.curate(session_id)
+                self._schedule_curate(session_id)
         except Exception:
             logger.warning("[memdir.curator] event handling failed", exc_info=True)
+
+    def _schedule_curate(self, session_id: str) -> None:
+        """Queue one curation pass on the background worker.
+
+        A pass tokenizes the whole corpus, rewires entity hubs and related
+        edges, prunes weak links and rewrites the markdown projection.  Running
+        that inline on the publisher's thread blocks the asyncio event loop for
+        the entire pass, which on a slow CPU stalls the whole gateway --
+        streaming, WS reads and heartbeats all wait behind it.  The pass is
+        therefore coalesced per session and executed on a dedicated daemon
+        thread, like every other offline evolution pass.
+
+        Args:
+            session_id: The session whose buffered candidates to curate.
+        """
+        with self._lock:
+            self._curation_pending.add(session_id)
+            if self._curation_thread is not None and self._curation_thread.is_alive():
+                return
+            thread = threading.Thread(
+                target=self._curation_loop,
+                name="encre-memory-curator",
+                daemon=True,
+            )
+            self._curation_thread = thread
+        thread.start()
+
+    def _curation_loop(self) -> None:
+        """Drain queued sessions; a trigger that arrives mid-pass merges into
+        the next iteration instead of starting a parallel pass."""
+        while True:
+            with self._lock:
+                if not self._curation_pending:
+                    self._curation_thread = None
+                    return
+                session_id = self._curation_pending.pop()
+            try:
+                self.curate(session_id)
+            except Exception:
+                logger.warning(
+                    "[memdir.curator] background curation failed",
+                    exc_info=True,
+                )
 
     def note_candidate(self, candidate: MemoryCandidate) -> None:
         """Record one judged candidate for the session's curation pass."""
@@ -311,7 +375,7 @@ class MemoryCurator:
             candidates = self._session_candidates.pop(session_id, [])
 
         # Refresh the statistical lexicon before any pass tokenizes: hub
-        # nomination, similarity wiring and pruning all share _tokenize, and
+        # nomination, similarity wiring and pruning all share _lexicon_tokenize, and
         # a stale bigram-only lexicon would shred 3+ char words ("李晓明" ->
         # "李晓"/"晓明") in every one of those passes.  Model-assisted
         # channel: candidates created via memory_create may carry
@@ -424,6 +488,16 @@ class MemoryCurator:
                             LinkRelation.CONTRADICTS.value,
                         )
                         contradictions.append(matched.id)
+                        # Producer door: the pair goes to the arbitration
+                        # funnel for a model's second look.  The per-turn
+                        # weakening above already happened; the arbitrator
+                        # may reverse it through the same feedback path.
+                        self._enqueue_contradiction(
+                            matched,
+                            source_node,
+                            candidate,
+                            session_id=str(candidate.get("session_id", "") or ""),
+                        )
                 elif failing and matched.memory_type is MemoryType.LESSON:
                     # The same lesson proving out again is confirmation,
                     # not blame: the failure evidence strengthens it.
@@ -449,6 +523,45 @@ class MemoryCurator:
                     )
                     reinforced.append(matched.id)
         return {"reinforced": reinforced, "weakened": weakened, "contradictions": contradictions}
+
+    def _enqueue_contradiction(
+        self,
+        old: MemoryEntry,
+        new: MemoryEntry,
+        candidate: dict[str, Any],
+        *,
+        session_id: str = "",
+    ) -> None:
+        """Hand one contradiction pair to the arbitration funnel.
+
+        Fully optional and exception-isolated: without a funnel (or on any
+        failure) curation is unchanged -- the per-turn weakening already
+        recorded the safe immediate action.
+
+        Args:
+            old: The existing node the correction covered.
+            new: The graph node the correcting candidate produced.
+            candidate: The candidate dict (for the newer statement text).
+            session_id: Owning session (audit only).
+        """
+        funnel = self._arbitration
+        if funnel is None:
+            return
+        try:
+            enqueue = getattr(funnel, "enqueue_contradiction", None)
+            if not callable(enqueue):
+                return
+            enqueue(
+                getattr(old, "id", ""),
+                str(getattr(old, "content", "") or ""),
+                getattr(new, "id", ""),
+                str(candidate.get("content", "") or ""),
+                old_confidence=float(getattr(old, "confidence", 0.0) or 0.0),
+                new_confidence=float(getattr(new, "confidence", 0.0) or 0.0),
+                session_id=session_id,
+            )
+        except Exception:
+            logger.debug("[memdir.curator] contradiction hand-off failed", exc_info=True)
 
     def _match_existing(self, content: str, top_k: int = 3) -> list[tuple[MemoryEntry, int]]:
         """Existing nodes most similar to ``content``, as ``(entry, hops)``.
@@ -521,7 +634,7 @@ class MemoryCurator:
         df: Counter[str] = Counter()
         doc_tokens: list[tuple[MemoryEntry, set[str]]] = []
         for entry in pool:
-            tokens = set(_tokenize(entry.content))
+            tokens = set(_lexicon_tokenize(entry.content))
             doc_tokens.append((entry, tokens))
             df.update(tokens)
         idf = {t: math.log((n_docs + 1) / (c + 1)) for t, c in df.items()}
@@ -706,7 +819,7 @@ class MemoryCurator:
         term_freq: Counter[str] = Counter()
         doc_tokens: list[tuple[MemoryEntry, set[str]]] = []
         for entry in pool:
-            tokens = _tokenize(entry.content)
+            tokens = _lexicon_tokenize(entry.content)
             # Sub-word inheritance: when segmentation consumed a longer
             # lexicon word ("和晓明"), its lexicon-confirmed sub-words
             # ("晓明") still occurred -- count them, otherwise a productive

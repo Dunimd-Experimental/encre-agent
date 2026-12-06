@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -71,8 +71,8 @@ a large catalogue.
 import json
 from typing import Any
 
-from encre.tools.base import build_tool
-from encre.tools.runtime import _resolve_loop
+from encre.pluginapi.runtime import resolve_loop
+from encre.pluginapi.tools import build_tool
 
 
 async def _skill_execute(**kwargs: Any) -> str:
@@ -105,12 +105,10 @@ async def _skill_execute(**kwargs: Any) -> str:
         # Tool usage guides (``tool-*``) live outside the main catalogue but
         # are exactly what the model needs before a first tool call, so they
         # are listed here under their own heading.
-        registry = getattr(_resolve_loop(), "skill_registry", None)
+        registry = getattr(resolve_loop(), "skill_registry", None)
         if registry is None:
             return "Error: no skill registry is available on this loop."
-        all_names = sorted(
-            s.name for s in registry.list_all() if s.user_invocable
-        )
+        all_names = sorted(s.name for s in registry.list_all() if s.user_invocable)
         if not all_names:
             return "No user-invocable skills registered."
         domain = [n for n in all_names if not n.startswith("tool-")]
@@ -119,17 +117,14 @@ async def _skill_execute(**kwargs: Any) -> str:
         lines.extend(f"- {n}" for n in domain)
         if guides:
             lines.append("")
-            lines.append(
-                "Tool usage guides (activate with `skill(name=\"tool-...\")` "
-                "before using the matching tool):"
-            )
+            lines.append('Tool usage guides (activate with `skill(name="tool-...")` before using the matching tool):')
             lines.extend(f"- {n}" for n in guides)
         return "\n".join(lines)
     args = kwargs.get("args")
     if isinstance(args, str):
         args = args.strip() or None
 
-    loop = _resolve_loop()
+    loop = resolve_loop()
     if loop is None:
         return "Error: skill activation requires a parent loop reference."
 
@@ -139,10 +134,7 @@ async def _skill_execute(**kwargs: Any) -> str:
 
     skill = registry.lookup(name)
     if skill is None:
-        return (
-            f"Error: skill '{name}' not found. "
-            "Check the catalogue for the exact name (use a listed /name or alias)."
-        )
+        return f"Error: skill '{name}' not found. Check the catalogue for the exact name (use a listed /name or alias)."
     # Normalise to the canonical skill name so aliases and exact names share
     # one cache entry.
     canonical = skill.name
@@ -197,7 +189,7 @@ skill_tool = build_tool(
         "arguments are not obvious from the schema; load a domain skill when "
         "the user's request matches its purpose. "
         "Tips: exact names are listed in the Tool Usage Guides and Skills "
-        "sections of the system prompt; `name=\"list\"` enumerates everything; "
+        'sections of the system prompt; `name="list"` enumerates everything; '
         "pass relevant request context via `args`. "
         "Pitfalls: an unknown name returns an error - verify the spelling "
         "against the catalogue; activating a guide already loaded is a no-op."

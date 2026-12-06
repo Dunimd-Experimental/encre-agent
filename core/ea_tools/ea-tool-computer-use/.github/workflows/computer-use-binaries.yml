@@ -1,0 +1,240 @@
+# Build the computer-use native binaries from a pinned upstream tag and pack
+# them into the plugin wheel.
+#
+# The plugin carries NO upstream source code.  Each job checks out
+# vercel-labs/agent-desktop at the tag below, compiles the CLI (plus the macOS /
+# Linux helper that must sit beside it), and uploads one artifact per
+# platform key.  The `package` job then assembles `_vendor/<key>/`, writes the
+# SHA-256 index the runtime verifies, builds the wheel and proves the wheel
+# actually contains what the index claims.
+#
+# Keep UPSTREAM_TAG in sync with:
+#   core/ea_tools/ea-tool-computer-use/ea_tool_computer_use/_binary/manifest.py
+#   core/ea_tools/ea-tool-computer-use/THIRD_PARTY.md
+#
+# This file is reusable: another workflow can call it with
+#   uses: ./.github/workflows/computer-use-binaries.yml
+# and get the wheel as a downloadable artifact.
+
+name: computer-use binaries
+
+on:
+  workflow_call:
+    inputs:
+      dry-run:
+        description: Build the artifacts but skip the wheel upload
+        type: boolean
+        default: false
+  workflow_dispatch:
+  push:
+    tags:
+      - "ea-tool-computer-use-v*"
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_REPO: https://github.com/vercel-labs/agent-desktop
+  UPSTREAM_TAG: v1.3.1
+  UPSTREAM_VERSION: "1.3.1"
+  PLUGIN_DIR: core/ea_tools/ea-tool-computer-use
+  PACKAGE: ea_tool_computer_use
+
+jobs:
+  build:
+    name: build ${{ matrix.key }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            key: win32-x64
+            exe: .exe
+            helper: ""
+          - os: windows-11-arm
+            key: win32-arm64
+            exe: .exe
+            helper: ""
+          - os: macos-13
+            key: darwin-x64
+            exe: ""
+            helper: agent-desktop-macos-helper
+          - os: macos-14
+            key: darwin-arm64
+            exe: ""
+            helper: agent-desktop-macos-helper
+          - os: ubuntu-22.04
+            key: linux-x64
+            exe: ""
+            helper: agent-desktop-linux-clipboard-owner
+          - os: ubuntu-24.04-arm
+            key: linux-arm64
+            exe: ""
+            helper: agent-desktop-linux-clipboard-owner
+    steps:
+      - name: Check out upstream at the pinned tag
+        uses: actions/checkout@v4
+        with:
+          repository: vercel-labs/agent-desktop
+          ref: ${{ env.UPSTREAM_TAG }}
+          path: upstream
+          fetch-depth: 1
+
+      # rust-toolchain.toml pins 1.89.0; install it explicitly so a runner
+      # image bump cannot silently change the compiler.
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal --no-self-update
+          rustup default 1.89.0
+          rustc --version
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: upstream -> target
+          key: ${{ matrix.key }}
+
+      # The CLI crate is target-gated, so building it alone never pulls in
+      # another platform's adapter crate.
+      - name: Build the CLI
+        shell: bash
+        working-directory: upstream
+        run: cargo build --release --locked -p agent-desktop
+
+      - name: Build the platform helper
+        if: matrix.helper != ''
+        shell: bash
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          case "${{ matrix.key }}" in
+            darwin-*) crate=agent-desktop-macos ;;
+            linux-*)  crate=agent-desktop-linux ;;
+          esac
+          cargo build --release --locked -p "$crate" --bin "${{ matrix.helper }}"
+
+      - name: Collect the artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="stage/${{ matrix.key }}"
+          mkdir -p "$out"
+          cp "upstream/target/release/agent-desktop${{ matrix.exe }}" "$out/"
+          if [ -n "${{ matrix.helper }}" ]; then
+            cp "upstream/target/release/${{ matrix.helper }}" "$out/"
+          fi
+          chmod +x "$out"/*
+          ls -l "$out"
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.key }}
+          path: stage/${{ matrix.key }}/*
+          if-no-files-found: error
+          retention-days: 7
+
+  package:
+    name: pack the wheel
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Artifact name is the platform key, so this lands as
+      #   _vendor/<key>/<files...>
+      - name: Fetch every platform build
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ env.PLUGIN_DIR }}/${{ env.PACKAGE }}/_vendor
+          pattern: "*"
+          merge-multiple: false
+
+      - name: Write the SHA-256 index
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "${{ env.PLUGIN_DIR }}/${{ env.PACKAGE }}/_vendor" <<'PY'
+          import hashlib, json, os, sys
+          from pathlib import Path
+
+          vendor = Path(sys.argv[1])
+          platforms = {}
+          for entry in sorted(vendor.iterdir()):
+              if not entry.is_dir():
+                  continue
+              hashes = {}
+              for item in sorted(entry.iterdir()):
+                  if not item.is_file():
+                      continue
+                  digest = hashlib.sha256()
+                  with item.open("rb") as handle:
+                      for chunk in iter(lambda: handle.read(1 << 20), b""):
+                          digest.update(chunk)
+                  hashes[item.name] = digest.hexdigest()
+              if hashes:
+                  platforms[entry.name] = hashes
+
+          index = {
+              "version": os.environ["UPSTREAM_VERSION"],
+              "tag": os.environ["UPSTREAM_TAG"],
+              "commit": os.environ.get("GITHUB_SHA", ""),
+              "source": os.environ["UPSTREAM_REPO"],
+              "built_at": os.environ.get("GITHUB_RUN_ID", ""),
+              "platforms": platforms,
+          }
+          (vendor / "artifacts.json").write_text(json.dumps(index, indent=2), encoding="utf-8")
+          print(json.dumps({k: list(v) for k, v in platforms.items()}, indent=2))
+          PY
+
+      - name: Build the wheel
+        working-directory: ${{ env.PLUGIN_DIR }}
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip build
+          python -m build --wheel
+
+      # A wheel that silently drops _vendor/ is the one failure mode that only
+      # shows up on a user's machine, so assert it here.
+      - name: Verify the wheel carries every platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "${{ env.PLUGIN_DIR }}" <<'PY'
+          import json, sys, zipfile
+          from pathlib import Path
+
+          plugin = Path(sys.argv[1])
+          wheel = next((plugin / "dist").glob("*.whl"))
+          index_path = next(plugin.rglob("_vendor/artifacts.json"))
+          index = json.loads(index_path.read_text())
+          expected_platforms = set(index["platforms"])
+
+          names = zipfile.ZipFile(wheel).namelist()
+          found = {
+              name.split("_vendor/", 1)[1].split("/", 1)[0]
+              for name in names
+              if "_vendor/" in name
+          }
+          missing = expected_platforms - found
+          if missing:
+              sys.exit(f"{wheel.name}: _vendor is missing {sorted(missing)}")
+          for required in ("LICENSE.agent-desktop", "THIRD_PARTY.md"):
+              if not any(name.endswith(required) for name in names):
+                  sys.exit(f"{wheel.name}: {required} is not in the wheel")
+          print(f"{wheel.name}: {len(names)} entries, platforms={sorted(found)}")
+          PY
+
+      - name: Upload the wheel
+        if: inputs.dry-run != true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ea-tool-computer-use-wheel
+          path: ${{ env.PLUGIN_DIR }}/dist/*.whl
+          if-no-files-found: error

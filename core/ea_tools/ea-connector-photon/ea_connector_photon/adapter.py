@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -26,46 +26,24 @@ from __future__ import annotations
 """
 Photon Spectrum (iMessage) platform adapter for Encre.
 
-
-
-Both directions of traffic flow through a small supervised Node sidecar
-
-(see ``sidecar/index.mjs``) that runs the ``spectrum-ts`` SDK -- the SDK is
-
-TypeScript-only and there is no public HTTP message API, so a sidecar is
-
-unavoidable.
-
-
+This adapter talks to the spectrum-ts SDK through a supervised Node
+sidecar (see ``sidecar/index.mjs``). The SDK is TypeScript-only and
+exposes no public HTTP message API, so the sidecar is the only bridge.
 
 Inbound:
-
-    The SDK's ``app.messages`` is a long-lived **gRPC** stream. The sidecar
-
-    serializes each message to a normalized JSON event and streams it to this
-
-    adapter over a loopback ``GET /inbound`` (NDJSON). A background task here
-
-    consumes that stream, dedupes on ``messageId``, and dispatches a
-
+    The SDK's ``app.messages`` is a long-lived gRPC stream. The sidecar
+    serializes each message to a normalized JSON event and streams it to
+    this adapter over a loopback ``GET /inbound`` (NDJSON). A background
+    task consumes that stream, dedupes on ``messageId``, and dispatches a
     ``MessageEvent`` to the gateway via ``BasePlatformAdapter.handle_message``.
-
     No webhook, no public URL, no signing secret.
 
-
-
 Outbound:
-
     ``send`` / ``send_typing`` are loopback POSTs to the sidecar's control
-
-    endpoints, authenticated with a shared bearer token.  Outbound media
-
+    endpoints, authenticated with a shared bearer token. Outbound media
     (images, voice notes, video, documents) goes through spectrum-ts'
-
     ``attachment()`` / ``voice()`` content builders via the sidecar's
-
     ``/send-attachment`` endpoint.
-
 """
 
 
@@ -105,9 +83,9 @@ import httpx
 HTTPX_AVAILABLE = True
 
 
-from encre.gateway.config import Platform, PlatformConfig
+from encre.pluginapi import Platform, PlatformConfig
 
-from encre.gateway.platforms.base import (
+from encre.pluginapi.gateway import (
 
     BasePlatformAdapter,
 
@@ -121,8 +99,8 @@ from encre.gateway.platforms.base import (
 
 )
 
-from encre.gateway.platforms.helpers import strip_markdown
-from encre.tools._encoding import decode_bytes
+from encre.pluginapi.gateway import strip_markdown
+from encre.pluginapi.encoding import decode_bytes
 
 
 from .auth import load_project_credentials
@@ -133,7 +111,7 @@ logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 
-# Constants
+# Photon sidecar constants and iMessage message limits.
 
 
 _DEFAULT_SIDECAR_PORT = 8789
@@ -141,18 +119,18 @@ _DEFAULT_SIDECAR_PORT = 8789
 _DEFAULT_SIDECAR_BIND = "127.0.0.1"
 
 
-# Photon iMessage messages from the SDK side have no documented hard
+# Photon iMessage messages have no documented size limit on the SDK side,
 
-# limit, but the underlying iMessage protocol limits practical message
+# but the underlying iMessage protocol caps practical message size at about
 
-# size to ~16 KB.  Keep a conservative cap that matches BlueBubbles.
+# 16 KB. Keep a conservative cap matching the BlueBubbles adapter.
 
 _MAX_MESSAGE_LENGTH = 8000
 
 
-# Dedup parameters -- the gRPC stream is at-least-once, and a sidecar
+# Dedup parameters: the gRPC stream is at-least-once and a sidecar
 
-# reconnect can replay, so keep at least 1k ids for ~48h.
+# reconnect can replay events, so retain 4k ids for about 48 hours.
 
 _DEDUP_MAX_SIZE = 4000
 
@@ -162,11 +140,11 @@ _DEDUP_WINDOW_SECONDS = 48 * 3600
 _SIDECAR_DIR = Path(__file__).parent / "sidecar"
 
 
-# Cap on a self-heal `npm ci`/`npm install` of the sidecar deps. A cold
+# Cap on the self-heal ``npm ci`` / ``npm install`` of sidecar deps. A cold
 
 # install of the pinned spectrum-ts tree normally takes well under a minute;
 
-# a wedged npm (dead registry, network blackhole) must not stall the photon
+# a wedged npm (dead registry, network blackhole) must not stall the Photon
 
 # connect path indefinitely.
 
@@ -175,9 +153,9 @@ _NPM_REINSTALL_TIMEOUT = 600
 
 # Photon / Envoy / spectrum-ts error substrings that indicate a transient
 
-# upstream overload rather than a permanent failure.  These are not in the
+# upstream overload rather than a permanent failure. These are not in the
 
-# core _RETRYABLE_ERROR_PATTERNS because they are specific to this adapter.
+# core retryable error patterns because they are specific to this adapter.
 
 _PHOTON_RETRYABLE_PATTERNS = (
 
@@ -198,22 +176,22 @@ _PHOTON_RETRYABLE_PATTERNS = (
 )
 
 
-# Minimum seconds between typing-indicator calls for the same chat.
+# Minimum interval (seconds) between typing-indicator calls for the same chat.
 
-# iMessage is a personal channel -- suppressing rapid repeats reduces
+# iMessage is a personal channel; suppressing rapid repeats reduces upstream
 
-# upstream gRPC pressure during Photon overflow events.
+# gRPC pressure during Photon overflow events.
 
 _TYPING_COOLDOWN_SECONDS = 5.0
 
 
-# Group-chat mention wake words. When ``require_mention`` is enabled, group
+# Group-chat wake words used when ``require_mention`` is on. Group messages
 
-# messages are ignored unless they match one of these patterns -- same
+# are dropped unless they match one of these patterns, matching the
 
-# behavior and defaults as the BlueBubbles iMessage channel so the two
+# BlueBubbles iMessage adapter behavior and defaults so both iMessage
 
-# iMessage adapters gate group chats identically.
+# adapters gate group chats the same way.
 
 _DEFAULT_MENTION_PATTERNS = [
 
@@ -226,11 +204,11 @@ _DEFAULT_MENTION_PATTERNS = [
 
 # ---------------------------------------------------------------------------
 
-# Module-level helpers -- also used by check_fn / standalone send
+# Module-level helpers shared with check_fn and standalone send.
 
 
 def _coerce_port(value: Any, default: int) -> int:
-    """Coerce a loosely typed port value to an ``int``, falling back to ``default``.
+    """Coerce a loosely typed port value to ``int``, defaulting on failure.
 
     ``config.extra`` and environment ports arrive as strings (or ``None``), so
     every sidecar-port read funnels through here instead of repeating the
@@ -238,7 +216,7 @@ def _coerce_port(value: Any, default: int) -> int:
 
     Args:
         value: Raw port value from config extra or an environment variable.
-        default: Port used when ``value`` is ``None`` or not int-coercible.
+        default: Port returned when ``value`` is ``None`` or not int-coercible.
 
     Returns:
         The coerced port number, or ``default`` when coercion fails.
@@ -255,7 +233,7 @@ def _coerce_port(value: Any, default: int) -> int:
 
 def check_requirements() -> bool:
 
-    """Return True when both Python deps and the Node sidecar are available."""
+    """Return True when the Python deps and the Node sidecar are both available."""
 
     if not HTTPX_AVAILABLE:
 
@@ -267,11 +245,9 @@ def check_requirements() -> bool:
 
     if not (_SIDECAR_DIR / "node_modules").exists():
 
-        # spectrum-ts not installed yet -- `encre photon setup` will
-
-        # install it.  check_fn still returns False so the gateway
-
-        # surfaces the missing-deps state in `encre setup` / status.
+        # spectrum-ts is not installed yet; ``encre photon setup`` will
+        # install it. ``check_fn`` still returns False so the gateway surfaces
+        # the missing-deps state in ``encre setup`` / status.
 
         return False
 
@@ -282,20 +258,12 @@ def _sidecar_deps_stale() -> bool:
 
     """True when node_modules exists but is older than the committed lockfile.
 
-
-
-    `encre update` rewrites ``package-lock.json`` when the spectrum-ts pin is
-
-    bumped, but does not reinstall ``node_modules``. npm records the state of
-
+    ``encre update`` rewrites ``package-lock.json`` when the spectrum-ts pin
+    is bumped but does not reinstall ``node_modules``. npm records the state of
     the last install in ``node_modules/.package-lock.json``; when the top-level
-
-    lockfile is newer than that marker, the install is out of date. This is the
-
+    lockfile is newer than that marker the install is out of date. This is the
     same signal ``npm ci`` uses. Returns False (do nothing) if either file is
-
-    missing or unreadable, so a first-run or odd filesystem never blocks start.
-
+    missing or unreadable, so a first run or odd filesystem never blocks start.
     """
 
     lockfile = _SIDECAR_DIR / "package-lock.json"
@@ -315,18 +283,11 @@ def _reinstall_sidecar_deps() -> None:
 
     """Reinstall the sidecar's node_modules from the lockfile (blocking).
 
-
-
     Mirrors ``encre photon install-sidecar``: ``npm ci`` for an exact,
-
     reproducible install, falling back to ``npm install`` if the lockfile is
-
     missing or drifted. Runs the postinstall patch as part of the install.
-
-    Best-effort -- a failure here just leaves the (stale) deps in place and the
-
-    normal ``_start_sidecar`` readiness check reports the real error.
-
+    Best-effort: a failure here leaves the stale deps in place and the normal
+    ``_start_sidecar`` readiness check reports the real error.
     """
 
     npm = shutil.which("npm")
@@ -338,10 +299,9 @@ def _reinstall_sidecar_deps() -> None:
         return
 
     # Windows: suppress the console flash these short-lived npm runs would
-
     # otherwise pop (0 elsewhere). Same helper as the sidecar spawn below.
 
-    from encre._subprocess_compat import windows_hide_flags
+    from encre.pluginapi.system import windows_hide_flags
 
     try:
 
@@ -392,11 +352,8 @@ def _reinstall_sidecar_deps() -> None:
     except subprocess.TimeoutExpired:
 
         # A wedged npm (dead registry, network blackhole) must not stall the
-
-        # photon connect forever -- give up, leave the stale deps in place, and
-
+        # Photon connect forever: give up, leave the stale deps in place, and
         # let the readiness check report the real error. Retried on the next
-
         # reconnect tick.
 
         logger.error(
@@ -430,7 +387,7 @@ def validate_config(cfg: PlatformConfig) -> bool:
     Lookup order is ``config.extra`` -> ``PHOTON_PROJECT_ID`` /
     ``PHOTON_PROJECT_SECRET`` -> the on-disk credential store written by
     ``encre photon setup`` via
-    :func:`ea_connector_photon.auth.load_project_credentials`.
+    `ea_connector_photon.auth.load_project_credentials`.
 
     Args:
         cfg: Platform config under test.
@@ -462,15 +419,15 @@ def is_connected(cfg: PlatformConfig) -> bool:
 
     This hook is answered without constructing an adapter, so it cannot
     observe whether the sidecar is actually up. Photon keeps no persistent
-    session token of its own -- spectrum-ts re-authenticates from the project
-    secret on every connect -- so credential resolvability is the strongest
+    session token of its own; spectrum-ts re-authenticates from the project
+    secret on every connect, so credential resolvability is the strongest
     offline signal available here.
 
     Args:
         cfg: Platform config under test.
 
     Returns:
-        True when :func:`validate_config` finds complete credentials.
+        True when `validate_config` finds complete credentials.
     """
 
     return validate_config(cfg)
@@ -480,12 +437,8 @@ def _env_enablement() -> Optional[dict]:
 
     """Seed PlatformConfig.extra from env so env-only setups appear in status.
 
-
-
     The special ``home_channel`` key is handled by the core plugin hook and
-
     becomes a proper ``HomeChannel`` on ``PlatformConfig``.
-
     """
 
     project_id, project_secret = load_project_credentials()
@@ -515,16 +468,10 @@ def _markdown_enabled() -> bool:
 
     """Send agent replies as markdown (spectrum-ts ``markdown()`` builder).
 
-
-
     iMessage renders it natively; other Spectrum platforms degrade to
-
-    readable plain text. On-device rendering can't be unit-tested, so
-
+    readable plain text. On-device rendering cannot be unit-tested, so
     ``PHOTON_MARKDOWN=false`` is the kill-switch back to stripped plain
-
     text without a release.
-
     """
 
     return os.getenv("PHOTON_MARKDOWN", "true").strip().lower() not in {
@@ -536,19 +483,15 @@ def _markdown_enabled() -> bool:
 
 # ---------------------------------------------------------------------------
 
-# Adapter
+# PhotonAdapter implementation.
 
 
 class PhotonAdapter(BasePlatformAdapter):
 
     """Bidirectional bridge to Photon Spectrum via the Node spectrum-ts sidecar.
 
-
-
     Inbound: consume the sidecar's ``/inbound`` gRPC stream.
-
     Outbound: loopback POSTs to the sidecar's control channel.
-
     """
 
     MAX_MESSAGE_LENGTH = _MAX_MESSAGE_LENGTH
@@ -561,7 +504,7 @@ class PhotonAdapter(BasePlatformAdapter):
         on-disk store written by ``encre photon setup``, so an env-only
         install and a config-file install behave identically. The sidecar is
         only described here (port, bind address, bearer token, autostart flag,
-        Node binary) and is spawned later by :meth:`connect`.
+        Node binary) and is spawned later by `connect`.
 
         The bearer token is generated randomly when unset, which is what makes
         a sidecar started outside the gateway unaddressable by default.
@@ -580,10 +523,8 @@ class PhotonAdapter(BasePlatformAdapter):
         extra = config.extra or {}
 
         # Project credentials (env wins, then config.extra, then auth.json).
-
-        # ``project_id`` here is the project's spectrumProjectId -- the value
-
-        # the spectrum-ts SDK authenticates with.
+        # ``project_id`` here is the project's spectrumProjectId, the value the
+        # spectrum-ts SDK authenticates with.
 
         stored_id, stored_sec = load_project_credentials()
 
@@ -611,7 +552,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
         )
 
-        # Sidecar
+        # Sidecar settings and spawn parameters.
 
         self._sidecar_port = _coerce_port(
 
@@ -638,12 +579,11 @@ class PhotonAdapter(BasePlatformAdapter):
         self._node_bin = os.getenv("PHOTON_NODE_BIN") or shutil.which("node") or "node"
 
         # With markdown on, format_message preserves fences and the sidecar's
-
         # markdown() builder renders them (or degrades them readably).
 
         self.supports_code_blocks = _markdown_enabled()
 
-        # Runtime state
+        # Runtime state for the sidecar, inbound stream, and health monitor.
 
         self._sidecar_proc: Optional[subprocess.Popen] = None
 
@@ -659,37 +599,30 @@ class PhotonAdapter(BasePlatformAdapter):
 
         self._sidecar_health_interval = 15.0
 
-        # Lightweight in-memory dedup. The gRPC stream is at-least-once, so we
-
-        # may see the same messageId more than once (e.g. after a reconnect).
+        # Lightweight in-memory dedup. The gRPC stream is at-least-once, so the
+        # same messageId may arrive more than once (e.g. after a reconnect).
 
         self._seen_messages: Dict[str, float] = {}
 
-        # Ids of messages WE sent (bounded, insertion-order eviction). Inbound
-
+        # Ids of messages we sent (bounded, insertion-order eviction). Inbound
         # reaction events are only routed to the agent when they target one of
-
-        # these -- a tapback on a human->human message is not addressed to us.
+        # these; a tapback on a human-to-human message is not addressed to us.
 
         self._sent_message_ids: Dict[str, float] = {}
 
         # Latest inbound message id per chat (bounded). Lets the agent-facing
-
         # react action default to "the message that triggered me" without
-
         # requiring the model to thread message ids through tool calls.
 
         self._last_inbound_by_chat: Dict[str, str] = {}
 
-        # Last time we sent a typing indicator per chat, for cooldown gating.
+        # Last typing-indicator send time per chat, for cooldown gating.
 
         self._typing_last_sent: Dict[str, float] = {}
 
         # Group-chat mention gating (parity with BlueBubbles). When enabled,
-
         # group messages are ignored unless they match a wake word; DMs are
-
-        # always processed. Config key wins, then env var.
+        # always processed. Config key wins, then the env var.
 
         _require_mention = extra.get("require_mention")
 
@@ -713,7 +646,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
         )
 
-    # -- Group-mention gating (parity with BlueBubbles) -------------------
+    # -- Group-mention gating, parity with BlueBubbles --------------------
 
     @staticmethod
 
@@ -721,16 +654,10 @@ class PhotonAdapter(BasePlatformAdapter):
 
         """Compile group-mention wake words from config/env.
 
-
-
-        ``raw`` is a list (config or env JSON), a string (env var: JSON
-
-        list, or comma/newline-separated), or None (use Encre defaults).
-
-        Mirrors the BlueBubbles implementation so both iMessage channels
-
-        accept the same configuration shapes.
-
+        ``raw`` is a list (config or env JSON), a string (env var: JSON list,
+        or comma/newline-separated), or None (use Encre defaults). Mirrors the
+        BlueBubbles implementation so both iMessage channels accept the same
+        configuration shapes.
         """
 
         if raw is None:
@@ -789,13 +716,13 @@ class PhotonAdapter(BasePlatformAdapter):
 
     def _message_matches_mention_patterns(self, text: str) -> bool:
 
-        """Report whether ``text`` contains any configured group wake word.
+        """Return whether ``text`` contains any configured group wake word.
 
         Args:
             text: The inbound message text to test.
 
         Returns:
-            True when at least one compiled pattern matches. Empty text and an
+            True when at least one compiled pattern matches. Empty text or an
             empty pattern list both return False, so a misconfigured
             ``require_mention`` drops every group message rather than leaking
             them through.
@@ -811,12 +738,8 @@ class PhotonAdapter(BasePlatformAdapter):
 
         """Strip a leading wake word before dispatch.
 
-
-
-        Custom mention patterns are regexes, so we only strip a leading
-
-        match to avoid deleting ordinary words later in the prompt.
-
+        Custom mention patterns are regexes, so only a leading match is
+        stripped to avoid deleting ordinary words later in the prompt.
         """
 
         if not text:
@@ -841,11 +764,11 @@ class PhotonAdapter(BasePlatformAdapter):
 
         """Start the sidecar and the inbound stream, or record a fatal error.
 
-        Follows the :meth:`BasePlatformAdapter.connect` contract: report
-        problems through :meth:`_set_fatal_error` and return False instead of
-        raising, so the gateway's reconnect policy owns the backoff. Sidecar
-        startup is a prerequisite for both directions of traffic, not outbound
-        only, because the sidecar owns the upstream gRPC stream.
+        Follows the `BasePlatformAdapter.connect` contract: report problems
+        through `_set_fatal_error` and return False instead of raising, so the
+        gateway's reconnect policy owns the backoff. Sidecar startup is a
+        prerequisite for both directions of traffic, not outbound only,
+        because the sidecar owns the upstream gRPC stream.
 
         Args:
             is_reconnect: True when the gateway retries after a prior drop.
@@ -886,8 +809,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
         self._http_client = client
 
-        # The sidecar holds the gRPC stream for BOTH directions, so it is
-
+        # The sidecar holds the gRPC stream for both directions, so it is
         # required now (not just for outbound).
 
         if self._autostart_sidecar:
@@ -918,7 +840,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
             logger.warning(
 
-                "[photon] sidecar autostart disabled 鈥?inbound + outbound will fail"
+                "[photon] sidecar autostart disabled —inbound + outbound will fail"
 
             )
 
@@ -942,7 +864,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
         logger.info(
 
-            "[photon] connected 鈥?sidecar on %s:%d, streaming inbound over gRPC",
+            "[photon] connected —sidecar on %s:%d, streaming inbound over gRPC",
 
             self._sidecar_bind, self._sidecar_port,
 
@@ -954,14 +876,14 @@ class PhotonAdapter(BasePlatformAdapter):
 
         """Stop the inbound stream, the sidecar, and the HTTP client in order.
 
-        Reverses :meth:`connect`: cancel the health monitor and inbound tasks
-        first so no event is dispatched while the sidecar is going down, then
-        shut the sidecar down, then close the shared client. Idempotent, and
-        safe to call before :meth:`connect` ever succeeded -- every step
-        guards on the task or handle being non-None.
+        Reverses `connect`: cancel the health monitor and inbound tasks first
+        so no event is dispatched while the sidecar is going down, then shut
+        the sidecar down, then close the shared client. Idempotent, and safe to
+        call before `connect` ever succeeded; every step guards on the task or
+        handle being non-None.
 
         Note:
-            Cancelled tasks are awaited with :exc:`asyncio.CancelledError`
+            Cancelled tasks are awaited with `asyncio.CancelledError`
             swallowed, so a half-closed task cannot raise out of shutdown.
         """
 
@@ -1029,14 +951,9 @@ class PhotonAdapter(BasePlatformAdapter):
 
         """Consume the sidecar's ``/inbound`` NDJSON stream, with reconnect.
 
-
-
         The sidecar owns the gRPC reconnect/heartbeat to Photon; this loop
-
-        only has to re-open the loopback HTTP stream if it drops (e.g. the
-
+        only has to re-open the loopback HTTP stream if it drops (e.g. when the
         sidecar restarts).
-
         """
 
         client = self._http_client
@@ -1077,7 +994,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
                         if not line:
 
-                            continue  # heartbeat
+                            continue  # heartbeat frame
 
                         await self._on_inbound_line(line)
 
@@ -1107,14 +1024,9 @@ class PhotonAdapter(BasePlatformAdapter):
 
         """Promote degraded upstream Photon stream health into reconnect.
 
-
-
         The sidecar HTTP process can stay alive while spectrum-ts repeatedly
-
-        fails to maintain the upstream inbound gRPC stream. Polling `/healthz`
-
+        fails to maintain the upstream inbound gRPC stream. Polling ``/healthz``
         keeps that from becoming a silent inbound outage.
-
         """
 
         while self._inbound_running:
@@ -1190,7 +1102,7 @@ class PhotonAdapter(BasePlatformAdapter):
         Blank lines are heartbeats and non-JSON lines are dropped at debug
         level, so a noisy or partially corrupted stream cannot wedge the
         consumer. Duplicate ``messageId`` values are dropped before dispatch,
-        because the sidecar's gRPC source is at-least-once.
+        since the sidecar's gRPC source is at-least-once.
 
         Args:
             line: One raw line from ``GET /inbound``, already stripped.
@@ -1222,7 +1134,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
     def _is_duplicate(self, msg_id: str) -> bool:
 
-        """Report whether ``msg_id`` was already seen, recording it otherwise.
+        """Return whether ``msg_id`` was already seen, recording it otherwise.
 
         Enforces the two bounds that make dedupe safe: ids expire after
         ``_DEDUP_WINDOW_SECONDS``, and the dict is hard-capped at
@@ -1248,11 +1160,11 @@ class PhotonAdapter(BasePlatformAdapter):
 
             return True  # seen, unexpired
 
-        # New or expired: record and enforce a HARD size bound (evict oldest,
+        # New or expired: record and enforce a hard size bound (evict oldest by
 
-        # insertion-order) so a burst of unique ids within the window can't grow
+        # insertion order) so a burst of unique ids within the window cannot
 
-        # the dict without limit -- not just the expired-only prune.
+        # grow the dict without limit, not just the expired-only prune.
 
         if msg_id in seen:
 
@@ -1270,54 +1182,30 @@ class PhotonAdapter(BasePlatformAdapter):
 
     async def _dispatch_inbound(self, event: Dict[str, Any]) -> None:
 
-        """Normalize a sidecar inbound event and dispatch it to the encre.gateway.
-
-
+        """Normalize a sidecar inbound event and dispatch it to the gateway.
 
         Event shape (from ``sidecar/index.mjs``)::
 
-
-
             {
-
               "messageId": "...",
-
               "platform": "iMessage",
-
               "space": {"id": "...", "type": "dm"|"group", "phone": "+E164"},
-
               "sender": {"id": "+E164"},
-
               "content": {"type": "text", "text": "..."}
-
                        | {"type": "attachment"|"voice", "id", "name",
-
                           "mimeType", "size", "duration"?, "data"?,
-
                           "encoding"?}
-
                        | {"type": "reaction", "emoji": "<tapback>",
-
                           "targetMessageId": "..." | null,
-
                           "targetDirection": "inbound"|"outbound" | null,
-
                           "targetText": "..." | null},
-
               "timestamp": "2026-05-14T19:06:32.000Z"
-
-
-
-        Attachment and voice content carry the bytes inline as base64 ``data``
-
-        (with ``encoding == "base64"``) when the sidecar could read them
-
-        within its size cap; otherwise only metadata is present and we surface
-
-        a marker.
-
             }
 
+        Attachment and voice content carry the bytes inline as base64 ``data``
+        (with ``encoding == "base64"``) when the sidecar could read them
+        within its size cap; otherwise only metadata is present and a marker is
+        surfaced.
         """
 
         space = event.get("space") or {}
@@ -1334,7 +1222,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
             return
 
-        # iMessage spaces carry their type directly -- no id string-sniffing.
+        # iMessage spaces carry their type directly, so no id string-sniffing is needed.
 
         chat_type = "group" if space.get("type") == "group" else "dm"
 
@@ -1359,7 +1247,6 @@ class PhotonAdapter(BasePlatformAdapter):
             timestamp = datetime.now(tz=timezone.utc)
 
         # Media attachments (local cached paths) handed to the agent via the
-
         # gateway's image-routing path, exactly like the BlueBubbles channel.
 
         media_urls: List[str] = []
@@ -1374,11 +1261,11 @@ class PhotonAdapter(BasePlatformAdapter):
 
             """Coerce one inbound attachment or voice payload into a dispatch tuple.
 
-            Resolves the display text, the :class:`MessageType`, and the media URL
-            and MIME lists that :meth:`_dispatch_inbound` folds into the
-            :class:`encre.gateway.platforms.base.MessageEvent` it dispatches.
+            Resolves the display text, the `MessageType`, and the media URL
+            and MIME lists that `_dispatch_inbound` folds into the
+            `MessageEvent` it dispatches.
             Bytes the sidecar inlined as base64 are decoded and cached through
-            :func:`_cache_inbound_attachment`, so the gateway's media-routing
+            `_cache_inbound_attachment`, so the gateway's media-routing
             path can hand them to the agent; payloads whose bytes the sidecar
             could not read degrade to a self-describing text marker.
 
@@ -1395,7 +1282,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
             Note:
                 ``type == "voice"`` short-circuits
-                :func:`_attachment_message_type` and pins the result to
+                `_attachment_message_type` and pins the result to
                 ``MessageType.VOICE``, defaulting to ``audio/mp4`` when the
                 sidecar omitted a MIME.
             """
@@ -1460,13 +1347,10 @@ class PhotonAdapter(BasePlatformAdapter):
 
         if ctype == "reaction":
 
-            # Route only tapbacks on messages WE sent -- those are implicitly
-
+            # Route only tapbacks on messages we sent: those are implicitly
             # addressed to the bot (feishu precedent: synthetic text event).
-
-            # Reactions on human->human messages are not for us. Checked before
-
-            # the mention gate: a tapback never carries a wake word.
+            # Reactions on human-to-human messages are not for us. Checked
+            # before the mention gate, since a tapback never carries a wake word.
 
             target_id = content.get("targetMessageId")
 
@@ -1502,19 +1386,14 @@ class PhotonAdapter(BasePlatformAdapter):
 
             )
 
-            # Correlate the tapback to the message it reacted to, so the agent
-
-            # sees WHAT was reacted to. `is_ours` above guarantees the target is
-
-            # one of the bot's own messages, so reply_to_is_own_message holds and
-
-            # the gateway injects `[Replying to your previous message: "..."]`.
-
-            # reply_to_text comes from the sidecar (hydrated reaction target);
-
-            # it's None for attachment/voice-only targets, and the gateway only
-
-            # injects the pointer when both id and text are present.
+            # Correlate the tapback to the message it reacted to so the agent
+            # sees what was reacted to. ``is_ours`` above guarantees the target
+            # is one of the bot's own messages, so ``reply_to_is_own_message``
+            # holds and the gateway injects
+            # ``[Replying to your previous message: "..."]``. ``reply_to_text``
+            # comes from the sidecar (hydrated reaction target); it is None for
+            # attachment/voice-only targets, and the gateway only injects the
+            # pointer when both id and text are present.
 
             await self.handle_message(
 
@@ -1544,13 +1423,10 @@ class PhotonAdapter(BasePlatformAdapter):
 
             return
 
-        # Anything past here is a real (reactable) message -- remember it as
-
-        # the chat's latest inbound so `add_reaction` can target it when the
-
-        # caller doesn't pass an explicit message id. Recorded before the
-
-        # mention gate: a reaction to a non-wake-word group message is valid.
+        # Anything past here is a real (reactable) message: remember it as the
+        # chat's latest inbound so ``add_reaction`` can target it when the
+        # caller does not pass an explicit message id. Recorded before the
+        # mention gate, since a reaction to a non-wake-word group message is valid.
 
         self._record_last_inbound(space_id, event.get("messageId"))
 
@@ -1637,11 +1513,8 @@ class PhotonAdapter(BasePlatformAdapter):
             mtype = MessageType.TEXT
 
         # Group-mention gating (parity with BlueBubbles). In group chats with
-
-        # require_mention enabled, drop messages that don't hit a wake word;
-
+        # require_mention enabled, drop messages that do not hit a wake word;
         # strip the leading wake word from the ones that do. DMs are never
-
         # gated.
 
         if chat_type == "group" and self.require_mention:
@@ -1702,7 +1575,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
     def _find_listener_pids(port: int) -> List[int]:
 
-        """PIDs listening on a local TCP port (empty if none/undeterminable)."""
+        """PIDs listening on a local TCP port (empty if none or undeterminable)."""
 
         try:
 
@@ -1764,7 +1637,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
         try:
 
-            os.kill(pid, 0)  # windows-footgun: ok -- only called from _reap_stale_sidecar which win32-guards early
+            os.kill(pid, 0)  # liveness probe only; `_reap_stale_sidecar` guards the win32 path
 
             return True
 
@@ -1776,22 +1649,12 @@ class PhotonAdapter(BasePlatformAdapter):
 
         """Kill an orphaned sidecar squatting our port before spawning ours.
 
-
-
-        A hard gateway exit (crash, SIGKILL, supervisor restart) used to leave
-
-        the detached sidecar running with a token the new gateway doesn't
-
-        know, so it can't be told to ``/shutdown`` -- and every replacement
-
-        spawn died on EADDRINUSE, failing each reconnect attempt. The
-
-        stdin-EOF watch prevents new orphans; this reclaims the port from
-
-        orphans that predate it (or survived it). Listeners are verified by
-
-        command line before being signalled.
-
+        A hard gateway exit (crash, SIGKILL, supervisor restart) can leave the
+        detached sidecar running with a token the new gateway does not know, so
+        it cannot be told to ``/shutdown``; every replacement spawn then dies on
+        EADDRINUSE and fails each reconnect attempt. The stdin-EOF watch stops
+        new orphans, and this reclaims the port from any that predate or
+        survived it. Listeners are verified by command line before signalling.
         """
 
         if sys.platform == "win32":  # lsof/ps; orphaning is a POSIX-only path
@@ -1826,7 +1689,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
                 f"port {self._sidecar_port} is in use by another process "
 
-                f"(pids: {foreign or 'unknown'}, not a Photon sidecar) 鈥?"
+                f"(pids: {foreign or 'unknown'}, not a Photon sidecar) —"
 
                 f"free it or set PHOTON_SIDECAR_PORT to a different port"
 
@@ -1878,7 +1741,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
                 f"port {self._sidecar_port} is also held by non-sidecar "
 
-                f"processes (pids: {foreign}) 鈥?free it or set "
+                f"processes (pids: {foreign}) —free it or set "
 
                 f"PHOTON_SIDECAR_PORT to a different port"
 
@@ -1960,7 +1823,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
         # discord/whatsapp adapters use for their sidecar spawns.
 
-        from encre._subprocess_compat import windows_hide_flags
+        from encre.pluginapi.system import windows_hide_flags
 
         try:
 
@@ -2124,7 +1987,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
             logger.error(
 
-                "[photon] sidecar exited unexpectedly (code %s) 鈥?triggering reconnect",
+                "[photon] sidecar exited unexpectedly (code %s) —triggering reconnect",
 
                 exit_code,
 
@@ -2264,14 +2127,14 @@ class PhotonAdapter(BasePlatformAdapter):
         """Send one text message through the live sidecar.
 
         This is the path taken when the gateway is co-resident with the
-        adapter: :class:`encre.gateway.stream_consumer.GatewayStreamConsumer`
+        adapter: `encre.gateway.stream_consumer.GatewayStreamConsumer`
         calls it to relay agent output. Content is formatted by
-        :meth:`format_message` before being handed to :meth:`_sidecar_send`,
+        `format_message` before being handed to `_sidecar_send`,
         which enforces the length cap and records the created message id for
         later tapback correlation.
 
         Cron deliveries made when the gateway is not running do not reach here;
-        they use :func:`_standalone_send` instead.
+        they use `_standalone_send` instead.
 
         Args:
             chat_id: Spectrum space id to post to.
@@ -2281,7 +2144,7 @@ class PhotonAdapter(BasePlatformAdapter):
             metadata: Adapter-specific extras, retained for the base signature.
 
         Returns:
-            :class:`SendResult`; failures are returned, never raised.
+            `SendResult`; failures are returned, never raised.
         """
 
         return await self._sidecar_send(chat_id, self.format_message(content))
@@ -2332,12 +2195,12 @@ class PhotonAdapter(BasePlatformAdapter):
             metadata: Adapter-specific extras, retained for the base signature.
 
         Returns:
-            :class:`SendResult` for the attachment, or for the text fallback.
+            `SendResult` for the attachment, or for the text fallback.
         """
 
         try:
 
-            from encre.gateway.platforms.base import cache_image_from_url
+            from encre.pluginapi.gateway import cache_image_from_url
 
             local_path = await cache_image_from_url(image_url)
 
@@ -2373,10 +2236,10 @@ class PhotonAdapter(BasePlatformAdapter):
 
         """Send an image already on local disk.
 
-        Unlike :meth:`send_image` there is no download step, so the path is
-        handed straight to :meth:`_sidecar_send_attachment`, which still
+        Unlike `send_image` there is no download step, so the path is
+        handed straight to `_sidecar_send_attachment`, which still
         re-validates it with
-        :meth:`BasePlatformAdapter.validate_media_delivery_path` before it
+        `BasePlatformAdapter.validate_media_delivery_path` before it
         reaches the Node sidecar.
 
         Args:
@@ -2389,7 +2252,7 @@ class PhotonAdapter(BasePlatformAdapter):
             **kwargs: Absorbed so callers may pass adapter-specific extras.
 
         Returns:
-            :class:`SendResult` from the sidecar's ``/send-attachment`` call.
+            `SendResult` from the sidecar's ``/send-attachment`` call.
         """
 
         return await self._sidecar_send_attachment(
@@ -2432,7 +2295,7 @@ class PhotonAdapter(BasePlatformAdapter):
             **kwargs: Absorbed so callers may pass adapter-specific extras.
 
         Returns:
-            :class:`SendResult` from the sidecar's ``/send-attachment`` call.
+            `SendResult` from the sidecar's ``/send-attachment`` call.
         """
 
         return await self._sidecar_send_attachment(
@@ -2475,7 +2338,7 @@ class PhotonAdapter(BasePlatformAdapter):
             **kwargs: Absorbed so callers may pass adapter-specific extras.
 
         Returns:
-            :class:`SendResult` from the sidecar's ``/send-attachment`` call.
+            `SendResult` from the sidecar's ``/send-attachment`` call.
         """
 
         return await self._sidecar_send_attachment(
@@ -2522,7 +2385,7 @@ class PhotonAdapter(BasePlatformAdapter):
             **kwargs: Absorbed so callers may pass adapter-specific extras.
 
         Returns:
-            :class:`SendResult` from the sidecar's ``/send-attachment`` call.
+            `SendResult` from the sidecar's ``/send-attachment`` call.
         """
 
         return await self._sidecar_send_attachment(
@@ -2552,7 +2415,7 @@ class PhotonAdapter(BasePlatformAdapter):
         iMessage has no separate animation container -- a GIF arrives as an
         ordinary image attachment and plays inline -- so there is nothing for a
         distinct code path to do. Delegation also inherits the URL-download and
-        text-fallback behaviour of :meth:`send_image`.
+        text-fallback behaviour of `send_image`.
 
         Args:
             chat_id: Spectrum space id to post to.
@@ -2563,7 +2426,7 @@ class PhotonAdapter(BasePlatformAdapter):
             metadata: Adapter-specific extras, retained for the base signature.
 
         Returns:
-            :class:`SendResult` from :meth:`send_image`.
+            `SendResult` from `send_image`.
         """
 
         # iMessage renders GIFs inline as ordinary image attachments.
@@ -2653,7 +2516,7 @@ class PhotonAdapter(BasePlatformAdapter):
         """Remember a message id we sent, for inbound reaction routing.
 
         The sidecar echoes the created ``messageId`` back on every send;
-        storing it is what lets :meth:`_dispatch_inbound` tell a tapback
+        storing it is what lets `_dispatch_inbound` tell a tapback
         addressed to one of our own messages from a tapback on a human-to-human
         message.
 
@@ -2731,7 +2594,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
         Lets the agent-facing ``add_reaction`` default to "the message that
         triggered me" without the model threading message ids through tool
-        calls. Keys are normalised by :meth:`_normalize_chat_key` so a GUID
+        calls. Keys are normalised by `_normalize_chat_key` so a GUID
         from the inbound event and a bare phone from a caller collapse onto one
         entry.
 
@@ -2741,7 +2604,7 @@ class PhotonAdapter(BasePlatformAdapter):
                 write.
 
         Note:
-            Recorded before the mention gate in :meth:`_dispatch_inbound`, so a
+            Recorded before the mention gate in `_dispatch_inbound`, so a
             reaction to a non-wake-word group message is still valid. Bounded
             at ``_LAST_INBOUND_CHATS_MAX`` by eviction of the oldest chats.
         """
@@ -2774,8 +2637,8 @@ class PhotonAdapter(BasePlatformAdapter):
 
         """Report whether the automatic per-message tapback hooks are opted in.
 
-        Gates only :meth:`on_processing_start` and
-        :meth:`on_processing_complete`. The agent-facing ``add_reaction`` and
+        Gates only `on_processing_start` and
+        `on_processing_complete`. The agent-facing ``add_reaction`` and
         ``remove_reaction`` are deliberate intents and ignore this switch, so
         ``PHOTON_REACTIONS=false`` mutes automatic noise without disabling
         explicit requests.
@@ -2822,14 +2685,9 @@ class PhotonAdapter(BasePlatformAdapter):
 
         """Retract our tapback from a message. Soft-fails (False), never raises.
 
-
-
         The sidecar tracks one reaction handle per target message; after a
-
         sidecar restart the handle is gone and removal is best-effort (the
-
         stale tapback self-heals when the next reaction replaces it).
-
         """
 
         try:
@@ -2872,16 +2730,10 @@ class PhotonAdapter(BasePlatformAdapter):
 
         """Tapback ``emoji`` onto a message in ``chat_id``.
 
-
-
         Without ``message_id``, targets the chat's most recent inbound
-
         message (typically the one the agent is responding to). iMessage
-
-        maps the system tapback emoji set to native tapbacks; anything else uses Apple's
-
-        custom-emoji reaction.
-
+        maps the system tapback emoji set to native tapbacks; anything else
+        uses Apple's custom-emoji reaction.
         """
 
         target = message_id or self._last_inbound_by_chat.get(
@@ -2896,7 +2748,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
                 "success": False,
 
-                "error": "no message to react to 鈥?pass message_id (no "
+                "error": "no message to react to —pass message_id (no "
 
                 "inbound message seen in this chat since the gateway started)",
 
@@ -2936,7 +2788,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
                 "success": False,
 
-                "error": "no message to unreact 鈥?pass message_id",
+                "error": "no message to unreact —pass message_id",
 
             }
 
@@ -2978,14 +2830,9 @@ class PhotonAdapter(BasePlatformAdapter):
 
         """Swap the progress tapback for a fail/success result tapback.
 
-
-
         Remove-then-add rather than a bare replace: deterministic whether the
-
         platform replaces a sender's previous tapback or stacks them, and it
-
         keeps the sidecar's reaction-handle slot coherent.
-
         """
 
         if not self._reactions_enabled():
@@ -3016,12 +2863,8 @@ class PhotonAdapter(BasePlatformAdapter):
 
         """Return whatever we know about a Spectrum space id.
 
-
-
         Photon's ``space.id`` is opaque; the inbound event also carries the
-
         DM/group type, but here we only have the id, so infer conservatively.
-
         """
 
         return {"name": chat_id, "type": "dm", "id": chat_id}
@@ -3034,22 +2877,22 @@ class PhotonAdapter(BasePlatformAdapter):
         hand it to spectrum-ts' ``markdown()`` builder and iMessage can render
         it natively; fences and emphasis survive untouched. With
         ``PHOTON_MARKDOWN=false`` the same text is flattened through
-        :func:`encre.gateway.platforms.helpers.strip_markdown` so a user can
+        `encre.gateway.platforms.helpers.strip_markdown` so a user can
         drop back to plain iMessage bubbles without changing code.
 
         Args:
             content: Agent output text, before platform shaping.
 
         Returns:
-            The text ready for :meth:`_sidecar_send`. Formatting never raises;
+            The text ready for `_sidecar_send`. Formatting never raises;
             callers can treat the result as always string-safe.
 
         Note:
-            :func:`_standalone_send` re-derives this decision itself, applying
+            `_standalone_send` re-derives this decision itself, applying
             its own length cap inline, rather than calling here because it has
             no adapter instance to borrow.
         """
-        # Markdown is passed through verbatim -- -- the sidecar sends it with the
+        # Markdown is passed through verbatim; the sidecar sends it with the
 
         # markdown() builder and iMessage renders it. The strip path remains
 
@@ -3068,13 +2911,13 @@ class PhotonAdapter(BasePlatformAdapter):
         """Decide whether a send failure is worth retrying.
 
         Combines the generic patterns from
-        :meth:`BasePlatformAdapter._is_retryable_error` with
+        `BasePlatformAdapter._is_retryable_error` with
         ``_PHOTON_RETRYABLE_PATTERNS``, which name the Envoy and spectrum-ts
         upstream-overload signatures this adapter sees that the shared list does
         not cover. Substring matching, case-insensitive, over the whole error.
 
         Args:
-            error: Error string from a failed :class:`SendResult`, or ``None``.
+            error: Error string from a failed `SendResult`, or ``None``.
 
         Returns:
             True when the failure looks like transient upstream pressure rather
@@ -3113,14 +2956,9 @@ class PhotonAdapter(BasePlatformAdapter):
 
         """Retry sends without the generic Markdown banner.
 
-
-
         Photon replies are markdown (rendered by iMessage) or stripped plain
-
         text under ``PHOTON_MARKDOWN=false`` -- either way the gateway's
-
         generic banner never applies.
-
         """
 
         text = self.format_message(content)
@@ -3233,16 +3071,16 @@ class PhotonAdapter(BasePlatformAdapter):
         visible in this adapter's log rather than surfacing as an opaque
         upstream reject, forwards ``format: markdown`` only when markdown is on,
         and records the created ``messageId`` so a later tapback on this
-        message can be routed to us by :meth:`_dispatch_inbound`.
+        message can be routed to us by `_dispatch_inbound`.
 
         Args:
             space_id: Spectrum space id to post into.
-            text: Message text, already shaped by :meth:`format_message`.
+            text: Message text, already shaped by `format_message`.
 
         Returns:
-            :class:`encre.gateway.platforms.base.SendResult` with the created
+            `encre.gateway.platforms.base.SendResult` with the created
             message id, or ``success=False`` carrying the transport error.
-            Failures are returned rather than raised so :meth:`_send_with_retry`
+            Failures are returned rather than raised so `_send_with_retry`
             can classify and retry them.
 
         Note:
@@ -3307,18 +3145,11 @@ class PhotonAdapter(BasePlatformAdapter):
 
         """POST a local file to the sidecar's ``/send-attachment`` endpoint.
 
-
-
         ``kind`` is ``"voice"`` for audio sent as a voice note (downgrades
-
         to a plain audio attachment on platforms without voice notes),
-
         otherwise ``"attachment"``. spectrum-ts infers ``name`` and
-
         ``mimeType`` from the file extension; we only pass overrides when
-
         Encre supplied them.
-
         """
 
         # Defense-in-depth: re-validate the path before handing it to the
@@ -3403,7 +3234,7 @@ class PhotonAdapter(BasePlatformAdapter):
                 error string.
 
         Note:
-            A fresh :class:`httpx.AsyncClient` is opened per call rather than
+            A fresh `httpx.AsyncClient` is opened per call rather than
             reusing ``_http_client``: this method may be reached from a worker
             thread on a different event loop than the one the persistent client
             was created on, and httpx binds a client to its creating loop. The
@@ -3462,7 +3293,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
 
 def _attachment_message_type(mime: str) -> MessageType:
-    """Map an inbound attachment MIME type to the closest :class:`MessageType`.
+    """Map an inbound attachment MIME type to the closest `MessageType`.
 
     Only the MIME major class is inspected, so ``image/heic`` and ``image/jpeg``
     collapse into one bucket. Empty, unknown, ``application/*`` and any other
@@ -3554,20 +3385,12 @@ def _cache_inbound_attachment(
 
     """Decode a base64-inlined inbound attachment and cache it locally.
 
-
-
     The sidecar inlines the attachment bytes as ``content["data"]`` (base64).
-
     We decode them and route to the shared media cache by MIME type, returning
-
     the cached absolute path so the caller can populate ``media_urls`` (which
-
     the gateway then hands to the model). Returns ``None`` when there are no
-
     bytes (over the sidecar's inline cap or a failed read) or when caching
-
     fails, so the caller can fall back to a text marker.
-
     """
 
     data_b64 = content.get("data")
@@ -3586,7 +3409,7 @@ def _cache_inbound_attachment(
 
         return None
 
-    from encre.gateway.platforms.base import (
+    from encre.pluginapi.gateway import (
 
         cache_audio_from_bytes,
 
@@ -3670,9 +3493,9 @@ async def _standalone_send(
     """Deliver a message from a process with no live gateway connection.
 
     This is the cron and one-shot sender path: the caller has a
-    :class:`PlatformConfig` but no :class:`PhotonAdapter`, and Photon's
+    `PlatformConfig` but no `PhotonAdapter`, and Photon's
     sidecar cannot be spawned here because it needs the credentials and
-    subprocess supervision that only :meth:`PhotonAdapter.connect` sets up. The
+    subprocess supervision that only `PhotonAdapter.connect` sets up. The
     function therefore borrows a sidecar that an already-running gateway left
     listening on the loopback port, authenticating with the token that gateway
     published in the environment.
@@ -3680,7 +3503,7 @@ async def _standalone_send(
     Text is sent before media so it leads the thread, each file goes out as its
     own ``/send-attachment`` call so one bad attachment cannot sink the text,
     and every path is re-validated with
-    :meth:`BasePlatformAdapter.validate_media_delivery_path` before it is
+    `BasePlatformAdapter.validate_media_delivery_path` before it is
     handed to the Node process.
 
     Args:
@@ -3692,7 +3515,7 @@ async def _standalone_send(
             string skips the text step and sends media only.
         thread_id: Unused; Spectrum has no reply threads.
         media_files: ``(path, is_voice)`` pairs, as produced by
-            :meth:`BasePlatformAdapter.filter_media_delivery_paths`.
+            `BasePlatformAdapter.filter_media_delivery_paths`.
         force_document: Unused; iMessage auto-detects the file kind.
 
     Returns:
@@ -3857,17 +3680,17 @@ async def _standalone_send(
 def _build_adapter(config):
     """Adapter factory for the ``photon`` platform registry entry.
 
-    Called by :class:`encre.gateway.run.GatewayRunner` when it resolves
+    Called by `encre.gateway.run.GatewayRunner` when it resolves
     ``Platform.PHOTON`` to a live adapter, so it must not perform I/O or
     block; sidecar startup is deferred to
-    :meth:`PhotonAdapter.connect`.
+    `PhotonAdapter.connect`.
 
     Args:
-        config: The :class:`PlatformConfig` assembled from ``config.yaml``
+        config: The `PlatformConfig` assembled from ``config.yaml``
             plus environment overrides.
 
     Returns:
-        A new, not-yet-connected :class:`PhotonAdapter`.
+        A new, not-yet-connected `PhotonAdapter`.
     """
 
     return PhotonAdapter(config)

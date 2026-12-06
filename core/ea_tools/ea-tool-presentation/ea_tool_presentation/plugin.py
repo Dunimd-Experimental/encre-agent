@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -39,7 +39,7 @@ is invoked without the library.
 
 from __future__ import annotations
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_presentation.tool import presentation_tool
 
 
@@ -80,7 +80,7 @@ class _PresentationPlugin(EncrePlugin):
         name="ea-tool-presentation",
         display_name="Presentation",
         icon="presentation",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: presentation.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

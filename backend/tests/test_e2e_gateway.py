@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -66,22 +66,47 @@ class _StubAdapter:
     name = "test"
 
     def __init__(self, gateway_url="ws://127.0.0.1:18799/gateway"):
-        """Create the outbound client and per-adapter state."""
+        """Create the outbound client and per-adapter state.
+
+        Args:
+            gateway_url: The WebSocket URL of the gateway bridge endpoint.
+        """
         self._client = GatewayClient(gateway_url)
         self.sent: list[tuple[str, str]] = []
         self._message_handler = None
 
     def set_message_handler(self, handler):
-        """Register an optional handler that intercepts incoming MessageEvents."""
+        """Register an optional handler that intercepts incoming MessageEvents.
+
+        Args:
+            handler: A callable receiving each incoming MessageEvent.
+        """
         self._message_handler = handler
 
     async def send(self, chat_id, content, *, reply_to=None, metadata=None):
-        """Record the outbound message and report success."""
+        """Record the outbound message and report success.
+
+        Args:
+            chat_id: The destination chat id.
+            content: The message content.
+            reply_to: Optional reply target; ignored.
+            metadata: Optional send metadata; ignored.
+
+        Returns:
+            SendResult: A success result with a fixed message id.
+        """
         self.sent.append((chat_id, content))
         return SendResult(success=True, message_id="m1")
 
     async def connect(self, *, is_reconnect=False) -> bool:
-        """Open the WebSocket connection to the gateway."""
+        """Open the WebSocket connection to the gateway.
+
+        Args:
+            is_reconnect: Whether this is a reconnection attempt; ignored.
+
+        Returns:
+            bool: Always True after a successful connection.
+        """
         await self._client.connect()
         return True
 
@@ -94,6 +119,12 @@ class _StubAdapter:
 
         Concatenates every text delta and, if anything was produced, records the
         assembled response as a sent message for chat_id.
+
+        Args:
+            text: The message text to submit.
+            chat_id: The destination chat id.
+            session_id: Optional session id to route the message to.
+            source: Optional SessionSource describing the originating platform.
         """
         response_text = ""
         async for event in self._client.submit_stream(text, source=source.to_dict() if source else None):
@@ -107,6 +138,9 @@ class _StubAdapter:
 
         If a custom handler is registered it is invoked; otherwise the adapter
         derives a chat id from the event source and streams the message itself.
+
+        Args:
+            event: The incoming MessageEvent to process.
         """
         source = event.source
         chat_id = source.chat_id if source else ""
@@ -127,7 +161,11 @@ class _FakeAgent:
     """
 
     def __init__(self, response_text: str = "Hello from agent"):
-        """Store the canned response text that run() will stream back."""
+        """Store the canned response text that run() will stream back.
+
+        Args:
+            response_text: The text run() yields before the finish event.
+        """
         self._text = response_text
 
     class _FakeSession:
@@ -140,11 +178,26 @@ class _FakeAgent:
     loop = type("obj", (object,), {"cancel": lambda: None})()
 
     def add_message(self, role: str, content: str) -> None:
-        """Accept a conversation turn and discard it, since no history is kept."""
+        """Accept a conversation turn and discard it, since no history is kept.
+
+        Args:
+            role: The message role; unused by the double.
+            content: The message content; unused by the double.
+        """
         pass
 
     async def run(self, *, prompt, system_prompt=None, custom_instructions=None):
-        """Yield a single TextDelta followed by a Finish event."""
+        """Yield a single TextDelta followed by a Finish event.
+
+        Args:
+            prompt: The user prompt; ignored by the double.
+            system_prompt: Optional system prompt; ignored by the double.
+            custom_instructions: Optional custom instructions; ignored by the double.
+
+        Yields:
+            TextDelta: The canned response text.
+            Finish: A 'done' finish event.
+        """
         yield TextDelta(text=self._text)
         yield Finish(reason="done")
 
@@ -154,11 +207,14 @@ class _FakeAgent:
 
 @pytest.mark.asyncio
 async def test_verify_legacy_path_no_source_returns_response():
-    """The legacy no-source path must still deliver the agent's response.
+    """The no-source path must still deliver the agent's response.
 
-    Submits a message with no source object (the old QQ-style flow) and asserts
+    Submits a message with no source object (the QQ-style flow) and asserts
     the adapter records at least one sent message containing the canned reply,
-    so the legacy path cannot silently drop responses.
+    so a message with no origin cannot silently drop its response.
+
+    Raises:
+        AssertionError: If no response is recorded for the no-source message.
     """
     import os
 
@@ -177,7 +233,11 @@ async def test_verify_legacy_path_no_source_returns_response():
     original_create = sm.create_session
 
     def fake_create(*a, **kw):
-        """Create a real session, then swap in the fake agent."""
+        """Create a real session, then swap in the fake agent.
+
+        Returns:
+            SessionInfo: The session with its agent replaced by the double.
+        """
         info = original_create(*a, **kw)
         info.agent = _FakeAgent("Hello from agent")
         return info
@@ -191,7 +251,14 @@ async def test_verify_legacy_path_no_source_returns_response():
         _session_store = store
 
         async def ensure_adapter_session(self, name):
-            """Allocate a session for the adapter and return its id."""
+            """Allocate a session for the adapter and return its id.
+
+            Args:
+                name: The adapter name; unused by the stub.
+
+            Returns:
+                str: The newly allocated session id.
+            """
             info = sm.create_session(config=config)
             return info.session_id
 
@@ -206,7 +273,7 @@ async def test_verify_legacy_path_no_source_returns_response():
     await adapter._client.connect()
     await asyncio.sleep(0.5)  # let the handshake complete
 
-    # 4. Simulate the legacy QQ-style call: no source argument at all.
+    # 4. Simulate the QQ-style call: no source argument at all.
     await adapter.process_with_stream("hello", "chat-1", session_id=None)
 
     # 5. Confirm the response came back through the bridge.
@@ -228,6 +295,9 @@ async def test_verify_handle_message_no_handler_fallback_returns_response():
     Without a custom _message_handler the adapter builds a source from the
     incoming event and streams it, so the adapter must still record a response
     for chat-2.
+
+    Raises:
+        AssertionError: If the fallback path records no response for chat-2.
     """
     import os
     from pathlib import Path
@@ -243,7 +313,11 @@ async def test_verify_handle_message_no_handler_fallback_returns_response():
     original_create = sm.create_session
 
     def fake_create(*a, **kw):
-        """Create a real session, then swap in the fake agent."""
+        """Create a real session, then swap in the fake agent.
+
+        Returns:
+            SessionInfo: The session with its agent replaced by the double.
+        """
         info = original_create(*a, **kw)
         info.agent = _FakeAgent("Response from handle_message")
         return info
@@ -257,9 +331,21 @@ async def test_verify_handle_message_no_handler_fallback_returns_response():
         _session_store = store
 
         async def resolve_session(self, conn, source):
-            """Look up or create a session for the given source."""
+            """Look up or create a session for the given source.
+
+            Args:
+                conn: The bridge connection; unused by the stub.
+                source: The SessionSource describing the origin.
+
+            Returns:
+                str: The session id for the source.
+            """
             def _create():
-                """Allocate the session and stamp its metadata with the source."""
+                """Allocate the session and stamp its metadata with the source.
+
+                Returns:
+                    str: The newly allocated session id.
+                """
                 info = sm.create_session(config=config)
                 info.metadata["source"] = source.to_dict()
                 info.metadata["channel"] = source.platform
@@ -304,6 +390,9 @@ async def test_verify_handle_message_with_handler_returns_response():
     Registers a handler that delegates to process_with_stream, then asserts the
     handler ran and that the canned reply was recorded for chat-3, covering the
     normal adapter-driven path with custom pre/post processing.
+
+    Raises:
+        AssertionError: If the handler is not invoked or no response is recorded.
     """
     port = 18797
     sm = SessionManager()
@@ -316,7 +405,11 @@ async def test_verify_handle_message_with_handler_returns_response():
     original_create = sm.create_session
 
     def fake_create(*a, **kw):
-        """Create a real session, then swap in the fake agent."""
+        """Create a real session, then swap in the fake agent.
+
+        Returns:
+            SessionInfo: The session with its agent replaced by the double.
+        """
         info = original_create(*a, **kw)
         info.agent = _FakeAgent("Handler response")
         return info
@@ -330,9 +423,21 @@ async def test_verify_handle_message_with_handler_returns_response():
         _session_store = store
 
         async def resolve_session(self, conn, source):
-            """Look up or create a session for the given source."""
+            """Look up or create a session for the given source.
+
+            Args:
+                conn: The bridge connection; unused by the stub.
+                source: The SessionSource describing the origin.
+
+            Returns:
+                str: The session id for the source.
+            """
             def _create():
-                """Allocate the session and stamp its metadata with the source."""
+                """Allocate the session and stamp its metadata with the source.
+
+                Returns:
+                    str: The newly allocated session id.
+                """
                 info = sm.create_session(config=config)
                 info.metadata["source"] = source.to_dict()
                 info.metadata["channel"] = source.platform
@@ -357,7 +462,11 @@ async def test_verify_handle_message_with_handler_returns_response():
     handler_called = False
 
     async def handler(event):
-        """Flag the handler call and delegate to the adapter's streaming path."""
+        """Flag the handler call and delegate to the adapter's streaming path.
+
+        Args:
+            event: The MessageEvent to forward.
+        """
         nonlocal handler_called
         handler_called = True
         # Delegate to process_with_stream (the normal adapter-driven path).

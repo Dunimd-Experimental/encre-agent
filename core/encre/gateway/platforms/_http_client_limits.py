@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,28 +25,27 @@ from __future__ import annotations
 
 """Shared connection-pool tuning for long-lived platform adapters.
 
-Module position: :mod:`encre.gateway.platforms` is the IM-bridge layer.
-Every adapter in this package (:class:`encre.gateway.platforms.base.BasePlatformAdapter`
+Located in :mod:`encre.gateway.platforms`, the IM-bridge layer.  Every
+adapter in this package (:class:`encre.gateway.platforms.base.BasePlatformAdapter`
 subclasses for QQ Bot, Feishu, WeCom, DingTalk, Signal, BlueBubbles and
-others) holds one ``httpx.AsyncClient`` for the whole adapter lifetime so
-that TLS handshakes and TCP setup are paid once instead of once per API
+others) each holds one ``httpx.AsyncClient`` for the whole adapter lifetime
+so that TLS handshakes and TCP setup are paid once instead of once per API
 call.  :class:`encre.gateway.run.GatewayRunner` may instantiate several of
 those clients at the same time, so the file-descriptor footprint of the
 whole process is the sum over adapters, not the worst single adapter.
 
-The pool is the thing that needs tuning.  A persistent client that keeps
-idle keep-alive connections open is what turns one WebSocket-plus-HTTP
-client into a steady drain of sockets.  httpx's built-in
-``keepalive_expiry`` is 5 seconds; behind a transparent proxy (for
-example Cloudflare Warp on macOS) a peer-initiated FIN can sit in
-``CLOSE_WAIT`` well past that point, because the local socket only
-releases after both sides close.  A handful of such lingering sockets per
-adapter, multiplied across every concurrently running platform client in
-the process, reaches the default 256 fd ceiling.
+The pool is what needs tuning.  A persistent client that keeps idle
+keep-alive connections open turns one WebSocket-plus-HTTP client into a
+steady drain of sockets.  httpx's built-in ``keepalive_expiry`` is 5
+seconds; behind a transparent proxy (for example Cloudflare Warp on macOS)
+a peer-initiated FIN can sit in ``CLOSE_WAIT`` well past that point,
+because the local socket only releases after both sides close.  A handful
+of such lingering sockets per adapter, multiplied across every
+concurrently running platform client in the process, reaches the default
+256 fd ceiling.
 
-:func:`platform_httpx_limits` hands adapter factories the
-``httpx.Limits`` to pass to ``httpx.AsyncClient(limits=...)``.  The two
-knobs set:
+:func:`platform_httpx_limits` hands adapter factories the ``httpx.Limits``
+to pass to ``httpx.AsyncClient(limits=...)``.  The two knobs set:
 
 * ``max_keepalive_connections`` = 10 -- a single platform API is polled
   and written to sequentially, so ten pooled idle sockets already
@@ -71,20 +70,19 @@ import os
 
 import httpx
 
-
 # Idle keep-alive sockets are recycled after this many seconds of silence.
-# Chosen below httpx's 5-second default so a proxy's lingering CLOSE_WAIT
-# window cannot accumulate sockets across concurrently running adapters.
+# Set below httpx's 5-second default so a proxy's lingering CLOSE_WAIT
+# window cannot pile up sockets across concurrently running adapters.
 _DEFAULT_KEEPALIVE_EXPIRY_S = 2.0
-# Idle sockets pooled by the client.  Ten is far above the sequential
-# request patterns platform APIs actually generate.
+# Idle sockets the client pools.  Ten is far above the sequential request
+# patterns platform APIs actually generate.
 _DEFAULT_MAX_KEEPALIVE = 10
 
 
 def platform_httpx_limits() -> "httpx.Limits | None":
     """Build the connection-pool limits used by every long-lived platform client.
 
-    Callers pass the returned object straight into
+    Callers pass the returned object directly into
     ``httpx.AsyncClient(limits=platform_httpx_limits())``.  The function
     is safe to call on every adapter construction; it performs no I/O and
     reads at most two environment variables.
@@ -99,12 +97,11 @@ def platform_httpx_limits() -> "httpx.Limits | None":
 
     Note:
         Values are re-read from the environment on each call, so tuning
-        does not require restarting the adapter factory's module import
-        machinery.
+        needs no restart of the adapter factory's module import machinery.
     """
     if httpx is None:
         # Defensive guard: keep returning a usable sentinel rather than
-        # raising if httpx can ever be absent from this module's namespace.
+        # raising if httpx is ever absent from this module's namespace.
         return None
 
     def _env_float(name: str, default: float) -> float:
@@ -112,11 +109,11 @@ def platform_httpx_limits() -> "httpx.Limits | None":
 
         Args:
             name: Environment variable name.
-            default: Value used when the variable is unset, empty,
+            default: Value returned when the variable is unset, empty,
                 non-numeric, or not greater than zero.
 
         Returns:
-            The parsed value, or *default*.
+            The parsed value, or *default* when invalid.
         """
         raw = os.environ.get(name, "").strip()
         if not raw:
@@ -126,7 +123,7 @@ def platform_httpx_limits() -> "httpx.Limits | None":
         except (TypeError, ValueError):
             return default
         # Non-positive values would disable keep-alive or the pool limit,
-        # which is never an intended configuration.
+        # so they are rejected rather than applied.
         return val if val > 0 else default
 
     def _env_int(name: str, default: int) -> int:
@@ -134,11 +131,11 @@ def platform_httpx_limits() -> "httpx.Limits | None":
 
         Args:
             name: Environment variable name.
-            default: Value used when the variable is unset, empty,
+            default: Value returned when the variable is unset, empty,
                 non-numeric, or not greater than zero.
 
         Returns:
-            The parsed value, or *default*.
+            The parsed value, or *default* when invalid.
         """
         raw = os.environ.get(name, "").strip()
         if not raw:
@@ -148,7 +145,7 @@ def platform_httpx_limits() -> "httpx.Limits | None":
         except (TypeError, ValueError):
             return default
         # Non-positive values would disable keep-alive or the pool limit,
-        # which is never an intended configuration.
+        # so they are rejected rather than applied.
         return val if val > 0 else default
 
     keepalive_expiry = _env_float(
@@ -160,7 +157,7 @@ def platform_httpx_limits() -> "httpx.Limits | None":
 
     return httpx.Limits(
         max_keepalive_connections=max_keepalive,
-        # max_connections stays at the httpx default (100) on purpose: only
+        # max_connections stays at the httpx default (100) deliberately:
         # idle-socket lifetime is the fd-pressure risk, not burst capacity.
         keepalive_expiry=keepalive_expiry,
     )

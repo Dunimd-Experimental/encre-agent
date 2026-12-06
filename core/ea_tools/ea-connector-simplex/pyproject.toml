@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ea-connector-simplex"
-version = "0.5.0"
+version = "0.5.1"
 description = "EA (Encre Agent) — system-default SimpleX Chat connector plugin."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -27,8 +27,8 @@ classifiers = [
     "License :: OSI Approved :: Apache Software License",
 ]
 dependencies = [
-    "encre-harness>=0.5.0",
-    "encre-core>=0.5.0",
+    "encre-harness>=0.5.1",
+    "encre-agent>=0.5.1",
 ]
 
 [project.license]
@@ -54,4 +54,9 @@ where = [
 ]
 include = [
     "ea_connector_simplex*",
+]
+
+[tool.setuptools.package-data]
+ea_connector_simplex = [
+    "README.md",
 ]

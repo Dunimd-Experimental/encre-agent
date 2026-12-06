@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -15,12 +15,15 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
  */
 
 /**
  * Plugin JS runtime.
  *
- * Plugins may ship real JavaScript (contribution kind `js_module`).  The
+ * Plugins may ship real JavaScript (contribution kind `js_module`). The
  * code runs inside a dedicated Web Worker — it has NO DOM, NO network and
  * NO access to app state; it can only call the capability API injected as
  * the global `Encre`:
@@ -41,15 +44,17 @@
  *     container, and callbacks arrive back as `eaui_event` messages.
  *   - HTML sent by a worker is sanitized before insertion (scripts, inline
  *     event handlers and javascript: URLs are stripped) and can only land
- *     in the plugin's own root container or a registered slot.  The stable
+ *     in the plugin's own root container or a registered slot. The stable
  *     `ea-ui-*` class aliases (see ui/ea_ui.ts) are resolved to first-party
  *     classes after sanitization, so worker markup inherits the app look.
  *   - The backend->frontend transport stays the unified encrypted WS; the
  *     worker reaches it only through `Encre.actions.send`.
  */
 
-import { sendPluginUiAction, onPluginUiResult, CONTRIBUTIONS_CHANGED } from "../features/plugin_contributions.js";
+import { sendPluginUiAction, onPluginUiResult } from "../features/plugin_contributions.js";
+import { CONTRIBUTIONS_CHANGED, notifyContributionsChanged } from "./plugin_events.js";
 import { setDynamicSlotOverride, clearDynamicSlotOverrides } from "./ui_slots.js";
+import { replaceDynamicLocation } from "./plugin_locations.js";
 import { EA_UI_RPC, resolveEaUiCall, type EaUiCallContext } from "../ui/ea_ui.js";
 import { attachInputExpand } from "../ui/input-expand.js";
 import { reportUiFault } from "./ui_boundary.js";
@@ -62,18 +67,17 @@ export interface PluginJsModule {
   code: string;
 }
 
+/** Upper bound on a plugin module's source text and on rendered HTML. */
 const MAX_CODE_LEN = 512 * 1024;
 const MAX_HTML_LEN = MAX_PLUGIN_HTML;
-
-/** Strip anything that could execute code or navigate the host app. */
 
 /**
  * Wire first-party widget behaviour into freshly injected plugin HTML:
  * lucide icons and the rich-textarea expand/collapse toggle (right-top
- * corner, hover reveal).  Interactive widgets (dropdown, color picker) are
+ * corner, hover reveal). Interactive widgets (dropdown, color picker) are
  * deliberately NOT auto-bound here: the worker opts in per widget through
  * the EA-UI RPC (`select.bind` / `color-picker.bind`), which forwards every
- * pick back as an `eaui_event`.  An automatic bind would stack a second
+ * pick back as an `eaui_event`. An automatic bind would stack a second
  * listener on top of the worker's own and double-fire every pick.
  */
 function activatePluginWidgets(root: ParentNode): void {
@@ -93,9 +97,9 @@ function activatePluginWidgets(root: ParentNode): void {
 const _dragPositions = new Map<string, { x: number; y: number }>();
 
 /**
- * Make a worker-rendered card draggable.  The card opts in declaratively:
+ * Make a worker-rendered card draggable. The card opts in declaratively:
  * its root element carries `data-eaui-draggable` and (recommended) contains
- * a `data-eaui-drag-handle` child acting as the grip.  Dragging applies the
+ * a `data-eaui-drag-handle` child acting as the grip. Dragging applies the
  * position straight to the live DOM — it never round-trips through the
  * worker — and the last position is remembered so re-renders restore it.
  */
@@ -146,23 +150,25 @@ function attachPluginDrag(plugin: string, root: ParentNode): void {
  *  token is replaced with the EA-UI RPC method list at spawn time. */
 const WORKER_PREAMBLE = `
 "use strict";
-const handlers = { ui_result: new Set(), contributions_changed: new Set() };
+const handlers = { ui_result: new Set(), contributions_changed: new Set(), dom_event: new Set() };
 let __eauiSeq = 0;
 const __eauiPending = new Map();
 const Encre = {
   plugin: __PLUGIN__,
   ui: {
     render: (html) => self.postMessage({ type: "call", fn: "ui.render", args: [String(html ?? "")] }),
-    setSlot: (slot, html) => self.postMessage({ type: "call", fn: "ui.setSlot", args: [String(slot ?? ""), String(html ?? "")] }),
+    setSlot: (slot, html, opts) => self.postMessage({ type: "call", fn: "ui.setSlot", args: [String(slot ?? ""), String(html ?? ""), opts && typeof opts === "object" ? opts : null] }),
   },
   actions: {
-    send: (kind, plugin, action, payload) =>
-      self.postMessage({ type: "call", fn: "actions.send", args: [kind, plugin, action, payload] }),
+    send: (kind, plugin, action, payload, requestId) =>
+      self.postMessage({ type: "call", fn: "actions.send", args: [kind, plugin, action, payload, requestId] }),
   },
   on: (name, cb) => {
     let set = handlers[name];
     if (!set) { set = new Set(); handlers[name] = set; }
-    if (typeof cb === "function") set.add(cb);
+    if (typeof cb !== "function") return () => {};
+    set.add(cb);
+    return () => { set.delete(cb); };
   },
   console,
 };
@@ -229,11 +235,81 @@ function ensureRootSurface(plugin: string): PluginSurfaceHandle {
       shadow: true,
       showFault: true,
     });
+    // A worker-rendered card has no host-provided layout, so place it as a
+    // floating panel instead of appending unstyled markup at the body end.
+    handle.host.style.cssText =
+      "position:fixed;right:16px;bottom:16px;z-index:70;display:block;" +
+      "width:min(360px,calc(100vw - 32px));max-height:70vh;overflow:auto;" +
+      "pointer-events:auto;";
     document.body.appendChild(handle.host);
     _roots.set(plugin, handle);
   }
   return handle;
 }
+
+/** Roots that already have the delegated worker DOM listeners. */
+const _workerDomBound = new WeakSet<ParentNode>();
+
+/**
+ * Forward clicks/changes from worker-rendered markup to the worker.
+ *
+ * The worker owns no DOM, so agreement is declarative: an element carries
+ * `data-eaui-action` (plus optional `data-eaui-payload` JSON and
+ * `data-eaui-value`). The host emits one `dom_event` per interaction and the
+ * SDK exposes it as `onDom`.
+ */
+function attachWorkerDomEvents(plugin: string, root: ParentNode): void {
+  if (_workerDomBound.has(root)) return;
+  _workerDomBound.add(root);
+  const rootNode = root as unknown as Node;
+  const rootEvents = root as unknown as EventTarget;
+
+  const emit = (element: Element): void => {
+    const action = element.getAttribute("data-eaui-action") || "";
+    if (!action) return;
+    let payload: Record<string, unknown> = {};
+    const raw = element.getAttribute("data-eaui-payload");
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          payload = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Malformed payload is author error; still deliver the action.
+      }
+    }
+    const explicit = element.getAttribute("data-eaui-value");
+    const field = element as HTMLInputElement;
+    const value = explicit !== null
+      ? explicit
+      : element.tagName === "INPUT" && field.type === "checkbox"
+        ? field.checked
+        : element.tagName === "INPUT" || element.tagName === "SELECT" || element.tagName === "TEXTAREA"
+          ? field.value
+          : undefined;
+    _workers.get(plugin)?.worker.postMessage({
+      type: "event",
+      name: "dom_event",
+      detail: { action, payload, value, tag: element.tagName.toLowerCase() },
+    });
+  };
+
+  rootEvents.addEventListener("click", (event) => {
+    const target = event.target as Element | null;
+    const element = target?.closest?.("[data-eaui-action]");
+    if (element && rootNode.contains(element)) {
+      const tag = element.tagName;
+      if (tag !== "INPUT" && tag !== "SELECT" && tag !== "TEXTAREA") emit(element);
+    }
+  });
+  rootEvents.addEventListener("change", (event) => {
+    const target = event.target as Element | null;
+    const element = target?.closest?.("[data-eaui-action]");
+    if (element && rootNode.contains(element)) emit(element);
+  });
+}
+
 
 /** Handles one guarded call coming from a plugin worker. */
 function handleWorkerCall(plugin: string, worker: Worker, fn: string, args: unknown[]): void {
@@ -244,25 +320,47 @@ function handleWorkerCall(plugin: string, worker: Worker, fn: string, args: unkn
       const surface = ensureRootSurface(plugin);
       if (!surface.update(html, { allowStyle: true })) return;
       activatePluginWidgets(surface.root);
+      attachWorkerDomEvents(plugin, surface.root);
       attachPluginDrag(plugin, surface.root);
       break;
     }
     case "ui.setSlot": {
       const slot = typeof args[0] === "string" ? args[0] : "";
       const html = typeof args[1] === "string" ? args[1] : "";
+      const opts = args[2] && typeof args[2] === "object" ? args[2] as Record<string, unknown> : null;
       if (!slot || !html || html.length > MAX_HTML_LEN) return;
       // Sanitize once before storing: the slot renderer sanitizes again, but
       // no unsanitized plugin string should be retained in the registry.
       const safe = compilePluginHtml(html, { stripIds: true });
-      setDynamicSlotOverride(slot, plugin, () => safe);
-      window.dispatchEvent(new CustomEvent(CONTRIBUTIONS_CHANGED));
+      if (opts && opts.mode === "append") {
+        // The SAME `ui.setSlot` call, extended with an additive mode: the
+        // fragment is appended at `anchor` (any id or CSS selector) instead
+        // of taking the slot over. Omitting opts keeps the original path.
+        replaceDynamicLocation(plugin, {
+          anchor: typeof opts.anchor === "string" && opts.anchor ? opts.anchor : slot,
+          kind: (typeof opts.kind === "string" ? opts.kind : "inline") as "inline" | "section" | "tab" | "menu-item" | "panel",
+          order: Number.isFinite(Number(opts.order)) ? Number(opts.order) : 0,
+          title: typeof opts.title === "string" ? opts.title : "",
+          icon: typeof opts.icon === "string" ? opts.icon : "",
+          render: () => safe,
+        });
+      } else {
+        setDynamicSlotOverride(slot, plugin, () => safe);
+      }
+      notifyContributionsChanged();
       break;
     }
     case "actions.send": {
-      const [kind, pluginId, action, payload] = args;
+      const [kind, pluginId, action, payload, requestId] = args;
       if (typeof kind !== "string" || typeof pluginId !== "string" || typeof action !== "string") return;
       if (pluginId !== plugin) return; // a module may only act as its own plugin
-      sendPluginUiAction(kind, plugin, action, (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>);
+      sendPluginUiAction(
+        kind,
+        plugin,
+        action,
+        (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>,
+        typeof requestId === "string" ? requestId : undefined,
+      );
       break;
     }
     case "eaui.call": {
@@ -357,7 +455,7 @@ let _lastSig = "";
 
 /**
  * Syncs the running worker set with the `js_module` contributions from the
- * latest `plugin_ui_sync`.  Workers whose module list changed are rebuilt;
+ * latest `plugin_ui_sync`. Workers whose module list changed are rebuilt;
  * the bridge listeners are installed lazily on first call.
  */
 export function syncPluginRuntime(modules: PluginJsModule[]): void {

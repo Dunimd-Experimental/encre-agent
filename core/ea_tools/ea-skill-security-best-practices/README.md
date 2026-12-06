@@ -1,25 +1,25 @@
-# ea-skill-security-best-practices
+# Security Best Practices
 
-EA (Encre Agent) system-default skill package.
+Language- and framework-specific security best-practice reviews with actionable improvements.
 
-| Field | Value |
-| --- | --- |
-| Skill | `security-best-practices` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Identifies the languages and frameworks in the current context, then loads the relevant references about security best practices. The loaded information is used to:
 
-```
-ea-skill-security-best-practices/
-  pyproject.toml
-  ea_skill_security_best_practices/
-    __init__.py
-    plugin.py
-    skills/
-      security-best-practices/   # SKILL.md + references/assets
-```
+- **Write secure-by-default code** — apply the referenced practices to new code.
+- **Passively detect** major issues in existing code.
+- **Provide a vulnerability report** (if requested) and suggest fixes.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+It identifies ALL languages and ALL frameworks in scope (frontend and backend, focusing on primary core frameworks). Report format and fixes follow the skill's `Report Format` / `Fixes` sections; general advice covers topics like avoiding incrementing IDs for public resource IDs and TLS.
+
+## How to use
+
+Trigger **only** when the user explicitly requests security best-practices guidance, a security review/report, or secure-by-default coding help. Trigger only for supported languages (python, javascript/typescript, go). Do **not** trigger for general code review, debugging, or non-security tasks.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; supports Python, JavaScript/TypeScript, and Go.

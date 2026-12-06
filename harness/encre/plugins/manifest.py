@@ -165,6 +165,7 @@ def load_manifest(path: Path) -> PluginManifest | None:
         version=str(version),
         description=str(raw.get("description", "")),
         icon=str(raw.get("icon", "")),
+        hidden=bool(raw.get("hidden", False)),
         author=str(raw.get("author", "")),
         license=str(raw.get("license", "")),
         homepage=str(raw.get("homepage", "")),

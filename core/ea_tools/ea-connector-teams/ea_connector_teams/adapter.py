@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -85,6 +85,7 @@ from urllib.parse import quote
 # so the annotation never has to resolve to a real symbol.
 
 from aiohttp import web
+
 AIOHTTP_AVAILABLE = True
 
 from microsoft_teams.apps import App, ActivityContext
@@ -104,11 +105,12 @@ from microsoft_teams.apps.http.adapter import (
     HttpRouteHandler,
 )
 from microsoft_teams.cards import AdaptiveCard, ExecuteAction, TextBlock
+
 TEAMS_SDK_AVAILABLE = True
 
-from encre.gateway.config import Platform, PlatformConfig
-from encre.gateway.platforms.helpers import MessageDeduplicator
-from encre.gateway.platforms.base import (
+from encre.pluginapi import Platform, PlatformConfig
+from encre.pluginapi.gateway import MessageDeduplicator
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
     MessageEvent,
     MessageType,
@@ -286,17 +288,13 @@ class TeamsSummaryWriter:
         if not mode:
             if merged.get("incoming_webhook_url"):
                 mode = "incoming_webhook"
-            elif merged.get("chat_id") or (
-                merged.get("team_id") and merged.get("channel_id")
-            ):
+            elif merged.get("chat_id") or (merged.get("team_id") and merged.get("channel_id")):
                 mode = "graph"
         if mode == "incoming_webhook":
             return await self._write_summary_via_incoming_webhook(payload, merged)
         if mode == "graph":
             return await self._write_summary_via_graph(payload, merged)
-        raise ValueError(
-            "Teams delivery_mode must be 'incoming_webhook' or 'graph'."
-        )
+        raise ValueError("Teams delivery_mode must be 'incoming_webhook' or 'graph'.")
 
     def _resolve_delivery_config(self, config: dict[str, Any] | None) -> dict[str, Any]:
         """Merge delivery settings from the three configuration sources.
@@ -360,6 +358,7 @@ class TeamsSummaryWriter:
         # imported during every CLI plugin discovery pass, but nearly all of
         # those processes never reach this method.
         import httpx
+
         webhook_url = str(config.get("incoming_webhook_url") or "").strip()
         if not webhook_url:
             raise ValueError("TEAMS_INCOMING_WEBHOOK_URL is required for incoming_webhook mode.")
@@ -416,13 +415,8 @@ class TeamsSummaryWriter:
         team_id = str(config.get("team_id") or "").strip()
         channel_id = str(config.get("channel_id") or "").strip()
         if not team_id or not channel_id:
-            raise ValueError(
-                "Graph delivery mode requires chat_id, or both team_id and channel_id."
-            )
-        path = (
-            f"/teams/{quote(team_id, safe='')}/channels/"
-            f"{quote(channel_id, safe='')}/messages"
-        )
+            raise ValueError("Graph delivery mode requires chat_id, or both team_id and channel_id.")
+        path = f"/teams/{quote(team_id, safe='')}/channels/{quote(channel_id, safe='')}/messages"
         response = await graph_client.post_json(
             path,
             json_body={"body": {"contentType": "html", "content": self._render_summary_html(payload)}},
@@ -778,16 +772,19 @@ _DEFAULT_TEAMS_SERVICE_URL = "https://smba.trafficmanager.net/teams/"
 # Allowlist of Bot Framework service hosts that may receive a freshly
 # minted bearer token.  Operator-supplied URLs are matched against this
 # allowlist to block SSRF / token-exfiltration via a tampered env var.
-_ALLOWED_TEAMS_SERVICE_HOSTS = frozenset({
-    "smba.trafficmanager.net",
-    "smba.infra.gov.teams.microsoft.us",
-})
+_ALLOWED_TEAMS_SERVICE_HOSTS = frozenset(
+    {
+        "smba.trafficmanager.net",
+        "smba.infra.gov.teams.microsoft.us",
+    }
+)
 
 # Conservative pattern for Bot Framework conversation IDs.  Real values
 # combine digits, colons, hyphens, dots, '@', and the ``thread.skype`` /
 # ``thread.tacv2`` suffixes; reject anything outside this set so a hostile
 # value cannot path-traverse out of ``/v3/conversations/<id>/activities``.
 import re as _re_teams
+
 _TEAMS_CONV_ID_RE = _re_teams.compile(r"^[A-Za-z0-9:@\-_.]+$")
 
 
@@ -852,18 +849,16 @@ async def _standalone_send(
     if not (client_id and client_secret and tenant_id):
         return {"error": "Teams standalone send: TEAMS_CLIENT_ID, TEAMS_CLIENT_SECRET, and TEAMS_TENANT_ID are all required"}
 
-    raw_service_url = (
-        os.getenv("TEAMS_SERVICE_URL")
-        or extra.get("service_url", "")
-        or _DEFAULT_TEAMS_SERVICE_URL
-    )
+    raw_service_url = os.getenv("TEAMS_SERVICE_URL") or extra.get("service_url", "") or _DEFAULT_TEAMS_SERVICE_URL
     service_url = _validate_teams_service_url(raw_service_url)
     if service_url is None:
-        return {"error": (
-            f"Teams standalone send: TEAMS_SERVICE_URL host is not on the "
-            f"Bot Framework allowlist; expected one of "
-            f"{sorted(_ALLOWED_TEAMS_SERVICE_HOSTS)}"
-        )}
+        return {
+            "error": (
+                f"Teams standalone send: TEAMS_SERVICE_URL host is not on the "
+                f"Bot Framework allowlist; expected one of "
+                f"{sorted(_ALLOWED_TEAMS_SERVICE_HOSTS)}"
+            )
+        }
 
     # Bot Framework conversation IDs are restricted to a known character
     # set; anything else means a tampered chat_id trying to break out of
@@ -1053,9 +1048,7 @@ class TeamsAdapter(BasePlatformAdapter):
         self._client_id = extra.get("client_id") or os.getenv("TEAMS_CLIENT_ID", "")
         self._client_secret = extra.get("client_secret") or os.getenv("TEAMS_CLIENT_SECRET", "")
         self._tenant_id = extra.get("tenant_id") or os.getenv("TEAMS_TENANT_ID", "")
-        self._port = _coerce_port(
-            extra.get("port") or os.getenv("TEAMS_PORT", str(_DEFAULT_PORT))
-        )
+        self._port = _coerce_port(extra.get("port") or os.getenv("TEAMS_PORT", str(_DEFAULT_PORT)))
         self._app: Optional["App"] = None
         self._runner: Optional["web.AppRunner"] = None
         self._dedup = MessageDeduplicator(max_size=1000)
@@ -1202,7 +1195,7 @@ class TeamsAdapter(BasePlatformAdapter):
         matching the cache_*_from_url helpers in encre.gateway.platforms.base.
         """
         from tools.url_safety import is_safe_url
-        from encre.gateway.platforms.base import _ssrf_redirect_guard
+        from encre.pluginapi.gateway import _ssrf_redirect_guard
 
         if not is_safe_url(url):
             raise ValueError("Blocked unsafe attachment URL (SSRF protection)")
@@ -1260,6 +1253,7 @@ class TeamsAdapter(BasePlatformAdapter):
         # Strip <at>BotName</at> HTML tags that Teams prepends for @mentions
         if "<at>" in text:
             import re
+
             text = re.sub(r"<at>[^<]*</at>\s*", "", text).strip()
 
         # Determine chat type from conversation
@@ -1347,9 +1341,7 @@ class TeamsAdapter(BasePlatformAdapter):
                 # Direct-URL non-image attachment (video/audio/document).
                 try:
                     data = await self._fetch_attachment_bytes(content_url)
-                    cached = cache_media_bytes(
-                        data, filename=att_name, mime_type=content_type
-                    )
+                    cached = cache_media_bytes(data, filename=att_name, mime_type=content_type)
                     if cached:
                         media_urls.append(cached.path)
                         media_types.append(cached.media_type)
@@ -1357,7 +1349,9 @@ class TeamsAdapter(BasePlatformAdapter):
                 except Exception as e:
                     logger.warning(
                         "[teams] Failed to cache attachment '%s' (%s): %s",
-                        att_name or content_url, content_type, e,
+                        att_name or content_url,
+                        content_type,
+                        e,
                     )
 
         # Classification precedence: DOCUMENT beats PHOTO, VIDEO and AUDIO
@@ -1453,20 +1447,17 @@ class TeamsAdapter(BasePlatformAdapter):
         if not allow_all:
             if not allowed_csv:
                 logger.warning(
-                    "[teams] card action rejected: TEAMS_ALLOWED_USERS not configured "
-                    "and TEAMS_ALLOW_ALL_USERS not set 鈥?default deny"
+                    "[teams] card action rejected: TEAMS_ALLOWED_USERS not configured and TEAMS_ALLOW_ALL_USERS not set —default deny"
                 )
                 return InvokeResponse(
                     status=200,
-                    body=AdaptiveCardActionMessageResponse(
-                        value="鉀?Approval buttons require TEAMS_ALLOWED_USERS to be configured."
-                    ),
+                    body=AdaptiveCardActionMessageResponse(value="鉀?Approval buttons require TEAMS_ALLOWED_USERS to be configured."),
                 )
             from_account = ctx.activity.from_
             clicker_id = getattr(from_account, "aad_object_id", None) or getattr(from_account, "id", "")
             allowed_ids = {uid.strip() for uid in allowed_csv.split(",") if uid.strip()}
             if "*" not in allowed_ids and clicker_id not in allowed_ids:
-                logger.warning("[teams] Unauthorized card action by %s 鈥?ignoring", clicker_id)
+                logger.warning("[teams] Unauthorized card action by %s —ignoring", clicker_id)
                 return InvokeResponse(
                     status=200,
                     body=AdaptiveCardActionMessageResponse(value="鉀?Not authorized."),
@@ -1491,23 +1482,23 @@ class TeamsAdapter(BasePlatformAdapter):
                 body=AdaptiveCardActionCardResponse(
                     value=AdaptiveCard()
                     .with_version("1.4")
-                    .with_body([TextBlock(text="鈿狅笍 Approval already resolved or expired.", wrap=True)])
+                    .with_body([TextBlock(text="⚠️ Approval already resolved or expired.", wrap=True)])
                 ),
             )
 
         resolve_gateway_approval(session_key, choice)
 
         label_map = {
-            "once": "鉁?Allowed (once)",
-            "session": "鉁?Allowed (session)",
-            "always": "鉁?Always allowed",
-            "deny": "鉂?Denied",
+            "once": "✅Allowed (once)",
+            "session": "✅Allowed (session)",
+            "always": "✅Always allowed",
+            "deny": "❌Denied",
         }
         cmd = data.get("cmd", "")
         desc = data.get("desc", "")
         body = []
         if cmd:
-            body.append(TextBlock(text="鈿狅笍 Command Approval Required", wrap=True, weight="Bolder"))
+            body.append(TextBlock(text="⚠️ Command Approval Required", wrap=True, weight="Bolder"))
             body.append(TextBlock(text=f"```\n{cmd}\n```", wrap=True))
         if desc:
             body.append(TextBlock(text=f"Reason: {desc}", wrap=True, isSubtle=True))
@@ -1515,9 +1506,7 @@ class TeamsAdapter(BasePlatformAdapter):
 
         return InvokeResponse(
             status=200,
-            body=AdaptiveCardActionCardResponse(
-                value=AdaptiveCard().with_version("1.4").with_body(body)
-            ),
+            body=AdaptiveCardActionCardResponse(value=AdaptiveCard().with_version("1.4").with_body(body)),
         )
 
     async def send_exec_approval(
@@ -1561,33 +1550,45 @@ class TeamsAdapter(BasePlatformAdapter):
             "desc": description,
         }
 
-        actions = [ExecuteAction(
-             title="Allow Once", verb="encre_approve",
-             data={**btn_data_base, "encre_action": "approve_once"}, style="positive",
-        )]
+        actions = [
+            ExecuteAction(
+                title="Allow Once",
+                verb="encre_approve",
+                data={**btn_data_base, "encre_action": "approve_once"},
+                style="positive",
+            )
+        ]
         if not smart_denied:
-            actions.append(ExecuteAction(
-                title="Allow Session", verb="encre_approve",
-                data={**btn_data_base, "encre_action": "approve_session"},
-            ))
+            actions.append(
+                ExecuteAction(
+                    title="Allow Session",
+                    verb="encre_approve",
+                    data={**btn_data_base, "encre_action": "approve_session"},
+                )
+            )
             if allow_permanent:
-                actions.append(ExecuteAction(
-                    title="Always Allow", verb="encre_approve",
-                    data={**btn_data_base, "encre_action": "approve_always"},
-                ))
-        actions.append(ExecuteAction(
-            title="Deny", verb="encre_approve",
-            data={**btn_data_base, "encre_action": "deny"}, style="destructive",
-        ))
+                actions.append(
+                    ExecuteAction(
+                        title="Always Allow",
+                        verb="encre_approve",
+                        data={**btn_data_base, "encre_action": "approve_always"},
+                    )
+                )
+        actions.append(
+            ExecuteAction(
+                title="Deny",
+                verb="encre_approve",
+                data={**btn_data_base, "encre_action": "deny"},
+                style="destructive",
+            )
+        )
         body = [
-            TextBlock(text="鈿狅笍 Command Approval Required", wrap=True, weight="Bolder"),
+            TextBlock(text="⚠️ Command Approval Required", wrap=True, weight="Bolder"),
             TextBlock(text=f"```\n{cmd_preview}\n```", wrap=True),
             TextBlock(text=f"Reason: {description}", wrap=True, isSubtle=True),
         ]
         if smart_denied:
-            body.append(TextBlock(
-                text="Smart DENY: owner override applies to this one operation only.", wrap=True
-            ))
+            body.append(TextBlock(text="Smart DENY: owner override applies to this one operation only.", wrap=True))
         card = AdaptiveCard().with_version("1.4").with_body(body).with_actions(actions)
 
         try:
@@ -1894,6 +1895,7 @@ class TeamsAdapter(BasePlatformAdapter):
 
 # -- Interactive setup -------------------------------------------------------
 
+
 def interactive_setup() -> None:
     """Interactive ``encre gateway setup`` flow for the Teams platform.
 
@@ -1913,11 +1915,11 @@ def interactive_setup() -> None:
         access records ``TEAMS_ALLOW_ALL_USERS=true``, which is what
         :meth:`_on_card_action` checks before honoring an approval click.
     """
-    from encre.config import (
+    from encre.pluginapi.system import (
         get_env_value,
         save_env_value,
     )
-    from encre.setup import (
+    from encre.pluginapi.system import (
         prompt,
         prompt_yes_no,
         print_info,
@@ -1937,26 +1939,26 @@ def interactive_setup() -> None:
     print()
     print_info("Then expose port 3978 publicly (devtunnel / ngrok / cloudflared),")
     print_info("and create your bot:")
-    print_info("  teams app create --name \"Encre\" --endpoint \"https://<tunnel>/api/messages\"")
+    print_info('  teams app create --name "Encre" --endpoint "https://<tunnel>/api/messages"')
     print()
     print_info("The CLI will print CLIENT_ID, CLIENT_SECRET, and TENANT_ID. Paste them below.")
     print()
 
     client_id = prompt("Client ID", default=existing_id or "")
     if not client_id:
-        print_warning("Client ID is required 鈥?skipping Teams setup")
+        print_warning("Client ID is required —skipping Teams setup")
         return
     save_env_value("TEAMS_CLIENT_ID", client_id.strip())
 
     client_secret = prompt("Client secret", default=get_env_value("TEAMS_CLIENT_SECRET") or "", password=True)
     if not client_secret:
-        print_warning("Client secret is required 鈥?skipping Teams setup")
+        print_warning("Client secret is required —skipping Teams setup")
         return
     save_env_value("TEAMS_CLIENT_SECRET", client_secret.strip())
 
     tenant_id = prompt("Tenant ID", default=get_env_value("TEAMS_TENANT_ID") or "")
     if not tenant_id:
-        print_warning("Tenant ID is required 鈥?skipping Teams setup")
+        print_warning("Tenant ID is required —skipping Teams setup")
         return
     save_env_value("TEAMS_TENANT_ID", tenant_id.strip())
 
@@ -1974,7 +1976,7 @@ def interactive_setup() -> None:
             save_env_value("TEAMS_ALLOWED_USERS", "")
     else:
         save_env_value("TEAMS_ALLOW_ALL_USERS", "true")
-        print_warning("鈿狅笍  Open access 鈥?anyone who can message the bot can command it.")
+        print_warning("⚠️  Open access —anyone who can message the bot can command it.")
 
     print()
     print_success("Teams configuration saved to data dir/.env")
@@ -1983,6 +1985,7 @@ def interactive_setup() -> None:
 
 
 # -- Plugin entry point ------------------------------------------------------
+
 
 def _build_adapter(config):
     """Construct the adapter for the platform registry entry.

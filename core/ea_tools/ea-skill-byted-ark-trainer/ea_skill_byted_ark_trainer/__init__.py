@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -24,15 +24,14 @@
 from __future__ import annotations
 
 """
-Package-level entry point for the ``ea-skill-byted-ark-trainer`` plugin.
+Public entry point of the ``ea-skill-byted-ark-trainer`` package.
 
-This module serves as the public interface for the Encre Agent plugin loader.
-The plugin loader discovers this package by importing the ``create_plugin``
-factory function and calling it to instantiate the ``_SkillPlugin`` class
-defined in :mod:`plugin`.
+The Encre Agent plugin loader discovers a plugin package by importing this
+module and looking up the ``create_plugin`` factory, which it calls to build
+the ``_SkillPlugin`` instance declared in `plugin`. Nothing else in this
+package is meant to be consumed directly.
 
-The ``__all__`` list explicitly exports ``create_plugin`` so that consumers
-of this package only see the factory function, keeping internal classes
+``__all__`` exposes only the factory so that the internal plugin class stays
 private by convention.
 """
 

@@ -1,25 +1,28 @@
-# ea-skill-redbookskills
+# RedBook Skills (Xiaohongshu)
 
-EA (Encre Agent) system-default skill package.
+Publishes posts to Xiaohongshu (RED / Little Red Book) as a publishing assistant.
 
-| Field | Value |
-| --- | --- |
-| Skill | `redbookskills` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A `post-to-xhs` skill that classifies the user's input and takes the right path, in this priority order:
 
-```
-ea-skill-redbookskills/
-  pyproject.toml
-  ea_skill_redbookskills/
-    __init__.py
-    plugin.py
-    skills/
-      redbookskills/   # SKILL.md + references/assets
-```
+1. **test-browser** — verify the automation browser works.
+2. **retrieval/interaction** — `search-feeds`, `get-feed-detail`, `post-comment-to-feed`, `get-notification-mentions`, `content-data`.
+3. **title + body + video** — publish a video post.
+4. **title + body + image** — publish an image post.
+5. **webpage URL** — extract content from a URL → draft → confirm.
+6. **incomplete input** — fill in what's missing first, never publish directly.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+It uses a dedicated Chrome instance (default headed, `--headless` for silent mode) and only publishes after the user explicitly confirms.
+
+## How to use
+
+Trigger it when the user wants to publish to Xiaohongshu. Classify the input, take the matching path, and always confirm before publishing.
+
+## Configuration
+
+None required beyond the browser automation setup.
+
+## Requirements
+
+Bundled with Encre Agent; requires the dedicated Chrome automation browser.

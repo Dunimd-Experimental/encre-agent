@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -46,8 +46,12 @@ request.
 """
 
 import contextlib
-import subprocess
 from dataclasses import dataclass, field
+
+from encre.capabilities.process import create_subprocess_run
+from encre.logging_config import get_logger
+
+logger = get_logger(__name__)
 
 
 @dataclass
@@ -193,7 +197,7 @@ class EncreGitRepo:
                 full_path = os.path.join(self.workspace, file_path)
                 if os.path.isfile(full_path):
                     try:
-                        with open(full_path, "r", encoding="utf-8", errors="replace") as f:
+                        with open(full_path, encoding="utf-8", errors="replace") as f:
                             content = f.read()
                         from encre.git.diff import EncreGitDiff
                         diff_body = EncreGitDiff.compute_diff(old="", new=content)
@@ -393,7 +397,7 @@ class EncreGitRepo:
         Raises:
             RuntimeError: If git exits with a non-zero status.
         """
-        result = subprocess.run(
+        result = create_subprocess_run(
             args,
             capture_output=True,
             text=True,
@@ -415,13 +419,7 @@ class EncreGitRepo:
         """Walk up from the workspace to locate the nearest ``.git`` path.
 
         Returns:
-            The ``.git`` path if found
-
-from encre.logging_config import get_logger
-
-
-logger = get_logger(__name__)
-, otherwise None.
+            The ``.git`` path if found, otherwise None.
         """
         import os
         # Start at the absolute workspace path and ascend toward the filesystem root.

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -51,11 +51,19 @@ from typing import Any
 
 
 class AgentMode(str, Enum):
-    """The three capability profiles of the single Encre engine."""
+    """The capability profiles of the single Encre engine.
+
+    ``IDLE`` is the diurnal-autonomy state: the same agent self-running on
+    due commitments and memory curation while the user is away.  It is never
+    selected by the user -- the proactive governor drives it -- and its runs
+    live in isolated sub-agent sessions so user-initiated turns are never
+    affected.
+    """
 
     GENERAL = "general"
     WORKSPACE = "workspace"
     AUTOMATION = "automation"
+    IDLE = "idle"
 
 
 @dataclass(frozen=True)
@@ -146,7 +154,10 @@ class ModeProfile:
         )
 
 
-# Historical GENERAL defaults. Everything matches pre-profile behaviour.
+# GENERAL profile.  Strict mode isolation: the architecture contract is a
+# workspace artifact, so GENERAL never injects it -- a mode may include the
+# shared base (identity, registers, safety, tools) but never another mode's
+# content.
 GENERAL_PROFILE = ModeProfile(
     mode=AgentMode.GENERAL,
     auto_continue=True,
@@ -156,7 +167,7 @@ GENERAL_PROFILE = ModeProfile(
     forced_reviews=1,
     verify_hard_gate=4,
     parallel_fan_out=max(1, int(os.environ.get("ENCRE_MAX_TOOL_USE_CONCURRENCY", "10") or "10")),
-    contract_inject=True,
+    contract_inject=False,
     workspace_delegation=False,
     preserve_verify_evidence=True,
     tool_sets=(),
@@ -217,10 +228,38 @@ AUTOMATION_PROFILE = ModeProfile(
 )
 
 
+# Diurnal-autonomy profile: the agent quietly self-runs while the user is
+# away.  One bounded pass per run, no interactive gates (nobody is there to
+# answer them), polite parallelism, bare tool base -- the same permission
+# engine and the same tools as any other mode, only the budget differs.
+IDLE_PROFILE = ModeProfile(
+    mode=AgentMode.IDLE,
+    auto_continue=False,
+    auto_continue_min_continues=0,
+    auto_continue_min_delta=500,
+    verify_on_stop_nudges=0,
+    forced_reviews=0,
+    verify_hard_gate=0,
+    parallel_fan_out=2,
+    contract_inject=False,
+    workspace_delegation=False,
+    preserve_verify_evidence=True,
+    tool_sets=(),
+    prompt_gain=(
+        "You are in IDLE mode: a diurnal-autonomy self-run.  The user is "
+        "away; nobody will answer questions and nothing here may interrupt "
+        "them later with noise.  Work quietly on exactly the duty stated in "
+        "the prompt (a due commitment or a memory-curation task), keep the "
+        "run short, leave durable results in memory/files rather than "
+        "waiting for a response, and report plainly when done."
+    ),
+)
+
 _PROFILES: dict[AgentMode, ModeProfile] = {
     AgentMode.GENERAL: GENERAL_PROFILE,
     AgentMode.WORKSPACE: WORKSPACE_PROFILE,
     AgentMode.AUTOMATION: AUTOMATION_PROFILE,
+    AgentMode.IDLE: IDLE_PROFILE,
 }
 
 

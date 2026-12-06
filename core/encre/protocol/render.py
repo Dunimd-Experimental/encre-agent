@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -26,7 +26,7 @@ from __future__ import annotations
 """Session -> renderer-message projection, shared by every transport.
 
 The conversation a *client* may see is not the conversation the *model*
-sees. Model-facing compaction blocks (the summary that replaces the old
+sees. Model-facing compaction blocks (the summary that replaces older
 turns, the active archive, the archive hint, the workspace context) exist
 only to keep the model inside its token budget; showing them to a user
 would leak the compressed context back into the UI.
@@ -36,8 +36,8 @@ endpoints, the headless JSONL transport, and every protocol handler mixin
 all agree on it. It is called both directly and through the thin delegating
 wrapper
 :meth:`encre.protocol.handlers.base.BaseHandlers._renderer_session_messages`,
-which keeps the legacy ``self.`` call sites working without a second copy of
-the projection logic.
+which keeps the ``self.`` call sites working without a second copy of the
+projection logic.
 
 Layer position: this sits at the very end of the response path. The Rust
 core produces events, :mod:`encre.protocol.session_router` delivers them,
@@ -58,14 +58,14 @@ def renderer_session_messages(
     start: int = 0,
     stop: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Return the session's visible history for a renderer.
+    """Project the session's visible history for a renderer.
 
     The single decision point for "may the UI see this message?". Five
     classes of message are handled, in this order:
 
     - Role-``system`` messages are dropped entirely. They carry the model's
       system prompt, tool descriptions, and injected context -- none of it
-      is user content, and serialising it into a history payload would both
+      is user content, and serializing it into a history payload would both
       leak internals and bloat every history response.
     - Synthetic ``user`` messages (``is_synthetic``) are dropped entirely.
       They are loop plumbing -- context updates, retry nudges, grace
@@ -126,17 +126,17 @@ def renderer_session_messages(
     result: list[dict[str, Any]] = []
     # Parallel seq map: notices are anchored by ``seq_in_branch``, so the
     # splice below needs each projected entry's seq (``-1`` for the
-    # synthesised compact markers and legacy messages without one).
+    # synthesized compact markers and messages without one).
     entry_seqs: list[int] = []
     for message in messages:
         if message.get("role") == "system":
             continue
         # Loop plumbing (context updates, retry nudges, grace prompts) is
-        # role "user" with is_synthetic=True; it is never user content.
+        # role "user" with is_synthetic set; it is never user content.
         if message.get("role") == "user" and message.get("is_synthetic"):
             continue
         # Summaries and boundaries stay in the stream, but only as a
-        # divider-shaped marker; the text is stripped so compressed context
+        # divider-shaped marker; their text is stripped so compressed context
         # never reaches the renderer payload.
         if message.get("is_compact_summary") or message.get("is_compact_boundary"):
             result.append({
@@ -147,7 +147,7 @@ def renderer_session_messages(
             entry_seqs.append(-1)
             continue
         # The raw archive/context blocks carry the whole compressed history
-        # and must be dropped outright rather than markerised.
+        # and must be dropped outright rather than turned into markers.
         if (
             message.get("is_compact_active_archive")
             or message.get("is_compact_archive_hint")
@@ -166,7 +166,7 @@ def _splice_ui_notices(
     result: list[dict[str, Any]],
     entry_seqs: list[int],
 ) -> None:
-    """Insert persisted UI notices into a projected renderer stream in place.
+    """Splice persisted UI notices into a projected renderer stream in place.
 
     A notice recorded with watermark ``seq`` belongs AFTER the last message
     whose ``seq_in_branch`` is <= that watermark, which is exactly where the
@@ -190,7 +190,7 @@ def _splice_ui_notices(
             continue
         # Anchor ids embed a seq, so a rebuilt/renumbered transcript
         # invalidates both the id and the watermark: that is what dragged
-        # every old notice to the very bottom of the conversation.
+        # every prior notice to the very bottom of the conversation.
         # Resolve the id first, then fall back to the notice's timestamp,
         # which is stable across rebuilds -- the line then stays right
         # below the round the switch actually happened in.
@@ -208,14 +208,14 @@ def _splice_ui_notices(
                 if isinstance(created, int | float) and created and created <= ts:
                     insert_at = i + 1
         if insert_at < 0:
-            # Older than this whole chunk (tail-first open): it belongs to
+            # Predates this whole chunk (tail-first open): it belongs to
             # the earlier backfill chunk, not to the top of this one.
             continue
         kind = notice.get("kind", "")
         role = "compact_notice" if kind == "compact" else "model_switch"
         # A switch line only makes sense inside a conversation.  A session
         # whose transcript is empty (new chat, cleared history) must not
-        # render a lone "model changed" divider floating on a blank page.
+        # render a standalone "model changed" divider on a blank page.
         if (
             role == "model_switch"
             and not any(e.get("role") in ("user", "assistant") for e in result)

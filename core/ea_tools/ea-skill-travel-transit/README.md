@@ -1,25 +1,19 @@
-# ea-skill-travel-transit
+# Travel Transit
 
-EA (Encre Agent) system-default skill package.
+Gets city transit directions — metro, buses, taxi/ride-hail, walking — and real-time traffic.
 
-| Field | Value |
-| --- | --- |
-| Skill | `travel-transit` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A travel-research skill for getting around a city. It provides metro and bus routes, taxi/ride-hail guidance, walking directions, and real-time traffic conditions. With no open API, it uses **search + fetch** against transit and mapping sources.
 
-```
-ea-skill-travel-transit/
-  pyproject.toml
-  ea_skill_travel_transit/
-    __init__.py
-    plugin.py
-    skills/
-      travel-transit/   # SKILL.md + references/assets
-```
+## How to use
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Trigger it when the user asks how to get between two points in a city. Run the search workflow, compare transit modes, and present the best route with realistic travel time.
+
+## Configuration
+
+None required; relies on the agent's web search and fetch tools.
+
+## Requirements
+
+Bundled with Encre Agent; no extra setup.

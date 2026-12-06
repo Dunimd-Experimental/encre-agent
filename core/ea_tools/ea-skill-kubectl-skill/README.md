@@ -1,25 +1,26 @@
-# ea-skill-kubectl-skill
+# Kubectl
 
-EA (Encre Agent) system-default skill package.
+Operates Kubernetes clusters via `kubectl`.
 
-| Field | Value |
-| --- | --- |
-| Skill | `kubectl-skill` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A `kubectl` skill covering the full range of cluster operations:
 
-```
-ea-skill-kubectl-skill/
-  pyproject.toml
-  ea_skill_kubectl_skill/
-    __init__.py
-    plugin.py
-    skills/
-      kubectl-skill/   # SKILL.md + references/assets
-```
+- **Query resources** — list/get pods, deployments, services, nodes.
+- **Deploy & update** — create, apply, patch.
+- **Debug & troubleshoot** — logs, exec, events.
+- **Manage config** — kubeconfig, contexts, namespaces.
+- **Monitor health** — resource usage, rollout status, pod conditions.
+- **Operations** — scale, drain, taints, labels.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Ensure `kubectl` v1.20+ is on `PATH` and a kubeconfig exists at `~/.kube/config` with an active connection. Then run the appropriate query or mutation command.
+
+## Configuration
+
+Requires `kubectl` on PATH and a valid kubeconfig with the target context selected.
+
+## Requirements
+
+Bundled with Encre Agent; requires `kubectl` v1.20+ and a reachable cluster.

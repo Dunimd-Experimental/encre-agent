@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -34,21 +34,21 @@ Runs after every agent session to:
 5. Record evolution observations for long-term adaptation
 6. Consolidate feedback corrections
 
-This is the core "self-improving" mechanism that makes iClaw
-get better over time without manual intervention.
+This is the core "self-improving" mechanism that makes iClaw get better
+over time without manual intervention.
 
-Position in Encre: this module is the iClaw write-back half.  The Rust agent
-core produces the events, :class:`encre.iclaw.IClawDaemon` runs the process,
-and here those events are distilled into persistent learning state (memory
-files, the soul files under ``data/soul/``, learner observation logs).  Nothing
-in the gateway package touches this code; it is reachable only through the
-iClaw profile.
+Position in Encre: this module is the iClaw write-back half.  The Rust
+agent core produces the events, :class:`encre.iclaw.IClawDaemon` runs
+the process, and here those events are distilled into persistent learning
+state (memory files, the soul files under ``data/soul/``, learner
+observation logs).  Nothing in the gateway package touches this code; it
+is reachable only through the iClaw profile.
 
 Public API:
     * :class:`RunSummary` -- structured digest of one completed run.
     * :class:`PostRunPipeline` -- the stage runner.
-    * :class:`PostRunOrchestrator` -- gatekeeper that decides whether a run is
-      worth analysing at all.
+    * :class:`PostRunOrchestrator` -- gatekeeper that decides whether a
+      run is worth analysing at all.
 """
 
 import asyncio
@@ -56,14 +56,14 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from encre.agent import EncreAgent
-from encre.improve.evolution.learner import EncreEvolutionLearner
-from encre.improve.feedback.learner import EncreFeedbackLearner
-from encre.improve.learning.consolidator import MemoryConsolidator
-from encre.improve.learning.engine import LearningEngine
-from encre.logging_config import get_logger
+from encre import EncreAgent
+from encre import EncreEvolutionLearner
+from encre import EncreFeedbackLearner
+from encre import LearningConsolidator
+from encre import LearningEngine
+from encre import get_logger
 from encre.soul.system import EncreSoulSystem
-from encre.utils.types import AgentEvent, TextDelta, ToolResult
+from encre import AgentEvent, TextDelta, ToolResult
 
 logger = get_logger("encre.iclaw.post_run")
 
@@ -72,17 +72,31 @@ logger = get_logger("encre.iclaw.post_run")
 class RunSummary:
     """Structured summary of a single agent run.
 
-    Built once per run by :meth:`PostRunPipeline._build_summary` and handed to
-    every stage.  It is deliberately flat and plain-typed so a stage can consume
-    only the fields it cares about without knowing how they were derived.
+    Built once per run by :meth:`PostRunPipeline._build_summary` and
+    handed to every stage.  It is deliberately flat and plain-typed so a
+    stage can consume only the fields it cares about without knowing how
+    they were derived.
 
-    ``tool_calls`` entries carry ``id``, ``name``, and ``success``.  The name is
-    recovered from the tool-call id rather than carried by the event, which is
-    why a run without ids degrades to ``"unknown"`` names instead of failing.
+    ``tool_calls`` entries carry ``id``, ``name``, and ``success``.  The
+    name is recovered from the tool-call id rather than carried by the
+    event, which is why a run without ids degrades to ``"unknown"``
+    names instead of failing.
 
-    ``repeated_patterns`` is populated after the call list is complete, by
-    :meth:`PostRunPipeline._detect_patterns`, so it is always ordered by
-    descending frequency.
+    ``repeated_patterns`` is populated after the call list is complete,
+    by :meth:`PostRunPipeline._detect_patterns`, so it is always ordered
+    by descending frequency.
+
+    Attributes:
+        prompt: The user prompt that started the run.
+        tool_calls: One dict per tool invocation, with ``id``, ``name``
+            and ``success``.
+        text_output: Concatenated text deltas from the run.
+        errors: Error message strings from failed tool calls.
+        duration_seconds: Wall-clock length of the run.
+        tool_call_count: Total number of tool invocations.
+        unique_tools: Set of distinct tool names invoked.
+        repeated_patterns: Frequent adjacent tool-call pairs, ordered by
+            descending frequency.
     """
 
     prompt: str
@@ -98,36 +112,37 @@ class RunSummary:
 class PostRunPipeline:
     """Post-run self-improvement pipeline.
 
-    Collects events from a completed run, builds a summary, then
-    feeds it through every learning subsystem in sequence.
+    Collects events from a completed run, builds a summary, then feeds it
+    through every learning subsystem in sequence.
 
     Parameters
     ----------
     agent : EncreAgent
-        The agent that executed the run. Its subsystems (memory, soul, etc.)
-        are accessed through the agent.
+        The agent that executed the run.  Its subsystems (memory, soul,
+        etc.) are accessed through the agent.
     learning_engine : LearningEngine | None
         Engine for detecting patterns and generating skills.
     evolution_learner : EncreEvolutionLearner | None
         Records success/error observations from the run.
     feedback_learner : EncreFeedbackLearner | None
         Records any corrections detected during the run.
-    consolidator : MemoryConsolidator | None
+    consolidator : LearningConsolidator | None
         Triggers periodic memory consolidation after analysis.
     soul_system : EncreSoulSystem | None
         Updates USER.md with learned preferences.
     analyze_fn : Callable | None
         Optional async callable that performs LLM-powered analysis of the
-        run data. If not provided, simple statistical analysis is used.
+        run data.  If not provided, simple statistical analysis is used.
 
-    Invariant: every subsystem is optional and independently degradable.  A
-    stage whose dependency is ``None`` returns ``{"enabled": False}`` and a
-    stage that raises returns ``{"error": ...}``; the pipeline never lets one
-    missing subsystem abort the others.  That is what lets a partially
-    provisioned daemon still accumulate the learnings it can.
+    Invariant: every subsystem is optional and independently degradable.
+    A stage whose dependency is ``None`` returns ``{"enabled": False}``
+    and a stage that raises returns ``{"error": ...}``; the pipeline
+    never lets one missing subsystem abort the others.  That is what
+    lets a partially provisioned daemon still accumulate the learnings
+    it can.
 
-    The pipeline holds no state of its own beyond its dependencies, so one
-    instance may be shared by every run the daemon performs.
+    The pipeline holds no state of its own beyond its dependencies, so
+    one instance may be shared by every run the daemon performs.
     """
 
     def __init__(
@@ -137,29 +152,33 @@ class PostRunPipeline:
         learning_engine: LearningEngine | None = None,
         evolution_learner: EncreEvolutionLearner | None = None,
         feedback_learner: EncreFeedbackLearner | None = None,
-        consolidator: MemoryConsolidator | None = None,
+        consolidator: LearningConsolidator | None = None,
         soul_system: EncreSoulSystem | None = None,
         analyze_fn: Callable[[RunSummary], Awaitable[dict[str, Any]]] | None = None,
     ) -> None:
         """Bind the agent and its optional learning subsystems to the pipeline.
 
-        No subsystem is validated at construction time: a ``None`` entry simply
-        disables the corresponding stage, which is what makes this pipeline
-        usable by a partially provisioned daemon.
+        No subsystem is validated at construction time: a ``None`` entry
+        simply disables the corresponding stage, which is what makes this
+        pipeline usable by a partially provisioned daemon.
 
         Args:
-            agent: The :class:`encre.agent.EncreAgent` that ran the session.
-                Shared memory, soul, and session state are reached through it.
+            agent: The :class:`encre.agent.EncreAgent` that ran the
+                session.  Shared memory, soul, and session state are
+                reached through it.
             learning_engine: Detects repeated tool-usage patterns and can
                 promote them into skills.
-            evolution_learner: Records success and error observations per run.
-            feedback_learner: Records user corrections detected during a run.
-            consolidator: Performs periodic memory consolidation after the
-                analysis stages finish.
-            soul_system: Applies learned preferences back into ``USER.md``.
+            evolution_learner: Records success and error observations per
+                run.
+            feedback_learner: Records user corrections detected during a
+                run.
+            consolidator: Performs periodic memory consolidation after
+                the analysis stages finish.
+            soul_system: Applies learned preferences back into
+                ``USER.md``.
             analyze_fn: Optional async callable taking a
-                :class:`RunSummary` and returning an analysis dict. When
-                omitted, the statistical fallback analysis is used.
+                :class:`RunSummary` and returning an analysis dict.
+                When omitted, the statistical fallback analysis is used.
 
         Invariant:
             The pipeline stores no derived state of its own, so a single
@@ -186,13 +205,14 @@ class PostRunPipeline:
 
         Args:
             prompt: The user prompt that started the run.  Stored on the
-                summary and used as the goal text in every learning record, so
-                it is what later stages attribute tool usage to.
-            events: Every agent event streamed during the run, in order.  Only
-                :class:`TextDelta` and :class:`ToolResult` events carry
-                signal; the rest are ignored.
-            duration_seconds: Wall-clock length of the run.  Reported in the
-                result and used by the orchestrator's gate.
+                summary and used as the goal text in every learning
+                record, so it is what later stages attribute tool usage
+                to.
+            events: Every agent event streamed during the run, in order.
+                Only :class:`TextDelta` and :class:`ToolResult` events
+                carry signal; the rest are ignored.
+            duration_seconds: Wall-clock length of the run.  Reported in
+                the result and used by the orchestrator's gate.
 
         Returns:
             A dict with ``summary`` (counts), ``analyzed`` (whether LLM
@@ -200,11 +220,13 @@ class PostRunPipeline:
             stage result or ``{"error": ...}``), and ``completed``.
 
         Note:
-            The four stages run concurrently with ``return_exceptions=True``
-            rather than in a try/except chain.  Stage order in the result dict
-            is fixed by the ``stage_names`` list, so it must stay aligned with
-            the ``gather`` argument order; ``zip`` is strict-disabled so a
-            length mismatch degrades to a shorter loop instead of raising.
+            The four stages run concurrently with
+            ``return_exceptions=True`` rather than in a try/except chain.
+            Stage order in the result dict is fixed by the
+            ``stage_names`` list, so it must stay aligned with the
+            ``gather`` argument order; ``zip`` is strict-disabled so a
+            length mismatch degrades to a shorter loop instead of
+            raising.
         """
         results: dict[str, Any] = {"stages": {}}
 
@@ -258,17 +280,18 @@ class PostRunPipeline:
             prompt: The run's prompt, stored verbatim.
             events: Events in stream order.  Order matters because pattern
                 detection looks at adjacent tool calls.
-            duration_seconds: Recorded for reporting; not used for any decision
-                inside the pipeline.
+            duration_seconds: Recorded for reporting; not used for any
+                decision inside the pipeline.
 
         Returns:
             A populated summary, including detected repeated patterns.
 
         Note:
-            A tool name is derived from the first ``_``-delimited segment of
-            the tool-call id, which assumes ids are namespaced like
-            ``toolu_<name>_<uuid>``.  A vendor that returns unnamespaced ids
-            gets the whole id as the name, so grouping degrades but never fails.
+            A tool name is derived from the first ``_``-delimited segment
+            of the tool-call id, which assumes ids are namespaced like
+            ``toolu_<name>_<uuid>``.  A vendor that returns unnamespaced
+            ids gets the whole id as the name, so grouping degrades but
+            never fails.
         """
         summary = RunSummary(
             prompt=prompt,
@@ -299,9 +322,9 @@ class PostRunPipeline:
         """Detect frequently repeated adjacent tool-call pairs in the run.
 
         Mutates ``summary.repeated_patterns`` in place.  A pair is the
-        signature ``"A+B"`` of two consecutive tool calls; a pair occurring at
-        least twice is treated as a habit worth surfacing to the learning
-        engine.
+        signature ``"A+B"`` of two consecutive tool calls; a pair
+        occurring at least twice is treated as a habit worth surfacing to
+        the learning engine.
 
         Args:
             summary: The summary to annotate.  Must already have its
@@ -329,15 +352,15 @@ class PostRunPipeline:
             summary: The run digest whose tool outcomes are recorded.
 
         Returns:
-            ``{"enabled": False}`` when no learner is wired, otherwise a dict
-            with a ``records`` count and, when there were failures, an
-            ``errors`` list naming the tools involved.
+            ``{"enabled": False}`` when no learner is wired, otherwise a
+            dict with a ``records`` count and, when there were failures,
+            an ``errors`` list naming the tools involved.
 
         Note:
             The failure message is taken from ``tc["error"]``, which
-            :meth:`_build_summary` does not populate, so every recorded error
-            currently reads ``"unknown error"``.  The tool name is still
-            accurate, which is what the learner keys on.
+            :meth:`_build_summary` does not populate, so every recorded
+            error currently reads ``"unknown error"``.  The tool name is
+            still accurate, which is what the learner keys on.
         """
         if self._evolution_learner is None:
             return {"enabled": False}
@@ -356,17 +379,19 @@ class PostRunPipeline:
         """Run the learning engine's pattern/skill analysis on the run.
 
         Args:
-            summary: The run digest.  Only the tool-call name list and the
-                prompt are passed to the engine; the engine reconstructs its
-                own view from those.
-            _enrichments: Unused by this stage.  Kept in the signature so every
-                stage shares one call shape under :func:`asyncio.gather`.
+            summary: The run digest.  Only the tool-call name list and
+                the prompt are passed to the engine; the engine
+                reconstructs its own view from those.
+            _enrichments: Unused by this stage.  Kept in the signature so
+                every stage shares one call shape under
+                :func:`asyncio.gather`.
 
         Returns:
-            ``{"enabled": False}`` when no engine is wired, otherwise a dict
-            reporting how many tools were analysed.  ``skills_generated`` is
-            reported as zero because generation happens asynchronously inside
-            the engine and is not observable from here.
+            ``{"enabled": False}`` when no engine is wired, otherwise a
+            dict reporting how many tools were analysed.
+            ``skills_generated`` is reported as zero because generation
+            happens asynchronously inside the engine and is not
+            observable from here.
         """
         if self._learning_engine is None:
             return {"enabled": False}
@@ -382,21 +407,23 @@ class PostRunPipeline:
         """Write a session note to memory and trigger consolidation if able.
 
         Args:
-            summary: The run digest, used both to build a fallback note and to
-                decide whether consolidation is worth running.
-            enrichments: Optional LLM analysis output.  A ``task_summary`` key
-                wins over the locally rendered note, because the LLM version
-                captures intent rather than tool counts.
+            summary: The run digest, used both to build a fallback note
+                and to decide whether consolidation is worth running.
+            enrichments: Optional LLM analysis output.  A ``task_summary``
+                key wins over the locally rendered note, because the LLM
+                version captures intent rather than tool counts.
 
         Returns:
             ``{"enabled": False}`` when the agent has no memory system, a
-            result dict with ``note_added`` and optionally ``consolidated``,
-            or ``{"enabled": True, "error": ...}`` on failure.
+            result dict with ``note_added`` and optionally
+            ``consolidated``, or ``{"enabled": True, "error": ...}`` on
+            failure.
 
         Note:
-            Consolidation only runs when the run actually invoked tools.  A
-            pure-conversation turn cannot contribute new retrieval material, so
-            paying the consolidation cost for it would be wasted work.
+            Consolidation only runs when the run actually invoked tools.
+            A pure-conversation turn cannot contribute new retrieval
+            material, so paying the consolidation cost for it would be
+            wasted work.
         """
         memory_system = getattr(self._agent, "memory_system", None)
         if memory_system is None:
@@ -420,20 +447,21 @@ class PostRunPipeline:
         """Append discovered user preferences to the soul USER.md.
 
         Args:
-            _summary: Unused by this stage; preferences come only from LLM
-                analysis.  Kept for a uniform stage signature.
+            _summary: Unused by this stage; preferences come only from
+                LLM analysis.  Kept for a uniform stage signature.
             enrichments: Expected to carry a ``user_preferences`` list of
                 strings.
 
         Returns:
-            ``{"enabled": False}`` when no soul system is wired, otherwise a
-            dict with the count of notes appended.
+            ``{"enabled": False}`` when no soul system is wired,
+            otherwise a dict with the count of notes appended.
 
         Note:
-            Non-list values are ignored and reported as zero.  Each note must
-            be a string over ten characters, which filters out placeholder
-            entries and empty preferences before they are written to a file
-            that is itself part of the agent's identity.
+            Non-list values are ignored and reported as zero.  Each note
+            must be a string over ten characters, which filters out
+            placeholder entries and empty preferences before they are
+            written to a file that is itself part of the agent's
+            identity.
         """
         if self._soul_system is None:
             return {"enabled": False}
@@ -454,10 +482,10 @@ class PostRunPipeline:
             summary: The run digest to render.
 
         Returns:
-            A Markdown note, or an empty string when nothing is worth writing.
-            Fields are only emitted when they carry information, so a quiet
-            turn yields a note without tools, errors, or patterns lines rather
-            than lines reading zero.
+            A Markdown note, or an empty string when nothing is worth
+            writing.  Fields are only emitted when they carry
+            information, so a quiet turn yields a note without tools,
+            errors, or patterns lines rather than lines reading zero.
         """
         parts: list[str] = []
         parts.append("## Session Summary")
@@ -469,7 +497,7 @@ class PostRunPipeline:
             parts.append(f"**Errors encountered:** {len(summary.errors)}")
         if summary.repeated_patterns:
             patterns_str = "; ".join(
-                f"{p['pattern']} (脳{p['frequency']})"
+                f"{p['pattern']} (×{p['frequency']})"
                 for p in summary.repeated_patterns[:
                     5]
             )
@@ -480,13 +508,15 @@ class PostRunPipeline:
 class PostRunOrchestrator:
     """Top-level orchestrator that manages the post-run pipeline lifecycle.
 
-    Wraps PostRunPipeline with event collection -- accumulates AgentEvents
-    during a streaming run, then feeds them into the pipeline when finished.
+    Wraps PostRunPipeline with event collection -- accumulates
+    AgentEvents during a streaming run, then feeds them into the pipeline
+    when finished.
 
     The gate here exists because analysis costs an LLM call.  Running the
-    pipeline for a two-second turn that never invoked a tool would spend that
-    budget on nothing, so trivial runs are rejected before the pipeline sees
-    them and the caller receives a ``skipped`` result instead.
+    pipeline for a two-second turn that never invoked a tool would spend
+    that budget on nothing, so trivial runs are rejected before the
+    pipeline sees them and the caller receives a ``skipped`` result
+    instead.
     """
 
     def __init__(
@@ -498,22 +528,22 @@ class PostRunOrchestrator:
     ) -> None:
         """Attach the pipeline and the cheap pre-analysis gates.
 
-        The orchestrator exists to avoid paying for LLM analysis on runs that
-        produced nothing to learn from. Both thresholds are pure configuration;
-        they do not depend on any event data, so they can be fixed at
-        construction and evaluated per run.
+        The orchestrator exists to avoid paying for LLM analysis on runs
+        that produced nothing to learn from.  Both thresholds are pure
+        configuration; they do not depend on any event data, so they can
+        be fixed at construction and evaluated per run.
 
         Args:
-            pipeline: The :class:`PostRunPipeline` to feed once a run clears
-                the gates.
-            min_tool_calls: Minimum number of :class:`ToolResult` events before
-                analysis is worth attempting.
-            min_duration: Minimum wall-clock run length, in seconds, before
-                analysis is worth attempting.
+            pipeline: The :class:`PostRunPipeline` to feed once a run
+                clears the gates.
+            min_tool_calls: Minimum number of :class:`ToolResult` events
+                before analysis is worth attempting.
+            min_duration: Minimum wall-clock run length, in seconds,
+                before analysis is worth attempting.
 
         Invariant:
-            Both thresholds are checked with a less-than comparison, so a run
-            that exactly equals a threshold does pass.
+            Both thresholds are checked with a less-than comparison, so a
+            run that exactly equals a threshold does pass.
         """
         self._pipeline = pipeline
         self._min_tool_calls = min_tool_calls
@@ -534,14 +564,15 @@ class PostRunOrchestrator:
             duration_seconds: Wall-clock length of the run.
 
         Returns:
-            Either a ``{"skipped": True, "reason": ...}`` dict explaining why
-            the run was not analysed, or the pipeline's full result dict.
+            Either a ``{"skipped": True, "reason": ...}`` dict explaining
+            why the run was not analysed, or the pipeline's full result
+            dict.
 
         Note:
-            Both gates must pass.  The tool-call count is derived by counting
-            :class:`ToolResult` events here rather than trusting a caller
-            count, because the orchestrator is the only component that sees the
-            complete event list.
+            Both gates must pass.  The tool-call count is derived by
+            counting :class:`ToolResult` events here rather than trusting
+            a caller count, because the orchestrator is the only
+            component that sees the complete event list.
         """
         # Count real tool invocations to decide whether analysis is worthwhile.
         tool_call_count = sum(

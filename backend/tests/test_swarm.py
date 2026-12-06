@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -49,9 +49,7 @@ from encre.swarm.roles import (
     RoleRegistry,
 )
 
-# ---------------------------------------------------------------------------
 # Mailbox
-# ---------------------------------------------------------------------------
 
 
 class TestMailbox:
@@ -128,9 +126,7 @@ class TestMailbox:
         asyncio.run(_test())
 
 
-# ---------------------------------------------------------------------------
 # RoleRegistry & Roles
-# ---------------------------------------------------------------------------
 
 
 class TestRoles:
@@ -196,9 +192,7 @@ class TestRoles:
         assert "description" in d
 
 
-# ---------------------------------------------------------------------------
 # TaskPlanner
-# ---------------------------------------------------------------------------
 
 
 class TestTaskPlanner:
@@ -325,9 +319,7 @@ class TestTaskPlanner:
         asyncio.run(_test())
 
 
-# ---------------------------------------------------------------------------
 # Blackboard
-# ---------------------------------------------------------------------------
 
 
 class TestBlackboard:

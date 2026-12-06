@@ -1,25 +1,24 @@
-# ea-skill-cut-the-curve
+# Cut the Curve
 
-EA (Encre Agent) system-default skill package.
+A catalog of velocity-matched seam techniques for seamless motion transitions between scenes.
 
-| Field | Value |
-| --- | --- |
-| Skill | `cut-the-curve` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Provides 5 velocity-matched **seams** plus 2 in-scene techniques:
 
-```
-ea-skill-cut-the-curve/
-  pyproject.toml
-  ea_skill_cut_the_curve/
-    __init__.py
-    plugin.py
-    skills/
-      cut-the-curve/   # SKILL.md + references/assets
-```
+- **Seams:** zoom-through, inverse-zoom, cut-the-curve, waterfall, rack-focus.
+- **In-scene:** waterfall-entry, nudge-curve.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+It prescribes the numeric rules that make a seam read as one continuous motion: 12% partial travel with mirrored `power4` easing, the **Z-direction scale-sign rule** (which way scale moves per direction), 10px / 18–20px motion blur, and a 10/65/25 slide-distance ratio. GSAP implementation templates live in `examples/gsap-implementation.md`.
+
+## How to use
+
+Trigger when transitioning between scenes in a motion piece. Pick the seam that matches the velocity of the outgoing/incoming shots, apply the prescribed easing and travel values, and glue the scenes on the shared motion curve.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; intended for use alongside the `motion-doctrine` / HyperFrames skills.

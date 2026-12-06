@@ -28,7 +28,7 @@ Encre Agent 预置了多套角色分工，会在不同场景自动配合：
 
 - **通用**：coder（编码）、researcher（研究）、critic（批评与审查）
 - **工作区**：architect（架构）、planner（规划）
-- **计划/规格**：spec-writer（规格编写）
+- **规格**：spec-writer（规格编写）
 - **自动化**：monitor（监控）、executor（执行）、scheduler（调度）
 
 ## 会话信息里的 Agent 配置

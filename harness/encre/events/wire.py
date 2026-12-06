@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -96,7 +96,7 @@ TOOL_RESULT_TRUNCATION_SUFFIX = "\n... (truncated)"
 SPEC_DATA_PREFIX = "__spec_data__:"
 
 #: ``SystemMessage.content`` prefix carrying a parsed plan review.
-PLAN_REVIEW_PREFIX = "__plan_review__:"
+REVIEW_PREFIX = "__review__:"
 
 
 @dataclass
@@ -475,8 +475,8 @@ def _project_system_message(event: SystemMessage) -> WireFrame | None:
 
     * ``__spec_data__:<json>`` -- a generated specification, re-routed as
       ``spec_update`` so the client renders the review card;
-    * ``__plan_review__:<json>`` -- a plan review, re-routed as
-      ``plan_review``.
+    * ``__review__:<json>`` -- an artifact review, re-routed as
+      ``review``.
 
     A malformed payload of either kind yields ``None`` (nothing is sent)
     rather than leaking the raw JSON into the conversation.
@@ -499,17 +499,17 @@ def _project_system_message(event: SystemMessage) -> WireFrame | None:
             return None
         return WireFrame("spec_update", {"spec": spec_data, "status": "review"})
 
-    if content.startswith(PLAN_REVIEW_PREFIX):
+    if content.startswith(REVIEW_PREFIX):
         try:
-            review_data = json.loads(content[len(PLAN_REVIEW_PREFIX):])
+            review_data = json.loads(content[len(REVIEW_PREFIX):])
         except Exception:
             logger.warning(
-                "[plan] failed to relay plan_review from system message",
+                "[review] failed to relay review from system message",
                 exc_info=True,
             )
             return None
         return WireFrame(
-            "plan_review",
+            "review",
             {"review": review_data, "status": review_data.get("status") or "review"},
         )
 
@@ -517,7 +517,7 @@ def _project_system_message(event: SystemMessage) -> WireFrame | None:
 
 
 __all__ = [
-    "PLAN_REVIEW_PREFIX",
+    "REVIEW_PREFIX",
     "SPEC_DATA_PREFIX",
     "TOOL_RESULT_TRUNCATION_SUFFIX",
     "TOOL_RESULT_WIRE_LIMIT",

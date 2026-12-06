@@ -1,5 +1,5 @@
 appId: com.encre.desktop
-productName: Encre Agent Desktop
+productName: Encre Agent
 artifactName: "EA Setup ${version}.${ext}"
 copyright: "Copyright © 2025-2026 Dunimd Team"
 

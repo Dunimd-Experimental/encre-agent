@@ -1,25 +1,24 @@
-# ea-skill-redis-core
+# Redis Core
 
-EA (Encre Agent) system-default skill package.
+Chooses the right Redis data structure and key naming.
 
-| Field | Value |
-| --- | --- |
-| Skill | `redis-core` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A skill for Redis data modeling:
 
-```
-ea-skill-redis-core/
-  pyproject.toml
-  ea_skill_redis_core/
-    __init__.py
-    plugin.py
-    skills/
-      redis-core/   # SKILL.md + references/assets
-```
+- **Pick the data structure by access pattern** — String, Hash, List, Set, Sorted Set, JSON, Stream, or Vector Set — matching how the data is read and written, not by habit.
+- **Use consistent, colon-separated key names** (e.g. `user:123:profile`) so related keys group together and are easy to scan.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+The selection logic is spelled out in `references/choose-data-structure.md`.
+
+## How to use
+
+Trigger it when designing or optimizing Redis keys. Analyze the access pattern first, then choose the structure and a consistent naming convention.
+
+## Configuration
+
+None required.
+
+## Requirements
+
+Bundled with Encre Agent; requires a reachable Redis server.

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -43,7 +43,7 @@ from encre.memdir.semantic import (
     _cosine_similarity,
     _jaccard_similarity,
     _tf_idf_vectorize,
-    _tokenize,
+    _lexicon_tokenize,
 )
 from encre.memdir.system import EncreMemorySystem
 
@@ -55,7 +55,7 @@ from encre.memdir.system import EncreMemorySystem
 class TestTokenize:
     """Validates the text tokeniser and the similarity primitives.
 
-    Exercises _tokenize, Jaccard similarity, TF-IDF vectorisation, IDF
+    Exercises _lexicon_tokenize, Jaccard similarity, TF-IDF vectorisation, IDF
     weighting, and cosine similarity across edge cases (empty input, mixed
     CJK/ASCII text, short-token filtering) and checks that the semantic search
     pipeline produces deterministic, bounded vector representations for
@@ -63,21 +63,21 @@ class TestTokenize:
     """
 
     def test_verify_tokenize_simple(self):
-        """Checks that _tokenize lowercases and splits plain ASCII text."""
-        t = _tokenize("Hello World! This is a test.")
+        """Checks that _lexicon_tokenize lowercases and splits plain ASCII text."""
+        t = _lexicon_tokenize("Hello World! This is a test.")
         assert "hello" in t
         assert "world" in t
         assert "this" in t
 
     def test_verify_tokenize_chinese(self):
-        """Checks that _tokenize keeps ASCII words inside mixed CJK text."""
-        t = _tokenize("测试 中文 and English 混合")
+        """Checks that _lexicon_tokenize keeps ASCII words inside mixed CJK text."""
+        t = _lexicon_tokenize("测试 中文 and English 混合")
         assert "and" in t
         assert "english" in t
 
     def test_verify_tokenize_short_tokens_dropped(self):
         """Checks that single-character tokens are dropped while two-character ones survive."""
-        t = _tokenize("a b c ab cd ef hello")
+        t = _lexicon_tokenize("a b c ab cd ef hello")
         assert "hello" in t
         # Single-character tokens fall below the length cutoff; "ab" sits exactly
         # at the boundary and is kept.
@@ -85,8 +85,8 @@ class TestTokenize:
         assert len(t) > 0
 
     def test_verify_tokenize_empty(self):
-        """Checks that _tokenize returns an empty list for empty input."""
-        assert _tokenize("") == []
+        """Checks that _lexicon_tokenize returns an empty list for empty input."""
+        assert _lexicon_tokenize("") == []
 
 
 class TestJaccard:
@@ -453,9 +453,9 @@ class TestEncreMemorySystem:
 
     Exercises the facade's file-I/O surface: directory scanning with YAML
     frontmatter parsing, MEMORY.md entrypoint write and load, and the ingestion
-    trigger (``refresh``). Retrieval is no longer part of this facade -- it goes
-    only through RecallEngine over the layer store, so the old search,
-    prompt-building, and consolidation assertions are gone.
+    trigger (``refresh``). Retrieval is not part of this facade -- it flows
+    through the ``RecallEngine`` over the layered store -- so this suite covers
+    only the file operations and the entrypoint contract.
     """
 
     @pytest.fixture(autouse=True)

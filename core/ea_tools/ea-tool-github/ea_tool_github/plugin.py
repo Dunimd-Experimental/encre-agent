@@ -1,5 +1,5 @@
 """EA github Plugin (system-default)."""
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_github.tool import git_hub_tool
 
 
@@ -12,7 +12,7 @@ class _GithubPlugin(EncrePlugin):
         name="ea-tool-github",
         display_name="Github",
         icon="assets/icon.svg",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: github.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

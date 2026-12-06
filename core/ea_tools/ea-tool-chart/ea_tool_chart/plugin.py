@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -33,7 +33,7 @@ is always available in every Encre Agent session.
 
 from __future__ import annotations
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_chart.tool import chart_tool
 
 
@@ -67,7 +67,7 @@ class _ChartPlugin(EncrePlugin):
         display_name="Chart",
         # Icon name resolved against the frontend's icon font.
         icon="bar-chart-3",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: chart.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",
@@ -83,10 +83,10 @@ class _ChartPlugin(EncrePlugin):
         provides_tools=['chart'],
         provides_skills=["tool-chart"],
         activation_events=[],
-        # No explicit permissions required: the tool only writes to a
-        # caller-supplied output_path if one is provided, which is
-        # constrained by the sandbox layer.
-        permissions=[],
+        # Saving to ``output_path`` writes a file to disk, so the plugin
+        # declares filesystem:write. Inline base64 output touches nothing
+        # on disk; the grant covers the save-to-file path only.
+        permissions=['filesystem:write'],
     )
 
     def get_tools(self) -> list:

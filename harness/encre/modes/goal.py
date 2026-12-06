@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,9 +21,9 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-"""Standing goal for plan and spec modes.
+"""Standing goal for goal and spec modes.
 
-An approved plan or specification is not a one-shot approval: it becomes the
+An approved goal or specification is not a one-shot approval: it becomes the
 session's standing objective.  The goal carries the work checklist and
 outlives every run, turn and reload because it is persisted on
 ``Session.metadata`` under :data:`GOAL_META_KEY`.  The stop path reads it: while
@@ -72,7 +72,7 @@ _RE_BULLET = re.compile(r"^\s*[-*+]\s+(.+?)\s*$")
 #: default (the checklist-scaled stall budget below), 0 = never auto-push,
 #: -1 = unlimited, a positive integer = that many pushes at most.
 _TURN_LIMIT_KEYS: dict[str, str] = {
-    "plan": "plan_mode_max_turns",
+    "goal": "goal_mode_max_turns",
     "spec": "spec_mode_max_turns",
 }
 
@@ -178,7 +178,7 @@ class ActiveGoal:
     endless push loop.
     """
 
-    kind: str  # "plan" | "spec"
+    kind: str  # "goal" | "spec"
     title: str = ""
     items: list[GoalItem] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
@@ -315,7 +315,7 @@ class ActiveGoal:
         if not isinstance(raw, dict):
             return None
         kind = str(raw.get("kind") or "").strip()
-        if kind not in ("plan", "spec"):
+        if kind not in ("goal", "spec"):
             return None
         items: list[GoalItem] = []
         for entry in raw.get("items") or []:
@@ -470,10 +470,19 @@ def build_continue_message(goal: ActiveGoal) -> str:
     if rest:
         lines.append("Still outstanding after that:")
         lines.extend(f"  - {t}" for t in rest)
+    if goal.nudges > 1:
+        lines.append(
+            "The previous continued round produced no progress. Do not repeat "
+            "it -- a repeated reply or repeated tool call cannot advance the "
+            "checklist."
+        )
     lines.append(
-        "Do that item now. This goal is not finished until every item is done "
-        "and verified -- do not stop to summarise, do not ask whether to "
-        "continue, do not hand back a partial result."
+        "Do that item now. If it is already complete, do not restate your "
+        "previous answer: record it in the todo tool with this exact item text "
+        "and status \"completed\" so the checklist advances, then continue with "
+        "the next outstanding item. This goal is not finished until every item "
+        "is done and verified -- do not stop to summarise, do not ask whether "
+        "to continue, do not hand back a partial result."
     )
     return "\n".join(lines)
 
@@ -481,9 +490,10 @@ def build_continue_message(goal: ActiveGoal) -> str:
 def build_complete_message(goal: ActiveGoal) -> str:
     """The note left in context when every item is done."""
     return (
-        f"[GOAL {goal.kind.upper()}] All {goal.total} items are done. The "
-        f"{goal.kind} mode is now off and this goal is closed; report the "
-        "outcome of the whole objective in one short message."
+        f"[GOAL {goal.kind.upper()}] All {goal.total} items are done and this "
+        "goal is closed; the drive is paused and the mode stays available until "
+        "the user resumes or exits. Report the outcome of the whole objective "
+        "in one short message."
     )
 
 

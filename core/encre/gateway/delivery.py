@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,10 +25,10 @@ from __future__ import annotations
 
 """Gateway outbound delivery routing.
 
-This is the *out-of-band* send path.  The live chat loop (adapter receives a
+This is the *out-of-band* send path. The live chat loop (adapter receives a
 message -> runner resolves a session -> agent runs ->
 :class:`encre.gateway.stream_consumer.GatewayStreamConsumer` edits a preview
-message in place) handles conversational replies.  Anything that is not a reply
+message in place) handles conversational replies. Anything that is not a reply
 to the message currently being answered -- a cron firing, a heartbeat, a
 ``send_message`` tool call aimed at another chat -- goes through here instead.
 
@@ -59,17 +59,17 @@ Public API:
 
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from encre.config import get_data_dir
+from encre import get_data_dir
 
 logger = logging.getLogger("encre.gateway.delivery")
 
-# Soft cap for platform output. Outputs exceeding this threshold are saved to
-# disk in full, and the adapter receives a truncated payload with a pointer
-# to the saved file (unless the adapter handles its own chunking).
+# Soft cap for platform output. Outputs over this threshold are saved to disk
+# in full, and the adapter receives a truncated payload with a pointer to the
+# saved file (unless the adapter handles its own chunking).
 MAX_PLATFORM_OUTPUT = 4000
 # Suffix appended to truncated payloads to indicate the full output location.
 _TRUNCATION_NOTE = "... [truncated, full output saved to {path}]"
@@ -80,13 +80,13 @@ class DeliveryTarget:
     """A resolved delivery destination.
 
     Frozen because targets are parsed once per :meth:`DeliveryRouter.deliver`
-    call and then only read.  It carries both the human-entered form and the
+    call and then only read. It carries both the human-entered form and the
     split form, which keeps failure reporting able to quote what the caller
     actually typed.
 
     Attributes:
         raw: The original target string (e.g. ``"telegram:123"`` or
-            ``"telegram"``).  Surfaced verbatim in every
+            ``"telegram"``). Surfaced verbatim in every
             :class:`DeliveryResult`.
         platform: The adapter/platform name (e.g. ``"telegram"``).
         chat_id: The explicit chat id, or ``None`` when the target was a bare
@@ -106,7 +106,7 @@ class DeliveryTarget:
         - ``"platform"`` -- adapter id, resolved to its push target at send.
 
         Args:
-            raw: The target as the caller wrote it.  Surrounded whitespace is
+            raw: The target as the caller wrote it. Surrounded whitespace is
                 stripped; an empty chat id after the colon is treated as a
                 bare adapter-id target rather than an error.
 
@@ -126,7 +126,7 @@ class DeliveryTarget:
 
 @dataclass
 class DeliveryResult:
-    """Per-target outcome of a :meth:`DeliveryRouter.deliver` call.
+    """Outcome for one target of a :meth:`DeliveryRouter.deliver` call.
 
     One result is produced per input target string, in input order, so callers
     can zip the two lists to report partial success.
@@ -139,7 +139,6 @@ class DeliveryResult:
         truncated: Whether the payload was truncated before sending.
         saved_path: Where the full untruncated output was written.
     """
-
     target: str
     success: bool
     message_id: str | None = None
@@ -157,12 +156,12 @@ class DeliveryRouter:
     to a live adapter, applies truncation, and sends.
 
     Lifecycle: constructed once with the adapter manager -> ``deliver()`` as
-    many times as needed -> discarded at gateway shutdown.  The router itself
+    many times as needed -> discarded at gateway shutdown. The router itself
     holds no state beyond configuration, so it is safe to share across tasks.
 
     Failure isolation: a missing adapter, an unresolvable chat id, or a send
     exception is recorded on that target's :class:`DeliveryResult` and the loop
-    moves on.  One bad target never suppresses the good ones, which is what
+    moves on. One bad target never suppresses the good ones, which is what
     makes multi-target cron sends reportable instead of all-or-nothing.
     """
 
@@ -177,7 +176,7 @@ class DeliveryRouter:
 
         Args:
             adapter_manager: The gateway's adapter manager instance, holding
-                live adapter references keyed by platform name.  The router
+                live adapter references keyed by platform name. The router
                 reads its private ``_instances`` mapping directly, so this is
                 a gateway-internal contract rather than a public API.
             max_output: Maximum output length before truncation is applied.
@@ -191,7 +190,7 @@ class DeliveryRouter:
             audit_dir = Path(get_data_dir()) / "delivery_audit"
         self._audit_dir = Path(audit_dir)
 
-    # ---- Adapter lookup ----
+    # --- Adapter lookup ---
 
     def _get_adapter(self, platform: str) -> Any | None:
         """Look up a live adapter instance by platform name.
@@ -201,7 +200,7 @@ class DeliveryRouter:
 
         Returns:
             The adapter instance if it is running, or ``None`` with a warning
-            logged if not found.  ``None`` is not an exception: a cron target
+            logged if not found. ``None`` is not an exception: a cron target
             pointing at a platform that failed to start is a normal operating
             condition that should report per-target failure, not abort the
             whole delivery.
@@ -214,7 +213,7 @@ class DeliveryRouter:
 
     def _resolve_chat_id(self, adapter: Any, target: DeliveryTarget) -> str | None:
         """Resolve the chat id for a target, falling back to the adapter's
-        auto-detected push target (most recent inbound chat).
+        auto-detected push target (the most recent inbound chat).
         """
         if target.chat_id:
             return target.chat_id
@@ -224,7 +223,7 @@ class DeliveryRouter:
                            "adapter has no default push target", target.raw)
         return push
 
-    # ---- Output truncation ----
+    # --- Output truncation ---
 
     def _maybe_truncate(self, content: str, adapter: Any) -> tuple[str, bool, str | None]:
         """Apply truncation per the adapter's capability bits.
@@ -247,16 +246,16 @@ class DeliveryRouter:
 
         Note:
             The cut point is computed as ``max_output - len(note) - 1`` so that
-            ``payload + newline + note`` lands exactly on the cap.  This keeps
+            ``payload + newline + note`` lands exactly on the cap. This keeps
             the delivered payload inside the platform limit while still
             pointing at the full output.
         """
         if not content or len(content) <= self._max_output:
             return content, False, None
         if getattr(adapter, "splits_long_messages", False):
-            # Adapter handles its own chunking -- pass the full payload.
+            # Adapter chunks the payload itself -- pass it through untouched.
             return content, False, None
-        # Truncate and save the full output to disk for audit.
+        # Over cap: truncate and save the full output to disk for audit.
         saved = self._save_audit(content)
         note = _TRUNCATION_NOTE.format(path=saved)
         cut = self._max_output - len(note) - 1
@@ -268,7 +267,7 @@ class DeliveryRouter:
         return payload, True, saved
 
     def _save_audit(self, content: str) -> str:
-        """Save the full content to an encrypted audit file and return its path."""
+        """Write the full content to an encrypted audit file and return its path."""
         from encre.secure_io import write_text
 
         try:
@@ -280,7 +279,7 @@ class DeliveryRouter:
             logger.warning("[delivery] failed to save audit output: %s", e)
             return "<save failed>"
 
-    # ---- Delivery ----
+    # --- Delivery ---
 
     async def deliver(
         self,
@@ -292,7 +291,7 @@ class DeliveryRouter:
         """Deliver content to each target.
 
         Args:
-            content: The text to deliver.  Truncation is applied per target, so
+            content: The text to deliver. Truncation is applied per target, so
                 the same blob may be shortened for one platform and passed in
                 full to another.
             targets: Target strings (``"platform:chat_id"`` or ``"platform"``).
@@ -302,7 +301,7 @@ class DeliveryRouter:
                 targets are given (the live-reply or cron-home case).
 
         Returns:
-            One :class:`DeliveryResult` per target, in target order.  An empty
+            One :class:`DeliveryResult` per target, in target order. An empty
             list when there was nowhere to deliver.
         """
         if not targets and origin is not None:

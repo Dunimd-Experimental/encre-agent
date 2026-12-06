@@ -31,6 +31,12 @@ per line, each line encrypted via ``encre.crypto.encrypt`` (with a plaintext
 fallback when encryption fails).  Events are timestamped; the player sorts
 by timestamp on load so out-of-order writes (e.g. from concurrent tool
 prefetch) still produce a linear timeline.
+
+The second half of this module (:func:`replay_session`) rebuilds a session's
+*state* summary from the append-only state ledger
+(:class:`encre.events.EventSourcedBus`) -- the same stream the loop state
+machine, ``StateManager``, checkpoints and rollback write to -- rather than
+from a second private state file.
 """
 
 
@@ -38,10 +44,10 @@ import argparse
 import json
 import os
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from encre.crypto import decrypt
 from encre.logging_config import get_logger
 
 logger = get_logger("encre.replay")
@@ -82,28 +88,20 @@ class ReplayPlayer:
         # Telemetry belongs with the rest of the session data.  The old
         # ``~/.encre/telemetry`` split meant replay read a directory that
         # backups never contained, and that ``purge_session`` never cleaned.
-        try:
-            from encre.paths import get_data_dir
+        from encre.paths import get_data_dir
 
-            return str(get_data_dir("telemetry", ensure=False))
-        except Exception:  # pragma: no cover - defensive
-            return os.path.expanduser(
-                os.path.join("~", ".dunimd", "encre", "telemetry")
-            )
+        return str(get_data_dir("telemetry", ensure=False))
 
     def _jsonl_path(self) -> str:
         return os.path.join(self._telemetry_dir, f"{self.session_id}.jsonl")
 
     def _load(self) -> None:
         path = self._jsonl_path()
-        if not os.path.exists(path):
+        from encre.storage.io import read_jsonl_lines
+
+        lines = read_jsonl_lines(path)
+        if not lines:
             logger.warning("No telemetry log found at %s", path)
-            return
-        try:
-            with open(path, encoding="utf-8") as f:
-                lines = f.read().splitlines()
-        except OSError as exc:
-            logger.error("Failed to read telemetry log %s: %s", path, exc)
             return
         events = []
         for idx, line in enumerate(lines):
@@ -120,11 +118,7 @@ class ReplayPlayer:
     @staticmethod
     def _parse_line(line: str) -> dict[str, Any] | None:
         try:
-            try:
-                text = decrypt(line)
-            except Exception:
-                text = line
-            return json.loads(text)
+            return json.loads(line)
         except Exception:
             return None
 
@@ -217,18 +211,18 @@ class ReplayPlayer:
 
 
 # ---------------------------------------------------------------------------
-# Loop events.jsonl replay (StateEventLog stream, distinct from the encrypted
+# Session state-ledger replay (the same EventSourcedBus ledger the loop,
+# StateManager, checkpoints and rollback write to; distinct from the encrypted
 # telemetry log played back by ``ReplayPlayer`` above)
 # ---------------------------------------------------------------------------
 
-#: Event types that carry a runtime state transition (mirrors
-#: ``encre.loop.state._STATE_EVENT_TYPES``).
+#: Event kinds that carry a runtime state transition.
 _STATE_EVENT_TYPES = frozenset({"state", "state_recovered"})
 
 
 @dataclass
 class ReplayResult:
-    """Reconstructed session view over one ``events.jsonl`` stream."""
+    """Reconstructed session view over one state ledger."""
 
     session_id: str
     final_state: str = "idle"
@@ -238,6 +232,7 @@ class ReplayResult:
     messages_summary: list[dict[str, Any]] = field(default_factory=list)
     permission_decisions: list[dict[str, Any]] = field(default_factory=list)
     undo_events: list[dict[str, Any]] = field(default_factory=list)
+    rollbacks: list[dict[str, Any]] = field(default_factory=list)
     ended: dict[str, Any] | None = None
     integrity: dict[str, Any] = field(default_factory=dict)
 
@@ -251,116 +246,87 @@ class ReplayResult:
             "messages_summary": self.messages_summary,
             "permission_decisions": self.permission_decisions,
             "undo_events": self.undo_events,
+            "rollbacks": self.rollbacks,
             "ended": self.ended,
             "integrity": self.integrity,
         }
 
 
-def _events_path(session_id: str, data_root: str | Path | None) -> Path:
-    """Resolve ``<data_root>/sessions/<session_id>/events.jsonl``.
+def _ledger_path(session_id: str) -> Path:
+    """Resolve the session's state ledger (``<data_dir>/events/<id>.jsonl``).
 
-    Mirrors the ``LoopStateMachine`` wiring convention
-    (``Path("data", "sessions", session_id)``): the default data root is the
-    ``data/`` tree relative to the working directory.
+    This is the same path :meth:`encre.loop.wiring._LoopWiringMixin.
+    _event_ledger_path` resolves for the loop's ``EventSourcedBus``.
     """
-    root = Path(data_root) if data_root else Path("data")
-    return root / "sessions" / session_id / "events.jsonl"
+    from encre.config import get_data_dir
+
+    return get_data_dir("events") / f"{session_id or 'global'}.jsonl"
 
 
-def _read_events(path: Path, target_seq: int | None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Parse the JSONL event stream, tolerating a damaged crash tail.
-
-    Returns ``(events, integrity)`` where *events* are the parsed dicts in
-    file order truncated to ``seq <= target_seq`` (``None`` = no truncation)
-    and *integrity* carries line/parse statistics.
-    """
-    events: list[dict[str, Any]] = []
-    total_lines = 0
-    corrupted_lines = 0
-    last_seq = 0
+def _iso(ts: Any) -> str:
+    """Convert a ledger's float timestamp to an ISO8601 UTC string."""
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as f:
-            for raw in f:
-                line = raw.strip()
-                if not line:
-                    continue
-                total_lines += 1
-                try:
-                    event = json.loads(line)
-                except Exception:
-                    corrupted_lines += 1
-                    continue
-                if not isinstance(event, dict):
-                    corrupted_lines += 1
-                    continue
-                seq = event.get("seq")
-                if isinstance(seq, int) and seq > last_seq:
-                    last_seq = seq
-                if target_seq is not None and (
-                    not isinstance(seq, int) or seq > target_seq
-                ):
-                    continue
-                events.append(event)
-    except FileNotFoundError:
-        logger.debug("exception suppressed", exc_info=True)
-    integrity = {
-        "total_lines": total_lines,
-        "corrupted_lines": corrupted_lines,
-        "last_seq": last_seq,
-    }
-    return events, integrity
+        return datetime.fromtimestamp(float(ts), UTC).isoformat()
+    except (TypeError, ValueError, OSError, OverflowError):
+        return ""
 
 
 def replay_session(
     session_id: str,
     *,
-    data_root: str | Path | None = None,
     target_seq: int | None = None,
 ) -> ReplayResult:
-    """Rebuild a session summary from its ``events.jsonl`` event stream.
+    """Rebuild a session summary from its append-only state ledger.
 
-    Reads the append-only loop event log written by
-    :class:`encre.loop.state.StateEventLog` (state transitions, tool/undo/
-    permission/inbox events, ``session_ended`` attribution) and derives a
-    structured replay view.
+    Reads the session's :class:`~encre.events.EventSourcedBus` ledger -- the
+    same stream the loop state machine, StateManager, checkpoints and rollback
+    write to -- and derives a structured replay view.
 
     Args:
-        session_id: The session directory name under ``<data_root>/sessions``.
-        data_root: Data root holding ``sessions/``; defaults to ``data/``
-            (same relative resolution the loop's ``StateEventLog`` uses).
+        session_id: The session id whose ledger is under ``<data_dir>/events``.
         target_seq: When given, only events with ``seq <= target_seq`` are
             replayed (inclusive truncation); ``None`` replays everything.
 
     Returns:
         A :class:`ReplayResult` with the final state, state timeline,
         tool-call index, message (steering inbox) summary, permission
-        decisions, undo events, terminal attribution and integrity stats.
+        decisions, undo/rollback events, terminal attribution and integrity
+        stats.
     """
-    path = _events_path(session_id, data_root)
-    events, integrity = _read_events(path, target_seq)
+    from encre.events import EventSourcedBus
+
+    bus = EventSourcedBus("replay", ledger_path=_ledger_path(session_id))
+    events = bus.replay(session_id)
+    if target_seq is not None:
+        events = [event for event in events if event.seq <= target_seq]
     result = ReplayResult(session_id=session_id)
-    result.integrity = integrity
+    result.integrity = {
+        "total_lines": len(events),
+        "corrupted_lines": 0,
+        "last_seq": events[-1].seq if events else 0,
+    }
     by_tool_seqs: dict[str, list[int]] = {}
     for event in events:
-        etype = str(event.get("type", ""))
-        seq = event.get("seq")
-        ts = event.get("ts", "")
-        payload = event.get("payload")
-        payload = payload if isinstance(payload, dict) else {}
+        etype = event.kind
+        seq = event.seq
+        ts = _iso(event.ts)
+        payload = event.payload if isinstance(event.payload, dict) else {}
         if etype in _STATE_EVENT_TYPES:
             result.state_timeline.append({
                 "seq": seq,
                 "ts": ts,
-                "from": str(event.get("from", "")),
-                "to": str(event.get("to", "")),
+                "from": str(payload.get("from", "")),
+                "to": str(payload.get("to", "")),
             })
-            result.final_state = str(event.get("to") or event.get("from") or "") \
+            result.final_state = str(payload.get("to") or payload.get("from") or "") \
                 or result.final_state
-        elif etype == "tool_executed":
+        elif etype in ("tool_executed", "tool_call"):
+            # The kernel emits ``tool_call`` (tool_name/latency/tokens);
+            # rollback writes ``tool_executed``. Both are one logical call.
             entry = {
                 "seq": seq,
                 "ts": ts,
-                "tool": str(payload.get("tool", "")),
+                "tool": str(payload.get("tool") or payload.get("tool_name") or ""),
                 "path": str(payload.get("path", "")),
                 "action": str(payload.get("action", "")),
                 "undo_seq": payload.get("undo_seq"),
@@ -368,7 +334,7 @@ def replay_session(
             }
             result.tool_calls.append(entry)
             # Result-reference index: prefer an explicit call id when the
-            # payload carries one, otherwise list tool_executed sequences
+            # payload carries one, otherwise list tool-call sequences
             # grouped by tool name.
             call_id = payload.get("tool_call_id") or payload.get("id")
             if call_id:
@@ -405,6 +371,13 @@ def replay_session(
                     "undone": bool(payload.get("undone", False)),
                 })
             result.undo_events.append(entry)
+        elif etype in (
+            "rollback_to",
+            "checkpoint_rolled_back",
+            "rollback_commit",
+            "rollback_checkout",
+        ):
+            result.rollbacks.append({"seq": seq, "ts": ts, "event": etype, **payload})
         elif etype == "session_ended":
             result.ended = {"seq": seq, "ts": ts, **payload}
     if by_tool_seqs:
@@ -444,30 +417,26 @@ def _print_human(result: ReplayResult) -> None:
     for entry in result.undo_events:
         print(f"  #{entry['seq']} {entry['ts']} {entry['event']} "
               f"{entry.get('tool', '')} {entry.get('path', '')}")
+    print(f"Rollback events ({len(result.rollbacks)}):")
+    for entry in result.rollbacks:
+        print(f"  #{entry['seq']} {entry['ts']} {entry['event']} "
+              f"{entry.get('commit', '')} {entry.get('checkpoint_id', '')}")
 
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point: ``python -m encre.replay <session_id> [--seq N]``."""
     parser = argparse.ArgumentParser(
         prog="python -m encre.replay",
-        description="Replay a session's loop event stream (events.jsonl).",
+        description="Replay a session's append-only state ledger.",
     )
-    parser.add_argument("session_id", help="Session id under <data-root>/sessions/")
+    parser.add_argument("session_id", help="Session id (ledger under <data_dir>/events/)")
     parser.add_argument(
         "--seq", type=int, default=None,
         help="Truncate replay to events with seq <= N (default: all)",
     )
-    parser.add_argument(
-        "--data-root", default=None,
-        help="Data root holding sessions/ (default: ./data)",
-    )
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args(argv)
-    result = replay_session(
-        args.session_id,
-        data_root=args.data_root,
-        target_seq=args.seq,
-    )
+    result = replay_session(args.session_id, target_seq=args.seq)
     if args.json:
         print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
     else:

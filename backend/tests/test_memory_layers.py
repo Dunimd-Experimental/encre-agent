@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -73,6 +73,18 @@ _ONE_OFF_LISTING = "\n".join([
 _USER_CORRECTION = "我们项目的端口固定用 8080，不要再用 3000 了"
 
 
+def _file_backed_store() -> bool:
+    """Whether the active store actually writes to disk.
+
+    The harness default keeps documents in an in-memory store; the product's
+    ``FileStore`` is what adds encryption at rest.  Tests that assert on-disk
+    ciphertext therefore only apply when the file store is installed.
+    """
+    from encre.kernel.services import get_store
+
+    return type(get_store()).__name__ == "FileStore"
+
+
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     """Layer store rooted in a temp tree, with the data directory isolated."""
@@ -108,6 +120,7 @@ def test_memory_kinds_exist():
     """The enum carries exactly the node kinds defined by the spec."""
     assert {m.value for m in MemoryType} == {
         "working", "fact", "preference", "decision", "lesson", "entity", "episode",
+        "commitment",
     }
 
 
@@ -195,7 +208,12 @@ def test_memory_entry_serialisation_round_trip():
 
 
 def test_repeated_candidate_consolidates_to_single_long_term(store):
-    """A pattern seen twice yields one merged long-term memory, not two."""
+    """Independent repeats yield one long-term memory -- and no belief growth.
+
+    Repetition proves the statement recurs; it does not prove it is right.  The
+    promotion path therefore requires the repeats to come from *different*
+    sessions, and the merge raises no confidence and no importance.
+    """
     text = "deploy always uses the blue environment"
     first = store.intake(_candidate(text, suggested_type="lesson"))
     original_importance = first.importance
@@ -204,22 +222,40 @@ def test_repeated_candidate_consolidates_to_single_long_term(store):
     assert [e.id for e in store.buffer()] == [first.id]
     assert store.long_term() == []
 
-    second = store.intake(_candidate(text, suggested_type="lesson"))
+    # A repeat inside the *same* session is recurrence, not evidence: it stays
+    # buffered and must not promote the candidate.
+    same_session = store.intake(_candidate(text, suggested_type="lesson"))
+    assert same_session.id == first.id
+    assert store.long_term() == []
+    assert same_session.decay.observations == 2
+    assert same_session.decay.confirmations == 0
+    assert same_session.confidence == first.confidence
+    assert same_session.importance == original_importance
+
+    # A second, *independent* session promotes it.
+    second = store.intake(
+        _candidate(text, suggested_type="lesson", session_id="sess-2")
+    )
     assert second.id == first.id
 
     long_term = store.long_term()
     assert len(long_term) == 1
     assert long_term[0].id == first.id
     assert store.buffer() == []
-    # The repeat raised importance and accumulated the reference count.
-    assert long_term[0].decay.access_count == 2
-    assert long_term[0].importance > original_importance
+    # Re-observation is still not confirmation: the counters stay apart.
+    assert long_term[0].decay.confirmations == 0
+    assert long_term[0].decay.access_count == 0
+    assert long_term[0].decay.observations == 3
+    assert long_term[0].importance == original_importance
+    assert long_term[0].confidence == first.confidence
 
     # A third sighting merges into that same long-term memory.
-    third = store.intake(_candidate(text, suggested_type="lesson"))
+    third = store.intake(
+        _candidate(text, suggested_type="lesson", session_id="sess-3")
+    )
     assert third.id == first.id
     assert len(store.long_term()) == 1
-    assert store.long_term()[0].decay.access_count == 3
+    assert store.long_term()[0].decay.access_count == 0
     assert store.long_term()[0].version >= 3
 
     # Still one logical record after a reload: no duplicate revision survives.
@@ -237,8 +273,11 @@ def test_high_similarity_candidate_merges_instead_of_duplicating(store):
     merged = store.intake(_candidate(variant))
 
     assert merged.id == kept.id
-    assert len(store.long_term()) == 1
-    assert store.long_term()[0].content == base
+    # Still one logical record -- held in the buffer until it is confirmed or
+    # independently re-observed.  The longer restatement is adopted.
+    assert len(store.buffer()) == 1
+    assert store.buffer()[0].content == variant
+    assert store.long_term() == []
 
 
 # ----------------------------------------------------------------------
@@ -289,22 +328,101 @@ def test_one_off_candidate_expires_by_ttl(tmp_path, monkeypatch):
 # ----------------------------------------------------------------------
 
 
-def test_retrieval_hit_promotes_buffered_candidate(store):
-    """A buffered candidate hit by retrieval is promoted to long-term memory."""
+def test_retrieval_never_promotes_and_never_builds_belief(store):
+    """Being recalled is relevance only: no promotion, no confidence move."""
     entry = store.intake(_candidate("the cache layer uses redis"))
-    assert store.long_term() == []
+    before_confidence = entry.confidence
 
-    accessed = store.record_access(entry.id)
+    accessed = store.record_access(entry.id)  # default kind="retrieve"
 
     assert accessed is not None
-    assert accessed.decay.access_count == 2
+    assert accessed.decay.retrieval_hits == 1
+    assert accessed.decay.access_count == 0
+    assert accessed.decay.confirmations == 0
+    assert accessed.confidence == before_confidence
+    # Still short-term: retrieval is not evidence, so it cannot promote.
+    assert [e.id for e in store.buffer()] == [entry.id]
+    assert store.long_term() == []
+    # ``get`` is the long-term accessor, so the buffered record is read back
+    # through the buffer -- which is exactly where it still lives.
+    assert store.buffer()[0] is accessed
+
+
+def test_confirmed_outcomes_promote_buffered_candidate(store):
+    """Two confirming outcomes -- real evidence -- promote the candidate."""
+    entry = store.intake(_candidate("the cache layer uses redis"))
+    before_confidence = entry.confidence
+
+    first = store.record_access(entry.id, kind="confirm")
+    assert first is not None
+    assert first.decay.confirmations == 1
+    assert first.decay.access_count == 1
+    assert first.confidence > before_confidence
+    assert [e.id for e in store.buffer()] == [entry.id]
+
+    second = store.record_access(entry.id, kind="confirm")
+    assert second is not None
+    assert second.decay.confirmations == 2
+    assert second.decay.access_count == 2
     assert store.buffer() == []
     assert [e.id for e in store.long_term()] == [entry.id]
-    assert store.get(entry.id) is accessed
+    assert store.get(entry.id) is second
+    # The belief move is auditable, not silent.
+    history = store.get(entry.id).metadata["confidence_history"]
+    assert [record["reason"] for record in history] == ["confirmed", "confirmed"]
 
 
-def test_link_reference_promotes_buffered_candidate(store):
-    """A candidate referenced by an explicit link is promoted to long-term."""
+def test_one_contradiction_outweighs_confirmations(store):
+    """A correction demotes harder than confirmations can lift."""
+    entry = store.store(MemoryEntry(
+        content="this project uses npm for everything",
+        type=MemoryType.FACT.value,
+        importance=0.8,
+        confidence=0.8,
+        source="test",
+    ))
+
+    store.record_access(entry.id, kind="confirm")
+    lifted = store.get(entry.id).confidence
+    store.record_access(entry.id, kind="contradict")
+    dropped = store.get(entry.id).confidence
+
+    assert dropped < 0.8 < lifted
+    # One contradiction removes more than one confirmation adds.
+    assert (lifted - 0.8) < (0.8 - dropped)
+    assert store.get(entry.id).decay.contradictions == 1
+
+
+def test_repeated_contradiction_retires_a_belief(store):
+    """Two contradictions below the confidence floor archive the node."""
+    entry = store.store(MemoryEntry(
+        content="the build runs on python 3.11",
+        type=MemoryType.FACT.value,
+        importance=0.4,
+        confidence=0.5,
+        source="test",
+    ))
+
+    store.record_access(entry.id, kind="contradict")
+    store.record_access(entry.id, kind="contradict")
+
+    retired = store.get(entry.id)
+    assert retired.decay.archived is True
+    assert retired.metadata["archived_reason"] == "contradicted"
+    assert entry.id not in {e.id for e in store.visible_entries()}
+    # Auditable, never physically deleted.
+    assert entry.id in {e.id for e in store.visible_entries(include_archived=True)}
+
+
+def test_unknown_access_kind_is_rejected(store):
+    """Only the three evidence signals exist; anything else is a bug."""
+    entry = store.intake(_candidate("the queue drains every minute"))
+    with pytest.raises(ValueError):
+        store.record_access(entry.id, kind="touch")
+
+
+def test_link_reference_does_not_promote_buffered_candidate(store):
+    """A typed edge records relatedness, never belief."""
     source = store.store(MemoryEntry(
         content="project goal: keep deployments reproducible",
         type=MemoryType.EPISODE.value,
@@ -317,8 +435,11 @@ def test_link_reference_promotes_buffered_candidate(store):
     assert linked is source
     assert source.links[0].target_id == target.id
     assert source.links[0].relation == "co_occurs"
-    assert store.buffer() == []
-    assert store.get(target.id) is not None
+    # The target is still a buffered candidate: an edge is not an outcome.
+    assert [e.id for e in store.buffer()] == [target.id]
+    assert [e.id for e in store.long_term()] == [source.id]
+    assert store.buffer()[0].decay.confirmations == 0
+    assert store.buffer()[0].decay.access_count == 0
 
 
 # ----------------------------------------------------------------------
@@ -349,11 +470,33 @@ def test_attach_intakes_candidates_and_is_idempotent(store):
         refs=candidate.source_refs,
     )
 
+    # A duplicated subscription would double the sightings (4); one gives 2.
+    assert len(store.buffer()) == 1
+    assert store.buffer()[0].decay.observations == 2
+    # Two sightings from the same session are recurrence, not evidence.
+    assert store.buffer()[0].decay.confirmations == 0
+    assert store.long_term() == []
+
+
+def test_attach_promotes_once_two_sessions_agree(store):
+    """Independent sessions observing the same statement promote it."""
+    bus = EventSourcedBus("mem-layers-attach-2")
+    store.attach(bus)
+
+    for session in ("sess-1", "sess-2"):
+        candidate = _candidate("our project always uses port 8080", session_id=session)
+        bus.publish(
+            "memory_candidate",
+            session_id=session,
+            payload=candidate.to_dict(),
+            refs=candidate.source_refs,
+        )
+
     long_term = store.long_term()
     assert len(long_term) == 1
     assert store.buffer() == []
-    # access_count would reach 4 with a duplicated subscription; one gives 2.
-    assert long_term[0].decay.access_count == 2
+    assert long_term[0].decay.confirmations == 0
+    assert long_term[0].decay.observations == 2
 
 
 def test_attach_survives_malformed_and_empty_events(store):
@@ -370,6 +513,46 @@ def test_attach_survives_malformed_and_empty_events(store):
     assert bus.count == 3
 
 
+def test_rewriting_a_statement_resets_earned_belief(store):
+    """Replacing the text must not transfer belief to the new wording.
+
+    Confidence, confirmations and retrieval history describe the statement
+    that earned them.  A rewrite creates a new claim, so it restarts at the
+    provisional baseline and has to be re-confirmed by outcomes.
+    """
+    entry = store.store(
+        MemoryEntry(
+            content="deploy with make", type="fact", importance=0.5, source="t",
+        )
+    )
+    store.record_access(entry.id, kind="confirm")
+    store.record_access(entry.id, kind="confirm")
+    store.record_access(entry.id, kind="retrieve")
+
+    earned = store.get(entry.id)
+    assert earned is not None
+    assert earned.decay.confirmations == 2
+    assert earned.decay.retrieval_hits == 1
+    assert earned.confidence > 0.5
+
+    updated = store.update_entry(entry.id, content="deploy with just")
+    assert updated is not None
+    assert updated.content == "deploy with just"
+    assert updated.decay.confirmations == 0
+    assert updated.decay.retrieval_hits == 0
+    assert updated.decay.observations == 1
+    assert updated.confidence == pytest.approx(0.5)
+    # The previous wording stays auditable and the reset is in the history.
+    assert updated.metadata["previous_content_hash"]
+    assert updated.metadata["confidence_history"][-1]["reason"] == "content_rewritten"
+
+    # A no-op edit (same text) must not reset anything.
+    store.record_access(entry.id, kind="confirm")
+    same = store.update_entry(entry.id, content="deploy with just")
+    assert same is not None
+    assert same.decay.confirmations == 1
+
+
 # ----------------------------------------------------------------------
 # 6. Encrypted at rest + reload consistency
 # ----------------------------------------------------------------------
@@ -377,9 +560,12 @@ def test_attach_survives_malformed_and_empty_events(store):
 
 def test_layers_are_encrypted_at_rest_and_survive_reload(store):
     """Every layer file is ciphertext on disk and reloads to the same content."""
+    if not _file_backed_store():
+        pytest.skip("the active store is memory-backed; at-rest encryption is a FileStore property")
     text = "the staging database is reset every night"
     store.intake(_candidate(text))
-    store.intake(_candidate(text))  # the repeat promotes it -> long-term file written
+    # A second, independent session promotes it -> long-term file written.
+    store.intake(_candidate(text, session_id="sess-2"))
 
     working = WorkingMemory()
     working.set_goal("verify encryption at rest")

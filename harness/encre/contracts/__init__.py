@@ -30,16 +30,33 @@ from __future__ import annotations
 
 from encre.contracts.decisions import DecisionKind, PolicyDecision
 from encre.contracts.events import EventEnvelope, new_envelope
+from encre.contracts.evolution import (
+    EvolutionClaimState,
+    EvolutionReport,
+    EvolutionScope,
+    EvolutionSignal,
+    EvolutionSignalKind,
+    SleepBudget,
+)
+from encre.contracts.gateway import (
+    GatewayAdapterSpec,
+    HomeChannel,
+    Platform,
+    PlatformConfig,
+)
 from encre.contracts.ports import (
     ClockPort,
     ContextPort,
     EventPort,
+    EvolutionPort,
+    EvolutionStrategy,
     MemoryPort,
     ModelPort,
     PolicyPort,
     StorePort,
     ToolPort,
 )
+from encre.contracts.storage import StoreEntry
 from encre.contracts.tools import ToolSpec
 from encre.contracts.version import (
     API_VERSION,
@@ -60,10 +77,23 @@ __all__ = [
     "DecisionKind",
     "EventEnvelope",
     "EventPort",
+    "EvolutionClaimState",
+    "EvolutionPort",
+    "EvolutionReport",
+    "EvolutionScope",
+    "EvolutionSignal",
+    "EvolutionSignalKind",
+    "EvolutionStrategy",
+    "GatewayAdapterSpec",
+    "HomeChannel",
     "MemoryPort",
     "ModelPort",
+    "Platform",
+    "PlatformConfig",
     "PolicyDecision",
     "PolicyPort",
+    "SleepBudget",
+    "StoreEntry",
     "StorePort",
     "ToolPort",
     "ToolSpec",

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -36,7 +36,7 @@ from encre.memdir.semantic import (
     _cosine_similarity,
     _jaccard_similarity,
     _tf_idf_vectorize,
-    _tokenize,
+    _lexicon_tokenize,
 )
 
 # ===========================================================================
@@ -62,7 +62,7 @@ class TestTokenizerBench:
         """
         text = "Hello world this is a test of the tokenizer. " * 10000
         start = time.perf_counter()
-        tokens = _tokenize(text)
+        tokens = _lexicon_tokenize(text)
         elapsed = time.perf_counter() - start
         # Non-empty input must produce at least one token; an empty
         # output would indicate a silent failure in the pipeline.
@@ -80,7 +80,7 @@ class TestTokenizerBench:
         """
         text = "Testing Chinese tokenization this is a test string" * 5000
         start = time.perf_counter()
-        _tokenize(text)
+        _lexicon_tokenize(text)
         elapsed = time.perf_counter() - start
         # CJK tokenization must not exceed the 5-second threshold.
         assert elapsed < 5.0, f"tokenize Chinese took {elapsed:.2f}s"

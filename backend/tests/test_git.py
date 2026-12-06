@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -36,7 +36,7 @@ import tempfile
 
 import pytest
 
-# ---- GitState dataclass ----
+# ---- GitState dataclass: repository-status snapshot ----
 
 class TestGitState:
     """Validate the GitState dataclass as the canonical repository-status snapshot.
@@ -125,7 +125,7 @@ class TestGitState:
         assert isinstance(gs.worktree_count, int)
 
 
-# ---- EncreGitRepo ----
+# ---- EncreGitRepo: git CLI wrapper for agent decisions ----
 
 class TestEncreGitRepo:
     """Validate the EncreGitRepo wrapper over git operations for agent decisions.
@@ -415,7 +415,7 @@ class TestEncreGitRepo:
         assert parsed == {"files": 2, "insertions": 5, "deletions": 3}
 
 
-# ---- GitDiffResult dataclass ----
+# ---- GitDiffResult dataclass: diff-statistics container ----
 
 class TestGitDiffResult:
     """Validate the GitDiffResult dataclass as the diff-statistics container.
@@ -473,7 +473,7 @@ class TestGitDiffResult:
         assert is_dataclass(GitDiffResult)
 
 
-# ---- EncreGitDiff static methods ----
+# ---- EncreGitDiff static helpers for pure diff work ----
 
 class TestEncreGitDiff:
     """Validate the EncreGitDiff static helpers for diff work.
@@ -481,7 +481,7 @@ class TestEncreGitDiff:
     Exercises compute_diff, apply_diff, parse_diff_stats, and
     is_transient_git_state. These are pure static functions that need neither a
     GitRepo instance nor git subprocess calls, so diffs can be computed over
-    arbitrary old/new content pairs.
+    arbitrary content pairs.
     """
 
     def test_verify_compute_diff_returns_str(self):

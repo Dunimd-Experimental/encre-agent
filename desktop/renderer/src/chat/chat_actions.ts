@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -38,8 +38,84 @@ import { send, sendRollback } from "../core/ws.js";
 import { t } from "../features/i18n.js";
 import { Dialog } from "../ui/dialog.js";
 import { flashCopyButton } from "./chat_tool_display.js";
+import { quoteMessage, quoteAuthorFor } from "../ui/selection-action-bar.js";
 import { pickRandomQuote } from "./timeline.js";
+import { isEokMode } from "./eok_profile.js";
 import { pinBodyTails } from "./chat_render_engine.js";
+import { handleCodeCopyClick } from "./chat_markdown.js";
+
+/** Max preview chars shown for a user message in the rollback/delete confirm. */
+const MESSAGE_PREVIEW_MAX_CHARS = 60;
+
+/**
+ * Builds a compact, single-line preview of a user message's content for the
+ * rollback / delete confirmation dialogs, so the user can see exactly which
+ * message the action targets (the sidebar already names the session it acts
+ * on; message-level actions had no such hint and could hit the wrong turn).
+ *
+ * The composer chip markers are metadata, not user text, so the whole block
+ * is dropped (`<command>`, `<terminal>`, `<mode>`) or the void tag stripped
+ * (`<attach .../>`); any remaining markup is removed, whitespace collapsed
+ * and the result truncated. Attachment-only messages fall back to file names.
+ */
+function userMessagePreview(content: string, fileRefs?: { name: string }[]): string {
+  let text = (content || "")
+    .replace(/<command>[\s\S]*?<\/command>/gi, " ")
+    .replace(/<terminal>[\s\S]*?<\/terminal>/gi, " ")
+    .replace(/<mode>[\s\S]*?<\/mode>/gi, " ")
+    .replace(/<attach\b[^>]*\/?>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text && fileRefs && fileRefs.length) {
+    text = fileRefs.map((f) => f.name).join(", ");
+  }
+  if (text.length > MESSAGE_PREVIEW_MAX_CHARS) {
+    text = `${text.slice(0, MESSAGE_PREVIEW_MAX_CHARS).trimEnd()}…`;
+  }
+  return text;
+}
+
+/**
+ * A real, user-visible conversation bubble. Notice records (compact_marker /
+ * compact_notice / model_switch), task dividers and system lines are structural
+ * and are NOT counted as "messages"; neither is the empty assistant placeholder
+ * that `startAssistantMessage()` pushes while a reply is still streaming. These
+ * would otherwise inflate the delete/rollback count far past what the user
+ * actually sees on screen (the "it says 5 but I only see 1" bug).
+ */
+function isVisibleTurn(msg: Message): boolean {
+  if (msg.role !== "user" && msg.role !== "assistant") return false;
+  if (isNoticeMode(msg.mode)) return false;
+  if (msg.mode === "task_divider") return false;
+  // The streaming placeholder is not a reply yet: empty content, no segments.
+  if (msg.role === "assistant" && msg.isStreaming && !msg.content && msg.segments.length === 0) return false;
+  return true;
+}
+
+/**
+ * Number of real conversation bubbles that a delete/rollback of the real user
+ * message at the given ordinal will remove, i.e. the target bubble plus every
+ * visible reply after it. Ordinals are counted exactly like `buildTimeline`
+ * assigns `data-user-idx` (notice modes never consume an ordinal), so this
+ * always resolves the same turn the user clicked.
+ */
+function countVisibleTurnsFromUserOrdinal(messages: readonly Message[], userIdx: number): number {
+  let ui = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    if (msg.role !== "user" || isNoticeMode(msg.mode)) continue;
+    if (ui === userIdx) {
+      let count = 0;
+      for (let j = i; j < messages.length; j++) {
+        if (isVisibleTurn(messages[j])) count++;
+      }
+      return count;
+    }
+    ui++;
+  }
+  return 0;
+}
 
 /**
  * Resolves a chat link target to a local filesystem path, or returns null
@@ -110,8 +186,8 @@ function resolveLocalFileTarget(rawHref: string, resolvedHref: string): string |
       return;
     }
 
-    // Expandable strip / terminal card toggle (delegated).
-    const strip = target.closest(".strip, .terminal-card-header") as HTMLElement | null;
+    // Expandable strip / terminal card / execution segment toggle (delegated).
+    const strip = target.closest(".strip, .terminal-card-header, .tool-timeline-head") as HTMLElement | null;
     if (strip) {
       const item = strip.closest("[data-id]") as HTMLElement | null;
       if (item) {
@@ -154,6 +230,11 @@ function resolveLocalFileTarget(rawHref: string, resolvedHref: string): string |
     if (link) {
       const rawHref = link.getAttribute("href") || "";
       const href = link.href || "";
+      // Reference chips carry the kind and the 1-based line they point at.
+      const refType = (link.getAttribute("data-ref-type") || "").toLowerCase();
+      const lineAttr = link.getAttribute("data-ref-line");
+      const parsedLine = lineAttr ? parseInt(lineAttr, 10) : NaN;
+      const refLine = Number.isFinite(parsedLine) && parsedLine > 0 ? parsedLine : undefined;
       // Files the model mentioned (absolute / workspace-relative / file://
       // targets) always open in the in-app file viewer — never the Encre Agent Desktop Subwindow (ESD)
       // sub-app or the system browser.
@@ -161,7 +242,14 @@ function resolveLocalFileTarget(rawHref: string, resolvedHref: string): string |
       if (localPath) {
         e.preventDefault();
         e.stopPropagation();
-        if (this.onOpenFile) this.onOpenFile(localPath);
+        // A directory has nothing to render in the code viewer; reveal it in
+        // the OS file manager instead.
+        if (refType === "dir") {
+          const api = (window as any).electronAPI;
+          if (api && typeof api.openFolder === "function") void api.openFolder(localPath);
+          return;
+        }
+        if (this.onOpenFile) this.onOpenFile(localPath, refLine);
         return;
       }
       // Web/mailto URLs go through the shared router
@@ -185,13 +273,33 @@ function resolveLocalFileTarget(rawHref: string, resolvedHref: string): string |
       return;
     }
 
-    const codeCopyBtn = target.closest(".code-copy");
-    if (codeCopyBtn) {
+    // Fenced code-block copy: the chat transcript renders the SAME markdown
+    // `.code-block-wrapper` markup as every other markdown surface, so it
+    // uses the one shared copy behaviour (clipboard + flash + toast).
+    if (handleCodeCopyClick(e)) return;
+
+    const timeSep = target.closest(".eok-time-sep") as HTMLElement | null;
+    if (timeSep) {
+      // WeChat's divider toggles between the clock and the full date.  Both
+      // strings are rendered by the timeline (locale-aware Intl), so the click
+      // only swaps the text and never re-formats on the fly.
+      const expanded = timeSep.classList.toggle("expanded");
+      const full = timeSep.getAttribute("data-full") || "";
+      const short = timeSep.getAttribute("data-short") || "";
+      timeSep.textContent = expanded ? full : short;
+      timeSep.setAttribute("aria-expanded", expanded ? "true" : "false");
+      return;
+    }
+
+    const replyBtn = target.closest(".msg-reply-btn");
+    if (replyBtn) {
       e.stopPropagation();
-      const code = codeCopyBtn.getAttribute("data-code") || "";
-      navigator.clipboard.writeText(code)
-        .then(() => flashCopyButton(codeCopyBtn as HTMLElement))
-        .catch(() => showToast(t("chat.copyFailed"), "", "error", "Chat"));
+      // Eok's per-bubble action: reuse the selection strip's quote insertion.
+      // The text is read from the bubble the button belongs to, so no copy of
+      // the message is embedded in the markup.
+      const row = replyBtn.closest(".user-item, .assistant-text") as HTMLElement | null;
+      const source = row?.querySelector(".user-bubble, .msg-text") as HTMLElement | null;
+      quoteMessage(source?.textContent ?? "", quoteAuthorFor(row));
       return;
     }
 
@@ -231,7 +339,11 @@ function resolveLocalFileTarget(rawHref: string, resolvedHref: string): string |
       // re-render it as a chip instead of raw markup.
       const cmdTagMatch = origContent.match(/^<command>(\w[\w-]*)<\/command>$/s);
       if (origContent.includes("<terminal>") || origContent.includes("<attach ") || origContent.includes("<mode>") || cmdTagMatch) origContent = "";
-      Dialog.confirm(t("chat.rollbackEdit"), t("chat.rollbackEditDesc"), { scope: "session" }).then((confirmed) => {
+      // Name the target message in the confirm so the user can verify this is
+      // the turn they meant to roll back, and how much the truncation removes.
+      const preview = userMessagePreview(targetMsg.content, targetMsg.fileRefs) || t("chat.messageNoText");
+      const affected = countVisibleTurnsFromUserOrdinal(st.messages, idx);
+      Dialog.confirm(t("chat.rollbackEdit"), t("chat.rollbackEditDesc", { preview, count: affected }), { scope: "session" }).then((confirmed) => {
         if (confirmed) {
           // The dialog was open, so the user may have switched sessions in the
           // meantime. Re-read state and abort unless this is still the session
@@ -301,7 +413,11 @@ function resolveLocalFileTarget(rawHref: string, resolvedHref: string): string |
       const userMsgs = realUserMessages(st.messages);
       if (isNaN(idx) || !userMsgs[idx]) return;
       const targetMsg = userMsgs[idx];
-      Dialog.confirm(t("chat.deleteMessage"), t("chat.deleteMessageDesc"), { scope: "session" }).then((confirmed) => {
+      // Name the target message and the affected count so the user can verify
+      // exactly what the delete will remove before confirming.
+      const preview = userMessagePreview(targetMsg.content, targetMsg.fileRefs) || t("chat.messageNoText");
+      const affected = countVisibleTurnsFromUserOrdinal(st.messages, idx);
+      Dialog.confirm(t("chat.deleteMessage"), t("chat.deleteMessageDesc", { preview, count: affected }), { scope: "session" }).then((confirmed) => {
         if (!confirmed) return;
         // Re-read after the await: the session may have changed while the
         // dialog was open, and the delete must reach the session that owns
@@ -397,7 +513,7 @@ function resolveLocalFileTarget(rawHref: string, resolvedHref: string): string |
       return;
     }
 
-    // Plan file rows: open the artifact in the sidebar markdown tab
+    // Review file rows: open the artifact in the sidebar markdown tab
     const openMdBtn = target.closest("[data-md-path]") as HTMLElement | null;
     if (openMdBtn) {
       e.stopPropagation();
@@ -406,12 +522,19 @@ function resolveLocalFileTarget(rawHref: string, resolvedHref: string): string |
       return;
     }
 
-    // Plan approve/reject are NOT handled here: the review card binds them
+    // Review approve/reject are NOT handled here: the review card binds them
     // inline through `window.__reviewDecision` (see chat.ts), so there is one
     // path instead of a delegate plus an inline handler.
   }
 
   export function toggleItemImpl(this: Chat, id: string, el: HTMLElement): void {
+    // Arm the fold transition for THIS user click only, independent of pointer
+    // position. A `:hover` gate loses the transition mid-collapse — the card
+    // shrinks out from under the pointer, `:hover` drops, and the rest of the
+    // collapse snaps — so expand glided while collapse thunked. Streaming
+    // auto-expand/collapse flips the `expanded` class WITHOUT `.anim` and so
+    // stays instant (no animation during live output).
+    el.classList.add("anim");
     if (this.expandedItems.has(id)) {
       this.expandedItems.delete(id);
       el.classList.remove("expanded");
@@ -427,6 +550,10 @@ function resolveLocalFileTarget(rawHref: string, resolvedHref: string): string |
       // re-renders this card on a manual expand.
       pinBodyTails(el);
     }
+    // Retire `.anim` once the fold transition has played so it doesn't linger
+    // and animate an unrelated later class flip. `transitionend` may not fire
+    // if the card is re-rendered mid-transition, so a timeout backs it up.
+    window.setTimeout(() => el.classList.remove("anim"), 320);
   }
 
   /** Re-generates the assistant reply starting from the preceding user
@@ -476,14 +603,15 @@ function resolveLocalFileTarget(rawHref: string, resolvedHref: string): string |
     if (st.messages.length === 0) return;
     if (st.messages[st.messages.length - 1].role === "user") { this.scrollToBottom(); return; }
     if (!st.running) return;
-    if (this.userScrolledUp) {
-      const c = document.getElementById("chat-container");
-      // Self-heal a flag poisoned by clamp scroll events during DOM swaps
-      // (media collapse makes the old scrollTop clamp and fire a bogus
-      // "scrolled up" event): only a real upward scroll -- well away from
-      // the bottom -- stops the follow.
-      if (!c || c.scrollHeight - c.scrollTop - c.clientHeight > 120) return;
-    }
+    // Follow the tail unless the USER actually scrolled away. The old
+    // `userScrolledUp` + 120px self-heal here had a dead zone: one content
+    // jump (a tool card expanding, a markdown block landing) past 120px put
+    // the view permanently above the tail — the follow stopped, the gap grew
+    // with every streamed byte, and the transcript read as "a blank band
+    // opened in the middle of the chat". `userScrolledAway` is only set by
+    // real pointer/wheel input (see the container listeners in chat.ts), so
+    // clamp-noise scroll events can never strand the follow.
+    if (this.userScrolledAway) return;
     this.scrollToBottom();
   }
 
@@ -510,8 +638,12 @@ function resolveLocalFileTarget(rawHref: string, resolvedHref: string): string |
   export function scrollToBottomAfterMediaImpl(this: Chat, force = false): void {
     const c = document.getElementById("chat-container");
     if (!c) return;
+    // A forced entry (session open / rollback) is a fresh navigation: any
+    // leftover "user scrolled away" intent from the previous session must
+    // not block the follow on the new transcript.
+    if (force) this.userScrolledAway = false;
     // The userScrolledUp flag alone is not trustworthy: the innerHTML swap
-    // collapses media heights, the browser clamps the old scrollTop and the
+    // collapses media heights, the browser clamps the stale scrollTop and the
     // resulting scroll event marks the user as "scrolled up" even though
     // they never touched the wheel.  "Near the bottom" therefore counts as
     // pinned; only a real upward scroll keeps the view anchored.
@@ -521,13 +653,59 @@ function resolveLocalFileTarget(rawHref: string, resolvedHref: string): string |
       c.scrollTop = c.scrollHeight;
     };
     pin();
-    // Re-pin on the next frame so layout shifts from the same tick apply.
-    requestAnimationFrame(pin);
+    // On a forced entry (session open / rollback), re-pin EVERY FRAME for the
+    // whole hold window — do not stop early just because the layout looks
+    // stable for a few frames. The transcript grows in bursts long after the
+    // first frames (deferred markdown slices, lucide icons, webfonts, lazy
+    // media), and the message list is a `flex:1` child whose own box never
+    // changes size — so no ResizeObserver on it or on the scroll container
+    // fires, and the view used to sit mid-history until some unrelated
+    // notification happened to trigger the next render. A per-frame pin costs
+    // one scrollHeight read plus a no-op scrollTop write; running it for the
+    // full window is the only watcher that cannot miss a growth step.
+    // Non-forced renders (streaming updates) keep the cheap single-frame
+    // behaviour: the per-chunk markdown upgrade pins by itself.
+    let holdRaf = 0;
+    let hold = false;
+    const stopHold = (): void => {
+      window.removeEventListener("keydown", stopHold, true);
+      if (!hold) return;
+      hold = false;
+      cancelAnimationFrame(holdRaf);
+    };
+    if (force) {
+      let lastHeight = -1;
+      let stableFrames = 0;
+      const settle = (): void => {
+        if (!hold) return;
+        pin();
+        // Early exit once the layout has been quiet for a full second —
+        // nothing more will grow, so stop burning frames.
+        if (c.scrollHeight === lastHeight) stableFrames++;
+        else { stableFrames = 0; lastHeight = c.scrollHeight; }
+        if (stableFrames < 60) holdRaf = requestAnimationFrame(settle);
+        else stopHold();
+      };
+      hold = true;
+      holdRaf = requestAnimationFrame(settle);
+      // A wheel / touch / pointer press means the user wants a different
+      // anchor: stop holding immediately so their scroll is not hijacked.
+      c.addEventListener("wheel", stopHold, { once: true, capture: true, passive: true });
+      c.addEventListener("touchstart", stopHold, { once: true, capture: true, passive: true });
+      c.addEventListener("pointerdown", stopHold, { once: true, capture: true });
+      window.addEventListener("keydown", stopHold, true);
+    } else {
+      // Re-pin on the next frame so layout shifts from the same tick apply.
+      requestAnimationFrame(pin);
+    }
     // Late layout growth (webfonts, KaTeX, code highlighting, lazy media
     // resolving after the settle window) can land after every media event
-    // has fired.  Watch the message-list size for a grace period and
-    // re-assert the bottom while the user has not scrolled away.
+    // has fired. Watch the SCROLL CONTAINER, not the message list: the list
+    // is a `flex:1` child whose own box stays the size of the viewport even
+    // while its content grows, so observing it never fired on a session
+    // switch and only the 1.5s fallback ever pinned.
     const ro = new ResizeObserver(() => pin());
+    ro.observe(c);
     ro.observe(this.ml);
     const media = Array.from(this.ml.querySelectorAll("img, video")).filter(
       (el) => el instanceof HTMLImageElement && !el.complete
@@ -548,17 +726,20 @@ function resolveLocalFileTarget(rawHref: string, resolvedHref: string): string |
         el.addEventListener("error", done, { once: true });
       });
     }
-    // Safety net: never wait longer than this for slow media, then stop
-    // watching for layout shifts.
+    // Safety net: never wait longer than this for slow media or a long
+    // deferred-markdown upgrade, then stop watching for layout shifts.
+    // Matches the forced hold window above.
     window.setTimeout(() => {
       media.forEach((el) => {
         el.removeEventListener("load", done);
         el.removeEventListener("loadeddata", done);
         el.removeEventListener("error", done);
       });
+      // End the hold loop and its intent listeners with it.
+      stopHold();
       ro.disconnect();
       pin();
-    }, 1500);
+    }, 3000);
   }
 
   /** Keeps the floating scroll-to-bottom button in sync with the real state
@@ -655,7 +836,18 @@ function resolveLocalFileTarget(rawHref: string, resolvedHref: string): string |
     if (lineBottom !== null) {
       return Math.max(0, lineBottom - container.getBoundingClientRect().top + container.scrollTop);
     }
-    return Math.max(0, last.offsetTop + last.offsetHeight);
+    // Was `last.offsetTop + last.offsetHeight`. offsetTop resolves against the
+    // nearest POSITIONED ancestor, and whenever that chain does not end at the
+    // scroll container the fallback lands far below the real content — the bar
+    // drifted ~150px under a short transcript and the gap read as "a blank
+    // band in the middle of the chat". Viewport rects have no offsetParent
+    // chain to get wrong, and this is the same coordinate frame the
+    // `lineBottom` path above already uses.
+    return Math.max(
+      0,
+      last.getBoundingClientRect().bottom
+        - container.getBoundingClientRect().top + container.scrollTop,
+    );
   }
 
   /** Pins the bar right below the transcript's last rendered line. The
@@ -709,6 +901,10 @@ function resolveLocalFileTarget(rawHref: string, resolvedHref: string): string |
   }
 
   export function _updateStatusBarImpl(this: Chat, running: boolean): void {
+    // Eok is a conversation, not a run monitor: the shimmering "brain cells…"
+    // line is agent machinery and never belongs in the thread, so the bar is
+    // treated as "not running" and hides through the ordinary branch below.
+    if (isEokMode()) running = false;
     if (running) {
       this.mountStatusBar();
       if (!this._currentQuote) {

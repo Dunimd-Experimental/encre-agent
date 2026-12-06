@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -47,6 +47,7 @@ definition is silently discarded.
 import logging
 import os
 import re
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -87,34 +88,19 @@ def _read_skill_source(filepath: str) -> str:
     (README-style files) simply falls back to its raw content and is skipped
     by the frontmatter parser as before.
     """
+    from encre.storage.io import read_text as _read_stored_text
+
     try:
-        with open(filepath, encoding="utf-8") as f:
-            content = f.read()
+        content = _read_stored_text(str(filepath), default=None)  # type: ignore[arg-type]
     except (OSError, UnicodeDecodeError):
         # I/O or encoding failures are non-fatal; return empty string so
         # the caller skips the file without raising.
         return ""
-    if not content or content.startswith("---"):
-        # Plaintext frontmatter files are returned as-is — no decryption
-        # attempt, which avoids a spurious log warning on every normal skill.
-        return content
-    try:
-        from encre.crypto import decrypt
-
-        plain = decrypt(content.strip())
-    except Exception as e:
-        # If decryption fails the file is either not encrypted or encrypted
-        # with a different key; log at debug level and return the raw content
-        # so the frontmatter parser can still try to interpret it.
-        logger.debug("Skill file %s is not decryptable: %s", filepath, e)
-        return content
-    if not plain:
-        # An empty decryption result usually means the ciphertext was
-        # corrupted; warn so the user can investigate.
-        logger.warning("Decrypting skill file %s yielded empty content", filepath)
-        return content
-    logger.debug("Decrypted runtime skill file: %s", filepath)
-    return plain
+    if content is None:
+        return ""
+    # The store decrypts ciphertext and returns legacy plaintext unchanged;
+    # the frontmatter parser can consume either form directly.
+    return content
 
 
 class EncreSkillRegistry:
@@ -230,6 +216,9 @@ class EncreSkillRegistry:
         ctx = context or {}
         try:
             prompt = await skill.get_prompt_for_command(args, ctx)
+            bundled = _render_bundled_resources(skill)
+            if bundled:
+                prompt = f"{prompt}\n\n{bundled}"
             return prompt
         except Exception as e:
             return f"Error activating skill '{name}': {e}"
@@ -375,7 +364,8 @@ class EncreSkillRegistry:
         _known = {"name", "description", "license", "compatibility", "aliases",
                    "allowed-tools", "allowed_tools", "metadata", "model", "context",
                    "when_to_use", "argument_hint", "disable_model_invocation",
-                   "user_invocable", "hidden", "auto_activate", "version"}
+                   "user_invocable", "hidden", "auto_activate", "version",
+                   "resources"}
         for k, v in metadata.items():
             if k not in _known and v is not None:
                 extra_meta[str(k)] = str(v)
@@ -448,6 +438,7 @@ class EncreSkillRegistry:
             source=source,
             file_path=filepath,
             body=body,
+            resources=_resolve_skill_resources(metadata.get("resources"), filepath),
             license=license_val,
             compatibility=compatibility,
             metadata=extra_meta,
@@ -511,3 +502,117 @@ def _parse_bool(value: str) -> bool:
         ``True`` for truthy inputs, ``False`` otherwise.
     """
     return value.strip().lower() in ("true", "1", "yes", "on")
+
+
+# Public spelling for host integrations (phase 6.4).
+read_skill_source = _read_skill_source
+
+
+# Upper bound for the files a skill inlines into its prompt. A skill that
+# bundles a reference tree must stay inside one request, so the bundle is
+# truncated rather than allowed to crowd out the conversation.
+_MAX_BUNDLE_BYTES = 128 * 1024
+
+# Language tag for the fenced block that carries each bundled file.
+_FENCE_LANGUAGES = {
+    ".py": "python",
+    ".toml": "toml",
+    ".json": "json",
+    ".html": "html",
+    ".css": "css",
+    ".ts": "ts",
+    ".js": "js",
+    ".md": "markdown",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".sh": "bash",
+}
+
+
+def _resolve_skill_resources(raw: Any, skill_path: str) -> list[str]:
+    """Resolve a skill's bundled resource files relative to its own directory.
+
+    Frontmatter declares them as ``resources:`` — a YAML list, a comma list or
+    globs — e.g. ``resources: templates/*``. Each entry is matched against the
+    skill directory, so a skill can ship ``templates/``, ``reference/`` or any
+    other subdirectory and have it delivered with the skill.
+
+    Args:
+        raw: The ``resources`` frontmatter value (list or string).
+        skill_path: Path of the skill's SKILL.md file.
+
+    Returns:
+        Absolute paths of the existing files, sorted, de-duplicated.
+    """
+    if not raw or not skill_path:
+        return []
+    if isinstance(raw, list):
+        entries = [str(item).strip() for item in raw if str(item).strip()]
+    else:
+        entries = [
+            part.strip()
+            for part in re.split(r"[,\n]", str(raw))
+            if part.strip()
+        ]
+    root = Path(skill_path).resolve().parent
+    found: list[str] = []
+    for entry in entries:
+        try:
+            matches = sorted(root.glob(entry))
+        except (OSError, ValueError):
+            continue
+        for path in matches:
+            if path.is_file():
+                resolved = str(path.resolve())
+                if resolved not in found:
+                    found.append(resolved)
+    return found
+
+
+def _render_bundled_resources(skill: Any) -> str:
+    """Inline a skill's bundled files into its activation prompt.
+
+    Delivering the bytes with the skill is what keeps the model out of the host
+    source tree: a template that ships here can be written verbatim, with no
+    path lookup, no repo scan and no dependency on the host being a checkout.
+
+    Args:
+        skill: The registered skill.
+
+    Returns:
+        A markdown section, or an empty string when the skill bundles nothing.
+    """
+    paths = getattr(skill, "resources", None) or []
+    if not paths:
+        return ""
+    skill_file = getattr(skill, "file_path", "") or ""
+    root = Path(skill_file).resolve().parent if skill_file else None
+    blocks: list[str] = [
+        "## Bundled files — write these verbatim",
+        "",
+        "These files ship with this skill. Copy them as-is and fill in the "
+        "behaviour; do not search the host source tree for the same facts.",
+        "",
+    ]
+    total = 0
+    for raw_path in paths:
+        path = Path(raw_path)
+        try:
+            data = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if total + len(data) > _MAX_BUNDLE_BYTES:
+            break
+        total += len(data)
+        try:
+            label = str(path.relative_to(root)) if root else path.name
+        except ValueError:
+            label = path.name
+        language = _FENCE_LANGUAGES.get(path.suffix.lower(), "")
+        blocks.append(f"### `{label}`")
+        blocks.append("")
+        blocks.append(f"```{language}")
+        blocks.append(data.rstrip("\n"))
+        blocks.append("```")
+        blocks.append("")
+    return "\n".join(blocks).rstrip()

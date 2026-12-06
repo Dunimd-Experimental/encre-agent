@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -48,7 +48,7 @@ from encre.memdir.system import EncreMemorySystem
 from encre.utils.types import BackendText
 
 # A distinctive token embedded in every archived message. It must never become
-# retrievable through the memory system.
+# retrievable through the memory system, which is what the tests assert on.
 _NEEDLE = "zqxneedle9917"
 
 _SUMMARY = """<analysis>
@@ -98,17 +98,35 @@ class _StubSummaryBackend:
         self.chat_calls = 0
 
     def context_window_size(self) -> int:
-        """Return a fixed 128K-token context window size."""
+        """Return a fixed 128K-token context window size.
+
+        Returns:
+            int: The 128_000-token window the engine uses to decide whether a
+            conversation is long enough to compact.
+        """
         return 128_000
 
     async def chat(self, messages=None, **kwargs):  # noqa: ANN001, ANN003
-        """Stream the canned compact summary and count the call."""
+        """Stream the canned compact summary and count the call.
+
+        Args:
+            messages: The conversation being compacted; ignored by the stub.
+            **kwargs: Additional backend call options; ignored by the stub.
+
+        Yields:
+            BackendText: The single canned 9-section summary the engine consumes.
+        """
         self.chat_calls += 1
         yield BackendText(text=_SUMMARY)
 
 
 def _make_messages() -> list[dict]:
-    """Build a 12-turn conversation long enough to compact, carrying the needle token."""
+    """Build a 12-turn conversation long enough to compact, carrying the needle token.
+
+    Returns:
+        list[dict]: A system message followed by 12 alternating user/assistant
+        turns, each embedding ``_NEEDLE`` so the archive is detectable.
+    """
     msgs: list[dict] = [{"role": "system", "content": "You are an assistant."}]
     for i in range(12):
         msgs.append({"role": "user", "content": f"Question {i} about the task {_NEEDLE}"})
@@ -118,7 +136,11 @@ def _make_messages() -> list[dict]:
 
 @pytest.fixture
 def memory_dir():
-    """Provide an isolated temporary memory directory, removed after each test."""
+    """Provide an isolated temporary memory directory, removed after each test.
+
+    Yields:
+        str: Path to a freshly created temporary directory.
+    """
     d = tempfile.mkdtemp()
     try:
         yield d
@@ -127,13 +149,27 @@ def memory_dir():
 
 
 def _write_memory(directory: str, name: str, content: str) -> None:
-    """Write a memory markdown file into the given directory."""
+    """Write a memory markdown file into the given directory.
+
+    Args:
+        directory: Directory that receives the file.
+        name: Filename of the memory markdown document.
+        content: Markdown content to persist.
+    """
     with open(os.path.join(directory, name), "w", encoding="utf-8") as f:
         f.write(content)
 
 
 async def test_compact_does_not_create_memory_entries(memory_dir):
-    """A full compaction must leave the memory entry count unchanged."""
+    """A full compaction must leave the memory entry count unchanged.
+
+    Args:
+        memory_dir: Isolated temporary memory directory fixture.
+
+    Raises:
+        AssertionError: If compaction creates or removes memory entries or
+        touches the on-disk memory files.
+    """
     _write_memory(memory_dir, "auth.md", "The login system uses OAuth2 with JWT tokens.")
     memory = EncreMemorySystem(memory_dir)
     store = MemoryLayerStore(root=memory_dir)
@@ -166,7 +202,15 @@ async def test_compact_does_not_create_memory_entries(memory_dir):
 
 
 async def test_archive_exists_but_is_not_retrievable_as_memory(memory_dir):
-    """The compact archive must exist, yet never surface through recall."""
+    """The compact archive must exist, yet never surface through recall.
+
+    Args:
+        memory_dir: Isolated temporary memory directory fixture.
+
+    Raises:
+        AssertionError: If the archive is missing, does not hold the needle
+        token, or the archived content becomes retrievable as memory.
+    """
     _write_memory(memory_dir, "auth.md", "The login system uses OAuth2 with JWT tokens.")
     memory = EncreMemorySystem(memory_dir)
     store = MemoryLayerStore(root=memory_dir)

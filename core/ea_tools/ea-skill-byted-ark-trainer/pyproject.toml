@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ea-skill-byted-ark-trainer"
-version = "0.5.0"
+version = "0.5.1"
 description = "EA (Encre Agent) system-default skill: byted-ark-trainer."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -30,7 +30,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-    "encre-harness>=0.5.0",
+    "encre-harness>=0.5.1",
     "ark-sdk>=1.0",
     "volcengine-sdk-ark>=1.0",
     "volcengine-sdk-core>=1.0",
@@ -67,4 +67,5 @@ include = [
 [tool.setuptools.package-data]
 ea_skill_byted_ark_trainer = [
     "skills/**/*",
+    "README.md",
 ]

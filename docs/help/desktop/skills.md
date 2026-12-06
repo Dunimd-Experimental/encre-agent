@@ -35,7 +35,7 @@
 
 ## 常用内置命令回顾
 
-输入 `/` 可唤起：`/plan`、`/spec`、`/new-session`、`/clear-session`、`/init` 等（详见 [对话与会话](/desktop/chat.md)）。
+输入 `/` 可唤起：`/goal`、`/spec`、`/new-session`、`/clear-session`、`/init` 等（详见 [对话与会话](/desktop/chat.md)）。
 
 ## FAQ
 

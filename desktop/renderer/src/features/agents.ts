@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -30,13 +30,14 @@
  */
 
 import { t } from "./i18n.js";
+import { emptyCenter, emptyTitle, emptySubSpan, lucideIcon } from "../ui/primitives.js";
 
 /**
  * Renders and manages the "Active Agents" view inside the renderer.
  *
  * The component owns the `#agents-view` container and paints a localized
- * placeholder describing how agents work. It is intentionally simple and does
- * not yet bind to a live agent registry.
+ * placeholder describing how agents work. It renders static content only and
+ * does not bind to a live agent registry.
  */
 export class Agents {
   private el: HTMLElement;
@@ -66,11 +67,7 @@ export class Agents {
           <span class="agents-count">${t("agents.activeCount", { count: 0 })}</span>
         </div>
         <div class="agents-list">
-          <div class="si-empty-center">
-            <i data-lucide="bot" class="lucide"></i>
-            <span class="si-empty-title">${t("agents.noActiveAgents")}</span>
-            <span class="si-empty-sub">${t("agents.agentsHint")}</span>
-          </div>
+          ${emptyCenter(lucideIcon("bot") + emptyTitle(t("agents.noActiveAgents")) + emptySubSpan(t("agents.agentsHint")))}
         </div>
       </div>
     `;

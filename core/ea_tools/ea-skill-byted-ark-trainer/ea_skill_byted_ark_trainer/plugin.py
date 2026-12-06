@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -24,34 +24,31 @@
 from __future__ import annotations
 
 """
-EA byted-ark-trainer skill plugin.
+Plugin manifest and factory for the byted-ark-trainer skill.
 
-This module defines the Encre Agent plugin manifest and factory for the
-ByteDance Volcano Ark model training skill. The plugin registers the
-``byted-ark-trainer`` skill, which provides CLI-based tooling for managing
-training jobs, foundation models, inference endpoints, and evaluation
-pipelines on the Volcengine ARK platform.
+This module declares how the ByteDance Volcano Ark training skill plugs into
+Encre Agent. The skill bundles CLI-based tooling for managing training jobs,
+foundation models, inference endpoints, and evaluation pipelines on the
+Volcengine ARK platform.
 
-The ``_SkillPlugin`` class is intentionally prefixed with an underscore
-to signal that it is an internal implementation detail; consumers should
-always call ``create_plugin()`` instead of instantiating the class directly.
+``_SkillPlugin`` carries a leading underscore because it is an
+implementation detail: callers must obtain instances through
+``create_plugin()`` rather than constructing the class themselves.
 """
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 
 
 def create_plugin() -> EncrePlugin:
     """
-    Factory function that constructs and returns a new ``_SkillPlugin`` instance.
+    Construct the plugin instance handed to the Encre Agent plugin loader.
 
-    This is the single entry point used by the Encre Agent plugin loader
-    to instantiate this skill. The loader calls ``create_plugin()`` and
-    registers the returned ``EncrePlugin`` instance together with its
-    ``PluginManifest`` metadata.
+    This factory is the sole construction path the loader uses: it calls
+    ``create_plugin()`` and then registers the returned `EncrePlugin`
+    together with the manifest declared on its class.
 
     Returns:
-        A fully-initialized ``_SkillPlugin`` instance with its class-level
-        ``manifest`` attribute populated.
+        A new ``_SkillPlugin`` instance carrying its class-level ``manifest``.
     """
     return _SkillPlugin()
 
@@ -60,19 +57,20 @@ class _SkillPlugin(EncrePlugin):
     """
     Internal plugin implementation for the ``ea-skill-byted-ark-trainer`` skill.
 
-    Inherits from :class:`EncrePlugin` and declares a ``PluginManifest`` at
-    the class level. The manifest tells the plugin loader about the skill's
-    name, version, dependencies, and which skills it provides.
+    Extends `EncrePlugin` and declares a `PluginManifest` as a class attribute.
+    The manifest records the skill's identity, version, engine constraints,
+    and the ``byted-ark-trainer`` skill it ships, which is what the loader
+    uses to wire the skill into a running gateway.
 
-    The class is named with a leading underscore to discourage direct
-    subclassing or instantiation outside of ``create_plugin()``.
+    The leading underscore signals that the class should not be subclassed or
+    instantiated outside of ``create_plugin()``.
     """
 
     manifest = PluginManifest(
         name="ea-skill-byted-ark-trainer",
         display_name="Byted Ark Trainer",
         icon="assets/icon.svg",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default skill: byted-ark-trainer.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

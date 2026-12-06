@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -67,7 +67,18 @@ class SeccompProfile(str, Enum):
 
 @dataclass
 class NetworkConfig:
-    """Fine-grained network access policy."""
+    """Fine-grained network access policy.
+
+    ``allowed_domains`` is the **same domain allow-list** as the harness-wide
+    ``EncreConfig.fetch_domain_policy`` (see ``ssrf.py`` and
+    ``EncreSafetyEngine._check_fetch_domain_policy``): domain-level enforcement
+    happens once, in the permission layer's hard floor, for every URL-bearing
+    tool call regardless of which sandbox backend runs the process.
+
+    Docker's ``--network`` flags cannot express outbound domain filtering, so
+    ``NetworkPolicy.LIMITED`` selects the bridge network only; it does not
+    duplicate the domain decision.  Do not add a second domain evaluator here.
+    """
     policy: NetworkPolicy = NetworkPolicy.NONE
     allowed_domains: list[str] = field(default_factory=list)
     allowed_ports: list[int] = field(default_factory=list)

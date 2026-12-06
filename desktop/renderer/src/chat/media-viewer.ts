@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -15,12 +15,14 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
 
 import { t } from "../features/i18n.js";
+import { escapeText as esc } from "../core/text.js";
+import { lucideIcon } from "../ui/primitives.js";
 
 export interface MediaData {
   type: "image" | "video";
@@ -35,12 +37,6 @@ export interface MediaData {
    *  next to copy) on the image toolbar. Only enabled for media rendered by
    *  the info tool card. Default false. */
   openPreview?: boolean;
-}
-
-function esc(s: string): string {
-  const el = document.createElement("span");
-  el.textContent = s;
-  return el.innerHTML;
 }
 
 function resolveUrl(src: string): string {
@@ -152,16 +148,16 @@ export class MediaViewer {
       `<img class="media-viewer-img" alt="" />` +
       (normal
         ? `<div class="media-viewer-toolbar">` +
-          `<button type="button" class="media-tool" data-action="zoom-out" data-tooltip="${t("mediaViewer.zoomOut")}"><i data-lucide="zoom-out" class="lucide" style="width:14px;height:14px"></i></button>` +
+          `<button type="button" class="media-tool" data-action="zoom-out" data-tooltip="${t("mediaViewer.zoomOut")}">${lucideIcon("zoom-out", "lucide", "width:14px;height:14px")}</button>` +
           `<button type="button" class="media-tool media-tool-label" data-action="reset" data-tooltip="${t("mediaViewer.resetZoom")}">100%</button>` +
-          `<button type="button" class="media-tool" data-action="zoom-in" data-tooltip="${t("mediaViewer.zoomIn")}"><i data-lucide="zoom-in" class="lucide" style="width:14px;height:14px"></i></button>` +
+          `<button type="button" class="media-tool" data-action="zoom-in" data-tooltip="${t("mediaViewer.zoomIn")}">${lucideIcon("zoom-in", "lucide", "width:14px;height:14px")}</button>` +
           `<span class="media-tool-divider"></span>` +
-          `<button type="button" class="media-tool" data-action="rotate" data-tooltip="${t("mediaViewer.rotate")}"><i data-lucide="rotate-cw" class="lucide" style="width:14px;height:14px"></i></button>` +
+          `<button type="button" class="media-tool" data-action="rotate" data-tooltip="${t("mediaViewer.rotate")}">${lucideIcon("rotate-cw", "lucide", "width:14px;height:14px")}</button>` +
           `<span class="media-tool-divider"></span>` +
-          `<button type="button" class="media-tool" data-action="save" data-tooltip="${t("mediaViewer.save")}"><i data-lucide="download" class="lucide" style="width:14px;height:14px"></i></button>` +
-          `<button type="button" class="media-tool" data-action="copy" data-tooltip="${t("mediaViewer.copy")}"><i data-lucide="copy" class="lucide" style="width:14px;height:14px"></i></button>` +
+          `<button type="button" class="media-tool" data-action="save" data-tooltip="${t("mediaViewer.save")}">${lucideIcon("download", "lucide", "width:14px;height:14px")}</button>` +
+          `<button type="button" class="media-tool" data-action="copy" data-tooltip="${t("mediaViewer.copy")}">${lucideIcon("copy", "lucide", "width:14px;height:14px")}</button>` +
           (this.media.openPreview
-            ? `<button type="button" class="media-tool" data-action="open-preview" data-tooltip="${t("mediaViewer.openPreview")}"><i data-lucide="arrow-up-right" class="lucide" style="width:14px;height:14px"></i></button>`
+            ? `<button type="button" class="media-tool" data-action="open-preview" data-tooltip="${t("mediaViewer.openPreview")}">${lucideIcon("arrow-up-right", "lucide", "width:14px;height:14px")}</button>`
             : "") +
         `</div>`
         : "");
@@ -281,7 +277,7 @@ export class MediaViewer {
   /* ── Video ─────────────────────────────────────────────────────── */
 
   private buildVideo(): void {
-    // Native controls only when explicitly requested (legacy path).
+    // Native controls only when the media explicitly requests them.
     if (this.media.controls) {
       this.el.innerHTML = `<video class="media-viewer-video" controls playsinline></video>`;
       this.videoEl = this.el.querySelector(".media-viewer-video");
@@ -292,7 +288,7 @@ export class MediaViewer {
       `<video class="media-viewer-video" playsinline preload="metadata"></video>` +
       (normal
         ? `<div class="media-viewer-toolbar">` +
-          `<button type="button" class="media-tool" data-action="play" data-tooltip="${t("mediaViewer.play")}"><i data-lucide="play" class="lucide" style="width:14px;height:14px"></i></button>` +
+          `<button type="button" class="media-tool" data-action="play" data-tooltip="${t("mediaViewer.play")}">${lucideIcon("play", "lucide", "width:14px;height:14px")}</button>` +
           `<span class="media-tool-divider"></span>` +
           `<div class="media-progress-wrap">` +
             `<span class="media-progress-time">00:00 / 00:00</span>` +
@@ -303,17 +299,17 @@ export class MediaViewer {
             `<div class="media-volume-slider">` +
               `<div class="volume-track" data-action="volume"><div class="volume-fill"></div><div class="volume-thumb"></div></div>` +
             `</div>` +
-            `<button type="button" class="media-tool media-volume-btn" data-action="vol-toggle" data-tooltip="${t("mediaViewer.volume")}"><i data-lucide="volume-2" class="lucide" style="width:14px;height:14px"></i></button>` +
+            `<button type="button" class="media-tool media-volume-btn" data-action="vol-toggle" data-tooltip="${t("mediaViewer.volume")}">${lucideIcon("volume-2", "lucide", "width:14px;height:14px")}</button>` +
           `</div>` +
           `<span class="media-tool-divider"></span>` +
-          `<button type="button" class="media-tool" data-action="save" data-tooltip="${t("mediaViewer.save")}"><i data-lucide="download" class="lucide" style="width:14px;height:14px"></i></button>` +
+          `<button type="button" class="media-tool" data-action="save" data-tooltip="${t("mediaViewer.save")}">${lucideIcon("download", "lucide", "width:14px;height:14px")}</button>` +
         `</div>`
         : `<div class="media-viewer-toolbar media-viewer-toolbar--special">` +
           `<div class="media-volume">` +
             `<div class="media-volume-slider">` +
               `<div class="volume-track" data-action="volume"><div class="volume-fill"></div><div class="volume-thumb"></div></div>` +
             `</div>` +
-            `<button type="button" class="media-tool media-volume-btn" data-tooltip="${t("mediaViewer.volume")}"><i data-lucide="volume-2" class="lucide" style="width:14px;height:14px"></i></button>` +
+            `<button type="button" class="media-tool media-volume-btn" data-tooltip="${t("mediaViewer.volume")}">${lucideIcon("volume-2", "lucide", "width:14px;height:14px")}</button>` +
           `</div>` +
         `</div>`);
     this.videoEl = this.el.querySelector(".media-viewer-video");
@@ -339,7 +335,7 @@ export class MediaViewer {
     const swapPlayIcon = () => {
       if (!this.playBtnEl) return;
       const name = vid.paused ? "play" : "pause";
-      this.playBtnEl.innerHTML = `<i data-lucide="${name}" class="lucide" style="width:14px;height:14px"></i>`;
+      this.playBtnEl.innerHTML = `${lucideIcon(name, "lucide", "width:14px;height:14px")}`;
       if (typeof (window as any).lucide !== "undefined") (window as any).lucide.createIcons({ nodes: [this.playBtnEl] });
     };
     vid.addEventListener("play", swapPlayIcon);

@@ -1,3 +1,25 @@
+/**
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
 // ─────────────────────────────────────────────────────────────────────────────
 // UI Component Barrel — the single public surface for reusable UI primitives.
 //
@@ -20,6 +42,7 @@ export * as Dialog from "./dialog.js";
 export * as Tooltip from "./tooltip.js";
 export * as TabTooltip from "./tab-tooltip.js";
 export * as Icons from "./icons.js";
+export * as IconButton from "./icon-button.js";
 export * as ViewManager from "./viewmanager.js";
 export * as Transition from "./transition-helper.js";
 export * as Splash from "./splash.js";
@@ -36,6 +59,7 @@ export * as InputExpand from "./input-expand.js";
 export * as ScrollbarReveal from "./scrollbar-reveal.js";
 export * as Animate from "./animate.js";
 export * as InfoWidgets from "./info-widgets.js";
+export * as Glass from "./glass.js";
 // Plugin-facing alias layer: `ea-ui-*` class map + HTML translator.
 export * as EaUi from "./ea_ui.js";
 
@@ -47,6 +71,7 @@ import * as Dialog_ from "./dialog.js";
 import * as Tooltip_ from "./tooltip.js";
 import * as TabTooltip_ from "./tab-tooltip.js";
 import * as Icons_ from "./icons.js";
+import * as IconButton_ from "./icon-button.js";
 import * as ViewManager_ from "./viewmanager.js";
 import * as Transition_ from "./transition-helper.js";
 import * as Splash_ from "./splash.js";
@@ -63,6 +88,7 @@ import * as InputExpand_ from "./input-expand.js";
 import * as ScrollbarReveal_ from "./scrollbar-reveal.js";
 import * as Animate_ from "./animate.js";
 import * as InfoWidgets_ from "./info-widgets.js";
+import * as Glass_ from "./glass.js";
 import * as EaUi_ from "./ea_ui.js";
 
 export const ui = {
@@ -73,6 +99,7 @@ export const ui = {
   Tooltip: Tooltip_,
   TabTooltip: TabTooltip_,
   Icons: Icons_,
+  IconButton: IconButton_,
   ViewManager: ViewManager_,
   Transition: Transition_,
   Splash: Splash_,
@@ -88,6 +115,7 @@ export const ui = {
   InputExpand: InputExpand_,
   ScrollbarReveal: ScrollbarReveal_,
   Animate: Animate_,
+  Glass: Glass_,
   EaUi: EaUi_,
 } as const;
 

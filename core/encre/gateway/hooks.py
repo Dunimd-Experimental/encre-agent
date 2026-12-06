@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,10 +25,10 @@ from __future__ import annotations
 
 """Gateway hook registry: filesystem-discovered lifecycle event callbacks.
 
-This is Encre's extension point inside the gateway layer.  A hook is a
+This is Encre's extension point inside the gateway layer. A hook is a
 directory under the user data dir containing a manifest and a handler module:
 
-* ``HOOK.yaml`` -- manifest.  Read and validated, currently metadata only.
+* ``HOOK.yaml`` -- manifest. Read and validated, currently metadata only.
 * ``handler.py`` -- module defining ``handle(event_type: str, context: dict)``.
   Optionally also an ``EVENTS`` list declaring which event types it wants.
 
@@ -36,30 +36,29 @@ Emitters live throughout the gateway: the runner fires ``gateway:startup``,
 the session manager fires ``session:start`` / ``session:end`` /
 ``session:reset``, the agent loop bridge fires ``agent:start`` /
 ``agent:step`` / ``agent:end``, and the command dispatcher fires
-``command:<canonical>`` or :data:`COMMAND_WILDCARD`.  The event type strings
+``command:<canonical>`` or :data:`COMMAND_WILDCARD`. The event type strings
 in this module are the contract between those emitters and the hook authors,
 so they must not be renamed casually.
 
 Two dispatch modes exist:
 
-* :meth:`HookRegistry.emit` -- fire and forget.  Return values are discarded.
+* :meth:`HookRegistry.emit` -- fire and forget. Return values are discarded.
   Used for observational hooks (logging, metrics, notifications).
 * :meth:`HookRegistry.emit_collect` -- fire and gather non-``None`` return
-  values.  Used for decision hooks, where a hook can answer
+  values. Used for decision hooks, where a hook can answer
   ``{"decision": "allow" | "deny" | "handled" | "rewrite", ...}`` and the
   caller applies the first decisive answer.
 
 Isolation guarantee: handlers are invoked one at a time inside their own
-try/except, and a sync handler is awaited through the running event loop.  A
+try/except, and a sync handler is awaited through the running event loop. A
 misbehaving hook logs a warning and is skipped; it can never abort a message.
 
 Hook resolution: an exact event type match fires first, then a
-``<base>:*`` wildcard.  A bare base such as ``"agent"`` does not match
+``<base>:*`` wildcard. A bare base such as ``"agent"`` does not match
 ``"agent:start"`` -- the wildcard suffix is required -- which keeps broad
 subscription an explicit choice.
 """
 
-import asyncio
 import importlib.util
 import inspect
 import logging
@@ -68,16 +67,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 import yaml
-
-from encre.config import get_data_dir
+from encre import get_data_dir
 
 logger = logging.getLogger("encre.gateway.hooks")
 
-# The directory user-installed hooks live in.  Computed at import time; the
+# The directory user-installed hooks live in. Computed at import time; the
 # registry constructor accepts an override so tests can point at a temp dir.
 HOOKS_DIR = Path(get_data_dir()) / "hooks"
 
-# Named event-type constants.  These are matched as exact strings by
+# Named event-type constants. These are matched as exact strings by
 # HookRegistry._resolve_handlers, so their spelling is part of the hook API.
 GATEWAY_STARTUP = "gateway:startup"
 SESSION_START = "session:start"
@@ -86,7 +84,19 @@ SESSION_RESET = "session:reset"
 AGENT_START = "agent:start"
 AGENT_STEP = "agent:step"
 AGENT_END = "agent:end"
-# command:<canonical> for a specific command; COMMAND_WILDCARD matches all.
+# Memory & self-evolution events, mirrored from the loop's event backbone by
+# the engine's gateway bridge (see encre.improve.evolution.engine). These
+# give IM-platform plugins and hook scripts one uniform event vocabulary for
+# observing what the agent learns and how it self-runs; they are strictly
+# observational -- no handler can influence the evolution machinery.
+MEMORY_CANDIDATE = "memory:candidate"
+MEMORY_VERDICT = "memory:verdict"
+SKILL_PROPOSED = "skill:proposed"
+SKILL_PROMOTED = "skill:promoted"
+SKILL_REJECTED = "skill:rejected"
+SKILL_DISABLED = "skill:disabled"
+AGENT_AUTONOMY_RUN = "agent:autonomy_run"
+# command:<canonical> fires for a specific command; COMMAND_WILDCARD matches all.
 COMMAND_WILDCARD = "command:*"
 
 
@@ -97,7 +107,7 @@ def _command_event(canonical: str) -> str:
         canonical: The command's canonical name, without a leading slash.
 
     Returns:
-        The event type, e.g. ``"command:new"`` for ``/new``.  This resolves
+        The event type, e.g. ``"command:new"`` for ``/new``. This resolves
         both to handlers registered for the specific command and, through
         wildcard matching, to handlers registered for :data:`COMMAND_WILDCARD`.
     """
@@ -108,21 +118,21 @@ class HookRegistry:
     """Registry of lifecycle hooks, populated from disk or by registration.
 
     There is exactly one live instance per process, reachable through
-    :func:`get_hook_registry`.  The registry is built once at gateway startup
+    :func:`get_hook_registry`. The registry is built once at gateway startup
     via :meth:`discover_and_load` and then only read while dispatching, which
     is why the handler lists are treated as effectively immutable after startup.
 
-    State is a plain ``dict`` of event type to handler list.  Handlers are kept
+    State is a plain ``dict`` of event type to handler list. Handlers are kept
     in registration order and invoked in that order, so a hook's relative
     priority is its discovery order (alphabetical by directory name, because
     :meth:`discover_and_load` iterates ``sorted()`` output).
 
     Thread safety: reads are plain dict reads and dispatch is serial within the
-    event loop, so no locking is required.  Do not call :meth:`register`
+    event loop, so no locking is required. Do not call :meth:`register`
     concurrently with :meth:`emit`.
 
     Args:
-        hooks_dir: Directory to scan for hooks.  Defaults to :data:`HOOKS_DIR`.
+        hooks_dir: Directory to scan for hooks. Defaults to :data:`HOOKS_DIR`.
     """
 
     def __init__(self, hooks_dir: str | Path | None = None) -> None:
@@ -143,13 +153,13 @@ class HookRegistry:
         which is what lets the gateway start platforms before hooks are scanned.
 
         Args:
-            hooks_dir: Directory to scan for hook modules.  Defaults to
+            hooks_dir: Directory to scan for hook modules. Defaults to
                 :data:`encre.gateway.hooks.HOOKS_DIR`.
         """
         if hooks_dir is None:
             hooks_dir = HOOKS_DIR
         self._hooks_dir = Path(hooks_dir)
-        # event_type -> list of callables.
+        # Maps an event type to its ordered list of handler callables.
         self._handlers: dict[str, list[Callable[..., Any]]] = {}
         self._loaded_hooks: list[str] = []
 
@@ -159,7 +169,7 @@ class HookRegistry:
 
         Returns:
             A copy, so callers can iterate without affecting the registry's
-            internal list.  A name appearing here means the module imported and
+            internal list. A name appearing here means the module imported and
             exposed a callable ``handle``; it does not by itself mean the hook
             is subscribed to any event -- see :meth:`discover_and_load`.
         """
@@ -169,7 +179,7 @@ class HookRegistry:
         """Register ``handler`` for ``event_type`` programmatically.
 
         Appends to the event's handler list, so multiple handlers for one event
-        type are all invoked, in order.  User hooks arrive here indirectly
+        type are all invoked, in order. User hooks arrive here indirectly
         through :meth:`discover_and_load`; direct calls are for built-ins and
         tests.
 
@@ -183,7 +193,7 @@ class HookRegistry:
         """Remove a previously-registered handler (no-op if absent).
 
         Matches by identity (``is``), not equality, so a wrapper with an equal
-        ``__eq__`` cannot accidentally detach another handler.  Rewrites the
+        ``__eq__`` cannot accidentally detach another handler. Rewrites the
         event's list rather than mutating it in place, because dispatch holds a
         reference to the list for the duration of one emit.
 
@@ -199,30 +209,30 @@ class HookRegistry:
         """Discover and load hooks from ``self._hooks_dir``.
 
         A hook is a subdirectory containing both a ``HOOK.yaml`` manifest and a
-        ``handler.py`` module.  Directories starting with ``_`` or ``.`` are
+        ``handler.py`` module. Directories starting with ``_`` or ``.`` are
         skipped, which is how a hook is disabled without deleting it.
 
         The handler module is inserted into ``sys.modules`` under the name
-        ``encre_hooks.<name>`` *before* execution.  That matters for handlers
+        ``encre_hooks.<name>`` *before* execution. That matters for handlers
         whose source uses deferred typing (``from __future__ import
         annotations``, dataclasses, or third-party models that resolve forward
         references lazily): without an entry in ``sys.modules`` those
         resolutions raise.
 
-        Subscription happens only through the module-level ``EVENTS`` list.  A
+        Subscription happens only through the module-level ``EVENTS`` list. A
         module that omits ``EVENTS`` is still counted as loaded -- its import
         succeeded -- but receives no events, because nothing in this registry
-        is importable from handler source.  Hook authors must declare ``EVENTS``.
+        is importable from handler source. Hook authors must declare ``EVENTS``.
 
         Any failure -- missing files, a manifest that is not a mapping, an import
-        error, a missing ``handle`` -- is logged and skipped.  One broken hook
+        error, a missing ``handle`` -- is logged and skipped. One broken hook
         never prevents the others from loading and never prevents the gateway
         from starting.
 
         Args: none.
 
         Returns:
-            The names of hooks that loaded.  The handler table and the loaded
+            The names of hooks that loaded. The handler table and the loaded
             list are cleared first, so this is the complete post-discovery
             picture, not an increment.
         """
@@ -245,12 +255,13 @@ class HookRegistry:
                 logger.warning("[hooks] %s: missing HOOK.yaml -- skipping", name)
                 continue
             try:
-                # Read manifest (currently metadata-only; validates it parses).
+                # Read manifest; currently metadata-only, but this also validates
+                # that it parses and is a mapping.
                 with open(manifest_path, "r", encoding="utf-8") as f:
                     manifest = yaml.safe_load(f) or {}
                 if not isinstance(manifest, dict):
                     raise ValueError("HOOK.yaml must be a mapping")
-                # Load handler.py as a module.
+                # Load handler.py as an importable module.
                 module_name = f"encre_hooks.{name}"
                 spec = importlib.util.spec_from_file_location(module_name, handler_path)
                 if spec is None or spec.loader is None:
@@ -263,7 +274,8 @@ class HookRegistry:
                     logger.warning("[hooks] %s: handler.py has no callable handle() -- skipping", name)
                     continue
                 # Subscription is declared by the module's EVENTS list; each
-                # event type gets the same handle() callable registered for it.
+                # listed event type gets the same handle() callable registered
+                # for it.
                 events = getattr(module, "EVENTS", None)
                 if events:
                     for ev in events:
@@ -286,7 +298,7 @@ class HookRegistry:
             event_type: The event being dispatched.
 
         Returns:
-            Handlers in invocation order, or an empty list.  A fresh list is
+            Handlers in invocation order, or an empty list. A fresh list is
             built on every call, so registering or unregistering during a
             dispatch does not mutate the list being iterated.
         """
@@ -294,8 +306,8 @@ class HookRegistry:
         exact = self._handlers.get(event_type)
         if exact:
             handlers.extend(exact)
-        # Wildcard: "command:*" matches any "command:<x>"; a generic "<base>:*"
-        # wildcard matches any "<base>:<x>".
+        # Wildcard: "command:*" matches any "command:<x>", and a generic
+        # "<base>:*" wildcard matches any "<base>:<x>".
         if ":" in event_type:
             base = event_type.split(":", 1)[0]
             wildcard = f"{base}:*"
@@ -309,15 +321,15 @@ class HookRegistry:
         """Fire ``event_type`` -- return values are discarded.
 
         Handlers run sequentially and each is awaited to completion before the
-        next starts.  Sequential dispatch is deliberate: it gives deterministic
+        next starts. Sequential dispatch is deliberate: it gives deterministic
         ordering to observational hooks and keeps the event loop from stalling
-        on a burst of concurrent hook I/O.  The tradeoff is that a slow hook
+        on a burst of concurrent hook I/O. The tradeoff is that a slow hook
         delays the caller, so hooks must stay cheap; anything expensive should
         schedule work and return immediately.
 
         Args:
             event_type: The event name, e.g. :data:`SESSION_START`.
-            context: Opaque mapping handed to every handler.  Handlers may read
+            context: Opaque mapping handed to every handler. Handlers may read
                 it but must not mutate it, since the same dict is passed to
                 each handler in turn.
         """
@@ -346,7 +358,7 @@ class HookRegistry:
                 :meth:`emit`.
 
         Returns:
-            Non-``None`` handler results, in handler order.  Empty when no
+            Non-``None`` handler results, in handler order. Empty when no
             handler is registered or every handler abstained or raised.
         """
         context = context or {}
@@ -364,7 +376,7 @@ class HookRegistry:
 
 
 # Module-level singleton shared by the runner, the adapter base class, and the
-# agent bridge.  Lazy creation keeps ``import encre.gateway.hooks`` free of
+# agent bridge. Lazy creation keeps ``import encre.gateway.hooks`` free of
 # filesystem side effects; the data dir may not exist at import time.
 _registry: HookRegistry | None = None
 
@@ -372,12 +384,12 @@ _registry: HookRegistry | None = None
 def get_hook_registry() -> HookRegistry:
     """Return the shared :class:`HookRegistry` singleton.
 
-    Lazily created on first call.  Callers (AdapterManager, EventRouter,
+    Lazily created on first call. Callers (AdapterManager, EventRouter,
     BaseAdapter) use this to emit lifecycle events without holding their own
     reference.
 
     Returns:
-        The process-wide registry.  Not thread-safe to create two of; the guard
+        The process-wide registry. Not thread-safe to create two of; the guard
         relies on the GIL making the check-and-assign sequence good enough for
         the single-startup call pattern.
     """
@@ -391,7 +403,7 @@ def reset_hook_registry(hooks_dir: str | Path | None = None) -> HookRegistry:
     """Reset the singleton (for tests / reconfiguration).
 
     Creates a fresh registry pointing at ``hooks_dir`` (defaults to the
-    standard user hooks dir).  Does NOT discover -- call ``discover_and_load``
+    standard user hooks dir). Does NOT discover -- call ``discover_and_load``
     afterwards.
 
     Args:
@@ -403,3 +415,14 @@ def reset_hook_registry(hooks_dir: str | Path | None = None) -> HookRegistry:
     global _registry
     _registry = HookRegistry(hooks_dir=hooks_dir)
     return _registry
+
+
+# Register the registry with the harness through its injection seam.  The
+# harness emits hook events (``memory:verdict`` and friends) from evolution
+# code, but it must not import the product gateway to reach this registry, so
+# the product layer hands the factory down instead.  Importing this module is
+# what wires the bridge; both the server and the CLI import it on startup.
+from encre.kernel.services import set_gateway_hook_provider as _set_hook_provider  # noqa: E402
+
+_set_hook_provider(get_hook_registry)
+

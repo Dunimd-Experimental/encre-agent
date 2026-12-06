@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,16 +25,11 @@ from __future__ import annotations
 
 """Shared HTTP and configuration helpers for the QQ Bot platform adapter.
 
-Attribution: inspired by the Hermes Agent project
-(https://github.com/NousResearch/hermes-agent.git).
-
-This module sits at the bottom of the
-:mod:`ea_connector_qqbot` dependency graph. It imports only the
-standard library plus :const:`QQBOT_VERSION` from
+This module sits at the bottom of the :mod:`ea_connector_qqbot` dependency
+graph. It imports only the standard library plus :const:`QQBOT_VERSION` from
 :mod:`ea_connector_qqbot.constants`, so it can be reached by
-:mod:`ea_connector_qqbot.adapter`,
-:mod:`ea_connector_qqbot.onboard`, and the desktop setup flow
-without creating a cycle.
+:mod:`ea_connector_qqbot.adapter`, :mod:`ea_connector_qqbot.onboard`, and the
+desktop setup flow without creating a cycle.
 
 It exposes three groups of helpers:
 
@@ -104,8 +99,8 @@ def build_user_agent() -> str:
 
     The Python segment uses ``sys.version_info`` (not ``platform.python_version``)
     so the build number stays stable across patch releases of the same
-    minor. The OS segment is lowercased via
-    :func:`platform.system`, yielding ``windows``, ``linux``, or ``darwin``.
+    minor. The OS segment is lowercased via :func:`platform.system`, yielding
+    ``windows``, ``linux``, or ``darwin``.
 
     Returns:
         The formatted User-Agent string.
@@ -166,7 +161,7 @@ def coerce_list(value: Any) -> List[str]:
 
     Every element is stripped of surrounding whitespace, and elements that
     are empty after stripping are dropped. That keeps a stray ``""`` or
-    `"  "` entry from matching a wildcard or a real openid.
+    ``"  "`` entry from matching a wildcard or a real openid.
 
     Args:
         value: The raw config value, of any type.

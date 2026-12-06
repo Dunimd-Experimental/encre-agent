@@ -42,7 +42,7 @@ class HelloPlugin(EncrePlugin):
         source=PluginSource.PROJECT,
         tier="user",
         dependencies=[],
-        min_ea_version="0.5.0",
+        min_ea_version="0.5.1",
         engines={"encre": ">=0.5"},
         activation="deferred",
         activation_events=[],

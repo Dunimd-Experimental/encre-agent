@@ -1,10 +1,33 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
 from __future__ import annotations
 
 """Improve a skill description based on eval results.
 
-Takes eval results (from run_eval.py) and generates an improved description
-by calling `claude -p` as a subprocess (same auth pattern as run_eval.py - uses the session's Claude Code auth, no separate ANTHROPIC_API_KEY needed).
+Takes eval results (from run_eval.py) and generates an improved description by
+calling `claude -p` as a subprocess (same auth pattern as run_eval.py - uses
+the session's Claude Code auth, no separate ANTHROPIC_API_KEY needed).
 """
 
 import argparse
@@ -21,16 +44,27 @@ from scripts.utils import parse_skill_md
 def _call_claude(prompt: str, model: str | None, timeout: int = 300) -> str:
     """Run `claude -p` with the prompt on stdin and return the text response.
 
-    Prompt goes over stdin (not argv) because it embeds the full SKILL.md
-    body and can easily exceed comfortable argv length.
+    Prompt goes over stdin (not argv) because it embeds the full SKILL.md body
+    and can easily exceed comfortable argv length.
+
+    Args:
+        prompt: Full prompt text piped to `claude` on stdin.
+        model: Optional model name passed via `--model`.
+        timeout: Wall-clock budget in seconds for the subprocess.
+
+    Returns:
+        The stdout text returned by `claude -p`.
+
+    Raises:
+        RuntimeError: When `claude -p` exits non-zero, including its stderr.
     """
     cmd = ["claude", "-p", "--output-format", "text"]
     if model:
         cmd.extend(["--model", model])
 
-    # Remove CLAUDECODE env var to allow nesting claude -p inside a
-    # Claude Code session. The guard is for interactive terminal conflicts;
-    # programmatic subprocess usage is safe. Same pattern as run_eval.py.
+    # Remove CLAUDECODE env var to allow nesting claude -p inside a Claude Code
+    # session; programmatic subprocess usage is safe from the terminal conflict
+    # the guard exists for.
     env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
 
     result = subprocess.run(
@@ -59,7 +93,28 @@ def improve_description(
     log_dir: Path | None = None,
     iteration: int | None = None,
 ) -> str:
-    """Call Claude to improve the description based on eval results."""
+    """Call Claude to improve the description based on eval results.
+
+    Builds a prompt describing the current description, the train (and
+    optionally test) scores, the failed-to-trigger and false-trigger queries,
+    and the prior attempts, then asks `claude -p` for a rewritten description.
+    A response over 1024 characters is re-submitted for shortening. The whole
+    exchange is logged to `log_dir` when provided.
+
+    Args:
+        skill_name: Name of the skill being optimized.
+        skill_content: Full SKILL.md body, included as context.
+        current_description: Description being evaluated.
+        eval_results: Train eval results dict (with `results` and `summary`).
+        history: Prior attempts, each with description and scores.
+        model: Model passed to `claude -p` for the rewrite.
+        test_results: Optional test eval results dict for the score summary.
+        log_dir: Optional directory to persist the prompt/response transcript.
+        iteration: Iteration number recorded in the transcript filename.
+
+    Returns:
+        The new description text, never longer than 1024 characters.
+    """
     failed_triggers = [
         r for r in eval_results["results"]
         if r["should_trigger"] and not r["pass"]
@@ -157,10 +212,10 @@ Please respond with only the new description text in <new_description> tags, not
     }
 
     # Safety net: the prompt already states the 1024-char hard limit, but if
-    # the model blew past it anyway, make one fresh single-turn call that
-    # quotes the too-long version and asks for a shorter rewrite. (The old
-    # SDK path did this as a true multi-turn; `claude -p` is one-shot, so we
-    # inline the prior output into the new prompt instead.)
+    # the model blew past it anyway, make one fresh single-turn call that quotes
+    # the too-long version and asks for a shorter rewrite. `claude -p` is
+    # one-shot, so the prior output is inlined into the new prompt rather than
+    # threaded through a multi-turn conversation.
     if len(description) > 1024:
         shorten_prompt = (
             f"{prompt}\n\n"

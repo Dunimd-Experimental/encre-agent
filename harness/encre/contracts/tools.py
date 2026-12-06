@@ -81,7 +81,7 @@ class ToolSpec:
     idempotent: bool = False
     concurrency_safe: bool = False
     concurrency_key: str = ""
-    version: str = "1.0"
+    version: str = "0.5.1"
     metadata: dict[str, Any] = field(default_factory=dict)
     spec_version: int = TOOL_SPEC_VERSION
 
@@ -158,7 +158,7 @@ class ToolSpec:
             idempotent=bool(data.get("idempotent", False)),
             concurrency_safe=bool(data.get("concurrency_safe", False)),
             concurrency_key=str(data.get("concurrency_key", "")),
-            version=str(data.get("version", "1.0")),
+            version=str(data.get("version", "0.5.1")),
             metadata=dict(data.get("metadata") or {}),
             spec_version=int(data.get("spec_version", TOOL_SPEC_VERSION)),
         )

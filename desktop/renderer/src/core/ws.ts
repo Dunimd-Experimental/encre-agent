@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -98,11 +98,26 @@ async function drainQueue(): Promise<void> {
 export async function connect(onEvent: EventHandler): Promise<void> {
   handler = onEvent;
 
-  const url = `ws://localhost:${WS_PORT}/ws`;
+  // The agent channel is always encrypted at the application layer; the
+  // transport scheme follows the backend listener. `wss://` is the product
+  // default (self-signed certificate pinned by the main process), and the
+  // plaintext `ws://` transport only survives for a host-local development
+  // loop that started the backend without TLS.  The scheme comes from the main
+  // process through the service-status channel so the product has exactly one
+  // place that decides it.
+  let scheme = "ws";
+  try {
+    const status = await window.electronAPI?.getServiceStatus();
+    scheme = status?.scheme === "wss" ? "wss" : "ws";
+  } catch {
+    // Status unavailable during early boot: retry loop below will reconnect.
+  }
+  const url = `${scheme}://localhost:${WS_PORT}/ws`;
   _initialConnect = true;
   _connectAborted = false;
   try {
     const deadline = Date.now() + CONNECT_TIMEOUT_MS;
+    let attempt = 0;
     for (;;) {
       // The backend rejects any connection whose first frame is plaintext, so
       // opening a socket before the master key is unwrapped is pointless. The
@@ -117,14 +132,17 @@ export async function connect(onEvent: EventHandler): Promise<void> {
       }
       if (_connectAborted) break;
       if (Date.now() >= deadline) break;
-      await new Promise<void>((r) => setTimeout(r, 400));
+      // The listener usually appears a moment after the window: poll quickly at
+      // first, then fall back to a slow cadence for the "still booting" case.
+      attempt++;
+      await new Promise<void>((r) => setTimeout(r, attempt <= 25 ? 120 : 400));
     }
   } catch (e) {
     console.warn("[ws] connect failed:", e);
   } finally {
     _initialConnect = false;
     // If we gave up, keep the usual reconnect machinery retrying in the
-    // background (matches the previous behaviour after a failed connect).
+    // background so the connection is re-established without user action.
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       scheduleReconnect();
     }
@@ -160,21 +178,34 @@ function openSocket(url: string): Promise<boolean> {
     // queue: independent async listeners could finish out of order and apply
     // events backwards (text rewinds, stale tool status wins). Chain them so
     // decryption stays async while application stays strictly ordered.
+    //
+    // Decryption itself starts EAGERLY for every frame: WebCrypto runs off the
+    // main thread, and the connect snapshot arrives as a burst of large frames
+    // (sessions_all / models_list / config_data). Decoding them one at a time
+    // inside the chain made each frame wait for every frame before it, so a
+    // user-visible `session_ready` could sit ~3s behind the boot burst. Only
+    // the *application* is serialised now; the crypto work runs in parallel.
     let inboundChain: Promise<void> = Promise.resolve();
     let sliceStart = performance.now();
     socket.addEventListener("message", (evt: MessageEvent<string>) => {
       const raw = evt.data;
+      const _decodeStarted = performance.now();
+      const decoded = (async (): Promise<{ event: ServerEvent; ms: number }> => {
+        if (!raw || typeof raw !== "string") {
+          throw new Error("[ws] received non-text frame");
+        }
+        // Every server frame is ciphertext. A decrypt/parse failure means
+        // the peer violated the protocol — surface it loudly.
+        const decrypted = await decrypt(raw);
+        const event = JSON.parse(decrypted) as ServerEvent;
+        return { event, ms: performance.now() - _decodeStarted };
+      })();
+      // Errors are handled after the ordering chain reaches this frame; keep
+      // the early promise from tripping the unhandled-rejection hook.
+      decoded.catch(() => {});
       inboundChain = inboundChain
         .then(async () => {
-          if (!raw || typeof raw !== "string") {
-            throw new Error("[ws] received non-text frame");
-          }
-          // Every server frame is ciphertext. A decrypt/parse failure means
-          // the peer violated the protocol — surface it loudly.
-          const _decodeStarted = performance.now();
-          const decrypted = await decrypt(raw);
-          const event = JSON.parse(decrypted) as ServerEvent;
-          const _decodeMs = performance.now() - _decodeStarted;
+          const { event, ms: _decodeMs } = await decoded;
           if (_decodeMs >= 30) {
             console.warn(`[perf] ws decode ${event.type} ${Math.round(_decodeMs)}ms`);
           }

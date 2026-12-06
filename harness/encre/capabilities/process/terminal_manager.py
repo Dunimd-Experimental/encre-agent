@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -47,12 +47,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from encre.capabilities.process.sandbox import ConfinedProcess, spawn_confined
-from encre.tools._encoding import decode_bytes, encode_text
-
-
+from encre.capabilities.process.sandbox import ConfinedProcess, spawn_confined, spawn_plain
 from encre.logging_config import get_logger
-
+from encre.tools._encoding import decode_bytes, encode_text
 
 logger = get_logger(__name__)
 
@@ -66,13 +63,33 @@ def _next_marker() -> str:
     return _ENCRE_MARKER.format(_MARKER_COUNTER)
 
 
+def default_shell_name() -> str:
+    """The platform's canonical shell family name.
+
+    Business-layer callers (terminal tool, prompt templates) use this instead
+    of branching on ``sys.platform`` themselves; the platform difference lives
+    here in the process capability backend and nowhere else.
+    """
+    if sys.platform == "win32":
+        return "powershell"
+    if sys.platform == "darwin":
+        return "zsh"
+    return "bash"
+
+
+def default_shell_argv() -> list[str]:
+    """Canonical non-interactive launch argv for the platform default shell."""
+    if sys.platform == "win32":
+        return ["powershell", "-NoProfile", "-Command", "-"]
+    return ["/bin/bash", "--noediting"]
+
+
 # ---------------------------------------------------------------------------
 
 SHELL_LAUNCH: dict[str, list[str]] = {
     # `auto` is also the fallback for unknown terminal types, so it must stay
     # the platform's canonical shell: PowerShell on Windows, bash elsewhere.
-    "auto": (["powershell", "-NoProfile", "-Command", "-"]
-             if sys.platform == "win32" else ["/bin/bash", "--noediting"]),
+    "auto": default_shell_argv(),
     "cmd": ["cmd.exe", "/Q"],
     "powershell": ["powershell", "-NoProfile", "-Command", "-"],
     "pwsh": ["pwsh", "-NoProfile", "-Command", "-"],
@@ -153,11 +170,20 @@ class _SessionRecord:
     process: ConfinedProcess
     started_at: float
     cmd_count: int = 0  # number of commands sent to this session
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # serialize access to this session's pipes
+    # serialize access to this session's pipes
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Honest isolation report from the Rust confinement core:
-    # "landlock" / "sandbox_init" / "job_object" / "none".  Never faked —
-    # the value comes from the Rust spawn report.
+    # "appcontainer" / "restricted_token" / "landlock" / "sandbox_init" /
+    # "job_object" / "none".  Never faked — comes from the Rust spawn report.
     isolation: str = "none"
+    # Per-dimension confinement report from the Rust spawn.
+    capabilities: dict[str, object] = field(default_factory=dict)
+    # Event loop the session was spawned on.  Cached sessions are only safe
+    # to reuse from the SAME loop: the plain-subprocess fallback holds asyncio
+    # transports bound to their spawning loop, so reusing one from a newer
+    # loop (after the old one closed, or from another session's loop) raises
+    # "Event loop is closed" mid-turn.
+    loop: asyncio.AbstractEventLoop | None = None
 
     @property
     def running(self) -> bool:
@@ -219,10 +245,29 @@ class TerminalSessionManager:
         cwd = cwd or os.getcwd()
         session = await self._get_or_create(terminal, cwd, workspace)
         started = time.monotonic()
-        return await self._send_command(
-            session, command, timeout, started,
-            on_chunk=on_chunk, stop_event=stop_event,
-        )
+        try:
+            return await self._send_command(
+                session, command, timeout, started,
+                on_chunk=on_chunk, stop_event=stop_event,
+            )
+        except RuntimeError as exc:
+            # A cached session whose spawning loop is gone (loop restarted,
+            # or the command ran from a different session's loop) surfaces as
+            # "Event loop is closed" from the transports.  Drop the stale
+            # session, respawn on the CURRENT loop and retry exactly once —
+            # the command itself never ran, so a clean retry is safe.
+            if "event loop is closed" not in str(exc).lower():
+                raise
+            key = (terminal, os.path.abspath(cwd))
+            async with self._lock:
+                stale = self._sessions.get(key)
+                if stale is session:
+                    self._sessions.pop(key, None)
+            fresh = await self._get_or_create(terminal, cwd, workspace)
+            return await self._send_command(
+                fresh, command, timeout, started,
+                on_chunk=on_chunk, stop_event=stop_event,
+            )
 
     async def _get_or_create(
         self, terminal: str, cwd: str, workspace: str | None = None,
@@ -230,8 +275,31 @@ class TerminalSessionManager:
         key = (terminal, os.path.abspath(cwd or os.getcwd()))
         async with self._lock:
             existing = self._sessions.get(key)
-            if existing is not None and existing.running:
+            if (
+                existing is not None
+                and existing.running
+                # A session spawned on a closed / different loop is unusable:
+                # its transports belong to the old loop.  Respawn instead of
+                # failing mid-command with "Event loop is closed".
+                and (
+                    existing.loop is None
+                    or existing.loop is asyncio.get_running_loop()
+                )
+            ):
                 return existing
+            if existing is not None and existing.loop is not None:
+                if existing.loop.is_closed():
+                    # Best-effort tree kill on the dead loop's process; never
+                    # blocks the respawn.
+                    with contextlib.suppress(Exception):
+                        existing.process.close()
+                elif existing.loop is not asyncio.get_running_loop():
+                    with contextlib.suppress(Exception):
+                        existing.loop.call_soon_threadsafe(
+                            lambda: asyncio.ensure_future(
+                                existing.process.kill_tree(force=True)
+                            )
+                        )
             rec = await self._spawn(terminal, cwd, workspace)
             self._sessions[key] = rec
             return rec
@@ -252,17 +320,28 @@ class TerminalSessionManager:
             if resolved:
                 launch[0] = resolved
         # Rust-owned confinement: the OS sandbox (Landlock / sandbox_init /
-        # Job Object) is applied inside SandboxSession at spawn time; Python
-        # only drives the pipes afterwards.
-        proc = await spawn_confined(
-            launch, cwd=cwd or None, workspace=workspace,
-        )
+        # AppContainer + Job Object) is applied inside SandboxSession at spawn
+        # time; Python only drives the pipes afterwards.
+        # Windows: PowerShell's CLR cannot initialise under the native
+        # restricted-token / job-object spawn (HRESULT 80004005), and an
+        # AppContainer root would ACL-propagate the whole workspace.  The
+        # interactive shell therefore uses the plain pipe spawn and reports
+        # isolation="none"; POSIX keeps Landlock / Seatbelt rooted at the
+        # workspace.
+        if sys.platform == "win32":
+            proc = await spawn_plain(launch, cwd=cwd or None)
+        else:
+            proc = await spawn_confined(
+                launch, cwd=cwd or None, workspace=workspace,
+            )
         return _SessionRecord(
             terminal=terminal,
             cwd=cwd or os.getcwd(),
             process=proc,
             started_at=time.time(),
             isolation=proc.isolation,
+            capabilities=dict(proc.capabilities),
+            loop=asyncio.get_running_loop(),
         )
 
     async def _send_command(
@@ -293,6 +372,7 @@ class TerminalSessionManager:
                     "success": False,
                     "exit_code": -1,
                     "isolation": session.isolation,
+                    "capabilities": session.capabilities,
                     "stdout": "",
                     "stderr": f"stdin write failed: {exc}",
                     "elapsed_ms": elapsed,
@@ -323,7 +403,10 @@ class TerminalSessionManager:
                             # never shows the internal done-sentinel.
                             emit_text(parts, marker_pos)
                             break
-                        carry = chunk[-(len(marker_bytes) - 1):] if len(chunk) >= len(marker_bytes) - 1 else chunk
+                        carry = (
+                            chunk[-(len(marker_bytes) - 1):]
+                            if len(chunk) >= len(marker_bytes) - 1 else chunk
+                        )
                         emit_text(parts, None)
                 return found_marker
 
@@ -412,6 +495,7 @@ class TerminalSessionManager:
                     "success": False,
                     "exit_code": -1,
                     "isolation": session.isolation,
+                    "capabilities": session.capabilities,
                     "stdout": stdout_text,
                     "stderr": stderr_text,
                     "elapsed_ms": elapsed,
@@ -447,6 +531,7 @@ class TerminalSessionManager:
                     "success": False,
                     "exit_code": -1,
                     "isolation": session.isolation,
+                    "capabilities": session.capabilities,
                     "stdout": stdout_text,
                     "stderr": stderr_text,
                     "elapsed_ms": elapsed,
@@ -457,6 +542,7 @@ class TerminalSessionManager:
             "success": True,
             "exit_code": exit_code,
             "isolation": session.isolation,
+            "capabilities": session.capabilities,
             "stdout": stdout_text,
             "stderr": stderr_text,
             "elapsed_ms": elapsed,
@@ -479,8 +565,26 @@ class TerminalSessionManager:
                 # (process group SIGKILL on POSIX, TerminateProcess +
                 # kill-on-close job handle on Windows).
                 await session.process.kill_tree(force=True)
-        except Exception:
-            logger.debug("exception suppressed", exc_info=True)
+        except Exception as exc:
+            # Surface kill failures (orphaned trees are exactly the class of
+            # bug this guard exists to catch) instead of silently dropping
+            # them -- telemetry consumers watch WARNING-level terminal logs.
+            logger.warning(
+                "terminal kill_tree failed for session %s in %s: %s",
+                session.terminal, session.cwd, exc, exc_info=True,
+            )
+
+    async def _do_terminate_session(self, session: _SessionRecord) -> None:
+        """Unshielded teardown body; never raises (safe to run detached)."""
+        try:
+            await self._kill_session(session)
+            await self._drop_session(session)
+        except Exception as exc:  # keep the detached task quiet
+            logger.warning(
+                "terminal teardown error for session %s: %s",
+                session.terminal, exc, exc_info=True,
+            )
+
     async def _drop_session(self, session: _SessionRecord) -> None:
         """Release pipe handles and forget the session record."""
         # Native sessions self-reap on Drop inside Rust; the degraded
@@ -497,21 +601,55 @@ class TerminalSessionManager:
         Called when a command is interrupted (user Stop / task cancellation)
         so any child processes are reaped immediately and the next command
         creates a fresh shell instead of writing into dead pipes.
+
+        The teardown body runs under :func:`asyncio.shield`: if the caller
+        is cancelled a second time mid-teardown, the shielded task still
+        completes -- a cancelled turn can never skip the ``kill_tree``.
         """
-        await self._kill_session(session)
-        await self._drop_session(session)
+        cleanup_task = asyncio.ensure_future(self._do_terminate_session(session))
+        try:
+            await asyncio.shield(cleanup_task)
+        except asyncio.CancelledError:
+            # The shielded task keeps running detached and finishes the
+            # teardown even though this await was cancelled.
+            logger.info(
+                "terminal teardown continues after cancellation (session %s)",
+                session.terminal,
+            )
+            raise
 
     # ------------------------------------------------------------------
     # Cleanup
     # ------------------------------------------------------------------
 
+    async def _do_cleanup_all(self) -> None:
+        """Unshielded bulk-teardown body; never raises (safe to run detached)."""
+        try:
+            async with self._lock:
+                for _key, rec in list(self._sessions.items()):
+                    if rec.running:
+                        # Tree-wide kill inside Rust; reaps synchronously.
+                        try:
+                            await rec.process.kill_tree(force=True)
+                        except Exception as exc:
+                            logger.warning(
+                                "terminal bulk kill_tree failed for %s: %s",
+                                rec.terminal, exc, exc_info=True,
+                            )
+                    rec.process.close()
+                self._sessions.clear()
+        except Exception as exc:
+            logger.warning("terminal bulk teardown error: %s", exc, exc_info=True)
+
     async def cleanup_all(self) -> None:
-        """Kill all active terminal sessions and release pipe handles."""
-        async with self._lock:
-            for _key, rec in list(self._sessions.items()):
-                if rec.running:
-                    # Tree-wide kill inside Rust; reaps synchronously.
-                    with contextlib.suppress(Exception):
-                        await rec.process.kill_tree(force=True)
-                rec.process.close()
-            self._sessions.clear()
+        """Kill all active terminal sessions and release pipe handles.
+
+        Runs under :func:`asyncio.shield` so a second cancellation during
+        turn teardown cannot leave shells behind half-cleaned.
+        """
+        cleanup_task = asyncio.ensure_future(self._do_cleanup_all())
+        try:
+            await asyncio.shield(cleanup_task)
+        except asyncio.CancelledError:
+            logger.info("terminal bulk teardown continues after cancellation")
+            raise

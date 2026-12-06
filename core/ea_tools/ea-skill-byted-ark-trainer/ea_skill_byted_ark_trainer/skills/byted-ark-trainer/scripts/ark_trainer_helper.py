@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 # Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -24,55 +24,53 @@
 from __future__ import annotations
 
 """
-ARK Trainer Helper CLI Tool
+Command-line assistant for ARK training operations.
 
-A command-line utility for ARK training operations including:
+This is the argument-routing front end of the byted-ark-trainer skill. It owns
+the parser tree and the dispatch to the domain implementations in
+`modules/`, grouped under four top-level commands:
 
-- Training Job Management:
-    - Query training job status
-    - Retrieve output model ID from a completed job
-    - Register a job to the workspace HEARTBEAT.md file
-- Foundation Model Management:
-    - List foundation models (supports name fuzzy search and training type filter)
-    - List all available versions of a foundation model
-- Endpoint Management:
-    - Create, list, get, get certificate, stop, and delete inference endpoints
-- Training Utilities:
-    - Model evaluation (compute BON/AON/AvgN metrics)
-    - RFT training data collection
+- `job` -- query training job status, read the output model ID of a finished
+  job, and register a job in the workspace ``HEARTBEAT.md`` file.
+- `model` -- list foundation models (fuzzy name search plus training-type
+  filter) and list the versions of one foundation model.
+- `endpoint` -- create, list, inspect, certificate, stop, and delete inference
+  endpoints.
+- `train` -- run model evaluation (BON/AON/AvgN metrics) and collect RFT
+  training data from evaluation output.
 
-Usage examples::
+Typical invocations::
 
-    # Query training job status
+    # Ask for the current state of a training job.
     ark-trainer-helper job status --job-id mcj-20260225163459-thh2g
 
-    # Get output model ID from a completed job
+    # Read the custom model a completed job produced.
     ark-trainer-helper job get-model --job-id mcj-20260225163459-thh2g
 
-    # List foundation models (filter by name 'doubao' and type FinetuneLoRA)
+    # Filter foundation models by name and by supported training type.
     ark-trainer-helper model list-models --name doubao --supported-customization-type FinetuneLoRA
 
-    # List available versions of a foundation model
+    # Show every published version of one foundation model.
     ark-trainer-helper model list-versions --model-name doubao-seed-1-6
 
-    # Create an inference endpoint
+    # Deploy a custom model as an inference endpoint.
     ark-trainer-helper endpoint create --name my-endpoint --description "Test endpoint" --custom-model-id cm-123456
 
-    # List all endpoints
+    # Show all endpoints in the project.
     ark-trainer-helper endpoint list
 
-    # Run model evaluation (the model under evaluation is determined by the
-    # 'model=' field inside rollout.py, not by this command)
+    # Score a model; the model actually evaluated comes from the 'model='
+    # field inside rollout.py, not from a flag on this command.
     ark-trainer-helper train evaluate --dataset test.jsonl --rollout rollout.py --grader grader.py
 
-    # Collect RFT training data from evaluation results
+    # Distill RFT training data out of the evaluation run.
     ark-trainer-helper train rft-data-collect --eval-results ./eval_output/eval_results.json --output-file ./rft_data.jsonl --rollout rollout.py
 """
 
 import argparse
 import os
 
-# Import command implementations from domain-specific modules
+# Command implementations live in the per-domain modules imported here.
 from modules.job import (
     job_status_command,
     job_get_model_command,
@@ -93,18 +91,16 @@ from modules.train import evaluate_command, rft_data_collect_command
 
 def main():
     """
-    Main entry point for the ARK Trainer Helper CLI.
+    Entry point that builds the parser tree and dispatches to a handler.
 
-    Builds and configures a hierarchical ``argparse`` parser with four
-    top-level subcommands (job, model, endpoint, train), each containing
-    its own set of sub-subcommands. After parsing, dispatches to the
-    corresponding command handler based on the selected module and action.
+    The parser is hierarchical: four top-level subcommands (job, model,
+    endpoint, train), each with its own sub-subcommands, and the parsed
+    namespace is then routed to the matching handler from `modules/`.
 
-    The parser uses ``RawDescriptionHelpFormatter`` so that multi-line
-    epilog examples are preserved exactly as written, without automatic
-    reflow.
+    ``RawDescriptionHelpFormatter`` is used so the multi-line epilog examples
+    print exactly as written instead of being reflowed by argparse.
     """
-    # Create the top-level argument parser with metadata and help formatting
+    # Top-level parser carrying the program name, blurb, and help formatting.
     parser = argparse.ArgumentParser(
         prog="ark-trainer-helper",
         description="ARK Trainer Helper CLI Tool",
@@ -112,31 +108,32 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
-    # Register the four top-level module subcommands
+    # One subparser group per domain module.
     subparsers = parser.add_subparsers(
         dest="module", title="Available Modules", description="Select a module to operate on", help="Module help"
     )
 
-    # Shared global parser for options that apply across multiple subcommands
+    # Options that several subcommands share are declared once and reused via
+    # ``parents`` so their defaults stay in a single place.
     global_parser = argparse.ArgumentParser(add_help=False)
     global_parser.add_argument(
         "--project-name", default="default", help="Project name (default: default)"
     )
 
-    # ==================== job module =======================
+    # ==================== job subcommands =======================
 
     job_parser = subparsers.add_parser("job", help="Training job management")
     job_subparsers = job_parser.add_subparsers(
         dest="job_command", title="Training Job Commands", help="Training job operation commands"
     )
 
-    # job status -- query the current state of a training job
+    # Reports the current state of one job.
     job_status_parser = job_subparsers.add_parser("status", help="Query training job status")
     job_status_parser.add_argument(
         "--job-id", required=True, help="Training job ID (e.g. mcj-20260225163459-thh2g)"
     )
 
-    # job get-model -- retrieve the output custom model ID after training completes
+    # Reads the custom model ID a finished job produced.
     job_get_model_parser = job_subparsers.add_parser(
         "get-model", help="Get the model ID produced by a completed training job"
     )
@@ -144,7 +141,7 @@ def main():
         "--job-id", required=True, help="Training job ID (e.g. mcj-20260225163459-thh2g)"
     )
 
-    # job register-heartbeat -- register a training job in the workspace HEARTBEAT.md file
+    # Records a job in the workspace HEARTBEAT.md tracking file.
     register_hb_parser = job_subparsers.add_parser(
         "register-heartbeat",
         help="Register a training job in the workspace HEARTBEAT.md (auto-maintains the top system reminder block)",
@@ -200,14 +197,14 @@ Behavior:
         ),
     )
 
-    # ==================== model module =======================
+    # ==================== model subcommands =======================
 
     model_parser = subparsers.add_parser("model", help="Foundation model management")
     model_subparsers = model_parser.add_subparsers(
         dest="model_command", title="Foundation Model Commands", help="Foundation model operation commands"
     )
 
-    # model list-models -- query foundation models with optional name and type filters
+    # Catalogs foundation models with optional name and training-type filters.
     model_list_parser = model_subparsers.add_parser(
         "list-models",
         help="Query foundation models; supports name fuzzy search and training type filter",
@@ -239,7 +236,7 @@ Examples:
         "--page-number", type=int, default=1, help="Page number (default: 1)"
     )
 
-    # model list-versions -- list all available versions of a specific foundation model
+    # Lists every published version of one named foundation model.
     model_list_versions_parser = model_subparsers.add_parser(
         "list-versions", help="List all available versions of a foundation model"
     )
@@ -253,14 +250,14 @@ Examples:
         "--page-number", type=int, default=1, help="Page number (default: 1)"
     )
 
-    # ==================== endpoint module =======================
+    # ==================== endpoint subcommands =======================
 
     endpoint_parser = subparsers.add_parser("endpoint", help="Inference endpoint management")
     endpoint_subparsers = endpoint_parser.add_subparsers(
         dest="endpoint_command", title="Endpoint Commands", help="Endpoint operation commands"
     )
 
-    # endpoint create -- create a new inference endpoint for a custom model
+    # Deploys a custom model as a new inference endpoint.
     create_parser = endpoint_subparsers.add_parser(
         "create", parents=[global_parser], help="Create a new endpoint"
     )
@@ -268,7 +265,7 @@ Examples:
     create_parser.add_argument("--description", default="", help="Endpoint description")
     create_parser.add_argument("--custom-model-id", required=True, help="Custom model ID to deploy")
 
-    # endpoint list -- list all endpoints with pagination
+    # Lists endpoints with pagination.
     list_parser = endpoint_subparsers.add_parser(
         "list", parents=[global_parser], help="List all endpoints"
     )
@@ -279,32 +276,32 @@ Examples:
         "--page-number", type=int, default=1, help="Page number (default: 1)"
     )
 
-    # endpoint get -- retrieve detailed information about a single endpoint
+    # Fetches the full record of one endpoint.
     get_parser = endpoint_subparsers.add_parser("get", help="Get endpoint details")
     get_parser.add_argument("--endpoint-id", required=True, help="Endpoint ID")
 
-    # endpoint certificate -- fetch the TLS certificate associated with an endpoint
+    # Returns the TLS certificate pinned to an endpoint.
     certificate_parser = endpoint_subparsers.add_parser(
         "certificate", help="Get endpoint TLS certificate"
     )
     certificate_parser.add_argument("--endpoint-id", required=True, help="Endpoint ID")
 
-    # endpoint stop -- gracefully stop a running endpoint
+    # Gracefully halts a running endpoint.
     stop_parser = endpoint_subparsers.add_parser("stop", help="Stop an endpoint")
     stop_parser.add_argument("--endpoint-id", required=True, help="Endpoint ID")
 
-    # endpoint delete -- permanently delete an endpoint
+    # Irreversibly removes an endpoint.
     delete_parser = endpoint_subparsers.add_parser("delete", help="Delete an endpoint")
     delete_parser.add_argument("--endpoint-id", required=True, help="Endpoint ID")
 
-    # ==================== train module =======================
+    # ==================== train subcommands =======================
 
     train_parser = subparsers.add_parser("train", help="Training utility toolkit")
     train_subparsers = train_parser.add_subparsers(
         dest="train_command", title="Training Utility Commands", help="Training-related utility commands"
     )
 
-    # train evaluate -- run BON/AON/AvgN evaluation on a model using rollout and grader plugins
+    # Scores a model with rollout and grader plugins, reporting BON/AON/AvgN.
     evaluate_parser = train_subparsers.add_parser(
         "evaluate",
         help="Model evaluation (compute BON/AON/AvgN metrics)",
@@ -357,7 +354,7 @@ Examples:
     )
     evaluate_parser.add_argument("--verbose", action="store_true", help="Enable verbose debug logging")
 
-    # train rft-data-collect -- filter high-quality trajectories from evaluation results to produce RFT training data
+    # Distills RFT training data out of an evaluation run's trajectories.
     rft_data_parser = train_subparsers.add_parser(
         "rft-data-collect",
         help="RFT training data collection: filter high-quality trajectories from evaluation results",
@@ -398,15 +395,15 @@ Examples:
         help="Optional: tools definition file path (JSON array or JSON object with 'tools' field); takes priority over --rollout",
     )
 
-    # Parse command-line arguments into a Namespace object
+    # Resolve the typed namespace from the command line.
     args = parser.parse_args()
 
-    # If no module subcommand was selected, show the top-level help and exit
+    # A bare invocation shows the top-level help and stops.
     if not args.module:
         parser.print_help()
         return
 
-    # --- job module dispatch ---
+    # --- job subcommand routing ---
     if args.module == "job":
         if not args.job_command:
             job_parser.print_help()
@@ -419,7 +416,7 @@ Examples:
         elif args.job_command == "register-heartbeat":
             register_heartbeat_command(args)
 
-    # --- model module dispatch ---
+    # --- model subcommand routing ---
     elif args.module == "model":
         if not args.model_command:
             model_parser.print_help()
@@ -430,18 +427,19 @@ Examples:
         elif args.model_command == "list-versions":
             list_foundation_model_versions(args)
 
-    # --- endpoint module dispatch ---
+    # --- endpoint subcommand routing ---
     elif args.module == "endpoint":
         if not args.endpoint_command:
             endpoint_parser.print_help()
             return
 
-        # Initialize the ARK API client with credentials from environment variables
+        # Endpoint calls all share one authenticated ARK API client built from
+        # environment credentials; a missing client aborts the dispatch.
         api = init_api_client()
         if not api:
             return
 
-        # Execute the selected endpoint operation
+        # Route to the requested endpoint operation.
         if args.endpoint_command == "create":
             create_endpoint(api, args)
         elif args.endpoint_command == "list":
@@ -455,7 +453,7 @@ Examples:
         elif args.endpoint_command == "delete":
             delete_endpoint(api, args)
 
-    # --- train module dispatch ---
+    # --- train subcommand routing ---
     elif args.module == "train":
         if not args.train_command:
             train_parser.print_help()

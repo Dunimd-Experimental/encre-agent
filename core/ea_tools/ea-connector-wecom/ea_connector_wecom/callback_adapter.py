@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,69 +23,62 @@
 
 from __future__ import annotations
 
-"""
-Callback-mode adapter for WeCom self-built enterprise applications.
+"""Callback-mode adapter for WeCom self-built enterprise applications.
 
-This module implements the inbound half of WeCom's "self-built application"
-integration. Unlike the WebSocket adapter in
-:mod:`encre.gateway.platforms.wecom.adapter`, which speaks WeCom's ``aibot_*``
-JSON frames, a self-built app is reached by WeCom itself: the app must expose
-an HTTPS URL, and WeCom POSTs encrypted XML envelopes to it. This adapter
-therefore owns a small aiohttp HTTP server that:
+Implements the inbound half of WeCom's "self-built application" integration.
+Unlike the WebSocket adapter in `adapter`, which speaks WeCom's ``aibot_*`` JSON
+frames, a self-built app is reached by WeCom itself: the app must expose an
+HTTPS URL and WeCom POSTs encrypted XML envelopes to it. This adapter therefore
+owns a small aiohttp HTTP server that:
 
 1. serves the GET URL-verification handshake, proving ownership of the URL by
    decrypting and echoing back WeCom's ``echostr``,
-2. serves the POST message callbacks, verifying the ``msg_signature`` and
-   decrypting the ``Encrypt`` blob through
-   :class:`encre.gateway.platforms.wecom.wecom_crypto.WXBizMsgCrypt`,
-3. normalises the decrypted XML into an Encre
-   :class:`encre.gateway.platforms.base.MessageEvent` and enqueues it,
+2. serves the POST message callbacks, verifying ``msg_signature`` and decrypting
+   the ``Encrypt`` blob through `WXBizMsgCrypt`,
+3. normalises the decrypted XML into a `MessageEvent` and enqueues it,
 4. answers every callback immediately with the literal body ``success`` so
    WeCom does not retry it, and
-5. delivers the agent's reply later through WeCom's proactive
-   ``message/send`` HTTP API using a cached, lazily refreshed access token.
+5. delivers the agent's reply later through WeCom's proactive ``message/send``
+   HTTP API using a cached, lazily refreshed access token.
 
-Lifecycle: :class:`encre.gateway.run.GatewayRunner` constructs this adapter
-from a :class:`encre.gateway.config.PlatformConfig`, calls
-:meth:`WecomCallbackAdapter.connect`, which binds the server and starts
-:meth:`WecomCallbackAdapter._poll_loop`. The loop drains the internal queue and
+Lifecycle: `GatewayRunner` constructs this adapter from a `PlatformConfig`,
+calls `WecomCallbackAdapter.connect`, which binds the server and starts
+`WecomCallbackAdapter._poll_loop`. The loop drains the internal queue and
 forwards each event to ``handle_message``. Agent output arrives through
-:meth:`WecomCallbackAdapter.send`, whose
-:class:`~encre.gateway.platforms.base.SendResult` values are consumed by
-:class:`encre.gateway.stream_consumer.GatewayStreamConsumer`.
+`WecomCallbackAdapter.send`, whose `SendResult` values are consumed by
+`GatewayStreamConsumer`.
 
 Design points:
 
-* Security-first parsing. Untrusted, pre-authentication request bodies are
-  parsed with ``defusedxml`` to neutralise entity-expansion (billion laughs)
-  and external entity expansion. Outbound response XML is built with the
-  standard library inside :mod:`encre.gateway.platforms.wecom.wecom_crypto`
-  and is never parsed back into this module.
+* Security-first parsing. Untrusted, pre-authentication request bodies are parsed
+  with ``defusedxml`` to neutralise entity expansion (billion laughs) and
+  external entity expansion. Outbound response XML is built with the standard
+  library inside `wecom_crypto` and is never parsed back into this module.
 * Multi-app scoping. Several self-built apps may be served by one gateway
   instance. Inbound messages are namespaced ``corp_id:user_id`` so the same
-  person in two corps is not collapsed into one session, and each app keeps
-  its own crypto object and access-token cache. Because a callback carries no
-  app id, each callback is attempted against every configured app in order and
-  the first one whose signature verifies wins.
-* DoS hardening. Request bodies are capped at :data:`_MAX_BODY` twice: at the
-  aiohttp ``client_max_size`` limit, which rejects them with 413, and by an
-  explicit guard in the handler. The cap bounds the work an unauthenticated
-  POST can force before any signature check runs.
+  person in two corps is not collapsed into one session, and each app keeps its
+  own crypto object and access-token cache. Because a callback carries no app id,
+  each callback is attempted against every configured app in order and the first
+  one whose signature verifies wins.
+* DoS hardening. Request bodies are capped at `_MAX_BODY` twice: at the aiohttp
+  ``client_max_size`` limit, which rejects them with 413, and by an explicit
+  guard in the handler. The cap bounds the work an unauthenticated POST can force
+  before any signature check runs.
 * Deduplication. WeCom retries callbacks when a response times out, so inbound
   message ids are tracked in a bounded, time-windowed cache and repeated ids
-  within the window are dropped.
+  inside the window are dropped.
 
 Dependencies: ``aiohttp`` (HTTP server), ``httpx`` (outbound token and message
-calls) and ``defusedxml`` (safe parsing). When any is missing,
-:func:`check_wecom_callback_requirements` returns ``False`` and the adapter
-refuses to start.
+calls) and ``defusedxml`` (safe parsing). When any of them is missing,
+`check_wecom_callback_requirements` returns ``False`` and the adapter refuses to
+start.
 
 Public API:
 
-* :class:`WecomCallbackAdapter` -- the adapter.
-* :func:`check_wecom_callback_requirements` -- dependency probe.
-* :data:`DEFAULT_HOST`, :data:`DEFAULT_PORT`, :data:`DEFAULT_PATH`,
-  :data:`ACCESS_TOKEN_TTL_SECONDS`, :data:`MESSAGE_DEDUP_TTL_SECONDS`.
+* `WecomCallbackAdapter` -- the adapter.
+* `check_wecom_callback_requirements` -- dependency probe.
+* `DEFAULT_HOST`, `DEFAULT_PORT`, `DEFAULT_PATH`, `ACCESS_TOKEN_TTL_SECONDS`,
+  `MESSAGE_DEDUP_TTL_SECONDS`.
 """
 
 import asyncio
@@ -96,20 +89,23 @@ import time
 from typing import Any, Dict, List, Optional
 
 # WeCom callback bodies are attacker-controlled until the signature check
-# passes, so they are parsed through defusedxml to block entity-expansion and
+# passes, so they are parsed through defusedxml to block entity expansion and
 # external entity expansion. `fromstring` is a drop-in for the stdlib call;
 # the response XML built in wecom_crypto.py is never parsed back here.
 import defusedxml.ElementTree as ET
+
 DEFUSEDXML_AVAILABLE = True
 
 from aiohttp import web
+
 AIOHTTP_AVAILABLE = True
 
 import httpx
+
 HTTPX_AVAILABLE = True
 
-from encre.gateway.config import Platform, PlatformConfig
-from encre.gateway.platforms.base import BasePlatformAdapter, MessageEvent, MessageType, SendResult
+from encre.pluginapi import Platform, PlatformConfig
+from encre.pluginapi.gateway import BasePlatformAdapter, MessageEvent, MessageType, SendResult
 from .wecom_crypto import WXBizMsgCrypt, WeComCryptoError
 
 logger = logging.getLogger(__name__)
@@ -153,21 +149,21 @@ class WecomCallbackAdapter(BasePlatformAdapter):
     * Bind an aiohttp server on a configurable host, port and path that
       receives WeCom's encrypted XML callbacks and URL-verification GETs.
     * Verify each callback signature, decrypt the body, and turn it into a
-      :class:`MessageEvent` placed on an internal asyncio queue.
-    * Deduplicate retried callbacks and remember which app each user belongs
-      to so outbound replies route to the right app and agent id.
+      `MessageEvent` placed on an internal asyncio queue.
+    * Deduplicate retried callbacks and remember which app each user belongs to
+      so outbound replies route to the right app and agent id.
     * Send agent replies proactively through WeCom's ``message/send`` API,
       managing a per-app access-token cache with lazy refresh.
 
-    Configuration comes from :class:`PlatformConfig.extra`, which may hold
-    either a single-app mapping (``corp_id``, ``corp_secret``, ``agent_id``,
-    ``token``, ``encoding_aes_key``) or a list under ``apps``.
+    Configuration comes from `PlatformConfig.extra`, which may hold either a
+    single-app mapping (``corp_id``, ``corp_secret``, ``agent_id``, ``token``,
+    ``encoding_aes_key``) or a list under ``apps``.
 
-    Lifecycle: :meth:`__init__` parses config only and never opens sockets, so
-    an adapter may be constructed even when its dependencies are missing;
-    :meth:`connect` performs the real checks, binds the port and starts the
-    poll loop; :meth:`disconnect` cancels the poll loop and releases both the
-    aiohttp runner and the httpx client.
+    Lifecycle: `WecomCallbackAdapter.__init__` parses config only and never
+    opens sockets, so an adapter may be constructed even when its dependencies
+    are missing; `WecomCallbackAdapter.connect` performs the real checks, binds
+    the port and starts the poll loop; `WecomCallbackAdapter.disconnect` cancels
+    the poll loop and releases both the aiohttp runner and the httpx client.
 
     Thread and async safety: ``_seen_messages`` is touched from the HTTP
     handler task only, but is guarded by a threading lock because aiohttp may
@@ -190,14 +186,14 @@ class WecomCallbackAdapter(BasePlatformAdapter):
     def __init__(self, config: PlatformConfig):
         """Parse configuration and initialise empty runtime state.
 
-        No sockets are opened here. When ``PlatformConfig.extra`` is empty or
+        No sockets are opened here. When `PlatformConfig.extra` is empty or
         holds neither an ``apps`` list nor a ``corp_id``, ``_apps`` ends up
-        empty and :meth:`connect` reports failure instead of binding a port
-        for nothing.
+        empty and `WecomCallbackAdapter.connect` reports failure instead of
+        binding a port for nothing.
 
         Args:
-            config: The platform configuration; transport and credential
-                fields are read from ``config.extra``.
+            config: The platform configuration; transport and credential fields
+                are read from ``config.extra``.
         """
         super().__init__(config, Platform.WECOM_CALLBACK)
         extra = config.extra or {}
@@ -225,8 +221,8 @@ class WecomCallbackAdapter(BasePlatformAdapter):
         """Build the cross-corp scoping key for a user.
 
         A WeCom user id is only unique inside a single corp, so chat ids carry
-        the corp id as a prefix. Single-app deployments leave ``corp_id``
-        empty and get a bare user id back.
+        the corp id as a prefix. Single-app deployments leave ``corp_id`` empty
+        and get a bare user id back.
 
         Args:
             corp_id: The WeCom corp id, or an empty string when not scoping.
@@ -244,13 +240,13 @@ class WecomCallbackAdapter(BasePlatformAdapter):
 
         Two config shapes are supported. When ``extra["apps"]`` is a non-empty
         list of dicts, those are copied back as-is. Otherwise a single-app
-        mapping expressed through top-level keys (``corp_id``,
-        ``corp_secret``, ``agent_id``, ``token``, ``encoding_aes_key``) is
-        wrapped into one dict. Anything else yields an empty list, which makes
-        :meth:`connect` refuse to start.
+        mapping expressed through top-level keys (``corp_id``, ``corp_secret``,
+        ``agent_id``, ``token``, ``encoding_aes_key``) is wrapped into one
+        dict. Anything else yields an empty list, which makes
+        `WecomCallbackAdapter.connect` refuse to start.
 
         Args:
-            extra: The ``PlatformConfig.extra`` mapping.
+            extra: The `PlatformConfig.extra` mapping.
 
         Returns:
             List[Dict[str, Any]]: One entry per configured self-built app.
@@ -279,19 +275,17 @@ class WecomCallbackAdapter(BasePlatformAdapter):
         """Bind the HTTP server and start draining inbound callbacks.
 
         Args:
-            is_reconnect: Forwarded by :class:`encre.gateway.run.GatewayRunner`
-                on every retry, per the
-                :class:`encre.gateway.platforms.base.BasePlatformAdapter`
-                contract. A callback adapter keeps no server-side queue to
-                preserve, so the value is accepted and discarded. The keyword
-                must nevertheless remain in the signature, or the reconnect
-                watcher raises ``TypeError`` and the platform stays offline
-                with no visible error.
+            is_reconnect: Forwarded by `GatewayRunner` on every retry, per the
+                `BasePlatformAdapter` contract. A callback adapter keeps no
+                server-side queue to preserve, so the value is accepted and
+                discarded. The keyword must nevertheless remain in the
+                signature, or the reconnect watcher raises ``TypeError`` and
+                the platform stays offline with no visible error.
 
         Returns:
-            bool: ``True`` when the server is listening, ``False`` when no
-            apps are configured, a dependency is missing, the port is already
-            in use, or startup failed for any other reason.
+            bool: ``True`` when the server is listening, ``False`` when no apps
+            are configured, a dependency is missing, the port is already in
+            use, or startup failed for any other reason.
         """
         # Callback adapters have no server-side queue to preserve across a
         # reconnect, so the flag is accepted and dropped. It must stay in the
@@ -319,7 +313,8 @@ class WecomCallbackAdapter(BasePlatformAdapter):
         try:
             # Tighter keepalive so idle CLOSE_WAIT connections drain promptly
             # instead of pinning file descriptors for the default lifetime.
-            from encre.gateway.platforms._http_client_limits import platform_httpx_limits
+            from encre.pluginapi.gateway import platform_httpx_limits
+
             self._http_client = httpx.AsyncClient(timeout=20.0, limits=platform_httpx_limits())
             # client_max_size rejects oversized bodies at the aiohttp layer
             # with 413 -- before the handler runs and before any signature
@@ -336,7 +331,9 @@ class WecomCallbackAdapter(BasePlatformAdapter):
             self._mark_connected()
             logger.info(
                 "[WecomCallback] HTTP server listening on %s:%s%s",
-                self._host, self._port, self._path,
+                self._host,
+                self._port,
+                self._path,
             )
             for app in self._apps:
                 # Warm each app's token cache so the first real reply is not
@@ -347,7 +344,8 @@ class WecomCallbackAdapter(BasePlatformAdapter):
                 except Exception as exc:
                     logger.warning(
                         "[WecomCallback] Initial token refresh failed for app '%s': %s",
-                        app.get("name", "default"), exc,
+                        app.get("name", "default"),
+                        exc,
                     )
             return True
         except Exception:
@@ -360,8 +358,8 @@ class WecomCallbackAdapter(BasePlatformAdapter):
 
         Cancelling the poll task first prevents new events being enqueued while
         the server is torn down. Both the runner and the httpx client are
-        closed independently inside :meth:`_cleanup` so one failing cannot leak
-        the other.
+        closed independently inside `WecomCallbackAdapter._cleanup` so one
+        failing cannot leak the other.
 
         Returns:
             None
@@ -381,9 +379,10 @@ class WecomCallbackAdapter(BasePlatformAdapter):
     async def _cleanup(self) -> None:
         """Tear down the aiohttp runner, site, application and httpx client.
 
-        Idempotent, so it is safe both on a failed :meth:`connect` and on
-        :meth:`disconnect`. Each resource is nulled as it goes so a partially
-        constructed server never keeps a stale reference alive.
+        Idempotent, so it is safe both after a failed
+        `WecomCallbackAdapter.connect` and during
+        `WecomCallbackAdapter.disconnect`. Each resource is nulled as it goes so
+        a partially constructed server never keeps a stale reference alive.
 
         Returns:
             None
@@ -453,7 +452,8 @@ class WecomCallbackAdapter(BasePlatformAdapter):
                     # errors fall through and are reported as a send failure.
                     logger.warning(
                         "[WecomCallback] Token rejected for app '%s' (errcode=%s), refreshing",
-                        app.get("name", "default"), errcode,
+                        app.get("name", "default"),
+                        errcode,
                     )
                     self._access_tokens.pop(app["name"], None)
                     continue
@@ -462,7 +462,7 @@ class WecomCallbackAdapter(BasePlatformAdapter):
                 return SendResult(
                     success=True,
                     message_id=str(data.get("msgid", "")),
-                    raw_response=data,
+                    raw=data,
                 )
             return SendResult(success=False, error="send failed after token refresh")
         except Exception as exc:
@@ -472,9 +472,9 @@ class WecomCallbackAdapter(BasePlatformAdapter):
         """Pick the app that should deliver a reply to ``chat_id``.
 
         Uses the routing table filled in while handling inbound callbacks. A
-        legacy bare user id with no corp prefix is resolved by looking for a
-        unique ``*:user_id`` match. When nothing is known the first configured
-        app is used, which is correct for all single-app deployments.
+        bare user id with no corp prefix is resolved by looking for a unique
+        ``*:user_id`` match. When nothing is known the first configured app is
+        used, which is correct for all single-app deployments.
 
         Args:
             chat_id: Scoped chat id (``corp_id:user_id``) or bare ``user_id``.
@@ -529,10 +529,10 @@ class WecomCallbackAdapter(BasePlatformAdapter):
     async def _handle_verify(self, request: web.Request) -> web.Response:
         """GET callback path -- WeCom's URL-verification handshake.
 
-        WeCom sends ``msg_signature``, ``timestamp``, ``nonce`` and an
-        encrypted ``echostr`` as query parameters. Each configured app's crypto
-        helper is tried in turn until one verifies and decrypts ``echostr``;
-        that plaintext is returned verbatim, which proves ownership of the URL.
+        WeCom sends ``msg_signature``, ``timestamp``, ``nonce`` and an encrypted
+        ``echostr`` as query parameters. Each configured app's crypto helper is
+        tried in turn until one verifies and decrypts ``echostr``; that
+        plaintext is returned verbatim, which proves ownership of the URL.
 
         Args:
             request: The aiohttp request carrying the handshake query params.
@@ -559,12 +559,12 @@ class WecomCallbackAdapter(BasePlatformAdapter):
 
         Reads the body after an explicit size guard, then walks the configured
         apps attempting to verify and decrypt it. The first app whose signature
-        verifies wins; its plaintext is converted to a
-        :class:`MessageEvent`, deduplicated, and enqueued. The handler records
-        which app the sender belongs to before returning, so the reply can be
-        routed later. The callback is acknowledged with ``success``
-        immediately regardless of downstream processing, because WeCom retries
-        on any non-2xx or slow response.
+        verifies wins; its plaintext is converted to a `MessageEvent`,
+        deduplicated, and enqueued. The handler records which app the sender
+        belongs to before returning, so the reply can be routed later. The
+        callback is acknowledged with ``success`` immediately regardless of
+        downstream processing, because WeCom retries on any non-2xx or slow
+        response.
 
         Args:
             request: The aiohttp request with the encrypted XML body.
@@ -589,7 +589,11 @@ class WecomCallbackAdapter(BasePlatformAdapter):
         for app in self._apps:
             try:
                 decrypted = self._decrypt_request(
-                    app, body, msg_signature, timestamp, nonce,
+                    app,
+                    body,
+                    msg_signature,
+                    timestamp,
+                    nonce,
                 )
                 event = self._build_event(app, decrypted)
                 if event is not None:
@@ -614,7 +618,8 @@ class WecomCallbackAdapter(BasePlatformAdapter):
                     # right agent id and access token.
                     if event.source and event.source.user_id:
                         map_key = self._user_app_key(
-                            str(app.get("corp_id") or ""), event.source.user_id,
+                            str(app.get("corp_id") or ""),
+                            event.source.user_id,
                         )
                         self._user_app_map[map_key] = app["name"]
                     await self._message_queue.put(event)
@@ -633,7 +638,7 @@ class WecomCallbackAdapter(BasePlatformAdapter):
     async def _poll_loop(self) -> None:
         """Drain the inbound queue and dispatch each event to the gateway.
 
-        Runs until cancelled. Each dequeued :class:`MessageEvent` is handed to
+        Runs until cancelled. Each dequeued `MessageEvent` is handed to
         ``handle_message`` in a tracked background task so a slow agent turn
         cannot stall the queue and cause WeCom to retry the callback.
 
@@ -654,8 +659,12 @@ class WecomCallbackAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
 
     def _decrypt_request(
-        self, app: Dict[str, Any], body: str,
-        msg_signature: str, timestamp: str, nonce: str,
+        self,
+        app: Dict[str, Any],
+        body: str,
+        msg_signature: str,
+        timestamp: str,
+        nonce: str,
     ) -> str:
         """Parse the envelope and decrypt its ``Encrypt`` child.
 
@@ -682,14 +691,14 @@ class WecomCallbackAdapter(BasePlatformAdapter):
         return crypt.decrypt(msg_signature, timestamp, nonce, encrypt).decode("utf-8")
 
     def _build_event(self, app: Dict[str, Any], xml_text: str) -> Optional[MessageEvent]:
-        """Convert decrypted WeCom XML into an Encre :class:`MessageEvent`.
+        """Convert decrypted WeCom XML into an Encre `MessageEvent`.
 
         Lifecycle callbacks such as ``enter_agent`` and ``subscribe`` carry no
         content; they are acknowledged silently by returning ``None``. Only
-        ``text`` and ``event`` message types are materialised, everything else
-        is ignored. When WeCom omits a message id (common for event messages)
-        one is synthesised from the sender and create time so deduplication
-        still has a stable key.
+        ``text`` and ``event`` message types are materialised, everything else is
+        ignored. When WeCom omits a message id (common for event messages) one
+        is synthesised from the sender and create time so deduplication still
+        has a stable key.
 
         Args:
             app: The app dict that received the message; supplies the corp id
@@ -697,8 +706,8 @@ class WecomCallbackAdapter(BasePlatformAdapter):
             xml_text: The decrypted XML plaintext.
 
         Returns:
-            Optional[MessageEvent]: The constructed event, or ``None`` when
-            the message should be acknowledged but ignored.
+            Optional[MessageEvent]: The constructed event, or ``None`` when the
+            message should be acknowledged but ignored.
         """
         root = ET.fromstring(xml_text)
         msg_type = (root.findtext("MsgType") or "").lower()
@@ -716,10 +725,7 @@ class WecomCallbackAdapter(BasePlatformAdapter):
         content = root.findtext("Content", default="").strip()
         if not content and msg_type == "event":
             content = "/start"
-        msg_id = (
-            root.findtext("MsgId")
-            or f"{user_id}:{root.findtext('CreateTime', default='0')}"
-        )
+        msg_id = root.findtext("MsgId") or f"{user_id}:{root.findtext('CreateTime', default='0')}"
         source = self.build_source(
             chat_id=scoped_chat_id,
             chat_name=user_id,
@@ -739,8 +745,8 @@ class WecomCallbackAdapter(BasePlatformAdapter):
         """Build a crypto helper bound to one app's credentials.
 
         A fresh instance is created per callback rather than cached because
-        construction is cheap (one base64 decode) and the object holds no
-        state that would benefit from reuse.
+        construction is cheap (one base64 decode) and the object holds no state
+        that would benefit from reuse.
 
         Args:
             app: The app dict holding ``token``, ``encoding_aes_key`` and
@@ -778,9 +784,9 @@ class WecomCallbackAdapter(BasePlatformAdapter):
     async def _get_access_token(self, app: Dict[str, Any]) -> str:
         """Return a valid access token for ``app``, refreshing a stale one.
 
-        Reads the in-memory cache first. A cached token expiring within the
-        next 60 seconds is treated as stale so the send path never presents a
-        token WeCom is about to reject.
+        Reads the in-memory cache first. A cached token expiring within the next
+        60 seconds is treated as stale so the send path never presents a token
+        WeCom is about to reject.
 
         Args:
             app: The app dict whose token is requested.
@@ -799,8 +805,8 @@ class WecomCallbackAdapter(BasePlatformAdapter):
 
         The token is cached keyed by app name with an absolute expiry so
         concurrent senders reuse one fetch. The 60-second margin in
-        :meth:`_get_access_token` plus this cache is what keeps outbound sends
-        free of per-message authentication round trips.
+        `WecomCallbackAdapter._get_access_token` plus this cache is what keeps
+        outbound sends free of per-message authentication round trips.
 
         Args:
             app: The app dict providing ``corp_id`` and ``corp_secret``.

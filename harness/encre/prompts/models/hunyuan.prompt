@@ -1,7 +1,0 @@
-## Operational Guidance
-
-### Tool Use Discipline
-
-- **Describing instead of calling.** When an action is stated, the call must be in the same response.
-- **Assumed structure.** Confirm paths and symbols with `grep` / `glob` rather than inferring them from naming conventions.
-- **Retried identical failures.** A second attempt changes something material — argument, tool, or approach.

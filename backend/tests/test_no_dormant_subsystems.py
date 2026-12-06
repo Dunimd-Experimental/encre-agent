@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,17 +23,17 @@
 
 from __future__ import annotations
 
-"""Anti-dormancy guards for the wired subsystems (Task 5.1).
+"""Anti-dormancy guards for the wired subsystems.
 
-The 0.5.0 refactor delivered several subsystems that had passing unit tests but
-**no production caller**: the layered memory store was never recalled from, and
-the learned safety-policy reflow was never instantiated.  Both were fixed by
-wiring them into the runtime (Tasks 1-4).  These tests exist so the same class
-of defect cannot silently return: they assert the *production* call sites, not
-the units' own behaviour.
-They are deliberately source-level where a behavioural assertion cannot express
-"this is reached from the running loop": a subsystem can be fully functional and
-still be dead code, and only the call graph can tell the difference.
+These tests assert the *production* call sites, not the units' own behaviour,
+so a subsystem that is fully functional but has no caller cannot silently
+become dead code. The guards cover the layered memory store (recall and
+ingestion) and the learned safety-policy reflow (instantiation, dispatch and
+startup refresh).
+They are deliberately source-level where a behavioural assertion cannot
+express "this is reached from the running loop": a subsystem can be fully
+functional and still be dead code, and only the call graph can tell the
+difference.
 """
 
 import re
@@ -91,10 +91,10 @@ def test_recall_engine_has_a_production_caller():
 
 
 def test_prompt_path_uses_recall_not_the_legacy_facade():
-    """The system prompt is enriched by recall, never by the legacy facade."""
+    """The system prompt is enriched by recall, not by the facade's retrieval path."""
     prompt_phase = (_HARNESS / "loop" / "phases" / "prompt.py").read_text(encoding="utf-8")
     assert "build_recall_prompt(" in prompt_phase
-    # The old dual-track entry point must be gone entirely.
+    # The dual-track entry point must not appear in the prompt phase.
     assert "build_memory_prompt" not in prompt_phase
 
 
@@ -168,11 +168,11 @@ def test_reflow_restores_policies_at_startup():
     )
 
 
-# ---- No dual-track remnants ----
+# ---- No parallel retrieval path ----
 
 
 def test_no_legacy_memory_retrieval_calls_remain():
-    """Nothing in production calls the removed facade retrieval methods."""
+    """None of these retrieval methods are called anywhere in production code."""
     for needle in (
         "build_memory_prompt(",
         "memory_system.search(",
@@ -188,9 +188,9 @@ def test_no_legacy_memory_retrieval_calls_remain():
 def test_store_and_facade_are_distinct_stores_not_two_of_the_same():
     """The facade owns ``.md`` files; the layer store owns ``layers/`` records.
 
-    This is the invariant that makes "one store per kind of memory" true: they
+    This is the invariant that keeps "one store per kind of memory" true: they
     must not share a directory, or the two would be two stores of the same
-    memories (the dual track the refactor removed).
+    memories.
     """
     assert MemoryLayerStore is not EncreMemorySystem
     assert not hasattr(MemoryLayerStore, "build_prompt")

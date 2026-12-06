@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -50,6 +50,19 @@ def _publish(
 
     Falls back to ``{"seed": kind}`` when no explicit payload is supplied and
     asserts that the bus accepted the event rather than rejecting it.
+
+    Args:
+        bus: The event bus to publish to.
+        kind: The event kind string.
+        session_id: The session id attached to the event.
+        payload: Optional payload; defaults to a seed dict keyed by kind.
+        refs: Optional reference ids attached to the event.
+
+    Returns:
+        LedgerEvent: The accepted event.
+
+    Raises:
+        AssertionError: If the bus rejects the publish.
     """
     event = bus.publish(
         kind,
@@ -65,7 +78,12 @@ class TestSequencingAndIdentity:
     """Sequence numbers climb monotonically and event ids stay unique."""
 
     def test_seq_increments_from_one(self):
-        """Publishes receive seq values 1, 2, 3 in the order they were sent."""
+        """Publishes receive seq values 1, 2, 3 in the order they were sent.
+
+        Raises:
+            AssertionError: If sequence numbers are not monotonic from one or the
+            event shape is wrong.
+        """
         bus = EventSourcedBus("no-persist")  # in-memory bus with no ledger file
         e1 = _publish(bus, "turn_started")
         e2 = _publish(bus, "state_changed")
@@ -76,7 +94,11 @@ class TestSequencingAndIdentity:
         assert e3.session_id == ""
 
     def test_event_ids_are_unique(self):
-        """Twenty distinct events yield twenty distinct non-empty ids."""
+        """Twenty distinct events yield twenty distinct non-empty ids.
+
+        Raises:
+            AssertionError: If event ids are duplicated or empty.
+        """
         bus = EventSourcedBus("no-persist")
         ids = {_publish(bus, f"kind-{i}").event_id for i in range(20)}
         assert len(ids) == 20
@@ -87,7 +109,14 @@ class TestPersistenceAndReplay:
     """Encrypted on-disk persistence round-trips and replay is idempotent."""
 
     def test_replay_round_trip_after_fresh_bus(self, tmp_path: Path):
-        """A new bus over the same ledger file reads the flushed events back."""
+        """A new bus over the same ledger file reads the flushed events back.
+
+        Args:
+            tmp_path: Pytest temporary directory for the ledger file.
+
+        Raises:
+            AssertionError: If a fresh bus does not replay the flushed events.
+        """
         path = tmp_path / "ledger" / "events.jsonl"
         bus = EventSourcedBus("persist", ledger_path=path)
         e1 = _publish(bus, "turn_started", session_id="session-A")
@@ -107,7 +136,14 @@ class TestPersistenceAndReplay:
         assert fresh.replay("session-B")[0].event_id == e3.event_id
 
     def test_ledger_is_encrypted_at_rest(self, tmp_path: Path):
-        """Neither the kind nor the payload plaintext appears in the raw file."""
+        """Neither the kind nor the payload plaintext appears in the raw file.
+
+        Args:
+            tmp_path: Pytest temporary directory for the ledger file.
+
+        Raises:
+            AssertionError: If the raw ledger contains plaintext event data.
+        """
         path = tmp_path / "ledger" / "events.jsonl"
         bus = EventSourcedBus("persist", ledger_path=path)
         _publish(bus, "secret_kind", session_id="s", payload={"token": "plaintext-marker"})
@@ -117,7 +153,14 @@ class TestPersistenceAndReplay:
         assert "plaintext-marker" not in raw
 
     def test_replay_is_idempotent(self, tmp_path: Path):
-        """Repeated replays return the same events without publishing anything."""
+        """Repeated replays return the same events without publishing anything.
+
+        Args:
+            tmp_path: Pytest temporary directory for the ledger file.
+
+        Raises:
+            AssertionError: If replays differ or a replay publishes new events.
+        """
         path = tmp_path / "ledger" / "events.jsonl"
         bus = EventSourcedBus("persist", ledger_path=path)
         for i in range(5):
@@ -133,7 +176,15 @@ class TestPersistenceAndReplay:
         assert fresh.count == 0
 
     def test_flush_batch_buffers_until_flush(self, tmp_path: Path):
-        """Batched events stay in memory until flush() writes them to disk."""
+        """Batched events stay in memory until flush() writes them to disk.
+
+        Args:
+            tmp_path: Pytest temporary directory for the ledger file.
+
+        Raises:
+            AssertionError: If batched events hit disk before flush or the batch
+            is not written on flush.
+        """
         path = tmp_path / "ledger" / "events.jsonl"
         bus = EventSourcedBus("batch", ledger_path=path, flush_batch=100)
         _publish(bus, "a", session_id="s")
@@ -145,7 +196,14 @@ class TestPersistenceAndReplay:
         assert [ev.kind for ev in fresh.replay("s")] == ["a", "b"]
 
     async def test_aflush_writes_without_blocking(self, tmp_path: Path):
-        """The async flush writes the buffered event without blocking."""
+        """The async flush writes the buffered event without blocking.
+
+        Args:
+            tmp_path: Pytest temporary directory for the ledger file.
+
+        Raises:
+            AssertionError: If aflush does not write the buffered event.
+        """
         path = tmp_path / "ledger" / "events.jsonl"
         bus = EventSourcedBus("aflush", ledger_path=path, flush_batch=100)
         _publish(bus, "a", session_id="s")
@@ -153,7 +211,14 @@ class TestPersistenceAndReplay:
         assert [rec["kind"] for rec in read_jsonl(path)] == ["a"]
 
     def test_persist_false_never_writes(self, tmp_path: Path):
-        """persist=False keeps the bus fully in memory; no file is created."""
+        """persist=False keeps the bus fully in memory; no file is created.
+
+        Args:
+            tmp_path: Pytest temporary directory for the ledger file.
+
+        Raises:
+            AssertionError: If a non-persisting bus writes a file.
+        """
         path = tmp_path / "ledger" / "events.jsonl"
         bus = EventSourcedBus("nopersist", ledger_path=path, persist=False)
         _publish(bus, "a", session_id="s")
@@ -162,7 +227,11 @@ class TestPersistenceAndReplay:
         assert EventSourcedBus("x", ledger_path=path).replay("s") == []
 
     def test_no_ledger_path_is_pure_memory(self):
-        """A bus with no ledger path is ephemeral: flush is a no-op, replay empty."""
+        """A bus with no ledger path is ephemeral: flush is a no-op, replay empty.
+
+        Raises:
+            AssertionError: If an ephemeral bus replays or persists events.
+        """
         bus = EventSourcedBus("mem")
         _publish(bus, "turn_started", session_id="s")
         bus.flush()  # no-op
@@ -173,7 +242,11 @@ class TestObserverIsolation:
     """A raising observer never blocks other observers or the publisher."""
 
     def test_sync_observer_raise_is_isolated(self):
-        """A throwing sync observer does not stop the next observer from running."""
+        """A throwing sync observer does not stop the next observer from running.
+
+        Raises:
+            AssertionError: If a raising observer blocks the collector or the publish.
+        """
         bus = EventSourcedBus("iso")
         seen: list[str] = []
 
@@ -192,7 +265,11 @@ class TestObserverIsolation:
         assert event is not None
 
     def test_wildcard_subscriber_receives_everything(self):
-        """A '*' subscription is delivered every published event."""
+        """A '*' subscription is delivered every published event.
+
+        Raises:
+            AssertionError: If the wildcard subscriber misses an event.
+        """
         bus = EventSourcedBus("iso")
         kinds: list[str] = []
         bus.subscribe("*", lambda ev: kinds.append(ev.kind))
@@ -201,7 +278,11 @@ class TestObserverIsolation:
         assert kinds == ["a", "b"]
 
     async def test_async_observer_raise_is_isolated(self):
-        """A raising async observer does not prevent later async observers."""
+        """A raising async observer does not prevent later async observers.
+
+        Raises:
+            AssertionError: If a raising async observer blocks the collector.
+        """
         bus = EventSourcedBus("iso")
         received: list[int] = []
 
@@ -224,7 +305,11 @@ class TestEmitPhaseSemantics:
     """emit keeps phase-hook behaviour: last non-None result, isolated failures."""
 
     async def test_emit_returns_last_non_none(self):
-        """emit returns the last non-None handler result, ignoring earlier Nones."""
+        """emit returns the last non-None handler result, ignoring earlier Nones.
+
+        Raises:
+            AssertionError: If emit does not aggregate to the last non-None result.
+        """
         bus = EventSourcedBus("phases")
 
         async def none_handler(**kw):
@@ -246,7 +331,11 @@ class TestEmitPhaseSemantics:
         assert result == {"b": 2}
 
     async def test_emit_isolates_raising_handler(self):
-        """A raising handler is swallowed so later handlers still run."""
+        """A raising handler is swallowed so later handlers still run.
+
+        Raises:
+            AssertionError: If a raising handler blocks later handlers.
+        """
         bus = EventSourcedBus("phases")
         calls: list[str] = []
 
@@ -267,7 +356,14 @@ class TestEmitPhaseSemantics:
         assert calls == ["boom", "after"]
 
     async def test_emit_records_phase_on_ledger(self, tmp_path: Path):
-        """emit() appends a phase:<name> event that replay can read back."""
+        """emit() appends a phase:<name> event that replay can read back.
+
+        Args:
+            tmp_path: Pytest temporary directory for the ledger file.
+
+        Raises:
+            AssertionError: If the phase event is not recorded on the ledger.
+        """
         path = tmp_path / "ledger" / "events.jsonl"
         bus = EventSourcedBus("phases", ledger_path=path)
 
@@ -282,7 +378,11 @@ class TestEmitPhaseSemantics:
         assert [ev.kind for ev in fresh.replay("")] == ["phase:pre_model_request"]
 
     async def test_has_listeners(self):
-        """has_listeners reflects on/off registration state."""
+        """has_listeners reflects on/off registration state.
+
+        Raises:
+            AssertionError: If has_listeners does not track registration state.
+        """
         bus = EventSourcedBus("phases")
 
         async def h(**kw):
@@ -300,7 +400,14 @@ class TestProjection:
     """project folds replayed events into the documented read-model shape."""
 
     def test_project_counts(self, tmp_path: Path):
-        """The projection counts events, kinds, turns, and tool calls per session."""
+        """The projection counts events, kinds, turns, and tool calls per session.
+
+        Args:
+            tmp_path: Pytest temporary directory for the ledger file.
+
+        Raises:
+            AssertionError: If the projection does not count the session's events.
+        """
         path = tmp_path / "ledger" / "events.jsonl"
         bus = EventSourcedBus("proj", ledger_path=path)
         _publish(bus, "turn_started", session_id="sess-A")
@@ -325,7 +432,14 @@ class TestProjection:
         assert sorted(proj["tool_calls"]) == ["call_1", "call_2"]
 
     def test_project_empty_session(self, tmp_path: Path):
-        """Projecting an unknown session yields the empty read-model shape."""
+        """Projecting an unknown session yields the empty read-model shape.
+
+        Args:
+            tmp_path: Pytest temporary directory for the ledger file.
+
+        Raises:
+            AssertionError: If the empty projection is not the documented shape.
+        """
         path = tmp_path / "ledger" / "events.jsonl"
         EventSourcedBus("proj", ledger_path=path).flush()
         proj = EventSourcedBus("proj", ledger_path=path).project("ghost")
@@ -343,7 +457,14 @@ class TestSerialisationFallback:
     """Non-JSON payload values degrade safely without raising."""
 
     def test_unsafe_payload_degrades_without_raising(self, tmp_path: Path):
-        """A non-serialisable payload value becomes its repr string on replay."""
+        """A non-serialisable payload value becomes its repr string on replay.
+
+        Args:
+            tmp_path: Pytest temporary directory for the ledger file.
+
+        Raises:
+            AssertionError: If the payload does not degrade to a repr string.
+        """
         path = tmp_path / "ledger" / "events.jsonl"
         bus = EventSourcedBus("fallback", ledger_path=path)
         bus.publish("opaque", session_id="s", payload={"marker": object(), "ok": 1})
@@ -358,7 +479,14 @@ class TestSerialisationFallback:
         assert "object at 0x" in payload["marker"]
 
     def test_nested_unsafe_value_degrades(self, tmp_path: Path):
-        """Serialisation fallback works for values nested inside lists."""
+        """Serialisation fallback works for values nested inside lists.
+
+        Args:
+            tmp_path: Pytest temporary directory for the ledger file.
+
+        Raises:
+            AssertionError: If a nested non-serialisable value does not degrade.
+        """
         path = tmp_path / "ledger" / "events.jsonl"
         bus = EventSourcedBus("fallback", ledger_path=path)
         bus.publish("nested", session_id="s", payload={"l": [{1, 2, 3}, "x"]})
@@ -372,7 +500,14 @@ class TestClosedBus:
     """close() refuses new events; replay/projection keep working."""
 
     def test_close_then_publish_returns_none(self, tmp_path: Path):
-        """A closed bus rejects new publishes while preserving existing records."""
+        """A closed bus rejects new publishes while preserving existing records.
+
+        Args:
+            tmp_path: Pytest temporary directory for the ledger file.
+
+        Raises:
+            AssertionError: If a closed bus accepts a publish or drops records.
+        """
         path = tmp_path / "ledger" / "events.jsonl"
         bus = EventSourcedBus("close", ledger_path=path)
         _publish(bus, "turn_started", session_id="s")
@@ -383,7 +518,11 @@ class TestClosedBus:
         assert len(read_jsonl(path)) == 1
 
     async def test_close_blocks_emit(self):
-        """emit() on a closed bus returns None without invoking any handler."""
+        """emit() on a closed bus returns None without invoking any handler.
+
+        Raises:
+            AssertionError: If emit invokes a handler or returns a non-None value.
+        """
         bus = EventSourcedBus("close")
 
         async def h(**kw):
@@ -397,7 +536,14 @@ class TestClosedBus:
         assert bus.count == 0
 
     def test_close_forces_flush(self, tmp_path: Path):
-        """close() drains the batch buffer so no event is lost."""
+        """close() drains the batch buffer so no event is lost.
+
+        Args:
+            tmp_path: Pytest temporary directory for the ledger file.
+
+        Raises:
+            AssertionError: If close does not drain the batch buffer.
+        """
         path = tmp_path / "ledger" / "events.jsonl"
         bus = EventSourcedBus("close", ledger_path=path, flush_batch=100)
         _publish(bus, "turn_started", session_id="s")

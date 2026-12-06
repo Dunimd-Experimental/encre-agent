@@ -1,25 +1,21 @@
-# ea-skill-byted-mediakit-video
+# Byted MediaKit Video
 
-EA (Encre Agent) system-default skill package.
+Video processing through Volcengine AI MediaKit's `mediakit-cli` — quality enhancement, video understanding, subtitle erasure, and more.
 
-| Field | Value |
-| --- | --- |
-| Skill | `byted-mediakit-video` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+Exposes the `video` domain of `mediakit-cli`. The tools are: `analyze-video-highlights`, `analyze-video-storyline`, `asr-subtitles`, `enhance-video`, `enhance-video-generative`, `erase-video-subtitle`, `erase-video-subtitle-pro`, `generate-highlights-microdrama`, `generate-highlights-minigame`, `matte-greenscreen-video`, `matte-portrait-video`, `probe-video-metadata`, `segment-scenes`, `video-ocr`.
 
-```
-ea-skill-byted-mediakit-video/
-  pyproject.toml
-  ea_skill_byted_mediakit_video/
-    __init__.py
-    plugin.py
-    skills/
-      byted-mediakit-video/   # SKILL.md + references/assets
-```
+Before starting, the skill requires reading `./reference/shared.md`, which covers prerequisite checks, the async task mechanism, result queries, and shared rules (e.g. `client_token` ≤ 64 chars, `query-task` polling for cloud operations).
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it when the user needs MediaKit CLI capabilities in the video domain — enhance video quality, analyze highlights/storyline, generate subtitles via ASR, erase subtitles, segment scenes, video OCR, or greenscreen/portrait matting. Read `reference/shared.md` first, then call the appropriate `mediakit-cli video <tool>`.
+
+## Configuration
+
+Requires `mediakit-cli` installed and authenticated (see `byted-mediakit-shared`).
+
+## Requirements
+
+Bundled with Encre Agent; requires `mediakit-cli` and Volcengine credentials.

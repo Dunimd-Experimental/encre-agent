@@ -27,9 +27,10 @@ mirrors at activation time (engine compatibility range, core activation
 tier, lucide icon, engine-side danger levels), while ``get_tools`` /
 ``get_skills`` keep the code side of the dual track.
 """
+
 from pathlib import Path
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 
 _PKG_DIR = Path(__file__).resolve().parent
 _SKILL_PATH = _PKG_DIR / "skills" / "tool-grep.md"
@@ -56,7 +57,7 @@ def _load_skill_md(path: Path) -> dict:
                 if not sep:
                     continue
                 meta[key.strip()] = value.strip()
-            body = "\n".join(lines[end + 1:]).lstrip("\n")
+            body = "\n".join(lines[end + 1 :]).lstrip("\n")
     meta["hidden"] = str(meta.get("hidden", "")).lower() in ("true", "1", "yes")
     meta["body"] = body
     return meta
@@ -66,7 +67,7 @@ class _GrepPlugin(EncrePlugin):
     manifest = PluginManifest(
         name="ea-tool-grep",
         display_name="Grep",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: ripgrep-powered content search.",
         icon="text-search",
         author="Dunimd Team <dunimd@outlook.com>",
@@ -95,7 +96,11 @@ class _GrepPlugin(EncrePlugin):
 
     def get_skills(self) -> list:
         """Expose the bundled tool-grep usage skill (hidden, inline context)."""
-        from encre.skills.types import BundledSkillDefinition, SkillContext, SkillSource
+        from encre.pluginapi.system import (
+            BundledSkillDefinition,
+            SkillContext,
+            SkillSource,
+        )
 
         if not _SKILL_PATH.is_file():
             return []

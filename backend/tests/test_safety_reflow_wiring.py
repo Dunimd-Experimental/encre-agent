@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,21 +25,20 @@ from __future__ import annotations
 
 """Runtime wiring of the behaviour -> safety-policy reflow (Task 4.1-4.3).
 
-The unit-level invariants of :mod:`encre.safety_policy` are covered by
-``test_security_policy_reflow.py``.  This module exercises the **wired** path
+The unit-level invariants of :mod:`encre.safety.policy` are covered by
+``test_security_policy_reflow.py``. This module exercises the **wired** path
 instead: the real :class:`~encre.loop.wiring._LoopWiringMixin` builds the real
-:class:`~encre.safety_policy.EncreSafetyPolicyReflow` on the real event
+:class:`~encre.safety.policy.EncreSafetyPolicyReflow` on the real event
 backbone, and the real turn-tail hook in
-:class:`~encre.loop.phases.end_of_turn.PhaseEndOfTurnMixin` drives it.  No
+:class:`~encre.loop.phases.end_of_turn.PhaseEndOfTurnMixin` drives it. No
 reflow, learner, bus or engine is mocked.
 
 Covered invariants:
 
 1. a correction recorded through the real feedback learner is compiled,
-   persisted (encrypted) and pushed into the Rust engine by the turn-tail
-   hook;
-2. the hook is a no-op when the learner's record count did not change, and
-   runs again as soon as a new correction arrives;
+   persisted (encrypted) and pushed into the Rust engine by the turn-tail hook;
+2. the hook is a no-op when the learner's record count did not change, and runs
+   again as soon as a new correction arrives;
 3. a reflow that raises (compile or sync) never propagates out of the hook and
    the turn teardown still completes;
 4. an escalation preference stays ``ask`` end-to-end -- never ``allow``;
@@ -64,7 +63,7 @@ from encre.improve.feedback.learner import EncreFeedbackLearner
 from encre.loop import EncreLoop
 from encre.loop.turn_ctx import TurnContext
 from encre.safety import EncreSafetyEngine
-from encre.safety_policy import EncreSafetyPolicyReflow
+from encre.safety.policy import EncreSafetyPolicyReflow
 from encre.session import EncreSession
 
 try:
@@ -107,9 +106,9 @@ def policy_path(tmp_path, monkeypatch):
     """Return the policy path the *real* data-dir resolver produces under ``tmp_path``.
 
     The wiring constructs the reflow without an explicit ``storage_path``, so
-    only the data root is redirected (``ENCRE_DATA_DIR``) -- the resolver
-    itself is left in place so a regression in how the storage path is
-    *computed* fails here instead of being masked by a patched-out resolver.
+    only the data root is redirected (``ENCRE_DATA_DIR``) -- the resolver itself
+    is left in place so a regression in how the storage path is *computed* fails
+    here instead of being masked by a patched-out resolver.
 
     Returns:
         The path the wired reflow must persist its policy document to.
@@ -269,7 +268,7 @@ async def test_failing_reflow_does_not_break_turn_teardown(
     )
     loop._policy_reflow = _boom_reflow(loop.feedback, policy_path, stage)
     # The rollback store is a process-global data-tree path; it is stubbed so
-    # this test never writes outside tmp_path.  The assertion below is about
+    # this test never writes outside tmp_path. The assertion below is about
     # teardown *reaching* the commit step past the failing hook.
     loop.rollback = MagicMock()
 

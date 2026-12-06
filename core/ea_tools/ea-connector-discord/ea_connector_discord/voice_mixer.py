@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -24,18 +24,18 @@
 from __future__ import annotations
 
 """
-Continuous PCM audio mixer for Discord voice channels.
+Software PCM mixer that lets one Discord voice connection carry multiple streams.
 
-discord.py ships no audio mixer: ``VoiceClient.play()`` accepts exactly one
+discord.py has no audio mixer: ``VoiceClient.play()`` accepts exactly one
 :class:`discord.AudioSource` and raises ``ClientException`` if called while
-already playing.  One opus stream per voice connection, one source feeding it.
+already playing -- one opus stream per voice connection, one source feeding it.
 
-This module adds software mixing *upstream* of that single stream.  A
-:class:`VoiceMixer` is itself a ``discord.AudioSource`` that discord.py polls
-every 20 ms through :meth:`VoiceMixer.read`.  Internally it sums the 20 ms PCM
-frames of any number of child sources, clamps to int16 range, and returns one
-blended frame.  discord.py never sees that several streams were combined
-underneath; it simply encodes and sends the single mixed frame.
+This module mixes audio *upstream* of that single stream.  A :class:`VoiceMixer`
+is itself a ``discord.AudioSource`` that discord.py polls every 20 ms through
+:meth:`VoiceMixer.read`.  Each poll it sums the 20 ms PCM frames of every live
+child source, clamps the result to int16 range, and returns one blended frame.
+discord.py never sees that several streams were combined underneath; it simply
+encodes and sends the single mixed frame.
 
 That gives one voice connection, at the same time:
 
@@ -66,9 +66,8 @@ The mixer never touches the inbound receive path: it only produces the bot's
 decodes incoming SSRCs only, so mixer output cannot echo back into
 transcription.
 
-Attribution: inspired by the Hermes Agent project
-(https://github.com/NousResearch/hermes-agent.git).  Thanks to Hermes Agent for
-the inspiration on this module.
+Attribution: this module was inspired by the Hermes Agent project
+(https://github.com/NousResearch/hermes-agent.git).
 
 Public API: :class:`VoiceMixer`, :class:`MixerChild`, :func:`decode_to_pcm`,
 :func:`synth_ambient_pcm`, and the frame-geometry constants.
@@ -78,9 +77,9 @@ import logging
 import threading
 from typing import TYPE_CHECKING, List, Optional
 
-from encre.tools._encoding import decode_bytes
+from encre.pluginapi.encoding import decode_bytes
 
-if TYPE_CHECKING:  # numpy is an optional ("voice" extra) dep -- never import at runtime top-level
+if TYPE_CHECKING:  # numpy is optional ("voice" extra); never import it at runtime top level
     import numpy as np
 
 logger = logging.getLogger(__name__)
@@ -89,12 +88,12 @@ logger = logging.getLogger(__name__)
 def _require_numpy():
     """Import numpy lazily and return the module.
 
-    numpy ships in the optional ``voice`` extra, not in the base install, so
-    this module must import cleanly without it (the Discord adapter imports this
-    file unconditionally).  Callers that actually mix audio call this instead;
-    when the voice extra is absent they get a clear error at the point of use
-    rather than a top-level ``ImportError`` that would break the whole adapter
-    import.
+    numpy belongs to the optional ``voice`` extra rather than the base install,
+    so this module must import cleanly without it (the Discord adapter imports
+    this file unconditionally).  Callers that actually mix audio call this
+    helper; when the voice extra is absent they get a clear error at the point
+    of use instead of a top-level ``ImportError`` that would break the whole
+    adapter import.
 
     Returns:
         Any: The imported ``numpy`` module.
@@ -102,17 +101,18 @@ def _require_numpy():
     Raises:
         ImportError: If numpy is not installed in the current environment.
     """
-    import numpy as np  # noqa: PLC0415 — intentional lazy import
+    import numpy as np  # noqa: PLC0415 — lazy import keeps numpy optional at runtime
+
     return np
 
 
-# Discord-native frame geometry (matches discord.opus.Encoder).
+# Discord-native frame geometry, matching ``discord.opus.Encoder``.
 SAMPLE_RATE = 48000
 CHANNELS = 2
-SAMPLE_WIDTH = 2                       # bytes per sample (s16)
+SAMPLE_WIDTH = 2  # bytes per sample (s16)
 FRAME_LENGTH_MS = 20
-SAMPLES_PER_FRAME = SAMPLE_RATE * FRAME_LENGTH_MS // 1000   # 960
-FRAME_SIZE = SAMPLES_PER_FRAME * CHANNELS * SAMPLE_WIDTH    # 3840 bytes
+SAMPLES_PER_FRAME = SAMPLE_RATE * FRAME_LENGTH_MS // 1000  # 960 samples per frame
+FRAME_SIZE = SAMPLES_PER_FRAME * CHANNELS * SAMPLE_WIDTH  # 3840 bytes per frame
 SILENCE_FRAME = b"\x00" * FRAME_SIZE
 
 
@@ -136,8 +136,15 @@ class MixerChild:
     """
 
     __slots__ = (
-        "name", "_pcm", "_pos", "loop", "gain",
-        "is_speech", "fade_frames", "_fade_done", "_finished",
+        "name",
+        "_pcm",
+        "_pos",
+        "loop",
+        "gain",
+        "is_speech",
+        "fade_frames",
+        "_fade_done",
+        "_finished",
     )
 
     def __init__(
@@ -162,16 +169,15 @@ class MixerChild:
             loop: Replay from the start when the buffer is exhausted instead of
                 finishing.
             gain: Linear multiplier applied to every frame returned.
-            is_speech: Whether this child counts as speech for ducking
-                purposes.
+            is_speech: Whether this child counts as speech for ducking purposes.
             fade_in_ms: Duration of a linear fade-in applied to the leading
                 frames so a loud child does not click on start.
 
         Returns:
             None.
         """
-        # Pad to a whole number of frames so looping is seamless and the final
-        # partial frame doesn't click.
+        # Zero-pad to a whole number of frames so looping is seamless and a
+        # trailing partial frame does not click at the wrap point.
         remainder = len(pcm) % FRAME_SIZE
         if remainder:
             pcm = pcm + b"\x00" * (FRAME_SIZE - remainder)
@@ -181,7 +187,7 @@ class MixerChild:
         self.loop = loop
         self.gain = float(gain)
         self.is_speech = is_speech
-        # Linear fade-in over N frames avoids a click when a loud child starts.
+        # Fade in over N frames to avoid a click when a loud child starts.
         self.fade_frames = max(0, fade_in_ms // FRAME_LENGTH_MS)
         self._fade_done = 0
         self._finished = False
@@ -219,7 +225,7 @@ class MixerChild:
                 return None
 
         np = _require_numpy()
-        chunk = self._pcm[self._pos:self._pos + FRAME_SIZE]
+        chunk = self._pcm[self._pos : self._pos + FRAME_SIZE]
         self._pos += FRAME_SIZE
         if len(chunk) < FRAME_SIZE:
             chunk = chunk + b"\x00" * (FRAME_SIZE - len(chunk))
@@ -257,8 +263,8 @@ class VoiceMixer:
         _speech_active: Whether at least one speech clip is currently live.
     """
 
-    # discord.AudioSource subclasses set is_opus()==False to receive PCM.
-    def is_opus(self) -> bool:  # pragma: no cover - trivial
+    # Non-opus sources (``is_opus()`` False) receive raw PCM frames to encode.
+    def is_opus(self) -> bool:  # pragma: no cover - always returns a constant
         """Return False so discord.py delivers raw PCM rather than opus.
 
         Returns:
@@ -297,17 +303,17 @@ class VoiceMixer:
         self._ambient_gain = float(ambient_gain)
         self._duck_gain = float(duck_gain)
         self._speech_gain = float(speech_gain)
-        # When speech ends, ramp the ambient back up over this many frames
-        # instead of jumping, so the bed swells back smoothly.
+        # After speech ends, ramp the ambient bed back up over this many frames
+        # instead of jumping, so it swells back smoothly.
         self._duck_release_frames = max(1, duck_release_ms // FRAME_LENGTH_MS)
         self._duck_release_left = 0
         self._closed = False
-        # Tracks whether speech is currently active, for external callers that
-        # want to avoid double-ducking or know when a reply is mid-flight.
+        # Whether speech is currently active; exposed via ``speech_active`` so
+        # callers can avoid double-ducking or know when a reply is mid-flight.
         self._speech_active = False
 
     # ------------------------------------------------------------------
-    # Ambient (idle / "thinking") bed
+    # Ambient bed (idle "thinking" loop)
     # ------------------------------------------------------------------
 
     def set_ambient(self, pcm: Optional[bytes], *, gain: Optional[float] = None) -> None:
@@ -331,8 +337,11 @@ class VoiceMixer:
                 self._ambient = None
                 return
             self._ambient = MixerChild(
-                "ambient", pcm, loop=True,
-                gain=self._effective_ambient_gain(), fade_in_ms=200,
+                "ambient",
+                pcm,
+                loop=True,
+                gain=self._effective_ambient_gain(),
+                fade_in_ms=200,
             )
 
     def _effective_ambient_gain(self) -> float:
@@ -349,11 +358,10 @@ class VoiceMixer:
         return self._duck_gain if self._speech_active else self._ambient_gain
 
     # ------------------------------------------------------------------
-    # Speech (TTS replies, verbal acks) layered over the ambient bed
+    # Speech layer (TTS replies, verbal acks) over the ambient bed
     # ------------------------------------------------------------------
 
-    def play_speech(self, pcm: bytes, *, gain: Optional[float] = None,
-                    fade_in_ms: int = 40) -> None:
+    def play_speech(self, pcm: bytes, *, gain: Optional[float] = None, fade_in_ms: int = 40) -> None:
         """Layer a one-shot speech clip over the ambient bed (ducks ambient).
 
         Appends the clip to the live speech list, marks speech active, cancels
@@ -372,9 +380,12 @@ class VoiceMixer:
             return
         with self._lock:
             child = MixerChild(
-                "speech", pcm, loop=False,
+                "speech",
+                pcm,
+                loop=False,
                 gain=self._speech_gain if gain is None else float(gain),
-                is_speech=True, fade_in_ms=fade_in_ms,
+                is_speech=True,
+                fade_in_ms=fade_in_ms,
             )
             self._speech.append(child)
             self._speech_active = True
@@ -420,7 +431,7 @@ class VoiceMixer:
         self._duck_release_left = self._duck_release_frames
 
     # ------------------------------------------------------------------
-    # AudioSource interface -- called from discord.py's sender thread
+    # AudioSource interface -- invoked from discord.py's sender thread
     # ------------------------------------------------------------------
 
     def read(self) -> bytes:
@@ -446,7 +457,8 @@ class VoiceMixer:
             np = _require_numpy()
             acc: "Optional[np.ndarray]" = None
 
-            # Speech children (drop exhausted ones; release duck when last ends)
+            # Mix speech children first; drop exhausted ones and release the
+            # duck when the last one ends.
             if self._speech:
                 still_live: List[MixerChild] = []
                 for child in self._speech:
@@ -459,15 +471,12 @@ class VoiceMixer:
                 if not self._speech and self._speech_active:
                     self._begin_duck_release_locked()
 
-            # Ambient bed -- ramp gain back up during duck-release.
+            # Mix the ambient bed, ramping its gain back up during duck release.
             if self._ambient is not None:
                 if self._duck_release_left > 0 and not self._speech_active:
                     self._duck_release_left -= 1
                     frac = 1.0 - (self._duck_release_left / self._duck_release_frames)
-                    self._ambient.gain = (
-                        self._duck_gain
-                        + (self._ambient_gain - self._duck_gain) * frac
-                    )
+                    self._ambient.gain = self._duck_gain + (self._ambient_gain - self._duck_gain) * frac
                 elif not self._speech_active and self._duck_release_left == 0:
                     self._ambient.gain = self._ambient_gain
                 amb = self._ambient.read_frame()
@@ -496,15 +505,16 @@ class VoiceMixer:
 
 
 # ----------------------------------------------------------------------
-# PCM helpers
+# PCM encode/decode helpers
 # ----------------------------------------------------------------------
+
 
 def decode_to_pcm(path: str, *, timeout: float = 30.0) -> Optional[bytes]:
     """Decode any audio file to 48 kHz / stereo / s16le PCM via ffmpeg.
 
     Invokes the system ``ffmpeg`` binary to transcode the input file into raw
-    PCM on stdout.  ffmpeg is already a hard requirement of the voice path
-    (see ``VoiceReceiver.pcm_to_wav``), so this relies on it being present.
+    PCM on stdout.  ffmpeg is already a hard requirement of the voice path (see
+    ``VoiceReceiver.pcm_to_wav``), so this relies on it being present.
 
     Args:
         path: Filesystem path of the source audio file.
@@ -519,11 +529,18 @@ def decode_to_pcm(path: str, *, timeout: float = 30.0) -> Optional[bytes]:
     try:
         proc = subprocess.run(
             [
-                "ffmpeg", "-y", "-loglevel", "error",
-                "-i", path,
-                "-f", "s16le",
-                "-ar", str(SAMPLE_RATE),
-                "-ac", str(CHANNELS),
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-i",
+                path,
+                "-f",
+                "s16le",
+                "-ar",
+                str(SAMPLE_RATE),
+                "-ac",
+                str(CHANNELS),
                 "pipe:1",
             ],
             capture_output=True,
@@ -536,7 +553,9 @@ def decode_to_pcm(path: str, *, timeout: float = 30.0) -> Optional[bytes]:
     if proc.returncode != 0:
         logger.warning(
             "ffmpeg decode failed for %s (rc=%d): %s",
-            path, proc.returncode, decode_bytes(proc.stderr or b"")[:200],
+            path,
+            proc.returncode,
+            decode_bytes(proc.stderr or b"")[:200],
         )
         return None
     return proc.stdout or None
@@ -546,9 +565,9 @@ def synth_ambient_pcm(seconds: float = 4.0) -> bytes:
     """Synthesise a subtle looping ambient bed (no asset file required).
 
     A soft, slowly-pulsing low pad: two detuned sine partials with a gentle
-    tremolo, plus a touch of filtered noise.  Designed to loop seamlessly
-    (whole number of cycles, zero-crossing endpoints) and to sit quietly under
-    speech.  Mono content is duplicated to stereo.
+    tremolo, plus a touch of filtered noise.  Designed to loop seamlessly (whole
+    number of cycles, zero-crossing endpoints) and to sit quietly under speech.
+    Mono content is duplicated to stereo.
 
     Args:
         seconds: Loop length in seconds; base frequencies are quantised to
@@ -561,8 +580,8 @@ def synth_ambient_pcm(seconds: float = 4.0) -> bytes:
     n = int(SAMPLE_RATE * seconds)
     t = np.arange(n, dtype=np.float64) / SAMPLE_RATE
 
-    # Choose base frequencies that complete whole cycles over the loop so the
-    # wrap point is click-free.
+    # Quantise the base frequencies to whole cycles across the loop so the wrap
+    # point is click-free.
     def _whole_cycle_freq(target: float) -> float:
         """Quantise *target* to a frequency with an integer number of cycles.
 
@@ -578,23 +597,20 @@ def synth_ambient_pcm(seconds: float = 4.0) -> bytes:
 
     f1 = _whole_cycle_freq(110.0)
     f2 = _whole_cycle_freq(110.5)
-    trem = _whole_cycle_freq(0.5)   # ~0.5 Hz tremolo
+    trem = _whole_cycle_freq(0.5)  # 0.5 Hz tremolo
 
-    pad = (
-        0.55 * np.sin(2 * np.pi * f1 * t)
-        + 0.45 * np.sin(2 * np.pi * f2 * t)
-    )
+    pad = 0.55 * np.sin(2 * np.pi * f1 * t) + 0.45 * np.sin(2 * np.pi * f2 * t)
     tremolo = 0.6 + 0.4 * (0.5 * (1 + np.sin(2 * np.pi * trem * t)))
     signal = pad * tremolo
 
-    # Smooth filtered noise for air, kept very low.
+    # Smooth, lightly filtered noise for air; kept very low so it stays subtle.
     rng = np.random.default_rng(7)
     noise = rng.standard_normal(n)
     kernel = np.ones(64) / 64.0
     noise = np.convolve(noise, kernel, mode="same")
     signal = signal + 0.08 * noise
 
-    # Normalise to a modest peak (mixer applies the real ambient gain on top).
+    # Normalise to a modest peak; the mixer applies the real ambient gain on top.
     peak = float(np.max(np.abs(signal))) or 1.0
     signal = (signal / peak) * 0.5
 

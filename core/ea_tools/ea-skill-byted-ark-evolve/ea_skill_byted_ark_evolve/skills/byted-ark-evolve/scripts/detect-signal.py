@@ -1,10 +1,35 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
 from __future__ import annotations
 
-"""Detect evolution signal candidates from user messages via Hook.
+"""Detect evolution signal candidates in user messages.
 
-Can be used as:
-1. PostToolUse hook - reads JSON from stdin, auto-records high-confidence signals
-2. Library - import detect_signals() for batch detection in scan-history.py
+The module serves two callers:
+
+1. A PostToolUse hook - it reads the hook JSON payload from stdin and
+   auto-records any high-confidence signal it finds.
+2. A library - other scripts import ``detect_signals()`` for batch scanning.
 """
 
 import json
@@ -12,6 +37,7 @@ import os
 import re
 import sys
 
+# Keep the standard streams on UTF-8 so the hook payload survives any locale.
 for stream in [sys.stdout, sys.stderr, sys.stdin]:
     if stream and hasattr(stream, "reconfigure") and stream.encoding != "utf-8":
         stream.reconfigure(encoding="utf-8")
@@ -20,7 +46,9 @@ from _workspace import resolve_workspace_root
 
 DEFAULT_DB_PATH = os.path.join(resolve_workspace_root(), "evolution-data/evolution.db")
 
-# ── Pattern  ──────────────────────────────────────────────
+# Regex table of signal cues. A signal type whose high_confidence patterns match
+# is recorded straight away, while a match on low_confidence patterns only marks
+# the signal as a candidate that still needs confirmation.
 
 PATTERNS = {
     "correction": {
@@ -117,7 +145,17 @@ PATTERNS = {
 
 
 def detect_signals(text):
-    """对文本做 pattern 匹配，返回候选信号列表。"""
+    """Match a user message against the signal pattern table.
+
+    Args:
+        text: Raw user message to scan.
+
+    Returns:
+        A list of candidate dicts, one per signal type that matched at least
+        one pattern. Each dict carries the signal type, the confidence level
+        ('high' when any high-confidence pattern matched, otherwise 'low'), the
+        matched patterns, and the high/low match counts.
+    """
     candidates = []
     for signal_type, patterns in PATTERNS.items():
         high_matches = []
@@ -143,7 +181,18 @@ def detect_signals(text):
 
 
 def auto_record(db_path, signal_type, raw_text, session_id, context):
-    """Write a signal directly to DB. Returns signal_id or None."""
+    """Insert a signal row directly into the DB and return its id.
+
+    Args:
+        db_path: Path to the evolution database file.
+        signal_type: One of the valid signal type values.
+        raw_text: The signal text, truncated to 500 characters.
+        session_id: The session that produced the signal.
+        context: Optional context string stored with the signal.
+
+    Returns:
+        The new signal id, or None when the database file is absent.
+    """
     if not os.path.exists(db_path):
         return None
     import sqlite3
@@ -164,7 +213,13 @@ def auto_record(db_path, signal_type, raw_text, session_id, context):
 
 
 def handle_hook_input():
-    """Read user message JSON from hook stdin and run detection."""
+    """Consume the hook payload on stdin and record the signals it implies.
+
+    The payload's newest user message is scanned; high-confidence signals are
+    stored automatically while everything else is reported as needing
+    confirmation. The result is emitted as an additionalContext block that the
+    agent picks up. Runs with nothing to say stay silent.
+    """
     try:
         raw = sys.stdin.read()
         if not raw.strip():

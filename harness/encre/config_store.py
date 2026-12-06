@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -38,8 +38,8 @@ config file" was not a model config file at all.
 
 Layout
 ------
-Every file below is individually encrypted (AES-256-GCM via
-:mod:`encre.crypto`) and holds exactly one responsibility:
+Every file below is written through the active ``StorePort`` (the product
+file store encrypts with AES-256-GCM) and holds exactly one responsibility:
 
 ======================  =====================================================
 ``config/models.json``  model endpoints, active model, fallback, slot budget
@@ -70,12 +70,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from encre.crypto import decrypt, encrypt
-from encre.paths import get_data_dir
-
-
 from encre.logging_config import get_logger
-
+from encre.paths import get_data_dir
+from encre.storage.io import read_text as read_stored_text, write_text as write_stored_text
 
 logger = get_logger(__name__)
 
@@ -88,6 +85,7 @@ __all__ = [
     "legacy_config_path",
     "legacy_settings_path",
     "load_config",
+    "load_group",
     "load_settings_file",
     "migrate_legacy",
     "overlay_view",
@@ -112,6 +110,8 @@ GROUP_FILES: dict[str, str] = {
     "mcp": "mcp.json",
     "ui": "ui.json",
     "runtime": "runtime.json",
+    "plugin_config": "plugin_config.json",
+    "hooks": "hooks.json",
 }
 
 #: Marker written into each file so a future reader can tell a split file
@@ -171,10 +171,18 @@ UI_SETTING_KEYS = frozenset({
     "shortcut_send_mode",
     "language",
     "language_preference",
-    "plan_mode_max_turns",
+    "sub_agent_language_preference",
+    "goal_mode_max_turns",
     "spec_mode_max_turns",
+    "task_complete_notify",
+    "prevent_sleep",
+    "branch_prefix",
+    "force_push",
+    "commit_message_instruction",
+    "worktree_isolation",
     "default_link_behavior",
     "auto_expand",
+    "tool_timeline_mode",
     "sub_agent_auto_open_view",
     "automation_auto_open_view",
     "startup_session_mode",
@@ -244,6 +252,11 @@ UI_SETTING_KEYS = frozenset({
     "browser_force_light_page",
     "browser_identity",
     "browser_history_limit",
+    "browser_autosave_credentials",
+    # Desktop renderer appearance + shell prefs (durable source of truth).
+    "theme",
+    "theme_skin",
+    "esd_sidebar_launcher",
     "device_context_enabled",
     "network_proxy_mode",
     "network_proxy_scheme",
@@ -252,6 +265,8 @@ UI_SETTING_KEYS = frozenset({
     "network_proxy_username",
     "network_proxy_password",
     "network_proxy_bypass",
+    # Auxiliary-panel home board layout (opaque JSON string from the renderer).
+    "assist_tiles",
 })
 
 #: Adapter fields are stored/transported flattened as ``adapter_<id>_<field>``
@@ -267,7 +282,14 @@ _BORROWED_KEYS = frozenset({"permission_settings"})
 #: read and write.  Keys absent from this map are passed through untouched.
 _UI_KEY_TYPES: dict[str, type] = {
     "auto_expand": bool,
-    "plan_mode_max_turns": int,
+    "tool_timeline_mode": str,
+    "task_complete_notify": bool,
+    "prevent_sleep": bool,
+    "branch_prefix": str,
+    "force_push": bool,
+    "commit_message_instruction": str,
+    "worktree_isolation": bool,
+    "goal_mode_max_turns": int,
     "spec_mode_max_turns": int,
     "sub_agent_auto_open_view": bool,
     "automation_auto_open_view": bool,
@@ -277,6 +299,8 @@ _UI_KEY_TYPES: dict[str, type] = {
     "model_pool_cooldown_ms": int,
     "model_pool_recycle_wait_ms": int,
     "model_pool_max_fallbacks": int,
+    "esd_sidebar_launcher": bool,
+    "browser_autosave_credentials": bool,
     "terminal_font_size": int,
     "terminal_cursor_blink": bool,
     "terminal_scrollback": int,
@@ -330,6 +354,7 @@ _GROUP_FIELDS: dict[str, frozenset[str]] = {
     "ui": UI_SETTING_KEYS,
     "adapters": frozenset({"adapter_configs"}),
     "mcp": frozenset({"mcp_servers"}),
+    "plugin_config": frozenset(),
 }
 
 
@@ -386,51 +411,27 @@ def is_legacy_config_path(path: str | os.PathLike[str] | None) -> bool:
 
 
 def _read_encrypted_json(path: Path) -> dict[str, Any] | None:
-    """Read and decode an encrypted JSON file, or ``None`` if unusable.
+    """Read and decode a config JSON file, or ``None`` if unusable.
 
-    Tolerates a plaintext JSON file as well, so a file written by an older
-    build (or hand-edited) still loads instead of silently resetting the
-    user's configuration to defaults.
+    The active store decrypts the file and keeps a legacy plaintext file
+    readable (it returns the bytes unchanged when decryption is not possible),
+    so hand-edited or older files still load instead of resetting the user's
+    configuration to defaults.
     """
-    try:
-        raw = path.read_bytes()
-    except OSError:
+    text = read_stored_text(str(path), default="").strip()
+    if not text:
         return None
-    if not raw.strip():
-        return None
-    text = raw.decode("utf-8", errors="replace").strip()
-    candidates: list[bytes] = []
     try:
-        candidates.append(decrypt(text).encode("utf-8"))
+        data = json.loads(text)
     except Exception:
-        logger.debug("exception suppressed", exc_info=True)
-    candidates.append(raw)  # plaintext fallback
-    for blob in candidates:
-        try:
-            data = json.loads(blob.decode("utf-8"))
-        except Exception:
-            continue
-        if isinstance(data, dict):
-            return data
-    return None
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _write_encrypted_json(path: Path, data: dict[str, Any]) -> None:
-    """Encrypt *data* and replace *path* atomically.
-
-    Writes to a sibling temp file then ``os.replace``s it, so a crash (or a
-    concurrent reader) never observes a half-written config -- the previous
-    implementation used a bare ``write_text``, despite documenting atomicity.
-    """
+    """Persist *data* through the store (encrypted, atomic replace)."""
     raw = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=False)
-    payload = encrypt(raw)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(payload)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    write_stored_text(path, raw)
 
 
 def _coerce_ui(key: str, value: Any) -> Any:
@@ -464,6 +465,8 @@ def group_of(key: str) -> str:
     """
     if key.startswith("adapter_"):
         return "adapters"
+    if key.startswith("plugin_config/"):
+        return "plugin_config"
     for group, fields in _GROUP_FIELDS.items():
         if key in fields:
             return group
@@ -583,7 +586,10 @@ def load_config() -> dict[str, Any]:
             continue  # applied last, it wins
         merged.update(data)
     ui = load_settings_file()
-    merged.update({k: v for k, v in ui.items() if k in UI_SETTING_KEYS})
+    # Coerce UI values to their declared types (the panel persists toggles as
+    # the strings "true"/"false"; a bare merge would make ``bool("false")``
+    # truthy on bool fields such as force_push / worktree_isolation).
+    merged.update({k: _coerce_ui(k, v) for k, v in ui.items() if k in UI_SETTING_KEYS})
     return merged
 
 
@@ -624,6 +630,20 @@ def save_group(group: str, data: dict[str, Any]) -> None:
     payload = dict(data)
     payload[_SCHEMA_KEY] = _SCHEMA_VERSION
     _write_encrypted_json(group_path(group), payload)
+
+
+def load_group(group: str) -> dict[str, Any]:
+    """Read a single group file, returning ``{}`` when absent or empty.
+
+    The counterpart to :func:`save_group` for stores that own their whole
+    file (e.g. the mode-scoped hook store) and therefore do not want to go
+    through the flat :func:`load_config` merge.
+    """
+    data = _read_encrypted_json(group_path(group, ensure=False))
+    if not data:
+        return {}
+    data.pop(_SCHEMA_KEY, None)
+    return data
 
 
 # --------------------------------------------------------------------------

@@ -50,7 +50,9 @@ tier (``user`` / project / user-directory plugins) must declare e.g.
 from collections.abc import Callable
 from typing import Any
 
+from encre.capabilities.process import create_subprocess_run
 from encre.logging_config import get_logger
+from encre.paths import get_data_dir
 
 logger = get_logger("encre.plugins")
 
@@ -83,11 +85,15 @@ SURFACE_PERMISSIONS: dict[str, str] = {
     "ws_handlers": "ws:register",
     "http_routes": "http:register",
     "lifecycle": "lifecycle:register",
+    # Server-initiated push to every connected client (v0.5+)
+    "broadcast": "ws:register",
+    # Capability seams: replace a core provider (compaction, compiler, ...).
+    "services": "loop:intercept",
 }
 
 #: Tiers exempt from permission gating: they ship with the application and
 #: their code is reviewed together with the core.
-_TRUSTED_TIERS = frozenset({"mandatory", "system-default"})
+_PERMISSION_EXEMPT_TIERS = frozenset({"mandatory", "system-default"})
 
 
 def _permission_granted(surface: str, permissions: list[str]) -> bool:
@@ -158,7 +164,10 @@ class PluginContext:
         ws_handler_registry: Any = None,
         http_route_registry: Any = None,
         lifecycle_registry: Any = None,
+        broadcast_host: Any = None,
+        service_registry: Any = None,
         llm_host: Any = None,
+        memory_host: Any = None,
         manifest: Any = None,
     ) -> None:
         self.plugin_name = plugin_name
@@ -168,7 +177,7 @@ class PluginContext:
         self._permissions: list[str] | None = None
         if manifest is not None:
             tier = getattr(manifest, "tier", "user")
-            if tier not in _TRUSTED_TIERS:
+            if tier not in _PERMISSION_EXEMPT_TIERS:
                 self._permissions = list(getattr(manifest, "permissions", None) or [])
         _mk = _make_api
         self.tools = _mk(_ToolsApi, tool_registry, plugin_name, self)
@@ -189,10 +198,18 @@ class PluginContext:
         self.ws_handlers = _mk(_WSHandlersApi, ws_handler_registry, plugin_name, self)
         self.http_routes = _mk(_HTTPRoutesApi, http_route_registry, plugin_name, self)
         self.lifecycle = _mk(_LifecycleApi, lifecycle_registry, plugin_name, self)
+        # Server-initiated push: every connected client receives the frame.
+        self.broadcast = _mk(_BroadcastApi, broadcast_host, plugin_name, self)
+        # Capability seams: replace core providers such as the compaction
+        # engine or the context compiler for this loop.
+        self.services = _mk(_ServicesApi, service_registry, plugin_name, self)
+        # Ambient per-plugin services that need no host capability.
+        self.logger = get_logger(f"encre.plugin.{plugin_name}")
+        self.data_dir = get_data_dir("plugins", plugin_name)
         # Controlled resource access (network / files / system info): every
         # call is arbitrated by the Rust permission engine against the
         # manifest-declared grants.
-        self.resources = _ResourceApi(plugin_name, llm_host)
+        self.resources = _ResourceApi(plugin_name, llm_host, memory_host)
         # Per-plugin persistent state; isolated by plugin name and shared
         # with a process worker through the same on-disk file.
         self.state = _StateApi(plugin_name)
@@ -249,7 +266,10 @@ def build_context(
     ``host`` keys (all optional): ``tools``/``backends``/``loop``/
     ``events``/``permissions``/``commands``/``sub_agents``/``templates``/
     ``context_providers``/``ui_providers``/``gateway_adapters``/
-    ``memory_stores``.  Missing capabilities degrade to no-op registration.
+    ``memory_stores``/``memory``/``ws_handlers``/``http_routes``/
+    ``lifecycle``/``broadcast``/``services``.  Missing capabilities degrade to
+    no-op registration.  ``memory`` is the host user-memory implementation
+    backing ``context.resources.memory_read`` / ``memory_write``.
     ``undo_sink`` receives every recorded ``(plugin_name, undo)`` pair.
 
     ``manifest`` (optional) enables the permission gate — when supplied,
@@ -276,7 +296,10 @@ def build_context(
         ws_handler_registry=host.get("ws_handlers"),
         http_route_registry=host.get("http_routes"),
         lifecycle_registry=host.get("lifecycle"),
+        broadcast_host=host.get("broadcast"),
+        service_registry=host.get("services"),
         llm_host=host.get("llm"),
+        memory_host=host.get("memory"),
         manifest=manifest,
     )
 
@@ -581,6 +604,12 @@ class _WSHandlersApi(_ApiBase):
     Plugins register handlers for custom client message types.  When the
     server's main dispatch table misses a message, plugin handlers are
     checked by message type string.
+
+    A plugin handler is declared as ``handler(action, payload)`` (sync or
+    async); the return value is sent back to the caller as a
+    ``plugin_ui_result`` frame.  For the built-in UI action channel, register
+    ``"plugin_ui_action"``: the server routes each frame by its ``plugin``
+    field to the owning plugin's handler.
     """
 
     _label = "ws_handlers"
@@ -591,7 +620,37 @@ class _WSHandlersApi(_ApiBase):
             return _noop_undo
         if self._host is None:
             return self._absent()
-        return self._ctx.record_undo(self._host.plugin_register_ws_handler(message_type, handler, source=self._plugin))
+        return self._ctx.record_undo(
+            self._host.plugin_register_ws_handler(
+                message_type,
+                _adapt_ws_handler(handler),
+                source=self._plugin,
+            )
+        )
+
+
+def _adapt_ws_handler(handler: Any) -> Any:
+    """Adapt a plugin ``(action, payload)`` handler to the host's 3-arg call shape.
+
+    The server invokes every plugin handler as ``(ws_handler, ws, frame)``.
+    Plugins must not see the transport, so the frame's ``action`` and
+    ``payload`` are unpacked here and the plugin's return value is passed
+    back to the server, which turns it into a ``plugin_ui_result`` frame.
+    """
+    if not callable(handler):
+        raise TypeError("ws handler must be callable")
+
+    async def _adapter(_ws_handler: Any, _ws: Any, frame: dict[str, Any]) -> Any:
+        action = str(frame.get("action", "") or "")
+        payload = frame.get("payload")
+        if not isinstance(payload, dict):
+            payload = {} if payload is None else {"value": payload}
+        result = handler(action, payload)
+        if hasattr(result, "__await__"):
+            result = await result
+        return result
+
+    return _adapter
 
 
 class _HTTPRoutesApi(_ApiBase):
@@ -629,6 +688,77 @@ class _LifecycleApi(_ApiBase):
         if self._host is None:
             return self._absent()
         return self._ctx.record_undo(self._host.plugin_register_lifecycle_hook(event, handler, source=self._plugin))
+
+
+class _BroadcastApi(_ApiBase):
+    """``encre.broadcast`` -- push a server-initiated frame to every client.
+
+    The frame is delivered to every connected renderer with the given
+    ``event_type`` and keyword ``payload``; use it for plugin-owned state
+    changes that the frontend must observe without polling.
+    """
+
+    _label = "broadcast"
+
+    async def send(self, event_type: str, payload: dict[str, Any] | None = None) -> None:
+        """Broadcast ``event_type`` with ``payload`` to all connected clients."""
+        if not self._ctx._gate("broadcast"):
+            return
+        if self._host is None:
+            self._absent()
+            return
+        try:
+            await self._host.broadcast(event_type, payload or {})
+        except Exception:
+            logger.debug("Plugin '%s' broadcast %s failed", self._plugin, event_type, exc_info=True)
+
+
+class _ServicesApi(_ApiBase):
+    """``encre.services`` -- replace core capability providers on this loop.
+
+    A *seam* is a named capability the loop resolves through
+    :class:`encre.services.ServiceRegistry`.  Replacing a provider takes
+    effect immediately on every consumer because they hold live references,
+    and the returned undo restores the previous provider.
+
+    Built-in seam names include ``"compact.engine"``, ``"compact.pipeline"``,
+    ``"context.compiler"``, ``"prompt.builder"``, ``"rollback.git"`` and
+    ``"safety.engine"``.  ``names()`` lists what the running loop offers.
+    """
+
+    _label = "services"
+
+    def register(self, name: str, provider: Any) -> _UNDO:
+        """Replace the provider served by seam ``name``; returns undo."""
+        if not self._ctx._gate("services"):
+            return _noop_undo
+        if self._host is None:
+            return self._absent()
+        try:
+            return self._ctx.record_undo(self._host.replace(name, provider))
+        except Exception:
+            logger.warning(
+                "Plugin '%s': could not replace service %r", self._plugin, name,
+                exc_info=True,
+            )
+            return _noop_undo
+
+    def resolve(self, name: str) -> Any:
+        """Return the provider currently serving ``name`` (``None`` if absent)."""
+        if not self._ctx._gate("services"):
+            return None
+        if self._host is None:
+            self._absent()
+            return None
+        return self._host.resolve(name)
+
+    def names(self) -> list[str]:
+        """Return every registered seam name on this loop."""
+        if not self._ctx._gate("services"):
+            return []
+        if self._host is None:
+            return []
+        return self._host.names()
 
 
 class _StateApi:
@@ -678,9 +808,10 @@ class _ResourceApi:
     #: before the grant check; extend deliberately, never dynamically).
     SYSTEM_INFO_KEYS = frozenset({"platform", "machine", "python", "os", "hostname"})
 
-    def __init__(self, plugin_name: str, llm_host: Any = None) -> None:
+    def __init__(self, plugin_name: str, llm_host: Any = None, memory_host: Any = None) -> None:
         self._plugin = plugin_name
         self._llm_host = llm_host
+        self._memory_host = memory_host
 
     def _check(self, kind: str, target: str) -> None:
         from encre import native as _native
@@ -790,7 +921,7 @@ class _ResourceApi:
         import subprocess
 
         try:
-            proc = subprocess.run(
+            proc = create_subprocess_run(
                 [str(program), *[str(a) for a in args]],
                 capture_output=True,
                 text=True,
@@ -860,19 +991,39 @@ class _ResourceApi:
     #: Valid sections of the host user-memory (soul files).
     MEMORY_SECTIONS = ("soul", "identity", "user")
 
+    def _memory(self) -> Any:
+        """Resolve the host user-memory implementation, lazily.
+
+        The embedding host may inject one directly.  When it did not (the
+        shared registry's default host is built before any agent exists),
+        ask the kernel persona provider once; a bare harness gets ``None``.
+        """
+        if self._memory_host is None:
+            from encre.kernel.services import create_persona
+
+            _profile, soul = create_persona()
+            self._memory_host = soul
+        return self._memory_host
+
     def memory_read(self, section: str = "user") -> str:
         """Engine-gated host user-memory read (``memory_read = true``).
 
-        *section* is ``"soul"`` | ``"identity"`` | ``"user"``; reuses the
-        host soul system (the only memory implementation).
+        *section* is ``"soul"`` | ``"identity"`` | ``"user"``.  The host
+        user-memory implementation is injected by the embedding application
+        (the product layer owns persona persistence); a bare harness host
+        raises :class:`RuntimeError` instead of silently reading nothing.
         """
         section = str(section)
         if section not in self.MEMORY_SECTIONS:
             raise ValueError(f"unknown memory section '{section}'")
         self._check("memory_read", section)
-        from encre.soul.system import EncreSoulSystem
-
-        files = EncreSoulSystem().load()
+        memory = self._memory()
+        if memory is None:
+            raise RuntimeError(
+                "host user-memory is not available: the embedding application "
+                "did not provide a memory implementation"
+            )
+        files = memory.load()
         return getattr(files, section) or ""
 
     def memory_write(self, section: str, content: str) -> None:
@@ -881,13 +1032,16 @@ class _ResourceApi:
         if section not in self.MEMORY_SECTIONS:
             raise ValueError(f"unknown memory section '{section}'")
         self._check("memory_write", section)
-        from encre.soul.system import EncreSoulSystem
-
-        soul = EncreSoulSystem()
+        memory = self._memory()
+        if memory is None:
+            raise RuntimeError(
+                "host user-memory is not available: the embedding application "
+                "did not provide a memory implementation"
+            )
         updater = {
-            "soul": soul.update_soul,
-            "identity": soul.update_identity,
-            "user": soul.update_user,
+            "soul": memory.update_soul,
+            "identity": memory.update_identity,
+            "user": memory.update_user,
         }[section]
         updater(str(content))
 
@@ -932,6 +1086,31 @@ class _ResourceApi:
 
         data = load_config()
         data[str(key)] = value
+        save_config(data)
+
+    # -- plugin-config (own namespace) -------------------------------------
+    #: Keys under ``plugin_config/<this plugin>/…`` are the plugin's private
+    #: settings.  They live in the same encrypted store the desktop settings
+    #: surface writes through the ``plugin_config_get/set`` WebSocket
+    #: messages, so a key entered at install time is readable here at
+    #: runtime.  The namespace is implicitly granted (mirrors pkg_dir): no
+    #: ``_check`` round-trip and no manifest declaration needed.
+    _PLUGIN_CONFIG_NS = "plugin_config/"
+
+    def plugin_config_get(self, key: str) -> Any:
+        """Read a value from this plugin's own config namespace."""
+        from encre.config_store import load_config
+
+        full = f"{self._PLUGIN_CONFIG_NS}{self._plugin}/{str(key).lstrip('/')}"
+        return load_config().get(full)
+
+    def plugin_config_set(self, key: str, value: Any) -> None:
+        """Write a value into this plugin's own config namespace."""
+        from encre.config_store import load_config, save_config
+
+        full = f"{self._PLUGIN_CONFIG_NS}{self._plugin}/{str(key).lstrip('/')}"
+        data = load_config()
+        data[full] = value
         save_config(data)
 
     async def llm_chat(

@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -21,12 +21,13 @@
  */
 
 /**
- * Tool-call detail panel.
+ * Right-hand tool-call detail panel.
  *
- * Manages the right-hand "detail" panel that shows the parameters and result of
- * the currently selected tool call in a chat message. Rendering is throttled via
- * `requestAnimationFrame` so that dense `tool_call_delta` streams do not thrash
- * the layout, and the panel reacts to state changes through a global subscription.
+ * Renders the parameters and result of whichever tool call is currently
+ * selected inside a chat message. Repaints are throttled with
+ * `requestAnimationFrame` so a dense `tool_call_delta` stream does not thrash
+ * the layout, and the panel follows the global chat state through one
+ * subscription.
  */
 
 import { getState, subscribe } from "../core/state.js";
@@ -34,30 +35,30 @@ import { scheduleRender } from "../core/render_scheduler.js";
 import { t } from "./i18n.js";
 
 /**
- * Renders and manages the tool-call detail panel.
+ * Builds and owns the tool-call detail panel.
  *
- * The panel is shown only when a tool call is "active" (selected by the user).
- * It displays the tool name, execution status, parameters and — once available —
- * the tool result, escaping all content to avoid HTML injection.
+ * The panel is visible only while a tool call is active (user-selected). It
+ * shows the tool name, execution status, parameters and — once available — the
+ * tool result, with every value escaped before it reaches the DOM.
  */
 export class Tools {
   private panel: HTMLElement;
   private content: HTMLElement;
-  /** Tool whose detail markup is currently painted (scroll preservation). */
+  /** Id of the tool call whose markup is painted, kept to preserve scroll. */
   private paintedToolId: string | null = null;
 
   /**
-   * Constructor: grabs the panel/container elements and subscribes to state.
+   * Binds the panel/container elements and subscribes to chat state.
    *
-   * Registers a subscription so the panel re-renders (throttled) whenever the
-   * global chat state changes.
+   * The subscription re-renders (throttled) whenever the global chat state
+   * changes.
    */
   constructor() {
     this.panel = document.getElementById("detail-panel")!;
     this.content = document.getElementById("detail-content")!;
-    // With no tool selected the panel is hidden and has nothing to update;
-    // scheduling a frame per streamed token was pure churn. Still render on
-    // the transition back to "no selection" so the panel hides.
+    // With no selection the panel is hidden and there is nothing to update;
+    // scheduling a frame per streamed token would be pure churn. Still render
+    // on the transition back to "no selection" so the panel hides.
     let wasActive = !!getState().activeToolId;
     subscribe(() => {
       const active = !!getState().activeToolId;
@@ -66,16 +67,16 @@ export class Tools {
     }, ["activeToolId", "messages"]);
   }
 
-  /** RAF-throttled render — prevents layout thrash during dense tool_call_delta streams. */
+  /** RAF-throttled repaint so dense tool-call streams do not thrash layout. */
   requestRender(): void {
     scheduleRender("tools", () => this.render(), 40);
   }
 
   /**
-   * Renders the detail panel for the currently active tool call.
+   * Paints the detail panel for the active tool call.
    *
-   * Hides the panel when no tool is active or the referenced tool call cannot be
-   * found, otherwise shows the name, status icon, parameters and result.
+   * Hides the panel when nothing is active or the referenced tool call is no
+   * longer found; otherwise shows the name, status icon, parameters and result.
    */
   render(): void {
     const state = getState();
@@ -93,8 +94,8 @@ export class Tools {
     this.panel.classList.remove("hidden");
     const statusIcon = toolCall.status === "done" ? "✓" : toolCall.status === "pending" ? "◌" : "●";
     const statusClass = toolCall.status === "done" ? "done" : toolCall.status === "pending" ? "pending" : "running";
-    // Keep the reader's place while one tool's params/result streams;
-    // selecting another tool starts at the top.
+    // Keep the reader's position while one tool's params/result stream in;
+    // selecting a different tool starts back at the top.
     const prevTop = this.content.scrollTop;
     const sameTool = this.paintedToolId === state.activeToolId;
     this.paintedToolId = state.activeToolId;
@@ -126,10 +127,10 @@ export class Tools {
   }
 
   /**
-   * Searches the message list for a tool call with the given id.
+   * Finds the tool call with the given id across all chat messages.
    *
-   * @param id - The unique tool-call identifier to look up.
-   * @returns The matching tool call, or `null` if not found.
+   * @param id - The tool-call id to look up.
+   * @returns The matching tool call, or `null` when absent.
    */
   private findToolCall(id: string) {
     const state = getState();
@@ -141,7 +142,7 @@ export class Tools {
     return null;
   }
 
-  /** Escapes a string for safe insertion into `innerHTML` by using the DOM. */
+  /** Escapes a value for safe insertion into `innerHTML` via the DOM. */
   private escapeHtml(s: string): string {
     const el = document.createElement("span");
     el.textContent = s;

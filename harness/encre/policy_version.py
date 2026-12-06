@@ -39,7 +39,7 @@ The four tracked artefacts and what their content hash covers:
   tunables.
 * ``classifier_prompt``  -- the text of the two autosafety classifier
   prompts (:mod:`encre.prompts.loader` category ``autosafety``), the same
-  files :class:`encre.autosafety.EncreAutoSafetyClassifier` loads.
+  files :class:`encre.safety.autosafety.EncreAutoSafetyClassifier` loads.
 * ``compaction_params``  -- the inline tunables of the unified compression
   pipeline (budget -> collapse -> microcompact -> snip -> autocompact ->
   milestone) in ``encre/loop/phases/compact.py``.  There are no named
@@ -68,10 +68,10 @@ __all__ = [
 #: Human-readable version per policy artefact.  Bump when an artefact
 #: changes intentionally; the content hash catches accidental drift.
 POLICY_VERSIONS: dict[str, str] = {
-    "permission_rules": "1.0.0",
-    "system_prompt": "1.0.0",
-    "classifier_prompt": "1.0.0",
-    "compaction_params": "1.0.0",
+    "permission_rules": "0.5.1",
+    "system_prompt": "0.5.1",
+    "classifier_prompt": "0.5.1",
+    "compaction_params": "0.5.1",
 }
 
 #: Separator between the artefact key and its canonical content (unit

@@ -1,6 +1,28 @@
 /**
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ * 
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
+/**
  * The run-log viewer: the table the Encre Agent Desktop `logs` page renders,
- * extracted so the data center's 运行日志 module can show the *same* view
+ * extracted so the data center's run-log module can show the *same* view
  * instead of a second copy of it.
  *
  * It owns its subtree inside the host element and hands back `destroy()`,
@@ -22,6 +44,8 @@ import {
   showContextMenu,
 } from "./context-menu.js";
 import { hideAnimated } from "./animate.js";
+import { escapeAttr as esc } from "../core/text.js";
+import { emptyState as emptyStateHtml } from "./primitives.js";
 
 /** One parsed log line, as the main process returns it. */
 interface LogEntry {
@@ -33,14 +57,6 @@ interface LogEntry {
 
 const BATCH = 500;
 const REFRESH_MS = 5000;
-
-function esc(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
 
 function paintIcons(root: HTMLElement): void {
   const lucide = (window as unknown as { lucide?: { createIcons?: (o: { root: HTMLElement }) => void } }).lucide;
@@ -77,7 +93,7 @@ export function mountLogView(host: HTMLElement): LogViewHandle {
   let destroyed = false;
 
   const emptyState = (): void => {
-    bodyEl!.innerHTML = `<div class="si-empty-center"><i data-lucide="scroll-text" class="lucide"></i><span class="si-empty-title">${t("settings.aboutLogNoLogs")}</span></div>`;
+    bodyEl!.innerHTML = emptyStateHtml("scroll-text", t("settings.aboutLogNoLogs"));
     paintIcons(bodyEl!);
   };
 

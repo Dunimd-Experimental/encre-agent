@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -28,24 +28,20 @@ Weixin (WeChat) platform adapter for Encre's gateway layer.
 
 Layer
 -----
-This module is one of the vendor adapters living in
-:mod:`encre.gateway.platforms`. It implements the contract of
-:class:`encre.gateway.platforms.base.BasePlatformAdapter` for personal WeChat
-accounts authenticated through Tencent's iLink Bot API. :class:`encre.gateway.run.GatewayRunner`
-constructs it from :class:`encre.gateway.config.PlatformConfig`, owns its
-lifecycle, and hands it inbound traffic; the :class:`~encre.gateway.platforms.base.SendResult`
-values produced by :meth:`WeixinAdapter.send` are consumed by
-:class:`encre.gateway.stream_consumer.GatewayStreamConsumer` when relaying agent
-output back to the platform.
+This module is one of the vendor adapters living in `encre.gateway.platforms`.
+It implements the contract of `BasePlatformAdapter` for personal WeChat
+accounts authenticated through Tencent's iLink Bot API. `GatewayRunner`
+constructs it from `PlatformConfig`, owns its lifecycle, and hands it inbound
+traffic; the `SendResult` values produced by `WeixinAdapter.send` are consumed
+by `GatewayStreamConsumer` when relaying agent output back to the platform.
 
 Data flow
 ---------
-Inbound: :meth:`WeixinAdapter._poll_loop` long-polls
-``ilink/bot/getupdates`` -> ``_process_message`` authenticates and maps the wire
-envelope onto :class:`~encre.gateway.platforms.base.MessageEvent` -> the base
-class forwards the event into the agent session.
+Inbound: `WeixinAdapter._poll_loop` long-polls ``ilink/bot/getupdates`` ->
+`_process_message` authenticates and maps the wire envelope onto `MessageEvent`
+-> the base class forwards the event into the agent session.
 
-Outbound: ``GatewayStreamConsumer`` -> :meth:`WeixinAdapter.send` ->
+Outbound: ``GatewayStreamConsumer`` -> `WeixinAdapter.send` ->
 ``_split_text`` chunking -> ``_send_text_chunk`` -> ``ilink/bot/sendmessage``.
 Media travels through ``ilink/bot/getuploadurl`` plus an AES-128-ECB encrypted
 POST to the WeChat CDN.
@@ -53,20 +49,19 @@ POST to the WeChat CDN.
 iLink protocol constraints encoded here
 ---------------------------------------
 - Every outbound message must echo the peer's latest ``context_token``. Those
-  tokens are persisted per account by :class:`ContextTokenStore` so a restart
-  does not lose conversational continuity.
+  tokens are persisted per account by `ContextTokenStore` so a restart does not
+  lose conversational continuity.
 - Media is never transported in plaintext: payloads are AES-128-ECB encrypted
   with PKCS#7 padding and referenced by an ``encrypted_query_param``.
 - iLink returns ``ret``/``errcode`` of ``-2`` both for a genuine frequency
-  limit and for a stale session carrying ``errmsg == "unknown error"``;
-  :func:`_is_stale_session_ret` separates the two.
+  limit and for a session the server no longer recognises, which carries
+  ``errmsg == "unknown error"``; `_is_stale_session_ret` separates the two.
 
 Public API
 ----------
-:func:`check_weixin_requirements`, :func:`qr_login`,
-:func:`save_weixin_account`, :func:`load_weixin_account`,
-:func:`send_weixin_direct`, :class:`WeixinAdapter`,
-:class:`ContextTokenStore`, :class:`TypingTicketCache`.
+`check_weixin_requirements`, `qr_login`, `save_weixin_account`,
+`load_weixin_account`, `send_weixin_direct`, `WeixinAdapter`,
+`ContextTokenStore`, `TypingTicketCache`.
 """
 
 import asyncio
@@ -98,21 +93,23 @@ WEIXIN_COPY_LINE_WIDTH = 120
 import aiohttp
 import qrcode
 import qrcode.image.svg
+
 # Optional dependency flag: ``aiohttp`` carries every network call in this
 # module. It is probed at import time so that
-# :func:`check_weixin_requirements` can fail fast and the platform registry can
+# `check_weixin_requirements` can fail fast and the platform registry can
 # disable the adapter instead of raising ImportError mid-lifecycle.
 AIOHTTP_AVAILABLE = True
 
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
 # Same fail-fast pattern as ``aiohttp``; ``cryptography`` is only needed for the
 # CDN media cipher, so its absence should not break unrelated platform loading.
 CRYPTO_AVAILABLE = True
 
-from encre.gateway.config import Platform, PlatformConfig
-from encre.gateway.platforms.helpers import MessageDeduplicator
-from encre.gateway.platforms.base import (
+from encre.pluginapi import Platform, PlatformConfig
+from encre.pluginapi.gateway import MessageDeduplicator
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
     MessageEvent,
     MessageType,
@@ -121,11 +118,12 @@ from encre.gateway.platforms.base import (
     cache_document_from_bytes,
     cache_image_from_bytes,
 )
-from encre.config import get_data_dir
-from encre.secure_io import read_json as _read_secure_json, write_json as _write_secure_json
+from encre.pluginapi.system import get_data_dir
+from encre.pluginapi.system import read_json as _read_secure_json, write_json as _write_secure_json
+
 
 def atomic_json_write(path, data):
-    """Persist *data* as encrypted JSON at *path* via :func:`encre.secure_io.write_json`.
+    """Persist *data* as encrypted JSON at *path* via `encre.secure_io.write_json`.
 
     iLink credentials and ``context_token`` values are routed through this
     single channel so no caller can accidentally write plaintext secrets to the
@@ -180,7 +178,9 @@ MESSAGE_DEDUP_TTL_SECONDS = 300
 
 
 def _is_stale_session_ret(
-    ret: "Optional[int]", errcode: "Optional[int]", errmsg: "Optional[str]",
+    ret: "Optional[int]",
+    errcode: "Optional[int]",
+    errmsg: "Optional[str]",
 ) -> bool:
     """Classify an iLink error pair as a stale session rather than a rate limit.
 
@@ -233,6 +233,7 @@ def _make_ssl_connector() -> Optional["aiohttp.TCPConnector"]:
     """
     import ssl
     import certifi
+
     if not AIOHTTP_AVAILABLE:
         return None
     ssl_ctx = ssl.create_default_context(cafile=certifi.where())
@@ -435,14 +436,14 @@ def _headers(token: Optional[str], body: str) -> Dict[str, str]:
     Two properties matter here. First, ``Content-Length`` is computed from the
     already-serialised *body* rather than letting aiohttp infer it, so the body
     and headers can never disagree. Second, ``X-WECHAT-UIN`` is randomised per
-    request, see :func:`_random_wechat_uin`.
+    request, see `_random_wechat_uin`.
 
     Args:
         token: Bearer token, or ``None`` for unauthenticated QR endpoints.
         body: The serialised request body, used for length calculation.
 
     Returns:
-        The header mapping for :func:`_api_post`.
+        The header mapping for `_api_post`.
     """
     headers = {
         "Content-Type": "application/json",
@@ -465,7 +466,7 @@ def _account_dir(encre_home: str) -> Path:
     adjacent path by accident.
 
     Args:
-        encre_home: Root data directory, typically from :func:`encre.config.get_data_dir`.
+        encre_home: Root data directory, typically from `encre.config.get_data_dir`.
 
     Returns:
         The ``weixin/accounts`` directory path.
@@ -498,9 +499,9 @@ def save_weixin_account(
 ) -> None:
     """Persist account credentials for reuse across restarts.
 
-    Called by :func:`qr_login` and :meth:`WeixinAdapter.__init__` so a QR
+    Called by `qr_login` and `WeixinAdapter.__init__` so a QR
     scan survives process restarts without rescan. The payload is written
-    through :func:`atomic_json_write` and then best-effort restricted to the
+    through `atomic_json_write` and then best-effort restricted to the
     owner; ``chmod`` is wrapped because Windows does not support POSIX modes
     and the adapter must still work there.
 
@@ -530,7 +531,7 @@ def load_weixin_account(encre_home: str, account_id: str) -> Optional[Dict[str, 
 
     Failures are swallowed deliberately: a missing or corrupted credential file
     should degrade to "not logged in" and let the operator run
-    :func:`qr_login`, rather than raise during gateway startup and take every
+    `qr_login`, rather than raise during gateway startup and take every
     other platform down with it.
 
     Args:
@@ -556,35 +557,35 @@ class ContextTokenStore:
     ``context_token`` observed for that peer. Tokens arrive with inbound
     messages and are single-use in the sense that a stale one triggers a
     session-expired error on send. Caching them per peer lets
-    :meth:`WeixinAdapter.send` reply to a peer long after the original
+    `WeixinAdapter.send` reply to a peer long after the original
     message was received, including from cron-initiated pushes with no
     preceding inbound traffic.
 
     Invariants:
         Every entry in the in-memory cache belongs to exactly one account
-        prefix, so :meth:`_persist` can safely rewrite one account's file
+        prefix, so `_persist` can safely rewrite one account's file
         without disturbing another account's tokens.
 
-    Lifecycle: construct -> :meth:`restore` on connect -> :meth:`set` on
-    every inbound message -> :meth:`get` on every send. ``set`` writes
+    Lifecycle: construct -> `restore` on connect -> `set` on
+    every inbound message -> `get` on every send. ``set`` writes
     through to disk on each call; there is no background flush.
 
     Attributes:
-        _root: Account credential directory, created by :func:`_account_dir`.
+        _root: Account credential directory, created by `_account_dir`.
         _cache: ``"<account>:<user>" -> token`` mapping held in memory.
     """
 
     def __init__(self, encre_home: str):
         """Initialize the store against the account credential directory.
 
-        No tokens are loaded here. Call :meth:`restore` explicitly so the
+        No tokens are loaded here. Call `restore` explicitly so the
         caller controls when disk I/O happens, which matters because
-        :meth:`WeixinAdapter.connect` wants the load to occur after the
+        `WeixinAdapter.connect` wants the load to occur after the
         sessions are ready.
 
         Args:
             encre_home: Root data directory from
-                :func:`encre.config.get_data_dir`.
+                `encre.config.get_data_dir`.
         """
         self._root = _account_dir(encre_home)
         self._cache: Dict[str, str] = {}
@@ -592,7 +593,7 @@ class ContextTokenStore:
     def _path(self, account_id: str) -> Path:
         """Return the context-token file for one account.
 
-        Kept separate from :func:`_account_file` so token state and credential
+        Kept separate from `_account_file` so token state and credential
         state can be rotated independently.
 
         Args:
@@ -682,11 +683,7 @@ class ContextTokenStore:
             account_id: iLink bot id whose slice is persisted.
         """
         prefix = f"{account_id}:"
-        payload = {
-            key[len(prefix) :]: value
-            for key, value in self._cache.items()
-            if key.startswith(prefix)
-        }
+        payload = {key[len(prefix) :]: value for key, value in self._cache.items() if key.startswith(prefix)}
         try:
             atomic_json_write(self._path(account_id), payload)
         except Exception as exc:
@@ -702,7 +699,7 @@ class TypingTicketCache:
     own expiry.
 
     Invariant:
-        Entries are evicted lazily on :meth:`get`, so the cache never returns a
+        Entries are evicted lazily on `get`, so the cache never returns a
         ticket the server would reject as expired.
 
     Attributes:
@@ -781,11 +778,7 @@ def _cdn_upload_url(cdn_base_url: str, upload_param: str, filekey: str) -> str:
     Returns:
         The absolute upload URL.
     """
-    return (
-        f"{cdn_base_url.rstrip('/')}/upload"
-        f"?encrypted_query_param={quote(upload_param, safe='')}"
-        f"&filekey={quote(filekey, safe='')}"
-    )
+    return f"{cdn_base_url.rstrip('/')}/upload?encrypted_query_param={quote(upload_param, safe='')}&filekey={quote(filekey, safe='')}"
 
 
 def _parse_aes_key(aes_key_b64: str) -> bytes:
@@ -853,7 +846,7 @@ async def _api_post(
 ) -> Dict[str, Any]:
     """POST a JSON body to one iLink endpoint and return the parsed envelope.
 
-    Timeout is enforced with :func:`asyncio.wait_for` rather than aiohttp's
+    Timeout is enforced with `asyncio.wait_for` rather than aiohttp's
     ``ClientTimeout`` because these calls are sometimes awaited from another
     thread via ``asyncio.run_coroutine_threadsafe()`` (cron pushes); aiohttp's
     client timeout context then raises
@@ -878,13 +871,14 @@ async def _api_post(
     """
     body = _json_dumps({**payload, "base_info": _base_info()})
     url = f"{base_url.rstrip('/')}/{endpoint}"
+
     # Use asyncio.wait_for() instead of aiohttp ClientTimeout to avoid
     # "Timeout context manager should be used inside a task" errors when
     # invoked via asyncio.run_coroutine_threadsafe() from cron jobs.
     async def _do() -> Dict[str, Any]:
         """Issue the POST and return the decoded envelope.
 
-        Isolated into a closure so :func:`asyncio.wait_for` bounds the whole
+        Isolated into a closure so `asyncio.wait_for` bounds the whole
         request-plus-decode exchange with one deadline, instead of racing the
         body read against the connect timeout.
         """
@@ -893,6 +887,7 @@ async def _api_post(
             if not response.ok:
                 raise RuntimeError(f"iLink POST {endpoint} HTTP {response.status}: {raw[:200]}")
             return json.loads(raw)
+
     return await asyncio.wait_for(_do(), timeout=timeout_ms / 1000)
 
 
@@ -907,7 +902,7 @@ async def _api_get(
 
     Used only by the unauthenticated QR flow, which needs no bearer token and
     therefore omits the auth headers entirely. Timeout handling mirrors
-    :func:`_api_post` for the same threading reason.
+    `_api_post` for the same threading reason.
 
     Args:
         session: The caller-owned ``ClientSession``.
@@ -928,6 +923,7 @@ async def _api_get(
         "iLink-App-Id": ILINK_APP_ID,
         "iLink-App-ClientVersion": str(ILINK_APP_CLIENT_VERSION),
     }
+
     # Use asyncio.wait_for() instead of aiohttp ClientTimeout to avoid
     # "Timeout context manager should be used inside a task" errors when
     # invoked via asyncio.run_coroutine_threadsafe() from cron jobs.
@@ -941,6 +937,7 @@ async def _api_get(
             if not response.ok:
                 raise RuntimeError(f"iLink GET {endpoint} HTTP {response.status}: {raw[:200]}")
             return json.loads(raw)
+
     return await asyncio.wait_for(_do(), timeout=timeout_ms / 1000)
 
 
@@ -1051,7 +1048,7 @@ async def _send_typing(
 ) -> None:
     """Emit a typing indicator for a peer.
 
-    Requires a ticket from :func:`_get_config`; iLink ignores typing requests
+    Requires a ticket from `_get_config`; iLink ignores typing requests
     without one. The call is fire-and-forget from the caller's perspective and
     therefore uses the shorter config timeout rather than the message timeout.
 
@@ -1128,7 +1125,7 @@ async def _get_upload_url(
 
     The server needs the plaintext digest and size up front so it can verify
     the ciphertext it receives is the expected payload. ``filesize`` must be
-    the *post-padding* length, computed by :func:`_aes_padded_size`, not the
+    the *post-padding* length, computed by `_aes_padded_size`, not the
     plaintext size, or the subsequent upload is rejected as a length mismatch.
 
     Args:
@@ -1195,6 +1192,7 @@ async def _upload_ciphertext(
         asyncio.TimeoutError: After 120 seconds, generous because media uploads
             can be large.
     """
+
     # Use asyncio.wait_for() instead of aiohttp ClientTimeout to avoid
     # "Timeout context manager should be used inside a task" errors when
     # invoked via asyncio.run_coroutine_threadsafe() from cron jobs.
@@ -1215,6 +1213,7 @@ async def _upload_ciphertext(
                 raise RuntimeError(f"CDN upload missing x-encrypted-param header: {raw[:200]}")
             raw = await response.text()
             raise RuntimeError(f"CDN upload HTTP {response.status}: {raw[:200]}")
+
     return await asyncio.wait_for(_do_upload(), timeout=120)
 
 
@@ -1226,7 +1225,7 @@ async def _download_bytes(
 ) -> bytes:
     """Fetch raw bytes from a URL without content-type negotiation.
 
-    Timeout is enforced with :func:`asyncio.wait_for` for the same threading
+    Timeout is enforced with `asyncio.wait_for` for the same threading
     reason as the iLink calls.
 
     Args:
@@ -1241,18 +1240,20 @@ async def _download_bytes(
         aiohttp.ClientResponseError: On a non-2xx HTTP status.
         asyncio.TimeoutError: When the download exceeds the deadline.
     """
+
     # Use asyncio.wait_for() instead of aiohttp ClientTimeout to avoid
     # "Timeout context manager should be used inside a task" errors.
     async def _do_download() -> bytes:
         """Fetch the URL and return the full body.
 
         ``raise_for_status`` is used here rather than a manual status check so
-        the resulting :class:`aiohttp.ClientResponseError` carries the URL and
+        the resulting `aiohttp.ClientResponseError` carries the URL and
         status that the media-download callers log.
         """
         async with session.get(url) as response:
             response.raise_for_status()
             return await response.read()
+
     return await asyncio.wait_for(_do_download(), timeout=timeout_seconds)
 
 
@@ -1286,7 +1287,7 @@ def _assert_weixin_cdn_url(url: str) -> None:
 
     Raises:
         ValueError: When the URL is unparseable, uses a non-http(s) scheme, or
-            names a host outside :data:`_WEIXIN_CDN_ALLOWLIST`.
+            names a host outside `_WEIXIN_CDN_ALLOWLIST`.
     """
     try:
         parsed = urlparse(url)
@@ -1296,14 +1297,9 @@ def _assert_weixin_cdn_url(url: str) -> None:
         raise ValueError(f"Unparseable media URL: {url!r}") from exc
 
     if scheme not in {"http", "https"}:
-        raise ValueError(
-            f"Media URL has disallowed scheme {scheme!r}; only http/https are permitted."
-        )
+        raise ValueError(f"Media URL has disallowed scheme {scheme!r}; only http/https are permitted.")
     if host not in _WEIXIN_CDN_ALLOWLIST:
-        raise ValueError(
-            f"Media URL host {host!r} is not in the WeChat CDN allowlist. "
-            "Refusing to fetch to prevent SSRF."
-        )
+        raise ValueError(f"Media URL host {host!r} is not in the WeChat CDN allowlist. Refusing to fetch to prevent SSRF.")
 
 
 def _media_reference(item: Dict[str, Any], key: str) -> Dict[str, Any]:
@@ -1451,7 +1447,7 @@ def _wrap_copy_friendly_lines_for_weixin(content: str) -> str:
 
     WeChat does not hard-wrap long tokens, so a stack trace or a long URL
     becomes a single unbreakable line that the recipient must scroll sideways
-    to copy. Lines are wrapped at :data:`WEIXIN_COPY_LINE_WIDTH` while fenced
+    to copy. Lines are wrapped at `WEIXIN_COPY_LINE_WIDTH` while fenced
     code, table rows, table alignment rules, and already-short lines are left
     alone, since wrapping those would corrupt their structure.
 
@@ -1706,7 +1702,9 @@ def _pack_markdown_blocks_for_weixin(content: str, max_length: int) -> List[str]
 
 
 def _split_text_for_weixin_delivery(
-    content: str, max_length: int, split_per_line: bool = False,
+    content: str,
+    max_length: int,
+    split_per_line: bool = False,
 ) -> List[str]:
     """Split content into sequential Weixin messages.
 
@@ -1749,9 +1747,7 @@ def _split_text_for_weixin_delivery(
     # separate bubbles for a more natural chat feel.
     if len(content) <= max_length:
         return (
-            [u for u in _split_delivery_units_for_weixin(content) if u]
-            if _should_split_short_chat_block_for_weixin(content)
-            else [content]
+            [u for u in _split_delivery_units_for_weixin(content) if u] if _should_split_short_chat_block_for_weixin(content) else [content]
         )
     return _pack_markdown_blocks_for_weixin(content, max_length) or [content]
 
@@ -1842,7 +1838,7 @@ def _message_type_from_media(media_types: List[str], text: str) -> MessageType:
         text: Extracted text, used for the command and text fallbacks.
 
     Returns:
-        The :class:`encre.gateway.platforms.base.MessageType` for the event.
+        The `encre.gateway.platforms.base.MessageType` for the event.
     """
     if any(m.startswith("image/") for m in media_types):
         return MessageType.PHOTO
@@ -1931,7 +1927,7 @@ async def qr_login(
     - ``expired`` triggers a bounded number of QR refreshes, since a stale QR
       can never be confirmed.
     - ``confirmed`` yields the credential set, which is persisted immediately
-      via :func:`save_weixin_account`.
+      via `save_weixin_account`.
 
     Args:
         encre_home: Root data directory for credential persistence.
@@ -2033,6 +2029,7 @@ async def qr_login(
                         print(qrcode_url)
                     try:
                         import qrcode as _qrcode
+
                         qr = _qrcode.QRCode()
                         qr.add_data(qr_scan_data)
                         qr.make(fit=True)
@@ -2069,21 +2066,20 @@ async def qr_login(
         print("\nWeChat login timed out.")
         return None
 
+
 class WeixinAdapter(BasePlatformAdapter):
     """Native Encre adapter for Weixin personal accounts over the iLink API.
 
     This class is the primary deliverable of the module. It satisfies the
-    :class:`encre.gateway.platforms.base.BasePlatformAdapter` contract and is
-    instantiated by :class:`encre.gateway.run.GatewayRunner` from the ``weixin``
-    platform config; outbound :class:`~encre.gateway.platforms.base.SendResult`
-    values are consumed by
-    :class:`encre.gateway.stream_consumer.GatewayStreamConsumer`.
+    `BasePlatformAdapter` contract and is instantiated by `GatewayRunner` from
+    the ``weixin`` platform config; outbound `SendResult` values are consumed
+    by `GatewayStreamConsumer`.
 
     Lifecycle
     ---------
-    construct -> :meth:`connect` (opens two ``ClientSession``s, restores tokens,
-    spawns the poll task) -> long-running -> :meth:`disconnect` (cancels the
-    poll task, flushes text batches, closes both sessions).
+    construct -> `connect` (opens two ``ClientSession``s, restores tokens,
+    spawns the poll task) -> long-running -> `disconnect` (cancels the poll
+    task, flushes text batches, closes both sessions).
 
     Threading model
     ---------------
@@ -2093,7 +2089,7 @@ class WeixinAdapter(BasePlatformAdapter):
     because ``send()`` may be awaited from another thread via
     ``asyncio.run_coroutine_threadsafe()``; aiohttp's client-level timeout
     context then raises "Timeout context manager should be used inside a task".
-    All timeout enforcement therefore happens through :func:`asyncio.wait_for`.
+    All timeout enforcement therefore happens through `asyncio.wait_for`.
 
     Invariants
     ---------
@@ -2134,7 +2130,7 @@ class WeixinAdapter(BasePlatformAdapter):
 
         Resolution order for credentials is config first, then environment,
         then a previously persisted account file. That ordering lets a QR login
-        from :func:`qr_login` be picked up automatically on the next start
+        from `qr_login` be picked up automatically on the next start
         without any additional configuration.
 
         Every tunable is read through a coercing helper so a malformed
@@ -2158,38 +2154,26 @@ class WeixinAdapter(BasePlatformAdapter):
         self._account_id = str(extra.get("account_id") or get_secret("WEIXIN_ACCOUNT_ID", "")).strip()
         self._token = str(config.token or extra.get("token") or get_secret("WEIXIN_TOKEN", "")).strip()
         self._base_url = str(extra.get("base_url") or get_secret("WEIXIN_BASE_URL", ILINK_BASE_URL)).strip().rstrip("/")
-        self._cdn_base_url = str(
-            extra.get("cdn_base_url") or get_secret("WEIXIN_CDN_BASE_URL", WEIXIN_CDN_BASE_URL)
-        ).strip().rstrip("/")
+        self._cdn_base_url = str(extra.get("cdn_base_url") or get_secret("WEIXIN_CDN_BASE_URL", WEIXIN_CDN_BASE_URL)).strip().rstrip("/")
         # Delay inserted between chunks. Too aggressive a cadence trips iLink's
         # frequency limiter, so the default is generous.
-        self._send_chunk_delay_seconds = float(
-            extra.get("send_chunk_delay_seconds") or os.getenv("WEIXIN_SEND_CHUNK_DELAY_SECONDS", "1.5")
-        )
-        self._send_chunk_retries = int(
-            extra.get("send_chunk_retries") or os.getenv("WEIXIN_SEND_CHUNK_RETRIES", "4")
-        )
+        self._send_chunk_delay_seconds = float(extra.get("send_chunk_delay_seconds") or os.getenv("WEIXIN_SEND_CHUNK_DELAY_SECONDS", "1.5"))
+        self._send_chunk_retries = int(extra.get("send_chunk_retries") or os.getenv("WEIXIN_SEND_CHUNK_RETRIES", "4"))
         self._send_chunk_retry_delay_seconds = float(
-            extra.get("send_chunk_retry_delay_seconds")
-            or os.getenv("WEIXIN_SEND_CHUNK_RETRY_DELAY_SECONDS", "1.0")
+            extra.get("send_chunk_retry_delay_seconds") or os.getenv("WEIXIN_SEND_CHUNK_RETRY_DELAY_SECONDS", "1.0")
         )
         # Serialises outbound text across all callers of this adapter, so two
         # concurrent sends cannot both hit the server rate limit at once.
         self._send_text_gate = asyncio.Lock()
         self._rate_limit_circuit_threshold = max(
             1,
-            int(
-                extra.get("rate_limit_circuit_threshold")
-                or os.getenv("WEIXIN_RATE_LIMIT_CIRCUIT_THRESHOLD", "1")
-            ),
+            int(extra.get("rate_limit_circuit_threshold") or os.getenv("WEIXIN_RATE_LIMIT_CIRCUIT_THRESHOLD", "1")),
         )
         self._rate_limit_circuit_window_seconds = float(
-            extra.get("rate_limit_circuit_window_seconds")
-            or os.getenv("WEIXIN_RATE_LIMIT_CIRCUIT_WINDOW_SECONDS", "30.0")
+            extra.get("rate_limit_circuit_window_seconds") or os.getenv("WEIXIN_RATE_LIMIT_CIRCUIT_WINDOW_SECONDS", "30.0")
         )
         self._rate_limit_circuit_open_seconds = float(
-            extra.get("rate_limit_circuit_open_seconds")
-            or os.getenv("WEIXIN_RATE_LIMIT_CIRCUIT_OPEN_SECONDS", "30.0")
+            extra.get("rate_limit_circuit_open_seconds") or os.getenv("WEIXIN_RATE_LIMIT_CIRCUIT_OPEN_SECONDS", "30.0")
         )
         # Monotonic deadline at which the breaker closes. Zero means closed.
         self._rate_limit_circuit_until = 0.0
@@ -2205,8 +2189,7 @@ class WeixinAdapter(BasePlatformAdapter):
         self._allow_from = self._coerce_list(allow_from)
         self._group_allow_from = self._coerce_list(group_allow_from)
         self._split_multiline_messages = _coerce_bool(
-            extra.get("split_multiline_messages")
-            or os.getenv("WEIXIN_SPLIT_MULTILINE_MESSAGES"),
+            extra.get("split_multiline_messages") or os.getenv("WEIXIN_SPLIT_MULTILINE_MESSAGES"),
             default=False,
         )
 
@@ -2217,12 +2200,8 @@ class WeixinAdapter(BasePlatformAdapter):
         # typical delivery cadence and are tunable via config.yaml under
         # ``platforms.weixin.extra.text_batch_delay_seconds`` and
         # ``text_batch_split_delay_seconds``.
-        self._text_batch_delay_seconds = self._coerce_float_extra(
-            "text_batch_delay_seconds", 3.0
-        )
-        self._text_batch_split_delay_seconds = self._coerce_float_extra(
-            "text_batch_split_delay_seconds", 5.0
-        )
+        self._text_batch_delay_seconds = self._coerce_float_extra("text_batch_delay_seconds", 3.0)
+        self._text_batch_split_delay_seconds = self._coerce_float_extra("text_batch_split_delay_seconds", 5.0)
         self._pending_text_batches: Dict[str, MessageEvent] = {}
         self._pending_text_batch_tasks: Dict[str, asyncio.Task] = {}
 
@@ -2235,7 +2214,7 @@ class WeixinAdapter(BasePlatformAdapter):
     def _coerce_float_extra(self, key: str, default: float) -> float:
         """Read a float from ``config.extra``, guarding against bad values.
 
-        The result is fed directly to :func:`asyncio.sleep`, so NaN, infinity
+        The result is fed directly to `asyncio.sleep`, so NaN, infinity
         and unparseable values are rejected rather than propagated, since they
         would hang the batch flush or raise deep inside the event loop.
 
@@ -2294,7 +2273,7 @@ class WeixinAdapter(BasePlatformAdapter):
 
         Returns:
             A ``(display_url, qrcode_token)`` pair, where the second element is
-            the opaque token used later by :meth:`poll_qrcode_status`.
+            the opaque token used later by `poll_qrcode_status`.
 
         Raises:
             RuntimeError: When ``aiohttp`` is unavailable or the response
@@ -2314,6 +2293,17 @@ class WeixinAdapter(BasePlatformAdapter):
             if not qrcode_value:
                 raise RuntimeError("QR response missing qrcode")
             url = qrcode_url if qrcode_url else qrcode_value
+            # Bind every qrcode name before first use: importing a submodule
+            # (``qrcode.image.*``) binds ``qrcode`` as a *local* name for this
+            # whole function, so doing it after the constructor below would
+            # raise UnboundLocalError on the earlier reference.
+            import io
+
+            import qrcode
+            import qrcode.image.styledpil
+            import qrcode.image.styles.moduledrawers.pil
+            import qrcode.image.styles.colormasks
+
             # Render the liteapp URL to an image so the frontend can display it
             # in an <img> tag (the raw URL is not an image).
             qr = qrcode.QRCode(
@@ -2322,23 +2312,71 @@ class WeixinAdapter(BasePlatformAdapter):
                 border=2,
             )
             qr.add_data(url)
-            img = qr.make_image(image_factory=qrcode.image.svg.SvgPathImage)
-            svg_data = img.to_string()
-            if isinstance(svg_data, str):
-                svg_data = svg_data.encode("utf-8")
-            b64 = base64.b64encode(svg_data).decode("ascii")
-            url = f"data:image/svg+xml;base64,{b64}"
+            # Styled PIL image (WeChat/QQ "个性"): rounded modules on a clean
+            # white field.  pyzbar-verified: native size, 240×240 downscale
+            # and center-logo occlusion all decode correctly.
+
+            img = qr.make_image(
+                image_factory=qrcode.image.styledpil.StyledPilImage,
+                module_drawer=qrcode.image.styles.moduledrawers.pil.RoundedModuleDrawer(),
+                color_mask=qrcode.image.styles.colormasks.SolidFillColorMask(back_color=(255, 255, 255), front_color=(0, 0, 0)),
+            )
+            # ── WeChat-style circular finder eyes + centered brand mark ──
+            # Geometry pyzbar-verified: blank the stock 7x7 square corner
+            # blocks, then redraw (outer 3.5m ring / 2.5m hole / 1.5m dot)
+            # keeping the 1:1:3:1:1 ratio scannable. The Encre mark is punched
+            # into the center (white clearance pad + alpha blend) instead of a
+            # DOM overlay, so it travels with every exported copy of the QR.
+            from PIL import Image, ImageDraw
+            from pathlib import Path
+
+            eye = (0, 0, 0)
+            blank = (255, 255, 255)
+            pil = img.get_image()
+            module = 10  # box_size
+            border = 2
+            rank = qr.modules_count
+            draw = ImageDraw.Draw(pil)
+            for cx, cy in ((3.5, 3.5), (rank - 3.5, 3.5), (3.5, rank - 3.5)):
+                px, py = (cx + border) * module, (cy + border) * module
+                draw.rectangle(
+                    [
+                        (cx - 3.5 + border) * module,
+                        (cy - 3.5 + border) * module,
+                        (cx + 3.5 + border) * module,
+                        (cy + 3.5 + border) * module,
+                    ],
+                    fill=blank,
+                )
+                draw.ellipse([px - 3.5 * module, py - 3.5 * module, px + 3.5 * module, py + 3.5 * module], fill=eye)
+                draw.ellipse([px - 2.5 * module, py - 2.5 * module, px + 2.5 * module, py + 2.5 * module], fill=blank)
+                draw.ellipse([px - 1.5 * module, py - 1.5 * module, px + 1.5 * module, py + 1.5 * module], fill=eye)
+
+            mark = Image.open(Path(__file__).parent / "assets" / "Encre.ico").convert("RGBA")
+            side = min(8 * module, rank * module // 3)
+            pad = max(4, module * 3 // 4)
+            qx, qy = pil.width // 2, pil.height // 2
+            draw.rounded_rectangle(
+                [qx - side // 2 - pad, qy - side // 2 - pad, qx + side // 2 + pad, qy + side // 2 + pad], radius=pad, fill=blank
+            )
+            fitted = mark.resize((side, side), Image.Resampling.LANCZOS)
+            pil.paste(fitted, (qx - side // 2, qy - side // 2), fitted)
+
+            buffer = io.BytesIO()
+            img.save(buffer, format="PNG")
+            b64 = base64.b64encode(buffer.getvalue()).decode("ascii")
+            url = f"data:image/png;base64,{b64}"
             return url, qrcode_value
 
     async def poll_qrcode_status(self, qrcode_token: str) -> dict | None:
         """Poll the confirmation state of one pending QR code.
 
-        Complemented :meth:`get_qrcode_url` for frontends that poll on their own
-        timer instead of running :func:`qr_login` in-process.
+        Complemented `get_qrcode_url` for frontends that poll on their own
+        timer instead of running `qr_login` in-process.
 
         Args:
             qrcode_token: Opaque token returned as the second tuple element by
-                :meth:`get_qrcode_url`.
+                `get_qrcode_url`.
 
         Returns:
             A credential dict on ``confirmed`` status, ``{"scanned": True}``
@@ -2377,7 +2415,7 @@ class WeixinAdapter(BasePlatformAdapter):
         """Start the adapter: open sessions, restore tokens, spawn the poller.
 
         Preconditions are checked and reported through
-        :meth:`BasePlatformAdapter._set_fatal_error` with ``retryable=False``
+        `BasePlatformAdapter._set_fatal_error` with ``retryable=False``
         so the runner does not spin on a permanently misconfigured platform.
 
         Args:
@@ -2438,7 +2476,7 @@ class WeixinAdapter(BasePlatformAdapter):
         before their dictionaries are cleared, so no task can observe a closed
         session or a torn-down batch entry.
 
-        Safe to call repeatedly and after a failed :meth:`connect`.
+        Safe to call repeatedly and after a failed `connect`.
         """
         _LIVE_ADAPTERS.pop(self._token, None)
         self._running = False
@@ -2481,7 +2519,7 @@ class WeixinAdapter(BasePlatformAdapter):
         - Each message is processed in its own task so one slow media download
           cannot stall the poll and drop subsequent messages.
 
-        Exits only on cancellation, which is how :meth:`disconnect` stops it.
+        Exits only on cancellation, which is how `disconnect` stops it.
         """
         assert self._poll_session is not None
         sync_buf = _load_sync_buf(self._encre_home, self._account_id)
@@ -2504,8 +2542,11 @@ class WeixinAdapter(BasePlatformAdapter):
                 ret = response.get("ret", 0)
                 errcode = response.get("errcode", 0)
                 if ret not in {0, None} or errcode not in {0, None}:
-                    if (ret == SESSION_EXPIRED_ERRCODE or errcode == SESSION_EXPIRED_ERRCODE
-                            or _is_stale_session_ret(ret, errcode, response.get("errmsg"))):
+                    if (
+                        ret == SESSION_EXPIRED_ERRCODE
+                        or errcode == SESSION_EXPIRED_ERRCODE
+                        or _is_stale_session_ret(ret, errcode, response.get("errmsg"))
+                    ):
                         logger.error("[%s] Session expired; pausing for 10 minutes", self.name)
                         await asyncio.sleep(600)
                         consecutive_failures = 0
@@ -2546,7 +2587,7 @@ class WeixinAdapter(BasePlatformAdapter):
         """Isolate one inbound message from poll-loop failure.
 
         This wrapper exists so that an unexpected exception in
-        :meth:`_process_message` cannot be attributed to the poll loop's
+        `_process_message` cannot be attributed to the poll loop's
         failure counter and trigger an unnecessary backoff cycle.
 
         Args:
@@ -2564,10 +2605,10 @@ class WeixinAdapter(BasePlatformAdapter):
         DM/group intake policy; refresh the peer's ``context_token`` and
         request a typing ticket; download every media item, including media
         quoted inside a reply; build a
-        :class:`~encre.gateway.platforms.base.MessageEvent` and hand it to
-        :meth:`BasePlatformAdapter.handle_message`.
+        `MessageEvent` and hand it to
+        `BasePlatformAdapter.handle_message`.
 
-        Plain text is routed through :meth:`_enqueue_text_event` for batching,
+        Plain text is routed through `_enqueue_text_event` for batching,
         while media events dispatch immediately, because a user attaching a
         file is not going to keep typing and delaying them would feel broken.
 
@@ -2686,7 +2727,7 @@ class WeixinAdapter(BasePlatformAdapter):
     def _is_dm_intake_allowed(self, sender_id: str) -> bool:
         """Decide whether a peer's message should be accepted for processing.
 
-        Intake is intentionally more permissive than :meth:`_is_dm_allowed`:
+        Intake is intentionally more permissive than `_is_dm_allowed`:
         under ``pairing`` policy messages are accepted so the pairing handshake
         can complete, while the base adapter still decides whether to respond.
 
@@ -2740,7 +2781,8 @@ class WeixinAdapter(BasePlatformAdapter):
         Returns:
             The session-scoped batch key.
         """
-        from encre.gateway.session import build_session_key
+        from encre.pluginapi.gateway import build_session_key
+
         return build_session_key(
             event.source,
             group_sessions_per_user=self.config.extra.get("group_sessions_per_user", True),
@@ -2781,9 +2823,7 @@ class WeixinAdapter(BasePlatformAdapter):
         prior_task = self._pending_text_batch_tasks.get(key)
         if prior_task and not prior_task.done():
             prior_task.cancel()
-        self._pending_text_batch_tasks[key] = asyncio.create_task(
-            self._flush_text_batch(key)
-        )
+        self._pending_text_batch_tasks[key] = asyncio.create_task(self._flush_text_batch(key))
 
     async def _flush_text_batch(self, key: str) -> None:
         """Wait for the quiet period, then dispatch the aggregated text.
@@ -2795,7 +2835,7 @@ class WeixinAdapter(BasePlatformAdapter):
         recent task may flush.
 
         Args:
-            key: Batch key as produced by :meth:`_text_batch_key`.
+            key: Batch key as produced by `_text_batch_key`.
         """
         current_task = asyncio.current_task()
         try:
@@ -2856,7 +2896,7 @@ class WeixinAdapter(BasePlatformAdapter):
         Image items place the key in a different shape than every other media
         type: ``image_item.aeskey`` is a hex string rather than a base64 blob,
         so it is hex-decoded and re-base64-encoded to satisfy
-        :func:`_parse_aes_key`. ``media.aes_key`` remains the fallback.
+        `_parse_aes_key`. ``media.aes_key`` remains the fallback.
 
         Args:
             item: The ``image`` message item.
@@ -2948,7 +2988,7 @@ class WeixinAdapter(BasePlatformAdapter):
         When the item already carries a ``text`` transcription there is nothing
         to download: the text is the useful content and the audio bytes would
         only be noise. Those are returned as ``None`` and the caller falls
-        back to the transcription extracted by :func:`_extract_text`.
+        back to the transcription extracted by `_extract_text`.
 
         Args:
             item: The ``voice`` message item.
@@ -2977,7 +3017,7 @@ class WeixinAdapter(BasePlatformAdapter):
     async def _maybe_fetch_typing_ticket(self, user_id: str, context_token: Optional[str]) -> None:
         """Pre-fetch a typing ticket for a peer that just messaged.
 
-        Fetching ahead of need means :meth:`send_typing` can fire without an
+        Fetching ahead of need means `send_typing` can fire without an
         extra round trip while the agent is still thinking. The call is best
         effort and failures are debug-logged only.
 
@@ -3007,17 +3047,19 @@ class WeixinAdapter(BasePlatformAdapter):
         """Split content using this adapter's configured delivery mode.
 
         Thin binding from the instance configuration onto
-        :func:`_split_text_for_weixin_delivery`, which owns all the splitting
+        `_split_text_for_weixin_delivery`, which owns all the splitting
         policy.
 
         Args:
             content: Assistant output to split.
 
         Returns:
-            The ordered chunks, each within :attr:`MAX_MESSAGE_LENGTH`.
+            The ordered chunks, each within `MAX_MESSAGE_LENGTH`.
         """
         return _split_text_for_weixin_delivery(
-            content, self.MAX_MESSAGE_LENGTH, self._split_multiline_messages,
+            content,
+            self.MAX_MESSAGE_LENGTH,
+            self._split_multiline_messages,
         )
 
     def _rate_limit_cooldown_remaining(self) -> float:
@@ -3038,11 +3080,9 @@ class WeixinAdapter(BasePlatformAdapter):
             No arguments; reads the current cooldown.
 
         Returns:
-            A :class:`RuntimeError` naming how long the caller must wait.
+            A `RuntimeError` naming how long the caller must wait.
         """
-        return RuntimeError(
-            f"iLink sendmessage rate limited; cooldown active for {self._rate_limit_cooldown_remaining():.1f}s"
-        )
+        return RuntimeError(f"iLink sendmessage rate limited; cooldown active for {self._rate_limit_cooldown_remaining():.1f}s")
 
     def _open_rate_limit_circuit(self) -> None:
         """Open the outbound breaker for the configured cooldown window.
@@ -3140,7 +3180,7 @@ class WeixinAdapter(BasePlatformAdapter):
         - Genuine rate limit (``-2``) backs off by a fixed 3x multiplier and
           records the event against the sliding-window breaker. The error is
           recorded before breaking so an exhausted loop raises a descriptive
-          :class:`RuntimeError` instead of falling through to the assertion.
+          `RuntimeError` instead of falling through to the assertion.
         - Any other exception uses linear backoff scaled by attempt number.
 
         On success the breaker is reset, so a clean send immediately restores
@@ -3168,7 +3208,19 @@ class WeixinAdapter(BasePlatformAdapter):
                 if resp and isinstance(resp, dict):
                     ret = resp.get("ret")
                     errcode = resp.get("errcode")
-                    if (ret is not None and ret not in {0,}) or (errcode is not None and errcode not in {0,}):
+                    if (
+                        ret is not None
+                        and ret
+                        not in {
+                            0,
+                        }
+                    ) or (
+                        errcode is not None
+                        and errcode
+                        not in {
+                            0,
+                        }
+                    ):
                         is_session_expired = (
                             ret == SESSION_EXPIRED_ERRCODE
                             or errcode == SESSION_EXPIRED_ERRCODE
@@ -3180,27 +3232,21 @@ class WeixinAdapter(BasePlatformAdapter):
                             context_token = None
                             # The token is known-bad, so drop it from the
                             # store rather than retrying with it later.
-                            self._token_store._cache.pop(
-                                self._token_store._key(self._account_id, chat_id), None
-                            )
+                            self._token_store._cache.pop(self._token_store._key(self._account_id, chat_id), None)
                             logger.warning(
                                 "[%s] session expired for %s; retrying without context_token",
-                                self.name, _safe_id(chat_id),
+                                self.name,
+                                _safe_id(chat_id),
                             )
                             continue
                         # Rate limit (-2): backoff and retry.
-                        is_rate_limited = (
-                            ret == RATE_LIMIT_ERRCODE
-                            or errcode == RATE_LIMIT_ERRCODE
-                        )
+                        is_rate_limited = ret == RATE_LIMIT_ERRCODE or errcode == RATE_LIMIT_ERRCODE
                         if is_rate_limited:
                             errmsg = resp.get("errmsg") or resp.get("msg") or "rate limited"
                             # Record the error so we raise a descriptive
                             # RuntimeError (instead of AssertionError) if the
                             # loop exhausts with the server still rate-limiting.
-                            last_error = RuntimeError(
-                                f"iLink sendmessage rate limited: ret={ret} errcode={errcode} errmsg={errmsg}"
-                            )
+                            last_error = RuntimeError(f"iLink sendmessage rate limited: ret={ret} errcode={errcode} errmsg={errmsg}")
                             if self._record_rate_limit_event():
                                 last_error = self._rate_limit_error()
                                 break
@@ -3209,14 +3255,14 @@ class WeixinAdapter(BasePlatformAdapter):
                             wait = self._send_chunk_retry_delay_seconds * 3  # 3x backoff for rate limit
                             logger.warning(
                                 "[%s] rate limited for %s; backing off %.1fs before retry",
-                                self.name, _safe_id(chat_id), wait,
+                                self.name,
+                                _safe_id(chat_id),
+                                wait,
                             )
                             await asyncio.sleep(wait)
                             continue
                         errmsg = resp.get("errmsg") or resp.get("msg") or "unknown error"
-                        raise RuntimeError(
-                            f"iLink sendmessage error: ret={ret} errcode={errcode} errmsg={errmsg}"
-                        )
+                        raise RuntimeError(f"iLink sendmessage error: ret={ret} errcode={errcode} errmsg={errmsg}")
                 self._reset_rate_limit_circuit()
                 return
             except Exception as exc:
@@ -3248,8 +3294,8 @@ class WeixinAdapter(BasePlatformAdapter):
         """Send a message to a peer, delivering media before text.
 
         This is the outbound entry point whose
-        :class:`~encre.gateway.platforms.base.SendResult` is consumed by
-        :class:`encre.gateway.stream_consumer.GatewayStreamConsumer`.
+        `SendResult` is consumed by
+        `GatewayStreamConsumer`.
 
         Order of work: resolve the peer token, extract inline ``MEDIA:`` tags
         and bare local paths, deliver attachments first, then the text
@@ -3260,7 +3306,7 @@ class WeixinAdapter(BasePlatformAdapter):
         Attachment failures are logged and skipped rather than aborting the
         whole send: losing one image should not prevent the accompanying text
         from arriving. A text failure, by contrast, propagates as a failed
-        :class:`~encre.gateway.platforms.base.SendResult` so the consumer can
+        `SendResult` so the consumer can
         report it.
 
         Args:
@@ -3384,7 +3430,9 @@ class WeixinAdapter(BasePlatformAdapter):
         except Exception as exc:
             logger.debug(
                 "[%s] typing ticket refresh failed for %s: %s",
-                self.name, _safe_id(chat_id), exc,
+                self.name,
+                _safe_id(chat_id),
+                exc,
             )
         return None
 
@@ -3419,7 +3467,7 @@ class WeixinAdapter(BasePlatformAdapter):
     async def stop_typing(self, chat_id: str) -> None:
         """Clear the typing indicator for a peer.
 
-        Mirrors :meth:`send_typing` in its failure posture. Stopping matters
+        Mirrors `send_typing` in its failure posture. Stopping matters
         more than starting, since a stranded typing indicator reads as a hung
         bot to the recipient.
 
@@ -3467,7 +3515,7 @@ class WeixinAdapter(BasePlatformAdapter):
             metadata: Forwarded to the underlying document send.
 
         Returns:
-            The :class:`~encre.gateway.platforms.base.SendResult` from the
+            The `SendResult` from the
             underlying send.
         """
         if image_url.startswith(("http://", "https://")):
@@ -3499,7 +3547,7 @@ class WeixinAdapter(BasePlatformAdapter):
         """Send a local image file.
 
         WeChat treats an image and a document with the same wire path here, so
-        this delegates straight to :meth:`send_document` and discards the
+        this delegates straight to `send_document` and discards the
         parameters iLink does not accept.
 
         Args:
@@ -3511,7 +3559,7 @@ class WeixinAdapter(BasePlatformAdapter):
             **kwargs: Accepted and discarded.
 
         Returns:
-            The :class:`~encre.gateway.platforms.base.SendResult`.
+            The `SendResult`.
         """
         del reply_to, kwargs
         return await self.send_document(
@@ -3641,12 +3689,13 @@ class WeixinAdapter(BasePlatformAdapter):
         Raises:
             ValueError: When the URL fails SSRF validation.
         """
-        from encre.ssrf import EncreSSRFGuard
+        from encre.pluginapi.web import EncreSSRFGuard
 
         if not EncreSSRFGuard().validate_url(url):
             raise ValueError(f"Blocked unsafe URL (SSRF protection): {url}")
 
         assert self._send_session is not None
+
         # Use asyncio.wait_for() instead of aiohttp ClientTimeout to avoid
         # "Timeout context manager should be used inside a task" errors.
         async def _do_fetch():
@@ -3654,6 +3703,7 @@ class WeixinAdapter(BasePlatformAdapter):
             async with self._send_session.get(url) as response:
                 response.raise_for_status()
                 return await response.read()
+
         data = await asyncio.wait_for(_do_fetch(), timeout=30)
         # The suffix is derived from the path component only, so a query string
         # cannot inject a misleading extension into the temp file.
@@ -3713,9 +3763,8 @@ class WeixinAdapter(BasePlatformAdapter):
         upload_full_url = str(upload_response.get("upload_full_url") or "")
         ciphertext = _aes128_ecb_encrypt(plaintext, aes_key)
 
-        # Prefer upload_full_url (direct CDN), fall back to constructed CDN URL
-        # from upload_param.  Both paths use POST; the earlier PUT form for
-        # upload_full_url caused 404s on the WeChat CDN.
+        # Prefer upload_full_url (direct CDN), falling back to the URL
+        # constructed from upload_param. Both paths POST the ciphertext.
         if upload_full_url:
             upload_url = upload_full_url
         elif upload_param:
@@ -3921,7 +3970,7 @@ async def send_weixin_direct(
     Two execution strategies, chosen by availability:
 
     - When a live adapter for this token is registered in
-      :data:`_LIVE_ADAPTERS` and its send session is bound to the currently
+      `_LIVE_ADAPTERS` and its send session is bound to the currently
       running loop, delivery reuses that adapter. This preserves its
       ``context_token`` cache and avoids opening a second iLink session, which
       the server treats as a duplicate login.
@@ -3959,10 +4008,13 @@ async def send_weixin_direct(
     # Reuse a running adapter only when its session belongs to this event loop;
     # a session bound to a different loop would raise on first await.
     live_adapter = _LIVE_ADAPTERS.get(resolved_token)
-    send_session = getattr(live_adapter, '_send_session', None)
-    if (live_adapter is not None and send_session is not None
-            and not send_session.closed
-            and send_session._loop is asyncio.get_running_loop()):
+    send_session = getattr(live_adapter, "_send_session", None)
+    if (
+        live_adapter is not None
+        and send_session is not None
+        and not send_session.closed
+        and send_session._loop is asyncio.get_running_loop()
+    ):
         last_result: Optional[SendResult] = None
         cleaned = live_adapter.format_message(message)
         if cleaned:
@@ -4039,15 +4091,14 @@ async def send_weixin_direct(
 # Platform registration
 # ------------------------------------------------------------------
 #
-# The legacy bottom-of-module PlatformEntry registration moved to
-# ``plugin.py``; this module only keeps the availability probe the spec
-# reuses.
+# `plugin.py` owns the PlatformEntry registration; this module keeps only the
+# availability probe that registration reuses.
 
 
 def _check_requirements() -> bool:
     """Registry-level dependency check for the Weixin adapter.
 
-    Deliberately distinct from :func:`check_weixin_requirements` because the
+    Deliberately distinct from `check_weixin_requirements` because the
     gateway-adapter surface imports this module before some of the rest of
     the gateway is initialised, and the check must stay dependency-free to
     avoid circular import surprises.

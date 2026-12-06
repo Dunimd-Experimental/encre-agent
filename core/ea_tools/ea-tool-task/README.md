@@ -1,52 +1,26 @@
-# ea-tool-task
+# Task
 
-Unified task tool for the Encre Agent task system.
+Manages background sub-tasks through a unified task tool: create, list, get, output, stop, update.
 
-## Description
+## What it does
 
-This plugin provides the `task` tool, which consolidates the entire background
-task lifecycle into a single unified tool with an `action` parameter:
+A single `task` tool using an `action` parameter to consolidate the entire task lifecycle:
 
-- **create** — spawn a new background sub-task (bash, agent, or workflow)
-- **list** — enumerate all tasks with optional status filter
-- **get** — one-shot snapshot of a single task's state
-- **output** — stream task output with optional blocking wait
-- **stop** — cancel a running task (idempotent)
-- **update** — low-level mutation of status/result/error
+- **create** — spawn a new background sub-task (bash, agent, or workflow), returning a task ID.
+- **list** — enumerate all tasks with an optional status filter.
+- **get** — one-shot snapshot of a single task's state (result truncated to 500 chars).
+- **output** — stream task output with an optional blocking wait (result up to 5000 chars; `block=true` by default).
+- **stop** — cancel a running task (idempotent; already-terminal tasks return friendly messages).
+- **update** — low-level mutation of status/result/error.
 
-## Actions
+## How to use
 
-| Action   | Required Params | Description |
-|----------|-----------------|-------------|
-| `create` | `name`, `prompt` | Create a new background task |
-| `list`   | —               | List all tasks (optional `status` filter) |
-| `get`    | `task_id`       | Get task details (result truncated to 500 chars) |
-| `output` | `task_id`       | Get task output (result up to 5000 chars, can block) |
-| `stop`   | `task_id`       | Cancel a running task |
-| `update` | `task_id`       | Update task status/result/error |
+Use it for long-running work that would block the main conversation (builds, test suites, research delegations) and for parallelizable sub-problems to fan out to sub-agents. `create` returns the task ID needed for all other actions; `output` is the way to wait for and retrieve results (since `get` truncates the result field); prefer `stop` over `update` for cancellations. For short synchronous actions, just use the relevant tool directly; for the model's own task tracking, use the `todo` tool.
 
-## Example
+## Configuration
 
-```json
-{
-  "action": "create",
-  "name": "Run tests",
-  "task_type": "bash",
-  "prompt": "pytest --tb=short"
-}
-```
+None required.
 
-```json
-{
-  "action": "output",
-  "task_id": "task-123",
-  "block": true,
-  "timeout": 60000
-}
-```
+## Requirements
 
-## Notes
-
-- Previously split into 6 separate packages (ea-tool-task-create, etc.) — merged to prevent logical impossibilities (e.g. creating tasks but never stopping them)
-- Uses the `manage` tool pattern: single tool with `action` enum parameter
-- Task IDs are returned by `create` and can be used with all other actions
+Bundled with Encre Agent; no extra setup.

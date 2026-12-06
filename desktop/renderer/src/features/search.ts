@@ -1,11 +1,11 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
+ * You may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -15,7 +15,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
@@ -41,13 +41,16 @@ import MiniSearch from "minisearch";
 import { getState, subscribe, setSearchResults, addAttachments, getAppliedSearchSeq } from "../core/state.js";
 import { send } from "../core/ws.js";
 import { setRequestedSessionId } from "../core/stream.js";
-import { guardRender } from "../core/ui_boundary.js";
-import { scheduleRender } from "../core/render_scheduler.js";
+import { scheduleRender, runRenderPhase } from "../core/render_scheduler.js";
 import type { SearchResultEntry, SearchFilter, SearchFilterKey, PluginUiResult } from "../core/types.js";
+import { mcpMarkHtml } from "../ui/icons.js";
 import { t, onLocaleChange } from "./i18n.js";
-import { pluginSearchModes, sendPluginUiAction, onPluginUiResult, CONTRIBUTIONS_CHANGED } from "./plugin_contributions.js";
+import { pluginSearchModes, sendPluginUiAction, onPluginUiResult } from "./plugin_contributions.js";
+import { emptyCenter, emptyTitle, lucideIcon } from "../ui/primitives.js";
+import { CONTRIBUTIONS_CHANGED } from "../core/plugin_events.js";
 import { matchingSlashCommands, SLASH_COMMANDS } from "../ui/slash-commands.js";
 import { getFileIcon } from "./files.js";
+import { isDemoMode, demoTaskName, demoModelName, demoWorkspaceName, demoAgentName, demoFileName, demoPreviewText } from "./demo_mode.js";
 import { hideAnimated, showAnimated } from "../ui/animate.js";
 
 /**
@@ -124,7 +127,7 @@ const SECTION_DEFS: Record<string, SectionTemplate> = {
   },
   mcp_server: {
     getLabel: () => t("search.sectionMcpServers"),
-    icon: `<i data-lucide="server" class="lucide lucide-sm"></i>`,
+    icon: mcpMarkHtml("lucide lucide-sm"),
     kindLabel: (r) => r.name || t("search.resultMcpServer"),
   },
   sub_agent: {
@@ -189,20 +192,25 @@ const SECTION_DEFS: Record<string, SectionTemplate> = {
 /** Every settings panel the app can navigate to (must match `PanelId`). */
 export const SETTINGS_NAV_ITEMS: { panel: string; nameEn: string; nameZh: string }[] = [
   { panel: "general", nameEn: "General", nameZh: "常规" },
-  { panel: "model", nameEn: "Model", nameZh: "模型管理" },
-  { panel: "mcp", nameEn: "MCP", nameZh: "MCP 服务器" },
-  { panel: "skills", nameEn: "Skills & Commands", nameZh: "技能与命令" },
-  { panel: "flow", nameEn: "Flow", nameZh: "对话流" },
-  { panel: "plugins", nameEn: "Plugins", nameZh: "插件" },
-  { panel: "agent", nameEn: "Sub-Agents", nameZh: "子智能体管理" },
-  { panel: "library", nameEn: "Library", nameZh: "资料库" },
-  { panel: "memory", nameEn: "Memory", nameZh: "记忆" },
+  { panel: "personalization", nameEn: "Personalization", nameZh: "个性化" },
   { panel: "usage", nameEn: "Usage", nameZh: "使用统计" },
-  { panel: "about", nameEn: "About", nameZh: "关于" },
-  { panel: "shortcuts", nameEn: "Shortcuts", nameZh: "快捷键" },
-  { panel: "storage", nameEn: "Storage", nameZh: "存储" },
-  { panel: "assist", nameEn: "Assist Panels", nameZh: "辅助面板" },
+  { panel: "flow", nameEn: "Flow", nameZh: "对话流" },
+  { panel: "model", nameEn: "Model", nameZh: "模型管理" },
+  { panel: "agent", nameEn: "Sub-Agents", nameZh: "子智能体管理" },
+  { panel: "skills", nameEn: "Skills & Commands", nameZh: "技能与命令" },
+  { panel: "hooks", nameEn: "Hooks", nameZh: "钩子" },
+  { panel: "plugins", nameEn: "Plugins", nameZh: "插件" },
+  { panel: "library", nameEn: "Library", nameZh: "资料库" },
+  { panel: "memory", nameEn: "Eok", nameZh: "Eok" },
+  { panel: "workspace", nameEn: "Workspaces", nameZh: "工作区" },
   { panel: "gateway", nameEn: "Connector", nameZh: "连接器" },
+  { panel: "mcp", nameEn: "MCP", nameZh: "MCP 服务器" },
+  { panel: "git", nameEn: "Git", nameZh: "Git" },
+  { panel: "worktrees", nameEn: "Worktrees", nameZh: "工作树" },
+  { panel: "storage", nameEn: "Storage", nameZh: "存储" },
+  { panel: "shortcuts", nameEn: "Shortcuts", nameZh: "快捷键" },
+  { panel: "assist", nameEn: "Assist Panels", nameZh: "辅助面板" },
+  { panel: "about", nameEn: "About", nameZh: "关于" },
   { panel: "developer", nameEn: "Developer", nameZh: "开发者" },
 ];
 
@@ -244,13 +252,12 @@ const APP_ACTION_LABELS: Record<string, AppActionLabel> = {
 /** Action ids exposed as dedicated search categories (not under "Actions"). */
 const DEDICATED_ACTION_KINDS = new Set(["automation", "workflow"]);
 
-// ── Mature full-text search engine (MiniSearch) + built-in CJK tokenizer ─────
-// Replaces the previous Fuse.js fuzzy matcher, which is unreliable for Chinese
-// (CJK) queries. MiniSearch is a production-grade, zero-dependency, offline
-// in-memory search engine; Chinese word segmentation is provided by the
-// browser/Electron built-in `Intl.Segmenter` (TC39 standard, no npm dep).
-// Because both the index and the query use the same segmenter, Chinese
-// substring and prefix queries match correctly.
+// ── Full-text search engine (MiniSearch) + built-in CJK tokenizer ────────────
+// MiniSearch is a production-grade, zero-dependency, offline in-memory search
+// engine. Chinese word segmentation is provided by the browser/Electron
+// built-in `Intl.Segmenter` (TC39 standard, no npm dep). Because both the
+// index and the query use the same segmenter, Chinese substring and prefix
+// queries match correctly.
 
 const SegmenterCtor: any =
   typeof Intl !== "undefined" && (Intl as any).Segmenter ? (Intl as any).Segmenter : null;
@@ -1061,7 +1068,7 @@ export class Search {
     // Keyed scheduler + shared boundary: several pushes in one frame coalesce,
     // and a failure leaves the previous result list in place.
     scheduleRender("search", () => {
-      guardRender("search", "results", () => this._renderResultsImpl());
+      runRenderPhase("search", "results", () => this._renderResultsImpl());
     }, 60);
   }
 
@@ -1099,7 +1106,7 @@ export class Search {
         return;
       }
       this.resultsEl.innerHTML = q
-        ? `${chipsHtml}<div class="si-empty-center" style="min-height:0;padding:32px 16px"><i data-lucide="search-x" class="lucide"></i><span class="si-empty-title">${t("search.noResultsFor", { query: this.esc(q) })}</span></div>`
+        ? `${chipsHtml}${emptyCenter(lucideIcon("search-x") + emptyTitle(t("search.noResultsFor", { query: this.esc(q) })), "style=\"min-height:0;padding:32px 16px\"")}`
         : chipsHtml;
       if (q && typeof (window as any).lucide !== "undefined") (window as any).lucide.createIcons({ root: this.resultsEl });
       return;
@@ -1122,15 +1129,49 @@ export class Search {
       : this.buildSections(results);
 
     let html = `${chipsHtml}<div class="search-result-count">${t("search.resultCount", { count: results.length })}</div>`;
+    // Demo mode: sensitive result kinds never show real names, paths or
+    // content excerpts — labels become Task/Model/Agent/Workspace/file N and
+    // text fields collapse to a generic demo sentence. Matching still runs on
+    // the real index, so navigation keeps working.
+    const DEMO_MASKED_KINDS = new Set([
+      "session_header", "model", "skill", "mcp_server", "sub_agent",
+      "document", "memory", "global_rule", "project_rule", "workspace", "file",
+    ]);
     for (const sec of sections) {
       if (sec.items.length === 0) continue;
       html += `<div class="search-result-section-title">${sec.getLabel()}</div>`;
       for (const r of sec.items) {
         const idx = results.indexOf(r);
         const sel = idx === this.selectedIdx ? " selected" : "";
-        const kindLabel = this.esc(sec.kindLabel(r));
-        const snippet = this.esc(r.snippet);
-        const preview = r.preview ? `<span class="search-result-preview">${this.esc(r.preview)}</span>` : "";
+        let kindLabel = sec.kindLabel(r);
+        let snippet = r.snippet;
+        let preview = r.preview || "";
+        // Demo mode masks only the NAME surface (kind label); snippets and
+        // previews are conversation/content excerpts and stay visible, except
+        // the file preview which is a workspace name.
+        if (isDemoMode() && DEMO_MASKED_KINDS.has(r.kind)) {
+          const rName = r.name || "";
+          const rPreview = r.preview || "";
+          const rPath = r.path || "";
+          const rSid = r.session_id || "";
+          switch (r.kind) {
+            case "session_header": kindLabel = rSid ? demoTaskName(rSid) : demoPreviewText(rName || rPreview); break;
+            case "model": kindLabel = demoModelName(rPreview || rName); break;
+            case "workspace": kindLabel = demoWorkspaceName(rPath || rName); break;
+            case "memory": case "global_rule": case "project_rule": case "file": case "document":
+              kindLabel = demoFileName(rPath || rName); break;
+            default: kindLabel = demoAgentName(rName); break;
+          }
+          if (r.kind === "file") {
+            // File rows carry a filesystem path in `snippet` and a workspace
+            // name in `preview` — both are name-surface, keep them masked.
+            snippet = "";
+            preview = "";
+          }
+        }
+        kindLabel = this.esc(kindLabel);
+        snippet = this.esc(snippet);
+        preview = preview ? `<span class="search-result-preview">${this.esc(preview)}</span>` : "";
         const itemIcon = r.kind === "file"
           ? `<img class="search-result-file-icon" src="${getFileIcon(r.name || (r.snippet || "").split("/").pop() || "")}" alt="" draggable="false">`
           : r.icon && isKnownLucideIcon(r.icon)

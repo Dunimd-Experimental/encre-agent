@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -27,7 +27,7 @@ from __future__ import annotations
 connected platform can currently reach.
 
 Position in the gateway: adapters know their own reachable channels, but they do
-so through vendor-specific APIs and only while connected.  This module flattens
+so through vendor-specific APIs and only while connected. This module flattens
 that into one in-memory map, refreshed periodically by the gateway runner, and
 persists it so that tooling can answer "who can I message?" without waking every
 platform connection.
@@ -41,21 +41,20 @@ Consumers:
   performs the actual send; this module only answers lookup questions.
 
 Persistence is via :mod:`encre.secure_io`, so the file on disk is encrypted the
-same way as every other Encre data file.  The file is a cache, never a source of
+same way as every other Encre data file. The file is a cache, never a source of
 truth: adapters win on the next :meth:`ChannelDirectory.build`.
 """
 
-import json
 import logging
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from encre.config import get_data_dir
+from encre import get_data_dir
 
 logger = logging.getLogger("encre.gateway.channel_directory")
 
-# Filesystem location of the persisted snapshot.  Computed at import time because
+# Filesystem location of the persisted snapshot. Computed at import time because
 # :func:`encre.config.get_data_dir` is stable for a process lifetime; the runner
 # imports this module once and reuses the constant.
 DIRECTORY_PATH = Path(get_data_dir()) / "channel_directory.json"
@@ -66,7 +65,7 @@ class ChannelDirectory:
 
     Shape: ``{platform_name: [channel_entry, ...]}`` where each
     ``channel_entry`` is an adapter-provided dict carrying at minimum an
-    ``"id"`` and a ``"name"`` key.  Extra keys (topic, member count, privacy
+    ``"id"`` and a ``"name"`` key. Extra keys (topic, member count, privacy
     flags) are passed through untouched, which is what lets each adapter
     advertise platform-specific fields without this module learning about them.
 
@@ -75,7 +74,7 @@ class ChannelDirectory:
     :meth:`list_all` -> optionally :meth:`load` at startup to seed a warm cache
     before the first refresh completes.
 
-    Thread safety: there is no lock.  ``build()`` rewrites ``_platforms`` from a
+    Thread safety: there is no lock. ``build()`` rewrites ``_platforms`` from a
     cleared state, and readers observe either the pre-build or post-build map.
     Callers in the gateway runner drive refreshes from a single scheduler, so a
     torn read is not expected; do not call :meth:`build` concurrently with
@@ -83,7 +82,7 @@ class ChannelDirectory:
     """
 
     def __init__(self) -> None:
-        """Start with an empty in-memory map and a "never refreshed" timestamp.
+        """Construct an empty directory with a "never refreshed" timestamp.
 
         Both fields are plain defaults because nothing is read from disk during
         construction: the live adapters that supply channel entries are only
@@ -106,10 +105,10 @@ class ChannelDirectory:
 
     @property
     def platforms(self) -> Dict[str, List[Dict[str, Any]]]:
-        """Per-platform channel entries.
+        """The current per-platform channel map.
 
         Returns:
-            The live internal mapping, not a copy.  Callers must treat it as
+            The live internal mapping, not a copy. Callers must treat it as
             read-only; mutation bypasses :meth:`_save` and would silently desync
             the on-disk snapshot.
         """
@@ -119,9 +118,9 @@ class ChannelDirectory:
         """Rebuild the directory from the currently connected adapters.
 
         Each adapter exposing a callable ``get_channels`` contributes its
-        entries.  Adapters that lack the method, or whose method returns an empty
+        entries. Adapters that lack the method, or whose method returns an empty
         list, are skipped silently so that platforms without channel introspection
-        do not appear as empty entries and do not log noise.  A raising adapter
+        do not appear as empty entries and do not log noise. A raising adapter
         is logged and skipped; one broken vendor must not abort the refresh.
 
         Args:
@@ -142,7 +141,7 @@ class ChannelDirectory:
         self._save()
 
     def lookup(self, platform: str, query: str) -> Optional[Dict[str, Any]]:
-        """Resolve a channel by id or by name on one platform.
+        """Resolve a channel on one platform by its id or its human name.
 
         Matching is intentionally asymmetric: an id is compared against the raw,
         unstripped query (ids are opaque vendor strings and must match exactly),
@@ -158,8 +157,8 @@ class ChannelDirectory:
             The matching channel entry, or ``None`` when nothing matched.
         """
         entries = self._platforms.get(platform, [])
-        # Normalise the query: drop surrounding whitespace, lowercase, and strip
-        # a leading '#' so "#general" and "general" match the same channel name.
+        # Normalise the query: trim surrounding whitespace, lowercase it, and
+        # strip a leading '#' so "#general" and "general" match the same name.
         query_lower = query.strip().lower().lstrip("#")
         for entry in entries:
             if str(entry.get("id", "")) == query:
@@ -169,7 +168,7 @@ class ChannelDirectory:
         return None
 
     def list_platform(self, platform: str) -> List[Dict[str, Any]]:
-        """List all channels for one platform.
+        """List every channel registered for one platform.
 
         Args:
             platform: Platform name.
@@ -181,7 +180,7 @@ class ChannelDirectory:
         return self._platforms.get(platform, [])
 
     def list_all(self) -> Dict[str, List[Dict[str, Any]]]:
-        """List all channels across all platforms.
+        """Return every channel across all platforms.
 
         Returns:
             A shallow copy of the mapping so callers can iterate or serialise
@@ -193,7 +192,7 @@ class ChannelDirectory:
     def _save(self) -> None:
         """Persist the directory to disk as encrypted JSON.
 
-        Failures are logged and swallowed.  Saving is a durability convenience,
+        Failures are logged and swallowed. Saving is a durability convenience,
         not a correctness requirement: the in-memory map is authoritative for
         this process and will be rebuilt from adapters on the next refresh.
         """
@@ -215,8 +214,8 @@ class ChannelDirectory:
         until :meth:`build` replaces them.
 
         Returns:
-            ``True`` if a snapshot was read and applied, ``False`` if the file
-            is missing or unreadable.
+            ``True`` when a snapshot was read and applied; ``False`` when the
+            file is missing or unreadable.
         """
         if not DIRECTORY_PATH.exists():
             return False
@@ -230,3 +229,48 @@ class ChannelDirectory:
         except Exception as e:
             logger.warning("[channel-dir] load failed: %s", e)
             return False
+
+
+#: Process-wide directory instance.  The gateway runner owns the lifecycle
+#: (build/refresh); adapters only read it, so both must observe the same map.
+_SHARED: Optional[ChannelDirectory] = None
+
+
+def get_channel_directory() -> ChannelDirectory:
+    """Return the process-wide channel directory, creating it on first use.
+
+    A single instance is what makes reader-side helpers (such as
+    :func:`lookup_channel_type`) see the channels the gateway runner last
+    refreshed; a second instance would always answer from a stale on-disk copy.
+    The persisted snapshot is loaded lazily so a cold read still has data.
+
+    Returns:
+        The shared :class:`ChannelDirectory`.
+    """
+    global _SHARED
+    if _SHARED is None:
+        _SHARED = ChannelDirectory()
+        _SHARED.load()
+    return _SHARED
+
+
+def lookup_channel_type(platform: str, chat_id: str) -> Optional[str]:
+    """Return the adapter-reported type of one chat, or ``None`` when unknown.
+
+    Adapters that need behaviour the vendor API gates on the channel kind (for
+    example: a Discord forum channel rejects ``POST /messages``) read the type
+    the adapter recorded in the directory instead of probing the vendor again.
+
+    Args:
+        platform: Platform name as used in the directory keys.
+        chat_id: Channel identifier to look up.
+
+    Returns:
+        The entry's ``type`` (or legacy ``channel_type``) value, or ``None``
+        when the chat is unknown or carries no type.
+    """
+    entry = get_channel_directory().lookup(platform, chat_id)
+    if not entry:
+        return None
+    value = entry.get("type") or entry.get("channel_type")
+    return str(value) if value else None

@@ -35,7 +35,6 @@ used to be called the "model config file".  The public API here --
 :meth:`EncreConfig.from_file` and :meth:`EncreConfig.save` -- is unchanged.
 """
 
-import contextlib
 import os
 import random
 import time
@@ -44,8 +43,9 @@ from pathlib import Path
 from typing import Any
 
 from encre import config_store
-from encre.crypto import decrypt, encrypt
+from encre.kernel.services import protect_secret, unprotect_secret
 from encre.paths import get_data_dir
+from encre.storage.io import read_text as read_stored_text, write_text as write_stored_text
 from encre.utils.types import (
     AdaptiveThinking,
     DisabledThinking,
@@ -58,12 +58,36 @@ __all__ = [
     "AgentConfig",
     "EncreConfig",
     "ModelConfig",
+    "ProviderConfig",
     "SubAgentConfig",
+    "cfg_get",
     "get_data_dir",
     "get_env_value",
     "load_env_store",
+    "model_pool_key",
+    "provider_pool_key",
     "save_env_value",
 ]
+
+
+def cfg_get(cfg: Any, *path: str, default: Any = None) -> Any:
+    """Read a nested configuration value without raising on a missing key.
+
+    Accepts mappings or attribute objects at every level, so callers can walk
+    a raw TOML dictionary or a typed config object with the same helper.
+    """
+    node: Any = cfg
+    for key in path:
+        if isinstance(node, dict):
+            if key not in node:
+                return default
+            node = node[key]
+            continue
+        marker = object()
+        node = getattr(node, key, marker)
+        if node is marker:
+            return default
+    return node
 
 
 def _thinking_config_to_dict(config: ThinkingConfig | None) -> dict[str, Any] | None:
@@ -243,6 +267,14 @@ class ModelConfig:
     name: str = ""
     model_id: str = ""
     backend_type: str = ""
+    # Wire protocol override for OpenAI-family backends.  Empty selects the
+    # backend's protocol default: ``openai-responses`` for OpenAI-family
+    # endpoints (the canonical default -- a proxy that only implements Chat
+    # Completions must set ``openai-chat`` explicitly).  Anthropic and Google
+    # are single-protocol families and ignore this field.
+    # There is no implicit fallback: an unsupported value is rejected instead
+    # of silently switching protocols.
+    protocol: str = ""
     api_key: str = ""
     base_url: str = ""
     max_tokens: int = 4096
@@ -265,6 +297,11 @@ class ModelConfig:
     # Custom HTTP headers stamped from the owning provider at flatten time
     # (runtime view only; the provider list is the persistence source).
     headers: dict[str, str] = field(default_factory=dict)
+    # Provider-qualified pool identity stamped at flatten time (runtime view
+    # only; never persisted). Two providers can expose the SAME model_id, so
+    # the cycling state must distinguish them instead of treating them as
+    # one member.
+    provider_key: str = ""
     # Verified per-endpoint capability map: canonical node name (see
     # ``encre.backends.multimodal._NODE_*``) -> "supported" / "unsupported".
     # Results are filled in the background after model validation, never
@@ -291,21 +328,19 @@ class ModelConfig:
 
         Args:
             encrypt_api_keys: When True (default), the ``api_key`` field is
-                encrypted via :func:`encre.crypto.encrypt` before inclusion
-                in the output so the persisted TOML stays safe.
+                protected by the host secret codec before inclusion in the
+                output (identity codec when no host is installed).
         """
         encrypted_key = ""
         if self.api_key and encrypt_api_keys:
-            try:
-                encrypted_key = encrypt(self.api_key)
-            except Exception:
-                encrypted_key = self.api_key
+            encrypted_key = protect_secret(self.api_key)
         else:
             encrypted_key = self.api_key
         result: dict[str, Any] = {
             "name": self.name,
             "model_id": self.model_id,
             "backend_type": self.backend_type,
+            "protocol": self.protocol,
             "api_key": encrypted_key,
             "base_url": self.base_url,
             "max_tokens": self.max_tokens,
@@ -339,16 +374,12 @@ class ModelConfig:
         remains loadable even after a key rotation.
         """
         raw_key = str(d.get("api_key", ""))
-        decrypted_key = raw_key
-        if raw_key and raw_key != "":
-            try:
-                decrypted_key = decrypt(raw_key)
-            except Exception:
-                decrypted_key = raw_key
+        decrypted_key = unprotect_secret(raw_key) if raw_key else raw_key
         return cls(
             name=str(d.get("name", "")),
             model_id=str(d.get("model_id", "")),
             backend_type=str(d.get("backend_type", "")),
+            protocol=str(d.get("protocol", "") or ""),
             api_key=decrypted_key,
             base_url=str(d.get("base_url", "")),
             max_tokens=int(d.get("max_tokens", 4096)),
@@ -415,10 +446,7 @@ class ProviderConfig:
         """
         encrypted_key = ""
         if self.api_key and encrypt_api_keys:
-            try:
-                encrypted_key = encrypt(self.api_key)
-            except Exception:
-                encrypted_key = self.api_key
+            encrypted_key = protect_secret(self.api_key)
         else:
             encrypted_key = self.api_key
         result: dict[str, Any] = {
@@ -456,12 +484,7 @@ class ProviderConfig:
         runtime :attr:`EncreConfig.models` view is always complete.
         """
         raw_key = str(d.get("api_key", ""))
-        decrypted_key = raw_key
-        if raw_key:
-            try:
-                decrypted_key = decrypt(raw_key)
-            except Exception:
-                decrypted_key = raw_key
+        decrypted_key = unprotect_secret(raw_key) if raw_key else raw_key
         provider = cls(
             backend_type=str(d.get("backend_type", "")),
             name=str(d.get("name", "")),
@@ -494,6 +517,33 @@ class ProviderConfig:
                     mc.top_k = provider.top_k
                 provider.models.append(mc)
         return provider
+
+
+def provider_pool_key(provider: ProviderConfig) -> str:
+    """Return the stable provider half of a qualified pool member key.
+
+    Custom OpenAI-compatible providers are distinguished by their display
+    name because several of them share the same ``backend_type``; built-in
+    providers use their backend id.  This matches the keys persisted by the
+    desktop pool dialog (``"<provider>\\u001f<model_id>"``).
+    """
+    if getattr(provider, "backend_type", "") == "openai_compatible":
+        return str(getattr(provider, "name", "") or provider.backend_type)
+    return str(getattr(provider, "backend_type", "") or getattr(provider, "name", ""))
+
+
+def model_pool_key(model: ModelConfig) -> str:
+    """Return the provider-qualified identity of a pool member.
+
+    ``model_id`` alone is not unique: the same id can be served by several
+    providers with different credentials/endpoints.  Cycling state (tried
+    set, cooldown map) must use this qualified key so failing one endpoint
+    neither excludes nor cools down its namesakes.  Models without a
+    provider stamp fall back to the bare id (legacy callers/tests).
+    """
+    pkey = str(getattr(model, "provider_key", "") or "")
+    mid = str(getattr(model, "model_id", "") or "")
+    return f"{pkey}\u001f{mid}" if pkey and mid else mid
 
 
 def _group_models_into_providers(models: list[ModelConfig]) -> list[ProviderConfig]:
@@ -638,7 +688,7 @@ class SubAgentConfig:
     source: str = "user"
     # ``tool_policy`` constrains the tools a sub-agent may invoke.
     # ``"readonly"`` (Explore-style): read-only tools only.
-    # ``"no_writes"`` (Plan-style): no write-class tools, but can
+    # ``"no_writes"`` (read-only): no write-class tools, but can
     #    ask questions / run analysis.
     # ``"all"`` (General-purpose): default, full tool access.
     tool_policy: str = "all"
@@ -819,6 +869,20 @@ class EncreConfig:
     # dict carries ``name``/``prompt``/``icon``/``title``.  ``None`` = none.
     active_command: dict[str, Any] | None = None
     sandbox_enabled: bool = True
+    # Domain-level fetch policy (Codex-style network proxy rules, enforced by
+    # EncreSSRFGuard for every URL-bearing tool input at the permission choke
+    # point).  Mapping of glob pattern -> verdict: ``"allow"`` / ``"deny"``.
+    # Patterns: ``*.example.com`` matches the domain and all subdomains,
+    # ``api.example.com`` matches exactly, ``*`` matches everything.
+    # Deny always wins over allow; hosts not matching any pattern fall through
+    # to ``fetch_domain_default``.  Empty mapping = unrestricted (legacy
+    # behaviour).  Arbitrary bash/curl egress is NOT covered by this table --
+    # that requires the OS-level network sandbox (sandbox/types.py).
+    fetch_domain_policy: dict[str, str] = field(default_factory=dict)
+    # Verdict for URLs whose host matches no ``fetch_domain_policy`` pattern:
+    # ``"allow"`` (default, legacy behaviour) or ``"deny"`` (default-deny
+    # posture -- only explicitly allowed hosts are fetchable).
+    fetch_domain_default: str = "allow"
     workspace: str = ""
     session_max_age_hours: float = 24.0
     thinking_config: ThinkingConfig | None = None
@@ -830,11 +894,6 @@ class EncreConfig:
     enable_unified_recovery: bool = True
     enable_context_collapse: bool = True
     enable_project_rules: bool = True
-    # Context files (AGENTS.md / CLAUDE.md at the workspace root) that are
-    # disabled per-workspace.  A disabled file is never loaded into the rules
-    # prompt, so the model cannot see its contents.  Filenames only, e.g.
-    # ``["CLAUDE.md"]``; the workspace settings UI toggles these per file.
-    disabled_context_files: list[str] = field(default_factory=list)
     enable_file_watcher: bool = False
     # Fallback model: auto-switched when the primary model fails (rate limit,
     # overload, etc.).  Empty string = no fallback.  Mirrors Claude Code's
@@ -889,19 +948,68 @@ class EncreConfig:
     tool_pin: list[str] = field(default_factory=list)
     system_prompt: str = ""
     default_specialty: str = "general"
-    language: str = "zh"
+    # Product default UI/reply language: English.  The renderer adopts this
+    # on fresh state (no persisted pick); "auto" preferences still resolve
+    # per-request from the conversation.
+    language: str = "en"
     language_preference: str = "auto"
+    # Sub-agent reply language: independent of the main agent's preference.
+    # Default "auto" follows the main agent's resolved reply language (i.e.
+    # sub-agents reply in the same language the main agent replies in);
+    # an explicit code (e.g. "en") pins the sub-agent to that language.
+    sub_agent_language_preference: str = "auto"
     default_link_behavior: str = "ask"
     auto_expand: bool = True
+    # Display density of the desktop's assistant execution timeline:
+    # "concise" | "standard" | "detailed" | "full". Presentation-only; the
+    # renderer decides how many steps it shows and whether they start folded.
+    tool_timeline_mode: str = "standard"
     sub_agent_auto_open_view: bool = True
     automation_auto_open_view: bool = False
-    # State-machine turn budgets for plan/spec modes (对话流 panel).  The
+    # Home-board tile layout of the auxiliary panel, owned by the desktop
+    # renderer: a JSON string of tile configs (ids/icons/labels/spans/pages).
+    # Routed onto the live config by the WS ``configure`` handler, bucketed
+    # into the ui overlay store by ``save_config``, and read back verbatim
+    # on startup -- the backend never interprets the payload.
+    assist_tiles: str = ""
+    # State-machine turn budgets for goal/spec modes (对话流 panel).  The
     # configure handler routes them onto the live config, to_dict +
     # save_config bucket them into the ui overlay store, and goal.py reads
     # them live from there.  -1 = unlimited, 0 = never auto-push, a positive
     # integer = that many pushes at most.
-    plan_mode_max_turns: int = -1
+    goal_mode_max_turns: int = -1
     spec_mode_max_turns: int = -1
+    # Task-completion notification (对话流 panel).  When True the desktop shows
+    # an OS notification (with the system default notification sound) after a
+    # run finishes on its own, so a user who switched away still learns the
+    # task is done.  Purely a desktop-renderer concern -- the backend only
+    # persists and mirrors the flag.
+    task_complete_notify: bool = True
+    # Prevent-computer-sleep (对话流 panel).  When True the desktop main process
+    # holds an OS wake lock (Electron powerSaveBlocker "prevent-display-sleep")
+    # so the system sleep timer cannot interrupt a long agent run.  Purely a
+    # desktop-renderer/main-process concern -- the backend only persists and
+    # mirrors the flag; it defaults off so behaviour is unchanged until opted in.
+    prevent_sleep: bool = False
+    # Git workflow guidance the agent follows for version-control work.  The
+    # agent performs git branch/commit/push purely through the generic Bash
+    # tool (no dedicated git tool), so these are delivered as system-prompt
+    # guidance injected in ``loop/phases/prompt.py`` and persisted to the ui
+    # overlay store like the other UI settings.  The branch prefix defaults to
+    # "ea/" (the Dunimd/Encre Agent convention) so new branches are namespaced
+    # out of the box; an empty commit instruction adds no commit-message
+    # guidance, and force-push defaults off.
+    #   branch_prefix            -- prefix for new branches; MUST end with "/".
+    #   force_push               -- whether "git push" may use "--force".
+    #   commit_message_instruction -- how the AI should write commit messages.
+    branch_prefix: str = "ea/"
+    force_push: bool = False
+    commit_message_instruction: str = ""
+    # Worktrees panel: run isolated sub-agents in a real git worktree instead
+    # of a plain directory copy, so each sub-agent gets its own branch/history
+    # view while sharing the repository.  Requires the workspace to be a git
+    # repo; the copy strategy remains the fallback otherwise.
+    worktree_isolation: bool = False
     shortcut_send_mode: str = "enter"
     default_search_engine: str = "bing"
     default_search_engine_url: str = "https://www.bing.com/search?q={query}"
@@ -1028,7 +1136,18 @@ class EncreConfig:
     browser_identity: str = "desktop"
     # Cap on stored history entries; trimming happens on the next visit.
     browser_history_limit: int = 5000
-    model_pool_fallback_enabled: bool = False
+    # Desktop renderer appearance and shell preferences. Persisted through
+    # the standard ``configure`` path so export/import and a wiped renderer
+    # profile (hard-killed localStorage) recover them from the unified
+    # config. The renderer keeps a localStorage fast-path on top; these
+    # fields are the durable source of truth.
+    theme: str = "system"
+    theme_skin: str = "ink"
+    # ESD sidebar launcher tile visibility (Settings > General). Default on.
+    esd_sidebar_launcher: bool = True
+    # Browser credential auto-save bridge to the main process. Default on.
+    browser_autosave_credentials: bool = True
+    model_pool_fallback_enabled: bool = True
     model_pool_enabled: bool = True
     # ── Model pool cycling strategy ───────────────────────────────────
     # ONE global policy, inherited automatically by every pool scope
@@ -1136,6 +1255,7 @@ class EncreConfig:
         out: list[ModelConfig] = []
         for provider in self.providers:
             provider_on = bool(getattr(provider, "enabled", True))
+            pkey = provider_pool_key(provider)
             for mc in provider.models:
                 # A provider that is switched off reports every one of its
                 # models as disabled, but the canonical per-model flags are
@@ -1146,6 +1266,7 @@ class EncreConfig:
                 target.api_key = provider.api_key
                 target.base_url = provider.base_url
                 target.headers = dict(provider.headers or {})
+                target.provider_key = pkey
                 out.append(target)
         return out
 
@@ -1201,6 +1322,23 @@ class EncreConfig:
         """
         tried = tried or set()
         order = [str(x) for x in (getattr(self, "model_pool_cycle_order", None) or []) if str(x)]
+
+        def _was_tried(mc: ModelConfig) -> bool:
+            # Qualified keys are what the loop records at runtime.  Bare ids
+            # are also accepted so callers persisted by older versions (and
+            # integrations passing plain model ids) keep working.
+            return model_pool_key(mc) in tried or str(mc.model_id) in tried
+
+        def _cooling(mc: ModelConfig, now: float) -> bool:
+            if not cooldowns:
+                return False
+            qkey = model_pool_key(mc)
+            mid = str(mc.model_id)
+            return (
+                cooldowns.get(qkey, 0) > now
+                or cooldowns.get(mid, 0) > now
+            )
+
         if order:
             # Custom (drag-configured) cycle order wins.  Entries are
             # provider-qualified ("provider<US>model_id") so the SAME model_id
@@ -1214,16 +1352,16 @@ class EncreConfig:
             # -- the strategy is one global policy inherited by every scope.
             avail: dict[str, ModelConfig] = {}
             first_key_by_model_id: dict[str, str] = {}
-            for provider in self.providers:
-                pkey = (
-                    provider.name
-                    if provider.backend_type == "openai_compatible"
-                    else provider.backend_type
-                )
-                for mc in provider.models:
-                    av_key = f"{pkey}\u001f{mc.model_id}"
-                    avail.setdefault(av_key, mc)
-                    first_key_by_model_id.setdefault(mc.model_id, av_key)
+            # Use the flattened view so every candidate carries its OWNING
+            # provider's credentials/base_url/headers.  Reading
+            # ``provider.models`` directly leaves those empty, and the
+            # fallback backend would silently reuse the previous provider's
+            # endpoint for a same-id model on another provider.
+            for mc in self.models:
+                pkey = str(getattr(mc, "provider_key", "") or "")
+                av_key = f"{pkey}\u001f{mc.model_id}" if pkey else mc.model_id
+                avail.setdefault(av_key, mc)
+                first_key_by_model_id.setdefault(mc.model_id, av_key)
             ordered = []
             seen = set()
             for key in order:
@@ -1265,7 +1403,7 @@ class EncreConfig:
             random.shuffle(rest)
             ordered.extend(rest)
 
-        remaining = [m for m in ordered if m.model_id not in tried] if tried else ordered
+        remaining = [m for m in ordered if not _was_tried(m)]
         # A scoped pool (adapter / automation pin) is a hard membership
         # filter: candidates never leave the pinned set, custom order or not.
         _targets = getattr(self, "target_model_ids", None) or []
@@ -1279,7 +1417,7 @@ class EncreConfig:
             # Rate-limited models stay out of the pool until their cooldown
             # expires (timestamp in the future => still cooling).
             now = time.time()
-            remaining = [m for m in remaining if cooldowns.get(m.model_id, 0) <= now]
+            remaining = [m for m in remaining if not _cooling(m, now)]
         return remaining
 
     def get_active_model(self) -> ModelConfig:
@@ -1322,7 +1460,10 @@ class EncreConfig:
         ``backend_kwargs`` when non-zero so the backend honours it.
         """
         active = self.get_active_model()
-        if active.name:
+        # Gate on model_id, not on the display name: a provider may declare a
+        # model without a name, and gating on ``name`` left the flat fields
+        # pointing at the previous model after a pool-switch.
+        if active.model_id:
             self.model = active.model_id
             self.backend_type = active.backend_type
             self.api_key = active.api_key
@@ -1441,15 +1582,15 @@ class EncreConfig:
             config_dict = config_store.load_config()
         else:
             found = _find_config_file(path)
-            if found is not None and found.exists():
-                raw_text = found.read_text(encoding="utf-8").strip()
+            if found is not None:
+                raw_text = read_stored_text(str(found), default="").strip()
                 if raw_text:
                     try:
                         import json as _json
-                        config_dict = _json.loads(decrypt(raw_text))
+                        config_dict = _json.loads(raw_text)
                     except Exception:
-                        # Corrupted or stale encrypted config (e.g. key changed) -
-                        # start fresh instead of crashing the whole service.
+                        # Corrupted config (e.g. key rotation) - start fresh
+                        # instead of crashing the whole service.
                         config_dict = {}
 
         valid_keys = {f.name for f in cls.__dataclass_fields__.values()}
@@ -1475,9 +1616,7 @@ class EncreConfig:
             kwargs["adapter_configs"] = adapter_cfgs
 
         if kwargs.get("api_key"):
-            with contextlib.suppress(Exception):
-                kwargs["api_key"] = decrypt(str(kwargs["api_key"]))
-            # keep as-is if decryption fails (legacy plaintext)
+            kwargs["api_key"] = unprotect_secret(str(kwargs["api_key"]))
 
         if "providers" in kwargs and isinstance(kwargs["providers"], list):
             kwargs["providers"] = [
@@ -1526,10 +1665,7 @@ class EncreConfig:
             elif field_info.name == "api_key":
                 raw = self.api_key
                 if raw and encrypt_api_keys:
-                    try:
-                        result["api_key"] = encrypt(raw)
-                    except Exception:
-                        result["api_key"] = raw
+                    result["api_key"] = protect_secret(raw)
                 else:
                     result["api_key"] = raw or ""
             elif field_info.name == "permissions":
@@ -1586,5 +1722,5 @@ class EncreConfig:
         import json
         raw = json.dumps(data, ensure_ascii=False, indent=2)
         p = Path(path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(encrypt(raw), encoding="utf-8")
+        # The store encrypts the whole file and replaces it atomically.
+        write_stored_text(p, raw)

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,8 +21,6 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-from __future__ import annotations
-
 """Isolation-boundary tests for the plugin system.
 
 These cover the load-bearing safety controls that had no direct coverage:
@@ -31,8 +29,9 @@ gate on :class:`~encre.plugins.context.PluginContext`, integrity-hash
 persistence, and the process-transport reconstruction of skills/hooks.
 """
 
+from __future__ import annotations
+
 import asyncio
-import json
 from pathlib import Path
 
 import pytest
@@ -47,6 +46,7 @@ from encre.plugins.host import PluginHost
 from encre.plugins.registry import PluginRegistry
 from encre.plugins.transport import _hook_from_meta, _skill_from_meta
 from encre.plugins.types import PluginManifest, PluginState
+from encre.storage.io import read_json
 
 
 class TestGuardAbsorb:
@@ -246,8 +246,12 @@ class TestIntegrityPersistence:
 
     @pytest.fixture(autouse=True)
     def _isolate_cache(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(integrity_mod, "_CACHE_DIR", tmp_path)
-        monkeypatch.setattr(integrity_mod, "_CACHE_FILE", tmp_path / "integrity.json")
+        baseline = tmp_path / "integrity.json"
+        hashes = tmp_path / "integrity_hash_cache.json"
+        monkeypatch.setattr(integrity_mod, "_cache_paths", lambda: (baseline, hashes))
+        monkeypatch.setattr(integrity_mod, "_BASELINE_MEM", None)
+        monkeypatch.setattr(integrity_mod, "_HASH_MEM", None)
+        monkeypatch.setattr(integrity_mod, "_HASH_DIRTY", False)
         monkeypatch.delenv("ENCRE_INTEGRITY_CHECK", raising=False)
         yield
 
@@ -261,28 +265,29 @@ class TestIntegrityPersistence:
         pkg = self._pkg(tmp_path)
         manifest = PluginManifest(name="p1", version="1", tier="user")
         assert integrity_mod.verify_integrity(manifest, pkg) is True
-        cache = json.loads(integrity_mod._CACHE_FILE.read_text("utf-8"))
-        assert "p1" in cache
+        cache = read_json(tmp_path / "integrity.json")
+        assert "p1@1" in cache
 
     def test_mismatch_is_detected(self, tmp_path):
         pkg = self._pkg(tmp_path)
         manifest = PluginManifest(name="p2", version="1", tier="user")
         assert integrity_mod.verify_integrity(manifest, pkg) is True
+        integrity_mod._BASELINE_MEM = None
         (pkg / "plugin.py").write_text("x = 2\n", "utf-8")
         assert integrity_mod.verify_integrity(manifest, pkg) is False
 
-    def test_trusted_tier_exempt(self, tmp_path):
+    def test_trusted_tier_is_verified(self, tmp_path):
         pkg = self._pkg(tmp_path)
         manifest = PluginManifest(name="p3", version="1", tier="system-default")
         assert integrity_mod.verify_integrity(manifest, pkg) is True
-        assert not integrity_mod._CACHE_FILE.exists()
+        assert read_json(tmp_path / "integrity.json") is not None
 
     def test_env_disable(self, tmp_path, monkeypatch):
         monkeypatch.setenv("ENCRE_INTEGRITY_CHECK", "0")
         pkg = self._pkg(tmp_path)
         manifest = PluginManifest(name="p4", version="1", tier="user")
         assert integrity_mod.verify_integrity(manifest, pkg) is True
-        assert not integrity_mod._CACHE_FILE.exists()
+        assert read_json(tmp_path / "integrity.json") is None
 
 
 class _FakeTransport:

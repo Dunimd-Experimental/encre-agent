@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,9 +25,9 @@ from __future__ import annotations
 
 """Workspace domain handlers: open / close / remove / icons / config.
 
-One of the mixin families composed into
-:class:`encre.transport.ws.EncreWSHandler`; the desktop "iwork" view is the
-main consumer.  This module owns the workspace lifecycle end to end:
+A mixin family composed into :class:`encre.transport.ws.EncreWSHandler`;
+the desktop "iwork" view is the main consumer.  This module owns the
+workspace lifecycle end to end:
 
 * **Registration** -- ``open_workspace`` computes a stable workspace id
   from the folder path, creates the ``.encre`` project directory and the
@@ -54,9 +54,9 @@ Public API:
 
 import asyncio
 import base64
+import contextlib
 import logging
 import os
-import shutil
 import time
 from dataclasses import replace
 from typing import Any
@@ -65,17 +65,16 @@ from encre.protocol.handlers.workspace_store import (
     _apply_workspace_config,
     _ensure_workspace_dirs,
     _generate_default_workspace_icon,
-    _get_workspace_dir,
     _get_workspace_icon_file,
     _load_workspace_config,
     _load_workspaces,
     _make_workspace_id,
     _normalize_workspace_icon,
+    _register_workspace_if_missing,
     _remove_workspace_icon_file,
     _save_workspace_config,
     _save_workspaces,
     _workspaces_with_session_counts,
-    _workspace_context_files,
     _write_workspace_icon_file,
 )
 from encre.server.protocol import (
@@ -100,11 +99,11 @@ class WorkspacesHandlers:
     Composed into :class:`encre.transport.ws.EncreWSHandler`.  Every
     method assumes the host provides ``_manager`` (session lifecycle and
     workspace scoping), ``_default_config``, ``_info``, ``_tasks``,
-    ``_current_ws_id``,
-    ``_current_session_id``, ``_workspace_path``, ``_send``,
-    ``_persist_config``, ``_push_all_data``, ``_broadcast_sessions``,
-    ``_resolve_startup_mode``, ``_send_session_mode``,
-    ``_send_session_command`` and ``_renderer_session_messages``.
+    ``_current_ws_id``, ``_current_session_id``, ``_workspace_path``,
+    ``_send``, ``_persist_config``, ``_push_all_data``,
+    ``_broadcast_sessions``, ``_resolve_startup_mode``,
+    ``_send_session_mode``, ``_send_session_command`` and
+    ``_renderer_session_messages``.
 
     Invariant:
         ``_current_ws_id``, ``_workspace_path`` and ``self._info`` are
@@ -131,7 +130,7 @@ class WorkspacesHandlers:
            ``created_at``.  The list is capped at the most recent 20 so the
            sidebar stays bounded.
         4. Generate a default letter avatar if none exists yet -- this also
-           backfills legacy records that predate icons.
+           backfills records that predate icons.
         5. Switch the session store to workspace scope and clear the stale
            session reference.
         6. Clone the connection-wide default config with the workspace
@@ -152,15 +151,15 @@ class WorkspacesHandlers:
 
         _t_open = time.time()
 
-        # Create .encre directory in the project folder
+        # Create the project-local .encre directory
         yim_dir = os.path.join(folder_path, ".encre")
         os.makedirs(yim_dir, exist_ok=True)
 
-        # Generate stable ID and create workspace data dir under ~/.dunimd/encre
+        # Generate stable ID and create the workspace data dir under the app root
         ws_id = _make_workspace_id(folder_path)
         _ensure_workspace_dirs(ws_id)
 
-        # Save to encrypted workspace records
+        # Save to the encrypted workspace records
         workspaces = _load_workspaces()
         existing = next((w for w in workspaces if w["path"] == folder_path), None)
         if existing:
@@ -177,7 +176,7 @@ class WorkspacesHandlers:
                 "created_at": time.time(),
             })
         # Auto-generate a default letter avatar once for workspaces
-        # that have no icon file yet (covers legacy records too).
+        # that have no icon file yet (covers records without icons too).
         ws_record = existing or workspaces[-1]
         if not (os.path.isfile(_get_workspace_icon_file(ws_id, "svg"))
                 or os.path.isfile(_get_workspace_icon_file(ws_id, "png"))):
@@ -191,7 +190,7 @@ class WorkspacesHandlers:
         workspaces = workspaces[-20:]
         _save_workspaces(workspaces)
 
-        # Change working directory
+        # Switch the process working directory to the project folder
         os.chdir(folder_path)
 
         # Switch session storage to workspace context
@@ -208,8 +207,8 @@ class WorkspacesHandlers:
         )
         _apply_workspace_config(ws_config, folder_path)
 
-        # When the startup mode is "resume", continue the most recent
-        # session for this workspace instead of starting a fresh one.
+        # In "resume" startup mode, continue the most recent session for
+        # this workspace instead of starting a fresh one.
         startup_mode = self._resolve_startup_mode()
         if startup_mode == "resume":
             existing = self._manager.try_resume_most_recent(config=ws_config)
@@ -234,19 +233,24 @@ class WorkspacesHandlers:
 
         sess = info.agent.session
         sess.ensure_artifacts_from_messages()
+        if self._discard_unsent_mode(info):
+            with contextlib.suppress(Exception):
+                await self._manager._save_session_async(info)
         msgs = self._renderer_session_messages(sess)
         branches_list = [b.__dict__ for b in sess.branches.values()]
         await self._send(ws, "session_ready", session_id=info.session_id, messages=msgs,
                          plan_items=sess.plan_items, artifacts=sess.artifacts, references=sess.references,
                          branches=branches_list, active_branch_id=sess.active_branch_id,
                          request_id=msg.request_id,
-                         active_model_index=getattr(info.agent.config, "active_model_index", 0))
+                         active_model_index=getattr(info.agent.config, "active_model_index", 0),
+                         context_usage=self.context_usage_payload(info),
+                         **self._session_mode_payload(info))
         await self._send_session_mode(ws, info)
         await self._send_session_command(ws, info)
-        # Unified data push: config+models, sessions, workspaces in
-        # one consistent snapshot so every frontend panel (sidebar,
-        # model selector, settings) fills for the new workspace
-        # context.  The frontend also broadcasts to all connections.
+        # Unified data push: config+models, sessions, workspaces in one
+        # consistent snapshot so every frontend panel (sidebar, model
+        # selector, settings) fills for the new workspace context.  The
+        # frontend also broadcasts to all connections.
         await self._push_all_data(ws)
         self._broadcast_sessions()
         _t1 = time.time()
@@ -254,7 +258,7 @@ class WorkspacesHandlers:
                     info.session_id[:8], _t1 - _t_open)
 
     async def _h_list_workspaces(self, ws: Any, msg: ClientListWorkspaces) -> None:
-        """Return the registered workspaces with their session counts.
+        """List the registered workspaces with their session counts.
 
         Reading and annotating the workspace list touches disk (the
         encrypted records plus one session-count scan per workspace), so
@@ -266,7 +270,7 @@ class WorkspacesHandlers:
                 payload).
         """
         def _build_ws_list():
-            """Load and annotate the workspace list.
+            """Read and enrich the workspace list.
 
             Runs on the worker thread that owns the call, so keep it free
             of any awaitable work.
@@ -280,7 +284,7 @@ class WorkspacesHandlers:
         await self._send(ws, "workspaces_list", workspaces=workspaces)
 
     async def _h_remove_workspace(self, ws: Any, msg: ClientRemoveWorkspace) -> None:
-        """Remove a workspace record and purge all of its on-disk state.
+        """Drop a workspace record and purge all of its on-disk state.
 
         The record is dropped from the encrypted list first, then the
         unified lifecycle entry point :func:`encre.lifecycle.purge_workspace`
@@ -309,24 +313,28 @@ class WorkspacesHandlers:
         _save_workspaces(workspaces)
         # Clean the whole workspace tree through the single lifecycle
         # entry point: icon, session directories and index caches all go
-        # together.  Removing the folder and pruning the index as two
+        # together.  Removing the folder and pruning the index in two
         # separate steps is how orphaned empty folders and index.json
         # files get left behind.
         ws_id = removed_ws["id"] if removed_ws and removed_ws.get("id") else _make_workspace_id(msg.path)
-        from encre.lifecycle import purge_workspace
+        from encre import purge_workspace
 
         purge_workspace(ws_id)
         await self._send(ws, "workspace_removed", path=msg.path, workspaces=_workspaces_with_session_counts(workspaces))
-        # Drop back to the global context if this was the active
+        # Fall back to the global context if this was the active
         # workspace; otherwise a plain session-list refresh is enough.
-        if self._workspace_path and os.path.normcase(os.path.normpath(self._workspace_path)) == os.path.normcase(os.path.normpath(msg.path)):
+        same_ws = self._workspace_path and (
+            os.path.normcase(os.path.normpath(self._workspace_path))
+            == os.path.normcase(os.path.normpath(msg.path))
+        )
+        if same_ws:
             self._workspace_path = ""
             await self._push_all_data(ws)
         else:
             self._broadcast_sessions()
 
     async def _h_close_workspace(self, ws: Any, msg: ClientCloseWorkspace) -> None:
-        """Leave the current workspace and return to the global context.
+        """Close the current workspace and return to the global context.
 
         The session store is switched back to global scope,
         the stale session reference is cleared, and a fresh session is
@@ -339,7 +347,7 @@ class WorkspacesHandlers:
                 is echoed back on the ``session_ready`` frame.
         """
         self._current_ws_id = ""
-        # Return to global session storage and clear the stale session.
+        # Switch back to global session storage and clear the stale session.
         await self._manager.set_workspace(None)
         self._info = None  # invalidate stale session ref after workspace switch
         self._workspace_path = ""
@@ -348,8 +356,8 @@ class WorkspacesHandlers:
         # relative paths resolve against the right root.
         os.chdir(os.path.join(os.path.expanduser("~"), ".dunimd", "encre"))
         clean_config = replace(self._default_config, workspace="")
-        # Resume the most recent global-context session when the startup
-        # mode is "resume", otherwise start a fresh one.
+        # In "resume" startup mode, resume the most recent global-context
+        # session; otherwise start a fresh one.
         startup_mode = self._resolve_startup_mode()
         if startup_mode == "resume":
             existing = self._manager.try_resume_most_recent(config=clean_config)
@@ -363,30 +371,33 @@ class WorkspacesHandlers:
         await self._send(ws, "workspace_closed")
         sess = info.agent.session
         sess.ensure_artifacts_from_messages()
+        if self._discard_unsent_mode(info):
+            with contextlib.suppress(Exception):
+                await self._manager._save_session_async(info)
         msgs = self._renderer_session_messages(sess)
         branches_list = [b.__dict__ for b in sess.branches.values()]
         await self._send(ws, "session_ready", session_id=info.session_id, messages=msgs,
                          plan_items=sess.plan_items, artifacts=sess.artifacts, references=sess.references,
                          branches=branches_list, active_branch_id=sess.active_branch_id,
                          request_id=msg.request_id,
-                         active_model_index=getattr(info.agent.config, "active_model_index", 0))
+                         active_model_index=getattr(info.agent.config, "active_model_index", 0),
+                         context_usage=self.context_usage_payload(info))
         await self._send_session_mode(ws, info)
         await self._send_session_command(ws, info)
         # Back in the global context: push the full snapshot so the
         # sidebar, model selector and settings repopulate for normal mode.
         await self._push_all_data(ws)
-
     async def _h_upload_workspace_icon(self, ws: Any, msg: ClientUploadWorkspaceIcon) -> None:
-        """Replace a workspace's icon with an uploaded image.
+        """Set a workspace's icon to an uploaded image.
 
         The payload is a base64 data URL.  Uploads are capped at 8 MB to
-        bound memory, then normalised to PNG off the event loop because
+        bound memory, then normalized to PNG off the event loop because
         image decoding is CPU-heavy.  A custom upload always supersedes
         the generated letter avatar, so the generated SVG is removed once
         the PNG lands.
 
         On any failure the on-disk icon is left untouched and the client
-        simply sees the old one; the list is echoed either way so the
+        simply sees the previous one; the list is echoed either way so the
         manager can re-render.
 
         Args:
@@ -403,12 +414,12 @@ class WorkspacesHandlers:
             try:
                 b64 = msg.icon_data.split(";base64,", 1)[1]
                 raw = base64.b64decode(b64)
-                if len(raw) <= 8 * 1024 * 1024:  # 8 MB upload cap
+                if len(raw) <= 8 * 1024 * 1024:  # enforce the 8 MB upload cap
                     png = await asyncio.to_thread(_normalize_workspace_icon, raw)
                     if png:
                         target_ws_id = target.get("id") or _make_workspace_id(target["path"])
                         await asyncio.to_thread(_write_workspace_icon_file, target_ws_id, "png", png)
-                        # A custom upload supersedes the generated default.
+                        # A custom upload takes precedence over the default.
                         await asyncio.to_thread(_remove_workspace_icon_file, target_ws_id, "svg")
                         ok = True
             except Exception:
@@ -416,13 +427,13 @@ class WorkspacesHandlers:
         if not ok and target is not None:
             await self._send(ws, "error", message="Invalid icon image", code="invalid_icon")
         # Always echo the list so the manager re-renders; on failure the
-        # on-disk icon is untouched, so the old one simply stays.
+        # on-disk icon is untouched, so the previous one simply stays.
         await self._send(ws, "workspaces_list",
                          workspaces=await asyncio.to_thread(
                              _workspaces_with_session_counts, workspaces))
 
     async def _h_rename_workspace(self, ws: Any, msg: ClientRenameWorkspace) -> None:
-        """Rename a workspace record and refresh its generated avatar.
+        """Rename a workspace record and re-render its generated avatar.
 
         Only the display name changes -- the id and path stay fixed, so
         sessions and index caches keyed off the path are unaffected.  The
@@ -445,7 +456,7 @@ class WorkspacesHandlers:
             target["name"] = new_name
             _save_workspaces(workspaces)
             # Re-render the generated letter avatar for the new name; a
-            # custom upload takes priority and is left as-is.
+            # custom upload takes priority and is left untouched.
             ws_id = target.get("id") or _make_workspace_id(msg.path)
             if (os.path.isfile(_get_workspace_icon_file(ws_id, "svg"))
                     and not os.path.isfile(_get_workspace_icon_file(ws_id, "png"))):
@@ -460,10 +471,10 @@ class WorkspacesHandlers:
                              _workspaces_with_session_counts, workspaces))
 
     async def _h_get_workspace_config(self, ws: Any, msg: ClientGetWorkspaceConfig) -> None:
-        """Read the workspace-local config and its context files.
+        """Fetch the workspace-local config and its context files.
 
         Both the config document (``.encre/config.json``) and the list of
-        recognised context files are returned in one frame so the editor
+        recognized context files are returned in one frame so the editor
         panel can render without a round trip.  A missing or unreadable
         directory yields an empty config rather than an error, since a
         brand-new project legitimately has neither yet.
@@ -476,15 +487,14 @@ class WorkspacesHandlers:
         cfg = {}
         if os.path.isdir(msg.path):
             cfg = await asyncio.to_thread(_load_workspace_config, msg.path)
-        await self._send(ws, "workspace_config", path=msg.path, config=cfg,
-                         files=await asyncio.to_thread(_workspace_context_files, msg.path))
+        await self._send(ws, "workspace_config", path=msg.path, config=cfg)
 
     async def _h_save_workspace_config(self, ws: Any, msg: ClientSaveWorkspaceConfig) -> None:
-        """Write the workspace-local config and report the saved view.
+        """Save the workspace-local config and report the stored view.
 
-        The response echoes the canonicalised config rather than the raw
+        The response echoes the canonicalized config rather than the raw
         request, so the editor reconciles against what actually landed on
-        disk (keys normalised, unknown fields dropped).
+        disk (keys normalized, unknown fields dropped).
 
         Args:
             ws: The requesting WebSocket.
@@ -492,13 +502,39 @@ class WorkspacesHandlers:
                 the folder path and the config document to write.
         """
         cfg = {}
+        added = None
         if os.path.isdir(msg.path):
+            # A first save is what registers a workspace: the editor opens
+            # straight after the folder pick and a cancelled editor never gets
+            # here, so an abandoned folder leaves no record behind.
+            added = await asyncio.to_thread(_register_workspace_if_missing, msg.path, msg.name)
             cfg = await asyncio.to_thread(_save_workspace_config, msg.path, msg.config)
-        await self._send(ws, "workspace_config", path=msg.path, config=cfg,
-                         files=await asyncio.to_thread(_workspace_context_files, msg.path))
+        # The saved file is authoritative for the active workspace: re-apply it
+        # to the live session so a model-pool edit (and prompt / permission /
+        # language) constrains the very next run instead of only the next
+        # workspace open.  A resident session is skipped by
+        # ``load_or_create_session``, so without this the pool would look saved
+        # but keep using the previous selection.
+        if cfg and self._info is not None and self._workspace_path:
+            same_ws = (
+                os.path.normcase(os.path.normpath(self._workspace_path))
+                == os.path.normcase(os.path.normpath(msg.path))
+            )
+            if same_ws:
+                with contextlib.suppress(Exception):
+                    _apply_workspace_config(self._info.agent.config, msg.path)
+        await self._send(ws, "workspace_config", path=msg.path, config=cfg)
+        if added is not None:
+            # A record was created by this save: push the same frame the panel
+            # already handles so the new row appears without a manual refresh.
+            await self._send(
+                ws,
+                "workspaces_list",
+                workspaces=await asyncio.to_thread(_workspaces_with_session_counts, added),
+            )
 
     async def _h_get_gitignore(self, ws: Any, msg: ClientGetGitignore) -> None:
-        """Read ``.encre/.gitignore`` for the active workspace.
+        """Load ``.encre/.gitignore`` for the active workspace.
 
         The project-local gitignore keeps Encre's own generated files out
         of the user's repository.  The directory is created on demand so a
@@ -527,7 +563,7 @@ class WorkspacesHandlers:
                 await self._send(ws, "gitignore_content", path=gitignore_path, content="")
 
     async def _h_set_gitignore(self, ws: Any, msg: ClientSetGitignore) -> None:
-        """Write ``.encre/.gitignore`` for the active workspace.
+        """Save ``.encre/.gitignore`` for the active workspace.
 
         The content is written verbatim with no sanitisation, since the
         editor owns the semantics of gitignore patterns.  The frame is

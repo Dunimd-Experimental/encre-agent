@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -24,7 +24,7 @@
 from __future__ import annotations
 
 """Model selection is scoped: per conversation in general mode, per workspace
-in iwork mode.
+in work mode.
 
 Covered here:
 
@@ -71,7 +71,11 @@ def _workspace(tmp_path, payload: dict) -> str:
 
 
 def test_identity_survives_reorder():
-    """The same model is found again after the flat list is rebuilt."""
+    """The same model identity is still resolvable after the list is reordered.
+
+    Persisting an identity (rather than a positional index) is what lets a
+    stored model survive a reorder of the model list.
+    """
     first, second = _model("m1"), _model("m2")
     cfg = _config(first, second)
     identity = model_identity(cfg.models[1])
@@ -82,7 +86,11 @@ def test_identity_survives_reorder():
 
 
 def test_identity_disambiguates_same_model_id_by_endpoint():
-    """Two providers exposing one model id are told apart by their endpoint."""
+    """Two providers exposing one model id are told apart by their endpoint.
+
+    When the same ``model_id`` appears on multiple backends, the identity must
+    include the endpoint so resolution is unambiguous.
+    """
     a = _model("shared", base="https://a.example")
     b = _model("shared", base="https://b.example")
     cfg = _config(a, b)
@@ -92,7 +100,11 @@ def test_identity_disambiguates_same_model_id_by_endpoint():
 
 
 def test_workspace_model_wins_over_pool_pin(tmp_path):
-    """The workspace's remembered model beats "first eligible pool member"."""
+    """The workspace's remembered model wins over the pool's first member.
+
+    Applying a workspace config must select the model the user last picked in
+    that workspace, not silently fall back to the pool's default pin.
+    """
     m1, m2, m3 = _model("m1"), _model("m2"), _model("m3")
     cfg = _config(m1, m2, m3)
     folder = _workspace(tmp_path, {
@@ -108,7 +120,12 @@ def test_workspace_model_wins_over_pool_pin(tmp_path):
 
 
 def test_workspace_model_outside_pool_is_ignored(tmp_path):
-    """A stored model that left the pool cannot pull the session out of it."""
+    """A stored model that left the pool cannot pull the session out of it.
+
+    If a workspace remembers a model that is no longer in the pool, applying
+    its config must fall back to the pool's first member rather than selecting
+    an unavailable model.
+    """
     m1, m2, m3 = _model("m1"), _model("m2"), _model("m3")
     cfg = _config(m1, m2, m3)
     folder = _workspace(tmp_path, {
@@ -123,7 +140,11 @@ def test_workspace_model_outside_pool_is_ignored(tmp_path):
 
 
 def test_general_session_reloads_on_its_own_model(tmp_path, monkeypatch):
-    """A reopened conversation keeps the model it ran on, not the default."""
+    """A reopened conversation keeps the model it ran on, not the default.
+
+    The persisted session must reload the model recorded in its own metadata,
+    independent of the connection default the caller passes in.
+    """
     monkeypatch.setenv("ENCRE_DATA_DIR", str(tmp_path / "data"))
     from encre.server.session_manager import SessionManager
 
@@ -156,7 +177,16 @@ def test_general_session_reloads_on_its_own_model(tmp_path, monkeypatch):
 
 
 def _fake_info(cfg: EncreConfig, sid: str):
-    """A session-shaped record exposing only what the scope helpers touch."""
+    """A session-shaped record exposing only what the scope helpers touch.
+
+    Args:
+        cfg: the EncreConfig to attach to the fake agent.
+        sid: the session id to record on the fake info object.
+
+    Returns:
+        SimpleNamespace: a stand-in session info carrying ``session_id``,
+            ``agent`` and ``agent_task``.
+    """
     session = SimpleNamespace(metadata={})
     agent = SimpleNamespace(config=cfg, session=session, rebuild_backend=lambda: None)
     return SimpleNamespace(session_id=sid, agent=agent, agent_task=None)
@@ -177,7 +207,11 @@ def _fake_handler(workspace: str, sessions: list, default: EncreConfig):
 
 
 def test_general_selection_stays_on_its_own_session():
-    """Switching a general conversation never touches a sibling's config."""
+    """Switching a general conversation never touches a sibling's config.
+
+    In general mode the model choice is per conversation: syncing one session
+    must leave the other session and the global default untouched.
+    """
     from encre.protocol.handlers.settings import SettingsHandlers
 
     a_cfg = _config(_model("m1"), _model("m2"), _model("m3"))
@@ -196,7 +230,12 @@ def test_general_selection_stays_on_its_own_session():
 
 
 def test_workspace_selection_moves_every_workspace_session(tmp_path):
-    """Picking a model in one workspace conversation moves its siblings."""
+    """Picking a model in one workspace conversation moves its siblings.
+
+    In work mode the model choice is per workspace: syncing one session
+    propagates to every other session of the same workspace and is persisted
+    to the workspace config, but never becomes the global default.
+    """
     from encre.protocol.handlers.settings import SettingsHandlers
 
     folder = _workspace(tmp_path, {})
@@ -222,15 +261,17 @@ def test_workspace_selection_moves_every_workspace_session(tmp_path):
     saved = json.loads(
         (tmp_path / "project" / ".encre" / "config.json").read_text(encoding="utf-8"))
     assert saved["active_model"]["model_id"] == "m3"
-    # The workspace choice must not become the global default.
+    # A workspace-level model pick must not leak into the global default.
     assert handler._default_config.active_model_index == 0
 
 
 class _CommandHost:
-    """Minimal host that can drive ``_h_set_active_model`` for real.
+    """Minimal host that drives ``_h_set_active_model`` end to end.
 
-    It wires the real session manager, agent config and UI-notice recording,
-    and stubs only the transport and disk-persistence edges.
+    Wires a real :class:`SettingsHandlers` with the real session manager,
+    agent config and UI-notice recording, stubbing only the WebSocket
+    transport and the disk-persistence edges so the test can inspect what
+    was sent and what was saved.
     """
 
     def __init__(self, manager, info, workspace: str, default: EncreConfig) -> None:
@@ -254,8 +295,8 @@ class _CommandHost:
 
         self._handler._send = _send
         self._handler._send_context_usage_frame = _context
-        # Metadata is set before the save is scheduled; stubbing the debounced
-        # writer keeps the test loop free of dangling tasks.
+        # The handler sets metadata before scheduling the save; stubbing the
+        # debounced writer avoids leaving a pending task in the test loop.
         manager._schedule_save = lambda _info: None
 
     def set_model(self, index: int) -> None:
@@ -282,7 +323,11 @@ def _manager_with(*cfgs: EncreConfig, sessions_dir: str):
 
 
 def test_set_active_model_is_per_conversation_in_general_mode(tmp_path):
-    """Two general conversations keep independent models across back-and-forth."""
+    """Two general conversations keep independent models across back-and-forth.
+
+    Setting a model on one conversation must not affect the other, even when
+    the same handler is reused across both sessions.
+    """
     m1, m2, m3 = _model("m1"), _model("m2"), _model("m3")
     a_cfg, b_cfg = _config(m1, m2, m3), _config(m1, m2, m3)
     manager, (a, b) = _manager_with(a_cfg, b_cfg, sessions_dir=str(tmp_path / "sessions"))
@@ -301,7 +346,11 @@ def test_set_active_model_is_per_conversation_in_general_mode(tmp_path):
 
 
 def test_set_active_model_is_per_workspace(tmp_path):
-    """A switch in one workspace conversation moves every sibling with it."""
+    """A switch in one workspace conversation moves every sibling with it.
+
+    In work mode the model is stored on the workspace config, so all
+    conversations of that workspace follow the same choice.
+    """
     folder = _workspace(tmp_path, {})
     m1, m2, m3 = _model("m1"), _model("m2"), _model("m3")
     a_cfg, b_cfg = _config(m1, m2, m3), _config(m1, m2, m3)
@@ -322,7 +371,11 @@ def test_set_active_model_is_per_workspace(tmp_path):
 
 
 def test_model_switch_notice_waits_for_first_real_turn(tmp_path):
-    """An empty conversation records no switch line; the first turn unlocks it."""
+    """An empty conversation records no switch line; the first turn unlocks it.
+
+    The model-switch notice is only emitted once the session has a real user
+    message, so a switch on an empty chat is not surfaced to the UI.
+    """
     m1, m2 = _model("m1"), _model("m2")
     cfg = _config(m1, m2)
     manager, (info,) = _manager_with(cfg, sessions_dir=str(tmp_path / "sessions"))

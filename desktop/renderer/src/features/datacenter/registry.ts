@@ -1,4 +1,26 @@
 /**
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
+/**
  * What data *can* exist, and how it is grouped.
  *
  * Kept separate from `provider.ts` (what data *does* exist): the registry is
@@ -81,6 +103,18 @@ const STORAGE_COLUMNS: ColumnDef[] = [
   col("value", "datacenter.col.value", "mono"),
 ];
 
+/**
+ * The sessions module does not render the shared record table -- its records
+ * are conversations, and `sessions.ts::buildSessionList` draws them as one
+ * uniform single-line row (shared icon, name, trailing chips) instead.
+ * `columns` therefore names only the filter column: `ModulePage`'s filter
+ * gate (`filterKey`) requires the key to exist here, and the channel
+ * dropdown is the one control the page keeps.
+ */
+const SESSION_COLUMNS: ColumnDef[] = [
+  col("channel", "datacenter.col.channel", "text", "mid"),
+];
+
 export const CATEGORIES: CategoryDef[] = [
   {
     id: "browser",
@@ -144,8 +178,8 @@ export const MODULES: Record<string, ModuleMeta> = {
   evolution: { id: "evolution", labelKey: "datacenter.module.evolution", icon: "sparkles" },
   fillaudit: { id: "fillaudit", labelKey: "datacenter.module.fillaudit", icon: "wand-sparkles" },
   // runtime
-  sessions: { id: "sessions", labelKey: "datacenter.module.sessions", icon: "message-square" },
-  workspaces: { id: "workspaces", labelKey: "datacenter.module.workspaces", icon: "folder" },
+  sessions: { id: "sessions", labelKey: "datacenter.module.sessions", icon: "message-square", columns: SESSION_COLUMNS, filter: "channel" },
+  workspaces: { id: "workspaces", labelKey: "datacenter.module.workspaces", icon: "folder", columns: SESSION_COLUMNS, filter: "channel" },
   subagents: { id: "subagents", labelKey: "datacenter.module.subagents", icon: "users" },
   iclaw: { id: "iclaw", labelKey: "datacenter.module.iclaw", icon: "inbox" },
   autohistory: { id: "autohistory", labelKey: "datacenter.module.autohistory", icon: "clock" },

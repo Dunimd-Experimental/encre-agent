@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -35,22 +35,20 @@ Usage::
     # → return full data for a device_* tool
 """
 
-from typing import Any
-
 import asyncio
+from typing import Any
 
 from encre.config import EncreConfig
 from encre.device.context.cache import DeviceContextCache
 from encre.device.context.catalog import build_catalog
-from encre.device.context.providers.platform_ import PlatformInfoProvider
-from encre.device.context.providers.hardware import HardwareInfoProvider
-from encre.device.context.providers.gpu import GPUInfoProvider
-from encre.device.context.providers.display import DisplayInfoProvider
-from encre.device.context.providers.network import NetworkInfoProvider
-from encre.device.context.providers.location import LocationInfoProvider
-from encre.device.context.providers.sensors import SensorInfoProvider
 from encre.device.context.providers.battery import BatteryInfoProvider
-
+from encre.device.context.providers.display import DisplayInfoProvider
+from encre.device.context.providers.gpu import GPUInfoProvider
+from encre.device.context.providers.hardware import HardwareInfoProvider
+from encre.device.context.providers.location import LocationInfoProvider
+from encre.device.context.providers.network import NetworkInfoProvider
+from encre.device.context.providers.platform_ import PlatformInfoProvider
+from encre.device.context.providers.sensors import SensorInfoProvider
 
 _DEFAULT_PROVIDERS = [
     PlatformInfoProvider(),

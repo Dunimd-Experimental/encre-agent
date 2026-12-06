@@ -1,5 +1,5 @@
 """EA hash_crypto Plugin (system-default)."""
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_hash_crypto.tool import hash_crypto_tool
 
 
@@ -12,7 +12,7 @@ class _HashCryptoPlugin(EncrePlugin):
         name="ea-tool-hash-crypto",
         display_name="Hash Crypto",
         icon="hash",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: hash_crypto.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

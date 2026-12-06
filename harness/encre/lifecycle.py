@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -61,9 +61,9 @@ indices (``SessionManager``, ``workspaces`` handler).
 import json
 import logging
 import shutil
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
 
 from encre.config import get_data_dir
 
@@ -73,11 +73,11 @@ __all__ = [
     "PurgeReport",
     "SessionPaths",
     "WorkspacePaths",
+    "legacy_rollback_root",
     "purge_orphans",
     "purge_session",
     "purge_workspace",
     "rollback_root",
-    "legacy_rollback_root",
     "session_paths",
     "workspace_paths",
 ]
@@ -127,7 +127,7 @@ class SessionPaths:
     rollback: Path
     #: ``sub_agents/<sid>/``
     sub_agents: Path
-    #: ``spillover/<sid>/`` (oversized tool output)
+    #: ``sessions/<sid>/files/spillover/`` (oversized tool output)
     spillover: Path
 
     def owned(self) -> tuple[Path, ...]:
@@ -156,7 +156,11 @@ def session_paths(session_id: str) -> SessionPaths:
         telemetry=data / "telemetry" / f"{session_id}.jsonl",
         rollback=rollback_root() / session_id,
         sub_agents=data / "sub_agents" / session_id,
-        spillover=data / "spillover" / session_id,
+        # Spillover lives inside the session's own files tree (written by
+        # encre.utils.loop_helpers._spillover_dir), so the plain session-dir
+        # removal already covers it; the explicit path keeps the purge
+        # contract complete if the session folder was partially deleted.
+        spillover=data / "sessions" / session_id / "files" / "spillover",
     )
 
 
@@ -179,7 +183,7 @@ class PurgeReport:
     failed: list[tuple[Path, str]] = field(default_factory=list)
     dry_run: bool = False
 
-    def merge(self, other: "PurgeReport") -> None:
+    def merge(self, other: PurgeReport) -> None:
         self.removed.extend(other.removed)
         self.bytes_freed += other.bytes_freed
         self.failed.extend(other.failed)
@@ -233,7 +237,7 @@ def _remove(path: Path, report: PurgeReport) -> None:
             path.unlink()
         report.removed.append(path)
         report.bytes_freed += size
-    except Exception as exc:  # noqa: BLE001 -- cleanup must not raise
+    except Exception as exc:
         report.failed.append((path, str(exc)[:200]))
         logger.warning("lifecycle: failed to remove %s", path, exc_info=True)
 
@@ -318,19 +322,20 @@ def _registered_workspace_ids(data: Path) -> set[str] | None:
     is *not* evidence that a workspace was removed.
     """
     index = data / "iwork" / "index.json"
-    if not index.exists():
+    from encre.kernel.services import get_store
+    from encre.storage.io import read_text as _read_stored_text
+
+    if not get_store().exists(str(index)):
         return None
     try:
-        from encre.crypto import decrypt
-
-        raw = index.read_text(encoding="utf-8").strip()
-        items = json.loads(decrypt(raw)) if raw else []
+        raw = _read_stored_text(str(index), default="").strip()
+        items = json.loads(raw) if raw else []
         return {
             str(w["id"])
             for w in items
             if isinstance(w, dict) and w.get("id")
         }
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("lifecycle: cannot read %s", index, exc_info=True)
         return None
 
@@ -349,7 +354,8 @@ def purge_orphans(dry_run: bool = True) -> PurgeReport:
     * a ``sessions/<sid>/`` directory without ``meta.json`` is a shell left by
       a half-finished deletion;
     * ``telemetry/<sid>.jsonl``, ``sub_agents/<sid>/``, ``spillover/<sid>/``
-      and ``rollback/<sid>/`` are orphans when ``sessions/<sid>/`` is gone;
+      (legacy layout; current spills live inside the session files tree) and
+      ``rollback/<sid>/`` are orphans when ``sessions/<sid>/`` is gone;
     * ``iwork/<ws_id>/`` is an orphan when the id is absent from the registry
       (skipped entirely if the registry cannot be read).
 
@@ -376,6 +382,9 @@ def purge_orphans(dry_run: bool = True) -> PurgeReport:
     for root, kind in (
         (data / "telemetry", "file"),
         (data / "sub_agents", "dir"),
+        # Legacy pre-session-files layout: oversized tool output now spills
+        # into ``sessions/<sid>/files/spillover/``; this scan only cleans up
+        # stores written by older builds.
         (data / "spillover", "dir"),
         (rollback_root(), "dir"),
     ):

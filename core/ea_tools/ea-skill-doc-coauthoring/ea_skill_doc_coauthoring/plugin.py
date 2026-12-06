@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -37,7 +37,7 @@ data structure so that scanning the plugin catalog is a pure attribute
 read, not a filesystem traversal.
 """
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 
 
 def create_plugin() -> EncrePlugin:
@@ -76,7 +76,7 @@ class _SkillPlugin(EncrePlugin):
         name="ea-skill-doc-coauthoring",
         display_name="Doc Coauthoring",
         icon="users",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default skill: doc-coauthoring.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

@@ -1,5 +1,5 @@
 """EA json_tool Plugin (system-default)."""
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_json_tool.tool import json_tool
 
 
@@ -12,7 +12,7 @@ class _JsonToolPlugin(EncrePlugin):
         name="ea-tool-json-tool",
         display_name="JSON Tool",
         icon="assets/icon.svg",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: json_tool.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

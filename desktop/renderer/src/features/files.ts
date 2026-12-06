@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -20,7 +20,19 @@
  * Non-compliance may result in service termination or legal liability.
  */
 
-import { insertChipsAtCaret, wireChipClose } from "../ui/chip.js";
+import { insertChipsAtCaret, wireChipClose, chipIconHtml } from "../ui/chip.js";
+import { terminalIconDataUri } from "../ui/icons.js";
+import { lucideIcon } from "../ui/primitives.js";
+import {
+  SETI_DEFAULT_ICON,
+  SETI_FILE_EXTS,
+  SETI_FILE_NAMES,
+  SETI_FOLDER_GLYPHS,
+  SETI_ICONS,
+  SETI_LIGHT_FILE_EXTS,
+  SETI_LIGHT_FILE_NAMES,
+  SETI_PATHS,
+} from "./seti_icons.js";
 
 /**
  * File & attachment handling for the composer.
@@ -31,7 +43,6 @@ import { insertChipsAtCaret, wireChipClose } from "../ui/chip.js";
  * appended to the input, and kept in sync with state via a subscription.
  */
 
-import { getMaterialFileIcon, getMaterialFolderIcon, getVSIFileIcon } from "@baybreezy/file-extension-icon";
 import { AttachmentMeta } from "../core/types.js";
 import { addAttachments, clearAttachments, removeAttachment, getState, subscribe } from "../core/state.js";
 import { t } from "./i18n.js";
@@ -78,107 +89,82 @@ function readBatch<T, R>(items: T[], fn: (item: T) => Promise<R>, size: number):
 }
 
 // ── File icon resolution ─────────────────────────────────────────────
-// The Material set misses several common types (scala, perl, protobuf,
-// diff, epub, …) and drops them all onto one shared generic gray "file"
-// glyph (verified by decoding every returned SVG and hashing it).
-// `getFileIcon` therefore resolves hybrid: Material first, the bundled
-// vscode-icons set (VSI) for the holes, and semantic aliases for the
-// few types no set covers directly.
+// Icons are the Seti set that ships with Visual Studio Code (its default
+// file icon theme), pre-flattened to SVG paths in `seti_icons.ts`.  Lookup
+// mirrors VS Code exactly: exact file name first, then progressively longer
+// dotted suffixes (`file.tar.gz` → `tar.gz` → `gz` → generic file).  Only the
+// glyph colour differs per mode, so one data URI per glyph+colour is cached.
 
-/** Extensions with no Material glyph but a unique VSI one. */
-const VSI_ICON_EXTS = new Set(["diff", "patch", "bat", "m"]);
-/** Extensions missing from both sets that have a semantically close
- *  sibling inside the VSI set. */
-const VSI_ALIAS_EXTS: Record<string, string> = { cmd: "bat", pm: "pl", jks: "p12", jceks: "p12" };
-/** Extensions missing from both sets with no VSI sibling either; reuse a
- *  semantically close Material glyph (book format → pdf, disc image → png). */
-const MATERIAL_ALIAS_EXTS: Record<string, string> = {
-  epub: "pdf",
-  mobi: "pdf",
-  azw3: "pdf",
-  icns: "png",
-};
-
-let _materialGenericIcon: string | null = null;
-let _vsiGenericIcon: string | null = null;
-const pureExtIconCache = new Map<string, string>();
-
-/** Lowercased extension of `name`'s basename; "" for dotfiles and
- *  extensionless names. */
-function fileExt(name: string): string {
-  const base = name.split(/[/\\]/).pop() ?? name;
-  const dot = base.lastIndexOf(".");
-  return dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+/** Basename of a path, tolerating both separators. */
+function baseNameOf(name: string): string {
+  return name.split(/[/\\]/).pop() ?? name;
 }
 
-/** The generic gray "file" glyph each set returns for unknown inputs. */
-function materialGenericIcon(): string {
-  return (_materialGenericIcon ??= getMaterialFileIcon("ZZZZ"));
+/** True while the app paints on its light palette. */
+function lightSurface(): boolean {
+  return document.documentElement.getAttribute("data-theme") === "light";
 }
 
-function vsiGenericIcon(): string {
-  return (_vsiGenericIcon ??= getVSIFileIcon("ZZZZ"));
+/** Resolves the Seti icon id for a file name (see makeSetiLookup). */
+function setiIconId(name: string, light: boolean): string {
+  const base = baseNameOf(name).toLowerCase();
+  const nameHit = (light ? SETI_LIGHT_FILE_NAMES[base] : undefined) ?? SETI_FILE_NAMES[base];
+  if (nameHit) return nameHit;
+  let dot = base.lastIndexOf(".");
+  while (dot !== -1) {
+    const ext = base.slice(dot + 1);
+    const extHit = (light ? SETI_LIGHT_FILE_EXTS[ext] : undefined) ?? SETI_FILE_EXTS[ext];
+    if (extHit) return extHit;
+    dot = base.lastIndexOf(".", dot - 1);
+  }
+  return SETI_DEFAULT_ICON;
 }
 
-/** Rewrites `name`'s basename extension to `aliasExt`. */
-function withExtAlias(name: string, aliasExt: string): string {
-  const base = name.split(/[/\\]/).pop() ?? name;
-  const dot = base.lastIndexOf(".");
-  const stem = dot > 0 ? base.slice(0, dot) : base;
-  return `${stem}.${aliasExt}`;
+/** Encodes SVG markup into a data URI, escaping only what breaks HTML/URLs. */
+function svgDataUri(svg: string): string {
+  return "data:image/svg+xml," + svg
+    .replace(/%/g, "%25")
+    .replace(/#/g, "%23")
+    .replace(/</g, "%3C")
+    .replace(/>/g, "%3E")
+    .replace(/"/g, "%22")
+    .replace(/\s+/g, " ");
 }
 
-/** Returns a file icon SVG data URI. Material set first; vscode-icons for
- *  the types Material misses outright or lumps with the generic glyph;
- *  semantic aliases for the rest.  Pure per-extension branches (aliases,
- *  VSI direct) are memoized; the general branch may resolve from the full
- *  name (suffix matches like `*.actions.ts`), so it is never cached. */
-export function getFileIcon(name: string): string {
-  const ext = fileExt(name);
-  if (!ext) return getMaterialFileIcon(name);
-  const cached = pureExtIconCache.get(ext);
+const iconUriCache = new Map<string, string>();
+
+/** Builds (and memoises) the data URI for one glyph painted in one colour. */
+function glyphUri(glyphKey: string, color: string): string {
+  const cacheKey = `${glyphKey}|${color}`;
+  const cached = iconUriCache.get(cacheKey);
   if (cached !== undefined) return cached;
-  if (VSI_ICON_EXTS.has(ext)) {
-    const vsi = getVSIFileIcon(name);
-    pureExtIconCache.set(ext, vsi);
-    return vsi;
-  }
-  const vsiAlias = VSI_ALIAS_EXTS[ext];
-  if (vsiAlias) {
-    const aliased = getVSIFileIcon(withExtAlias(name, vsiAlias));
-    pureExtIconCache.set(ext, aliased);
-    return aliased;
-  }
-  const materialAlias = MATERIAL_ALIAS_EXTS[ext];
-  if (materialAlias) {
-    const aliased = getMaterialFileIcon(withExtAlias(name, materialAlias));
-    pureExtIconCache.set(ext, aliased);
-    return aliased;
-  }
-  const material = getMaterialFileIcon(name);
-  if (material === materialGenericIcon()) {
-    // Material had nothing specific; try vscode-icons before settling for
-    // the shared gray glyph (scala, proto, dart, svelte, … land here).
-    const vsi = getVSIFileIcon(name);
-    if (vsi !== vsiGenericIcon()) return vsi;
-  }
-  return material;
+  const d = SETI_PATHS[glyphKey] ?? "";
+  // Font glyphs are laid out with Y pointing up; SVG points it down.  The
+  // group flips the outline back so the ink lands inside the viewBox instead
+  // of being drawn entirely outside it (which renders as a blank icon).
+  // The window is tighter than the em box (1000 units) so a 14px <img> shows
+  // the glyph at roughly the size VS Code paints it at 150% of a 13px line.
+  const uri = svgDataUri(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="60 -940 880 880"><g transform="scale(1,-1)"><path fill="${color}" d="${d}"/></g></svg>`,
+  );
+  iconUriCache.set(cacheKey, uri);
+  return uri;
 }
 
-/** Returns a folder icon SVG data URI from baybreezy Material icons. */
-export function getFolderIcon(name: string, open?: boolean): string {
-  return getMaterialFolderIcon(name, open);
+/** Returns the Seti file icon (SVG data URI) for `name`. */
+export function getFileIcon(name: string): string {
+  const light = lightSurface();
+  const icon = SETI_ICONS[setiIconId(name, light)] ?? SETI_ICONS[SETI_DEFAULT_ICON];
+  if (!icon) return "";
+  return glyphUri(icon.g, light ? icon.light : icon.dark);
 }
 
-/** Returns the canonical terminal icon SVG data URI used for every terminal
- *  chip / tab across the app: the unframed lucide `terminal` glyph — a
- *  chevron plus an underscore, no surrounding box. */
-export function getTerminalIcon(): string {
-  const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"` +
-    ` fill="none" stroke="#71717a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">` +
-    `<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>`;
-  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+/** Returns the VS Code folder icon (codicon glyph) for a directory.  The
+ *  Seti theme defines no folder glyphs, so VS Code falls back to these. */
+export function getFolderIcon(_name: string, open?: boolean): string {
+  const glyph = SETI_FOLDER_GLYPHS[open ? "folder-open" : "folder"];
+  if (!glyph) return "";
+  return glyphUri(glyph, lightSurface() ? "#3b3b3b" : "#cccccc");
 }
 
 /** Manages composer attachments (drag/drop, paste, picker) and their chips. */
@@ -193,23 +179,14 @@ export class Files {
   constructor(input: HTMLElement) {
     this.input = input;
 
-    this.input.addEventListener("dragover", (e) => {
-      e.preventDefault();
-      this.input.classList.add("drag-over");
-    });
-
-    this.input.addEventListener("dragleave", () => {
-      this.input.classList.remove("drag-over");
-    });
-
-    this.input.addEventListener("drop", async (e: DragEvent) => {
-      e.preventDefault();
-      this.input.classList.remove("drag-over");
-      const files = e.dataTransfer?.files;
-      if (files && files.length > 0) {
-        await this.readDroppedFiles(files);
-      }
-    });
+    // Drag routing lives on the document in the capture phase: the composer is
+    // a contenteditable nested inside several positioned layers, so a
+    // decorative child (placeholder, chip, toolbar icon) can become the event
+    // target and swallow the drop.  Capture-phase routing guarantees the
+    // composer sees every drag that lands on it, whatever the exact target.
+    document.addEventListener("dragover", this.onDragOver, true);
+    document.addEventListener("dragleave", this.onDragLeave, true);
+    document.addEventListener("drop", this.onDrop, true);
 
     this.input.addEventListener("paste", async (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
@@ -257,11 +234,135 @@ export class Files {
         if ((window as any).lucide) {
           (window as any).lucide.createIcons({ nodes: [this.input] });
         }
-        const ph = document.getElementById("prompt-placeholder");
-        if (ph) ph.classList.add("hidden");
       }
+      // Visibility of the composer placeholder is derived from the content,
+      // never tracked per mutation: the same call hides it when a chip lands
+      // and brings it back when the last chip is removed.  Hiding it only on
+      // insert left it gone forever after a chip delete.
+      (window as any).__app?.updatePlaceholder?.();
     }, ["attachments"]);
   }
+
+  /** True when a drag event lands anywhere inside the composer (the input or
+   *  its wrapper).  The dock row above it keeps its own reorder drop surface,
+   *  so anything inside `#dock-root` is excluded. */
+  private isComposerTarget(node: EventTarget | null): boolean {
+    const el = node as HTMLElement | null;
+    if (!el || typeof el.closest !== "function") return false;
+    if (el.closest("#dock-root")) return false;
+    return el.closest("#prompt-input, .input-wrapper") !== null;
+  }
+
+  /** The whole composer box (text row + toolbar), which is the visual drop
+   *  surface.  Falls back to the input when the wrapper is absent. */
+  private composerBox(): HTMLElement {
+    return (this.input.closest(".input-wrapper") as HTMLElement | null) ?? this.input;
+  }
+
+  /** True for a drag coming from outside the app (OS files/folders).  The
+   *  explorer's own drags carry `application/x-encre-path` and are excluded so
+   *  they keep their move semantics and never raise the window drop hint. */
+  private isExternalFileDrag(dt: DataTransfer | null): boolean {
+    if (!dt) return false;
+    const types = Array.from(dt.types ?? []);
+    if (types.includes("application/x-encre-path")) return false;
+    return types.includes("Files");
+  }
+
+  /** Lazily creates the window-wide drop hint shown while an OS drag hovers
+   *  the app.  Purely visual: `pointer-events: none` keeps the real drop
+   *  target (the composer, the explorer, …) receiving the event. */
+  private dropOverlay(): HTMLElement {
+    let el = document.getElementById("composer-drop-overlay");
+    if (el) return el;
+    el = document.createElement("div");
+    el.id = "composer-drop-overlay";
+    el.className = "composer-drop-overlay";
+    el.setAttribute("aria-hidden", "true");
+    el.innerHTML = `${lucideIcon("paperclip", "lucide composer-drop-icon")}<div class="composer-drop-text">${t("files.dropHint")}</div>`;
+    document.body.appendChild(el);
+    return el;
+  }
+
+  private showDropOverlay(show: boolean): void {
+    if (!show && !document.getElementById("composer-drop-overlay")) return;
+    this.dropOverlay().classList.toggle("visible", show);
+  }
+
+  /** In-box drop hint: the same icon + sentence, painted inside the composer
+   *  itself while the pointer hovers it, so the instruction appears exactly
+   *  where the files will land. */
+  private composerHint(): HTMLElement {
+    const box = this.composerBox();
+    let el = box.querySelector<HTMLElement>(".composer-drop-inline");
+    if (el) return el;
+    el = document.createElement("div");
+    el.className = "composer-drop-inline";
+    el.innerHTML = `${lucideIcon("paperclip", "lucide composer-drop-icon")}<span>${t("files.dropHint")}</span>`;
+    box.appendChild(el);
+    return el;
+  }
+
+  private onDragOver = (e: DragEvent): void => {
+    // An OS drag can land anywhere in the window; accept it globally so the
+    // drop always reaches the composer instead of being discarded by the
+    // whatever element happens to be under the pointer.
+    if (this.isExternalFileDrag(e.dataTransfer)) {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      const inComposer = this.isComposerTarget(e.target);
+      if (inComposer) {
+        this.composerHint();
+        this.composerBox().classList.add("drop-target");
+        this.showDropOverlay(false);
+      } else {
+        this.composerBox().classList.remove("drop-target");
+        this.showDropOverlay(true);
+      }
+      return;
+    }
+    if (!this.isComposerTarget(e.target)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    this.composerHint();
+    this.composerBox().classList.add("drop-target");
+  };
+
+  private onDragLeave = (e: DragEvent): void => {
+    const related = e.relatedTarget as Node | null;
+    if (!related) this.showDropOverlay(false);
+    if (related && this.isComposerTarget(related)) return;
+    this.composerBox().classList.remove("drop-target");
+  };
+
+  private onDrop = async (e: DragEvent): Promise<void> => {
+    const dt = e.dataTransfer;
+    if (this.isExternalFileDrag(dt)) {
+      e.preventDefault();
+      this.showDropOverlay(false);
+      this.composerBox().classList.remove("drop-target");
+      if (dt && dt.files.length > 0) await this.readDroppedFiles(dt.files);
+      return;
+    }
+    if (!this.isComposerTarget(e.target)) return;
+    e.preventDefault();
+    this.composerBox().classList.remove("drop-target");
+    if (!dt) return;
+    // File-tree entries drag a plain absolute path; attach it directly
+    // instead of relying on the OS File object.
+    const treePath = dt.getData("application/x-encre-path");
+    if (treePath) {
+      const paths = treePath.split("\n").map((p) => p.trim()).filter(Boolean);
+      if (paths.length > 0) {
+        await this.readPaths(paths);
+        return;
+      }
+    }
+    const files = dt.files;
+    if (files && files.length > 0) {
+      await this.readDroppedFiles(files);
+    }
+  };
 
   /** Opens the native file picker and reads the selected files. */
   async promptForFiles(): Promise<void> {
@@ -279,15 +380,29 @@ export class Files {
     await this.readDirectory(dirPath);
   }
 
-  /** Reads dropped File objects, converting each to a base64 attachment. */
+  /** Reads dropped File objects.  OS folders surface as zero-byte `File`
+   *  entries, so every entry is first resolved to its absolute path and then
+   *  routed through `readPaths`, which can tell a folder from a file. */
   private async readDroppedFiles(files: FileList | File[]): Promise<void> {
-    const arr = Array.from(files).filter(f => f.size <= MAX_SINGLE_SIZE);
+    const api = window.electronAPI;
+    const resolved: string[] = [];
+    const fallback: File[] = [];
+    for (const file of Array.from(files)) {
+      // The sandboxed renderer does not populate `File.path`; the preload
+      // bridge resolves the absolute path through Electron's webUtils so the
+      // attachment keeps a stable, deduplicable identity.
+      const filePath = api?.getPathForFile?.(file) || ((file as any).path as string | undefined) || "";
+      if (filePath) resolved.push(filePath);
+      else fallback.push(file);
+    }
+    if (resolved.length > 0) await this.readPaths(resolved);
+    const arr = fallback.filter(f => f.size <= MAX_SINGLE_SIZE);
+    if (arr.length === 0) return;
     const attachments = await readBatch(arr, async (file) => {
-      const filePath = (file as any).path || file.name;
       const content = await this.fileToBase64(file);
       return {
         name: file.name,
-        path: filePath,
+        path: file.name,
         content,
         mime_type: file.type || "",
         size: file.size || 0,
@@ -299,12 +414,35 @@ export class Files {
     this.batchInsertChips(attachments);
   }
 
-  /** Reads files from absolute paths via the Electron bridge. */
+  /** Reads files and folders from absolute paths via the Electron bridge. */
   private async readPaths(paths: string[]): Promise<void> {
-    const attachments = await readBatch(paths, async (fp) => {
-      if (!window.electronAPI) return null;
-      const result = await window.electronAPI.readFile(fp);
-      if (!result || result.size === 0 || result.size > MAX_SINGLE_SIZE) return null;
+    const api = window.electronAPI;
+    if (!api) return;
+    const dirAtts: AttachmentMeta[] = [];
+    const filePaths: string[] = [];
+    for (const fp of paths) {
+      const stat = await api.statFile(fp);
+      if (!stat) continue;
+      if (stat.isDirectory) {
+        const dir = await api.readDirectory(fp);
+        if (dir) {
+          dirAtts.push({
+            name: dir.name,
+            path: dir.path,
+            content: "",
+            mime_type: "text/x-directory",
+            size: 0,
+            is_binary: false,
+          });
+        }
+        continue;
+      }
+      if (stat.size > MAX_SINGLE_SIZE) continue;
+      filePaths.push(fp);
+    }
+    const fileAtts = await readBatch(filePaths, async (fp) => {
+      const result = await api.readFile(fp);
+      if (!result) return null;
       const name = fp.split(/[/\\]/).pop() ?? fp;
       return {
         name,
@@ -315,7 +453,7 @@ export class Files {
         is_binary: result.is_binary,
       } as AttachmentMeta;
     }, BATCH_SIZE);
-    const valid = attachments.filter(a => a !== null) as AttachmentMeta[];
+    const valid = [...dirAtts, ...fileAtts.filter(a => a !== null) as AttachmentMeta[]];
     if (valid.length === 0) return;
     addAttachments(valid);
     this.batchInsertChips(valid);
@@ -387,14 +525,15 @@ export function buildAttachChip(att: AttachmentMeta): HTMLSpanElement {
   const icon = isDir
     ? getFolderIcon(att.name)
     : isTerminal
-      ? getTerminalIcon()
+      ? terminalIconDataUri()
       : getFileIcon(att.name);
-  const summary = isDir ? t("files.folderSummary")
-    : isTerminal ? t("files.lineSummary", { count: att.size })
-    : "";
+  // Folder and file chips carry their glyph and name only: a "folder" word or
+  // a byte size next to the name is noise.  Terminal chips keep their captured
+  // line count, which is the one thing the name cannot convey.
+  const summary = isTerminal ? t("files.lineSummary", { count: att.size }) : "";
   const iconHtml = icon.startsWith("data:")
-    ? `<img src="${icon}" class="chip-icon" style="width:12px;height:12px;margin:0 2px 0 0">`
-    : `<i data-lucide="${icon}" class="chip-icon" style="width:12px;height:12px;"></i>`;
+    ? chipIconHtml(undefined, icon)
+    : chipIconHtml(icon);
   const summaryHtml = summary ? `<span class="mode-card-summary">${summary}</span>` : "";
   chip.innerHTML = `${iconHtml}<span class="mode-card-label">${label}</span>${summaryHtml}`;
 
@@ -406,20 +545,13 @@ export function buildAttachChip(att: AttachmentMeta): HTMLSpanElement {
   return chip;
 }
 
-function fmtFileSize(bytes: number): string {
-  if (!bytes || bytes < 0) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 /**
  * Rebuilds composer content for the rollback editor: plain text goes back as
  * text nodes and every inline `<attach ... />` placeholder is replaced by a
  * real chip at that exact position.  Terminal chips have no path-backed
- * attachment and are restored as literal text, matching the previous
- * behaviour.  Rebuilt attachments are also pushed back into app state (the
- * Files subscription sees their chips already in the DOM and skips them).
+ * attachment to rebuild from, so they are restored as literal text.
+ * Rebuilt attachments are also pushed back into app state (the Files
+ * subscription sees their chips already in the DOM and skips them).
  */
 export function restoreComposerWithChips(
   input: HTMLElement,
@@ -461,7 +593,7 @@ export function restoreComposerWithChips(
   input.appendChild(frag);
   // Replace, never append: stale chips from an earlier rollback must not
   // survive into the restored composer, or the next text-only send would
-  // silently carry the old attachment again (the ghost image chip bug).
+  // silently carry the stale attachment again.
   clearAttachments();
   if (atts.length > 0) addAttachments(atts);
 }

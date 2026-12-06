@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,35 +23,33 @@
 
 from __future__ import annotations
 
-"""P1.5 -- the embedding SDK and the headless JSONL transport.
+"""Embedding SDK and the headless JSONL transport.
 
-These tests exercise the **real** runtime: a real
-:class:`~encre.session.EncreSession`, a real
-:class:`~encre.tools.registry.ToolRegistry`, real collaborator injection, the
-real :class:`~encre.loop.runner.EncreLoop` and the real
-:func:`~encre.events.project_event` projection.  The only substituted object
-is the *model backend*, which is a genuine
-:class:`~encre.backends.base.BaseBackend` subclass scripting deterministic
-streams (the same technique ``test_long_turn_bench`` uses) -- never a mock
-standing in for production code.
+These tests exercise the real runtime: a real :class:`~encre.session.EncreSession`,
+a real :class:`~encre.tools.registry.ToolRegistry`, real collaborator injection,
+the real :class:`~encre.loop.runner.EncreLoop`, and the real
+:func:`~encre.events.project_event` projection. The only substituted object is
+the model backend, which is a genuine :class:`~encre.backends.base.BaseBackend`
+subclass scripting deterministic streams -- never a mock standing in for
+production code.
 
 Covered invariants:
 
 1. ``EncreSDK`` builds the loop around the session and registry it was given,
-   registers the harness builtins, and publishes itself as the parent loop;
-2. collaborators the caller injects are the *same objects* the loop uses --
-   nothing is rebuilt behind the caller's back;
+   registers the harness builtins, and publishes itself as the parent loop.
+2. Collaborators the caller injects are the same objects the loop uses; nothing
+   is rebuilt behind the caller's back.
 3. ``EncreSDK.collect`` drains a turn into an ``SDKRunResult`` and
-   ``EncreSDK.run`` streams tool calls;
+   ``EncreSDK.run`` streams tool calls.
 4. ``project_event`` is a total projection over the agent event vocabulary,
-   truncates oversized tool results, and ignores unknown events;
-5. ``session_snapshot_need`` asks for the renderer history only where the
-   frame actually uses it;
-6. the WebSocket bridge and the headless transport emit **byte-identical**
-   frames for the same event -- the anti-drift guarantee;
-7. the headless protocol serves ``run``, rejects a concurrent ``run``,
-   reports malformed input as ``error`` frames, and accepts permission /
-   plan / engine / cancel / close requests.
+   truncates oversized tool results, and ignores unknown events.
+5. ``session_snapshot_need`` asks for the renderer history only where the frame
+   actually uses it.
+6. The WebSocket bridge and the headless transport emit byte-identical frames
+   for the same event, proving they cannot drift apart.
+7. The headless protocol serves ``run``, rejects a concurrent ``run``, reports
+   malformed input as ``error`` frames, and accepts permission / question /
+   engine / cancel / close requests.
 
 The data root is redirected to ``tmp_path`` via ``ENCRE_DATA_DIR`` so the real
 user data directory is never touched.
@@ -127,17 +125,17 @@ _FINAL_TEXT = "done probing"
 
 
 async def _probe(**kwargs: Any) -> str:
-    """Deterministic tool body for the SDK tests."""
+    """Echo the integer argument ``n`` back as the tool result string."""
     return f"probed {kwargs.get('n', 0)}"
 
 
 class _ScriptedBackend(BaseBackend):
     """A real backend that scripts a deterministic event stream per request.
 
-    ``tool_rounds`` requests emit one tool call each; the request after them
-    emits the final text.  Every request also loses a small amount of
-    deliberately-retained state so the tests can prove the loop, not the
-    backend, owns the session.
+    The first ``tool_rounds`` requests each emit one tool call; the request
+    after them emits the final text. Every request also retains a small amount
+    of deliberate state (``chat_calls``) so the tests can prove the loop, not
+    the backend, owns the session.
     """
 
     def __init__(self, tool_rounds: int = 0, text: str = _FINAL_TEXT) -> None:
@@ -459,13 +457,13 @@ def test_project_event_truncates_an_oversized_tool_result():
 
 
 def test_project_event_routes_the_structured_system_messages():
-    """Spec / plan-review payloads never leak as visible system bubbles."""
+    """Spec / review payloads never leak as visible system bubbles."""
     spec = _frame(SystemMessage(content="__spec_data__:{\"title\": \"T\"}"))
     assert spec["type"] == "spec_update"
     assert spec["spec"] == {"title": "T"}
 
-    review = _frame(SystemMessage(content="__plan_review__:{\"ok\": true}"))
-    assert review["type"] == "plan_review"
+    review = _frame(SystemMessage(content="__review__:{\"ok\": true}"))
+    assert review["type"] == "review"
     assert review["review"] == {"ok": True}
 
     # Malformed JSON sends nothing rather than dumping the raw payload.
@@ -576,7 +574,7 @@ async def test_both_transports_emit_identical_frames(data_root):
     """The WebSocket bridge and the headless transport cannot drift apart.
 
     Every event is projected once by each transport, against the same live
-    session, and the resulting frames must be byte-identical.  This is what
+    session, and the resulting frames must be byte-identical. This is what
     makes :mod:`encre.events.wire` the single source of truth rather than a
     duplicated mapping waiting to fall out of step.
     """
@@ -614,7 +612,7 @@ async def test_both_transports_emit_identical_frames(data_root):
         CompactNotification(old_count=3, new_count=1, old_tokens=50, new_tokens=10),
         SystemMessage(content="plain note", kind="info"),
         SystemMessage(content="__spec_data__:{\"title\": \"T\"}"),
-        SystemMessage(content="__plan_review__:{\"ok\": true}"),
+        SystemMessage(content="__review__:{\"ok\": true}"),
         WorkflowStartedEvent(workflow_id="w", goal="g", total_tasks=1, task_ids=["t"]),
         WorkflowTaskEvent(workflow_id="w", task_id="t", task_name="n", status="running"),
         WorkflowCompletedEvent(workflow_id="w", goal="g", success=True),
@@ -721,7 +719,6 @@ async def test_headless_reports_malformed_requests_as_error_frames(data_root):
     await session.handle_line(json.dumps({"type": "run"}))
     await session.handle_line(json.dumps({"type": "permission", "decision": "yes"}))
     await session.handle_line(json.dumps({"type": "question"}))
-    await session.handle_line(json.dumps({"type": "plan", "action": "maybe"}))
     await session.handle_line(json.dumps({"type": "engine_install", "request_id": 1}))
 
     codes = [f["code"] for f in _lines(out) if f["type"] == "error"]
@@ -735,14 +732,13 @@ async def test_headless_reports_malformed_requests_as_error_frames(data_root):
         ERR_BAD_REQUEST,
         ERR_BAD_REQUEST,
         ERR_BAD_REQUEST,
-        ERR_BAD_REQUEST,
     ]
     # Nothing ran, so the transcript stayed empty and the session is reusable.
     assert session.sdk.session.messages == []
     await session._shutdown()
 
 
-async def test_headless_resolves_permission_question_plan_and_cancel(data_root):
+async def test_headless_resolves_permission_question_and_cancel(data_root):
     """Every interactive request is acknowledged and reaches the real loop."""
     from unittest.mock import patch as _patch
 
@@ -755,28 +751,20 @@ async def test_headless_resolves_permission_question_plan_and_cancel(data_root):
     ) as permission, _patch.object(
         session.sdk.loop, "resolve_question",
         wraps=session.sdk.loop.resolve_question,
-    ) as question, _patch.object(
-        session.sdk.loop, "approve_plan",
-        wraps=session.sdk.loop.approve_plan,
-    ) as approve:
+    ) as question:
         await session.handle_line(
             json.dumps({"type": "permission", "decision": True, "remember": True})
         )
         await session.handle_line(json.dumps({"type": "question", "answers": "42"}))
-        await session.handle_line(
-            json.dumps({"type": "plan", "action": "approve", "proposal_id": "p1"})
-        )
 
     permission.assert_called_once_with(True, True)
     question.assert_called_once_with("42")
-    approve.assert_called_once_with("p1")
 
     frames = _lines(out)
     assert [f["type"] for f in frames] == [
-        "permission_resolved", "question_resolved", "plan_resolved",
+        "permission_resolved", "question_resolved",
     ]
     assert frames[0]["decision"] is True
-    assert frames[2]["action"] == "approve"
 
     # ``cancel`` arms the loop's cancel path and acknowledges.
     assert session.sdk.loop._cancel_event.is_set() is False
@@ -813,7 +801,7 @@ async def test_headless_serve_reads_stdin_and_exits_cleanly(data_root):
     """``serve`` drives the whole protocol off a real stdin pipe.
 
     The writer thread plays a client: it sends a ``run``, waits for the
-    ``finish`` frame to come back, then asks for ``close``.  This is the
+    ``finish`` frame to come back, then asks for ``close``. This is the
     end-to-end proof that the reader thread and the streaming writer coexist.
     """
     backend = _ScriptedBackend(text="over the pipe")
@@ -857,7 +845,7 @@ async def test_headless_serve_reads_stdin_and_exits_cleanly(data_root):
 async def test_headless_reports_a_non_recoverable_backend_failure(data_root):
     """A non-recoverable backend failure ends the turn as ``reason: "error"``.
 
-    The loop owns backend-error recovery.  A failure it classifies as
+    The loop owns backend-error recovery. A failure it classifies as
     non-recoverable (auth, here) is released to the client, so the terminal
     ``finish`` frame carries the message and the classification the client
     needs to render it.
@@ -892,7 +880,7 @@ async def test_headless_reports_an_exhausted_retry_as_an_error_finish(data_root)
     """An unrecognised failure is retried once, then reported to the client.
 
     The model phase reserves exactly one attempt for an error it cannot
-    classify.  When that retry fails too, the error is released -- so a
+    classify. When that retry fails too, the error is released -- so a
     headless client always receives a terminal ``finish`` frame carrying the
     reason, never a "successful" turn that produced nothing and never a hang.
     """

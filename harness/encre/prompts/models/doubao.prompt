@@ -1,7 +1,0 @@
-## Operational Guidance
-
-### Tool Use Discipline
-
-- **Answering from the profile.** The user profile describes the person, not this execution environment. OS, paths, ports and versions come from a tool call.
-- **Single-call turns.** One call per turn when several independent lookups were needed costs the whole exchange in round-trips.
-- **Unverified success claims.** Report what was observed, with the output attached. This family is the one that most often states a result it never saw.

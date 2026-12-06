@@ -1,7 +1,7 @@
-//! Copyright (c) 2025-2026 Wenze Wei. All Rights Reserved.
+//! Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
 //!
-//! This file is part of Encre.
-//! The Encre project belongs to the Dunimd Team.
+//! This file is part of Encre Agent.
+//! The Encre Agent project belongs to the Dunimd Team.
 //!
 //! Licensed under the Apache License, Version 2.0 (the "License");
 //! You may not use this file except in compliance with the License.
@@ -44,6 +44,15 @@ const ENV_SENSITIVE: [&str; 6] = [
     "API_KEY",
 ];
 
+/// Whether *key* names a sensitive environment variable.
+///
+/// This is the single credential predicate shared by the plugin worker
+/// environment and the unified sandbox [`crate::sandbox::SandboxPolicy`].
+pub fn is_sensitive_env_key(key: &str) -> bool {
+    let upper = key.to_uppercase();
+    ENV_SENSITIVE.iter().any(|marker| upper.contains(marker))
+}
+
 /// Build the sanitised child-process environment.
 ///
 /// The parent's environment is copied with every sensitive variable removed,
@@ -51,10 +60,7 @@ const ENV_SENSITIVE: [&str; 6] = [
 /// last and unconditionally — they are host-generated, never user secrets.
 pub fn plugin_sandbox_prepare_env(extra: HashMap<String, String>) -> HashMap<String, String> {
     let mut env: HashMap<String, String> = std::env::vars()
-        .filter(|(key, _)| {
-            let upper = key.to_uppercase();
-            !ENV_SENSITIVE.iter().any(|s| upper.contains(s))
-        })
+        .filter(|(key, _)| !is_sensitive_env_key(key))
         .collect();
     for (key, value) in extra {
         env.insert(key, value);

@@ -1,11 +1,11 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
+ * You may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -15,7 +15,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
@@ -36,7 +36,7 @@
  *     version and the PyPI package per published plugin.
  *
  * Cards/detail render the merge (MarketItem): local state wins for what is
- * installed and drives the "可更新" badge when the index pins a newer
+ * installed and drives the "updatable" badge when the index pins a newer
  * version than the local one.  "Installed" means the package is present on
  * this machine — the app's own system-default packages and entry-point
  * installs included — not merely written in `installed.json`, which only
@@ -48,17 +48,17 @@
  * a click afterwards, so listening alone would wait for a push that already
  * happened.
  *
- * Layout: two tabs (发现 / 已安装) sharing the sub-view tab control with
- * Automation, with the search box docked right — one flat store page.  The
- * 发现 tab is the store front of the CENTRAL index ONLY: a plugin that
- * never went through ``encre-plugin publish`` has no curated entry and is
- * not browsable there; locally installed plugins surface in 已安装.  The
- * grid is paged (IntersectionObserver sentinel) and the search is debounced
+ * Layout: two tabs (Discover / Installed) sharing the sub-view tab control
+ * with Automation, with the search box docked right — one flat store page.
+ * The Discover tab is the store front of the CENTRAL index ONLY: a plugin
+ * that never went through ``encre-plugin publish`` has no curated entry and
+ * is not browsable there; locally installed plugins surface in Installed.
+ * The merged list and filtered base are cached, and the search is debounced
  * so hundreds of entries stay smooth.
  *
  * An index that has published nothing is reported as such — its real version
  * and entry count, never a shelf of made-up entries — and the view then
- * opens on 已安装, because that is the half of the store this machine can
+ * opens on Installed, because that is the half of the store this machine can
  * actually show.
  *
  * Real protocol wiring:
@@ -79,22 +79,31 @@
  */
 
 import { t } from "./i18n.js";
+import { EALoader } from "./ealoader.js";
+import { isDemoMode, demoItemName, demoDescText, demoPreviewText, demoModelName } from "./demo_mode.js";
 import { send } from "../core/ws.js";
-import { getState, openRoutedLink, showToast } from "../core/state.js";
-import { PERMISSION_MODES, permissionModeGroup, permissionModeLabel, permissionModeIcon, guardPermissionMode, dialogPermissionConfirm } from "../core/permission_mode.js";
+import { getState, showToast } from "../core/state.js";
+import { permissionModeGroup } from "../core/permission_mode.js";
+import { permissionPickerHtml, bindPermissionPicker } from "../ui/permission_picker.js";
+import { modelProviderDisplayNameImpl } from "../app-model-selector.js";
 import { scheduleRender } from "../core/render_scheduler.js";
+import { escapeAttr as esc } from "../core/text.js";
+import { emptyCenter, emptyTitle, emptyState, settingsCard, lucideIcon, modelFormRow, modelFormLabel } from "../ui/primitives.js";
 import { guardHtml, safeCreateIcons } from "../core/ui_boundary.js";
+import { renderPluginSlot, PLUGIN_SLOTS } from "../plugin_sdk/slots.js";
 import { renderDropdownImpl, bindDropdownImpl, type DropdownOption } from "../ui/dropdown.js";
 import { runScheduledRenderNow } from "../core/render_scheduler.js";
 import { registerSurface, unregisterSurface } from "../core/scope.js";
 import { hideViewAnimated, removeAnimated, showViewAnimated } from "../ui/animate.js";
 import { renderCrumbs } from "../ui/crumbs.js";
-import { showAnchoredDropdown } from "../ui/context-menu.js";
+import { mountPanelEditor } from "../ui/panel_editor.js";
 import { Dialog } from "../ui/dialog.js";
 import { PROGRESS_HOLD_MS, PROGRESS_WATCHDOG_MS, progressBar } from "../ui/progress.js";
 import { metaFor, toolIconHtml } from "../chat/tool_meta.js";
 import { pluginIconHtml } from "../ui/plugin_assets.js";
+import { openConnectorAuth } from "../ui/connector_auth.js";
 import { platformIconHtml } from "../ui/icons.js";
+import { iconButton } from "../ui/icon-button.js";
 import { handleMarkdownContentClick, renderMarkdown } from "../chat/chat_markdown.js";
 import { pluginStates } from "../core/plugin_info.js";
 import { marketIndex } from "../core/market_index.js";
@@ -163,8 +172,8 @@ interface PermMeta {
 }
 
 const PERM_META: Record<string, PermMeta> = {
-  "filesystem:read": { icon: "file-text", labelKey: "market.permRead", risk: "low" },
-  "filesystem:write": { icon: "file-pen", labelKey: "market.permWrite", risk: "mid" },
+  "filesystem:read": { icon: "eye", labelKey: "market.permRead", risk: "low" },
+  "filesystem:write": { icon: "pencil-line", labelKey: "market.permWrite", risk: "mid" },
   network: { icon: "globe", labelKey: "market.permNetwork", risk: "mid" },
   "network:outbound": { icon: "globe", labelKey: "market.permNetwork", risk: "mid" },
   "process:exec": { icon: "terminal", labelKey: "market.permExec", risk: "high" },
@@ -184,17 +193,20 @@ function permMeta(id: string): PermMeta {
 
 /**
  * The two deeper grant layers use the engine's own key names as identifiers
- * (``file_write``, ``process_spawn``, ``tool_meta``), so they are NOT
- * translated — a translated identifier cannot be matched against a manifest.
- * Only their risk tier and the allowance wording are copy: writing files,
- * spawning processes, writing memory and config are the grants that can
- * actually cost the user something, so they sit in the high tier.
+ * (``file_write``, ``process_spawn``, ``tool_meta``).  The face of a grant
+ * row is translated copy (one line: glyph + plain-language label); the raw
+ * engine identifier rides the row's tooltip for the auditor.  The key set
+ * mirrors the engine manifest one-to-one — ``resources`` (network,
+ * network_listen, file_read/write, process_spawn, environment, clipboard,
+ * screen, memory_read/write, session_read, llm_call, config_read/write,
+ * system_info) and ``ui_permissions`` (all, providers, tool_meta,
+ * contributions) — see harness/encre/plugins/types.py.
  */
 const GRANT_ICONS: Record<string, string> = {
   network: "globe",
   network_listen: "radio",
-  file_read: "file-text",
-  file_write: "file-pen",
+  file_read: "eye",
+  file_write: "pencil-line",
   process_spawn: "terminal",
   environment: "variable",
   clipboard: "clipboard",
@@ -212,6 +224,30 @@ const GRANT_ICONS: Record<string, string> = {
   contributions: "blocks",
 };
 
+/** Engine grant key → its translated label key.  A key missing here (an
+ *  unmapped grant) falls back to showing the raw id. */
+const GRANT_LABELS: Record<string, string> = {
+  network: "market.grantNetwork",
+  network_listen: "market.grantNetworkListen",
+  file_read: "market.grantFileRead",
+  file_write: "market.grantFileWrite",
+  process_spawn: "market.grantProcessSpawn",
+  environment: "market.grantEnvironment",
+  clipboard: "market.grantClipboard",
+  screen: "market.grantScreen",
+  memory_read: "market.grantMemoryRead",
+  memory_write: "market.grantMemoryWrite",
+  session_read: "market.grantSessionRead",
+  llm_call: "market.grantLlmCall",
+  config_read: "market.grantConfigRead",
+  config_write: "market.grantConfigWrite",
+  system_info: "market.grantSystemInfo",
+  all: "market.grantAll",
+  providers: "market.grantProviders",
+  tool_meta: "market.grantToolMeta",
+  contributions: "market.grantContributions",
+};
+
 const GRANT_HIGH = new Set([
   "file_write", "process_spawn", "memory_write", "config_write", "all",
 ]);
@@ -225,41 +261,30 @@ function grantMeta(key: string): { icon: string; risk: "low" | "mid" | "high" } 
   return { icon: GRANT_ICONS[id] || "shield", risk };
 }
 
-/** A grant's value as one readable line: wildcard lists join, booleans read
- *  as 已允许 / 已拒绝, and anything else is shown as its literal form. */
-function grantValueText(value: unknown): string {
-  if (value === true) return t("market.permAllowed");
-  if (value === false) return t("market.permDenied");
-  if (Array.isArray(value)) return value.map((v) => String(v)).join(" · ");
-  if (value && typeof value === "object") return JSON.stringify(value);
-  return String(value ?? "");
-}
-
 /** One shelf of the store: what kind of contribution a plugin makes. */
 type MarketGroup = "skill" | "mcp" | "agent" | "tool" | "core";
 
 /**
  * A package whose whole identity IS its tools (``ea-tool-*``, or anything
  * that contributes nothing but tools).  Its detail page does not list them:
- * printing "工具: grep" under a page titled "ea-tool-grep" repeats what the
- * page already says.  Every other kind — 技能 / 连接器 / 智能体 / 核心插件 —
- * does use tools, so there the section is exactly what the reader needs.
+ * printing "Tools: grep" under a page titled "ea-tool-grep" repeats what the
+ * page already says.  Every other kind — skills / connectors / agents / core
+ * — does use tools, so there the section is exactly what the reader needs.
  */
 function isToolOnlyPackage(a: MarketItem): boolean {
-  // The shelf IS the identity: something filed under 工具 has nothing to gain
-  // from a list that repeats its own tools.  Skills, connectors, agents and
-  // core plugins sit on other shelves and keep the section.
+  // The shelf IS the identity: something filed under tools has nothing to
+  // gain from a list that repeats its own tools.  Skills, connectors, agents
+  // and core plugins sit on other shelves and keep the section.
   return groupOf(a) === "tool";
 }
 
 /** Tags every package carries (packaging metadata, not a shelf topic). */
 const GENERIC_TAGS = new Set(["encre", "ea", "official", "plugin", "plugins", "system", "system-default"]);
 
-/** The word the hero sets after 发现 — always English, like the brand word
+/** The word the hero sets after Discover — always English, like the brand word
  *  itself, in every locale, and each shelf gets its own colour so the
  *  headline says which store you are in before you read the word. */
-const HERO_BRAND: Record<MarketGroup | "all", { label: string; color: string }> = {
-  all: { label: "Plugins", color: "#2563eb" },
+const HERO_BRAND: Record<MarketGroup, { label: string; color: string }> = {
   skill: { label: "Skills", color: "#059669" },
   mcp: { label: "Connectors", color: "#0891b2" },
   agent: { label: "Agents", color: "#7c3aed" },
@@ -271,8 +296,7 @@ const HERO_BRAND: Record<MarketGroup | "all", { label: string; color: string }> 
  *  that store face. Shelves without bundled residents (connectors, agents,
  *  core) show their own items instead — the banner's icons must belong to
  *  the shelf you are standing in, never one shared set for every tab. */
-const HERO_RESIDENTS: Partial<Record<MarketGroup | "all", string[]>> = {
-  all: ["ea-tool-agent", "ea-tool-browser", "ea-tool-image", "ea-tool-database", "ea-tool-email"],
+const HERO_RESIDENTS: Partial<Record<MarketGroup, string[]>> = {
   skill: ["ea-skill-deep-research", "ea-skill-data-analysis", "ea-skill-audio", "ea-skill-image-generation", "ea-skill-canvas-design"],
   tool: ["ea-tool-agent", "ea-tool-browser", "ea-tool-image", "ea-tool-database", "ea-tool-email"],
 };
@@ -281,8 +305,8 @@ const HERO_RESIDENTS: Partial<Record<MarketGroup | "all", string[]>> = {
  * The shelf a plugin belongs on.  A plugin can declare several surfaces
  * (a tool plugin also ships its use-instructions as a skill), so the order
  * decides: an MCP server or an agent provider is shelved as such, a plugin
- * that exposes tools is a 工具, everything else that ships skills is a 技能,
- * and the mandatory tier is 核心插件.  Name prefixes are the last resort for
+ * that exposes tools is a tool, everything else that ships skills is a skill,
+ * and the mandatory tier is core.  Name prefixes are the last resort for
  * index-only entries whose declaration the index has not published.
  */
 function groupOf(a: MarketItem): MarketGroup {
@@ -327,12 +351,6 @@ function vcmp(a: string, b: string): number {
   return 0;
 }
 
-function esc(text: string): string {
-  return String(text ?? "")
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
 /** Which catalogue an instance speaks for.  The two surfaces share this
  *  whole view — same top bar, same hero, same chips, same rows, same detail
  *  page — and differ only in the data plane behind them. */
@@ -341,8 +359,9 @@ export type MarketMode = "remote" | "installed";
 export interface MarketOptions {
   /** "remote" (default) = the central index; "installed" = this machine. */
   mode?: MarketMode;
-  /** Embedded inside settings: no view animation, no 已安装/添加插件 header
-   *  actions (they name surfaces that only make sense in the app view). */
+  /** Embedded inside settings: no view animation, no Installed / Add-plugin
+   *  header actions (they name surfaces that only make sense in the app
+   *  view). */
   embedded?: boolean;
 }
 
@@ -351,25 +370,23 @@ export class Market {
   private mode: MarketMode;
   private embedded: boolean;
   private body: HTMLElement | null = null;
-  /** The category tab strip in the top bar (全部 / 技能 / 连接器 / …). */
+  /** The category tab strip in the top bar (All / Skills / Connectors / …). */
   private cats: HTMLElement | null = null;
   private tabbar: HTMLElement | null = null;
   /** The crumb band the detail page lives under (shared crumbs component). */
   private crumbBar: HTMLElement | null = null;
-  /** Its right end: the ⋮ menu holding 停用 / 卸载 for an installed plugin. */
+  /** Its right end: the plugin's own links plus the Settings button (remote). */
   private pageTools: HTMLElement | null = null;
-  /** The ⋮ page menu and its click-away backdrop (set while open). */
-  private moreMenu: HTMLElement | null = null;
-  private moreBackdrop: HTMLElement | null = null;
   private built = false;
   private bound = false;
   private isOpen = false;
   private mounted = false;
 
   private query = "";
-  /** The active category tab — "all" plus the five contribution shelves. */
-  private category: MarketGroup | "all" = "all";
-  /** The active tag chip (a plugin-declared tag), "" for 全部. */
+  /** The active category tab — one of the five contribution shelves
+   *  (skill / mcp / agent / tool / core). */
+  private category: MarketGroup = "skill";
+  /** The active tag chip (a plugin-declared tag), "" for All. */
   private tagFilter = "";
   private detailName: string | null = null;
 
@@ -397,17 +414,26 @@ export class Market {
   private repaintOwed = false;
   /** Skill texts the backend answered, by skill name. */
   private skillDetails = new Map<string, { description: string; body: string; files: string[] }>();
+  /** Skill text requests already sent, cleared when their reply lands. */
+  private skillDetailPending = new Set<string>();
   /** Files of a skill package already read, keyed `skill::path`. */
   private skillFiles = new Map<string, string>();
   /** Which of those reads came back unreadable, so the reader says so once. */
   private skillFileErrors = new Set<string>();
   /** Reads already asked for, so a redraw cannot double-fire one request. */
   private skillFilePending = new Set<string>();
+  /** Package READMEs already fetched, keyed by plugin name — the About tab. */
+  private readmes = new Map<string, string>();
+  /** README reads already asked for, so a redraw cannot double-fire one. */
+  private readmePending = new Set<string>();
+  /** Which sheet of the detail page is showing: the package README (About)
+   *  or the contribution catalogue (Details).  About is the entry. */
+  private detailTab: "about" | "details" = "about";
   /** The floating SKILL.md reader, while it is open. */
   private skillReader: HTMLElement | null = null;
   /** Which skill the reader shows and the files walked into, oldest first. */
   private readerView: { skill: string; trail: string[] } | null = null;
-  /** The 添加插件 editor card (`.panel-editor` on #main-content), while open. */
+  /** The Add-plugin editor card (`.panel-editor` on #main-content), while open. */
   private addEditor: HTMLElement | null = null;
 
   /** The current filtered result — the grouped list drawn on screen. */
@@ -423,7 +449,7 @@ export class Market {
   }
 
   /**
-   * Paint into an embedded host (settings → 插件 panel).  Same shell, same
+   * Paint into an embedded host (settings → plugins panel).  Same shell, same
    * rendering path as the app view; only the view animation is skipped,
    * because the host panel owns its own visibility.
    */
@@ -451,7 +477,6 @@ export class Market {
   close(): void {
     if (!this.isOpen) return;
     this.isOpen = false;
-    this.closeMoreMenu();
     this.skillReader?.remove();
     this.skillReader = null;
     this.closeAddPanel();
@@ -472,8 +497,10 @@ export class Market {
   // ── Add-plugin editor (`.panel-editor` on #main-content) ───────────
 
   /**
-   * Open the 添加插件 editor.  One form, entered directly (the back arrow is
-   * visible from the start and dismisses the editor): the first two rows pick
+   * Open the Add-plugin editor.  One form, exited through the footer
+   * Cancel/Confirm pair only: a save/cancel main page, so the unified arrow
+   * contract hides the top-bar arrow and leaving with an edited-but-
+   * unsubmitted form asks before discarding.  The first two rows pick
    * the plugin type (agent / MCP / skill package) and the install method
    * (manual configuration / ZIP package — the skill package is ZIP-only), and
    * the body below swaps to the matching form.  Both paths funnel into the
@@ -485,17 +512,11 @@ export class Market {
     const host = document.getElementById("main-content");
     if (!host) return;
 
-    const editor = document.createElement("div");
-    editor.className = "panel-editor";
-    editor.dataset.marketAdd = "1";
-
     const envRowHtml = (): string => `
       <div class="mcp-env-row">
         <input type="text" class="model-form-input mcp-env-key" placeholder="${t("settings.mcpEnvKey")}" />
         <input type="text" class="model-form-input mcp-env-value" placeholder="${t("settings.mcpEnvValue")}" />
-        <button type="button" class="btn-icon mcp-env-remove" data-tooltip="${t("settings.remove")}">
-          <i data-lucide="trash-2" class="lucide"></i>
-        </button>
+        ${iconButton({ extraClass: "mcp-env-remove", tooltip: t("settings.remove") })}
       </div>`;
 
     // Five plugin kinds the installer covers; each maps to exactly one
@@ -524,7 +545,8 @@ export class Market {
     const enabledModels = allModels.filter((m) => m.enabled !== false);
     const modelOptions: DropdownOption[] = enabledModels.map((m) => ({
       id: String(allModels.indexOf(m)),
-      label: m.name,
+      label: isDemoMode() ? demoModelName(m.model_id) : m.name,
+      hint: modelProviderDisplayNameImpl.call(null, allModels.indexOf(m)),
     }));
     // The initially selected execution model falls back to the first enabled
     // one when the active index points at a disabled model.
@@ -536,96 +558,71 @@ export class Market {
     })();
     let agentPerm = permissionModeGroup("default");
 
-    editor.innerHTML = `
-      <div class="toast-dialog panel-editor-dialog encre-dialog-card">
-        <div class="toast-title panel-editor-title">
-          <button type="button" class="btn-icon btn-icon--sm panel-editor-back" data-tooltip="${t("sidebar.back")}">
-            <i data-lucide="arrow-left" class="lucide"></i>
-          </button>
-          <span class="panel-editor-title-text">${t("market.addPlugin")}</span>
-        </div>
-        <div class="dialog-body">
-          <div class="model-form-row auto-model-perm-row">
+    const handle = mountPanelEditor(host, {
+      title: t("market.addPlugin"),
+      // Save/cancel main page → the unified contract auto-hides the top-bar
+      // arrow (the footer owns exiting); the custom Cancel/Confirm pair is
+      // wired by the shared shell, and leaving with edits still in the form
+      // asks before discarding them.
+      chrome: {},
+      // The body is styled purely by the stylesheet here (no inline flex).
+      bodyStyle: "",
+      footerButtonsHtml: `
+              <button type="button" class="btn" data-add-cancel>${t("common.cancel")}</button>
+              <button type="button" class="btn btn--primary" data-add-ok>${t("common.confirm")}</button>`,
+      cancelSelector: "[data-add-cancel]",
+      onClose: () => this.closeAddPanel(),
+      bodyHtml: `
+      <div class="model-form-row auto-model-perm-row">
             <div class="auto-model-perm-col">
-              <label class="model-form-label">${t("market.addTypeLabel")}</label>
+              ${modelFormLabel("")}${t("market.addTypeLabel")}</label>
               <div class="model-form-dropdown-row">
                 ${renderDropdownImpl("market-add-type-dd", typeOptions, "agent", () => {})}
               </div>
             </div>
             <div class="auto-model-perm-col">
-              <label class="model-form-label">${t("market.addMethodLabel")}</label>
+              ${modelFormLabel("")}${t("market.addMethodLabel")}</label>
               <div class="model-form-dropdown-row" data-add="method-dd-slot">
                 ${renderDropdownImpl("market-add-method-dd", methodOptionsFull, "manual", () => {})}
               </div>
             </div>
           </div>
           <div class="market-add-form hidden" data-add-body="agent">
-            <div class="model-form-row">
-              <label class="model-form-label"><span class="model-form-required">*</span>${t("settings.subAgentName")}</label>
-              <input type="text" class="model-form-input" data-add="agent-name" placeholder="${t("settings.subAgentNamePlaceholder")}" />
-            </div>
-            <div class="model-form-row">
-              <label class="model-form-label">${t("settings.description")}</label>
-              <input type="text" class="model-form-input" data-add="agent-desc" placeholder="${t("settings.subAgentDescPlaceholder")}" />
-            </div>
+            ${modelFormRow(`${modelFormLabel("")}<span class="model-form-required">*</span>${t("settings.subAgentName")}</label><input type="text" class="model-form-input" data-add="agent-name" placeholder="${t("settings.subAgentNamePlaceholder")}" />`)}
+            ${modelFormRow(`${modelFormLabel("")}${t("settings.description")}</label><input type="text" class="model-form-input" data-add="agent-desc" placeholder="${t("settings.subAgentDescPlaceholder")}" />`)}
             <div class="model-form-row auto-model-perm-row">
               <div class="auto-model-perm-col">
-                <label class="model-form-label">${t("automation.modelLabel")}</label>
+                ${modelFormLabel("")}${t("automation.modelLabel")}</label>
                 <div class="model-form-dropdown-row">
                   ${renderDropdownImpl("market-add-agent-model-dd", modelOptions, String(agentModelIndex), () => {})}
                 </div>
               </div>
               <div class="auto-model-perm-col">
-                <label class="model-form-label">${t("input.permissionMode")}</label>
+                ${modelFormLabel("")}${t("input.permissionMode")}</label>
                 <div class="model-form-dropdown-row">
-                  <div class="settings-dropdown-wrap" data-add="agent-perm-wrap">
-                    <button class="settings-dropdown-trigger" data-add="agent-perm-trigger" type="button">
-                      <span class="auto-perm-mode-icon" data-add="agent-perm-mode-icon"></span>
-                      <span class="auto-perm-mode-label"></span>
-                      <i data-lucide="chevron-down" class="lucide settings-dropdown-chevron"></i>
-                    </button>
-                    <div class="settings-dropdown" data-add="agent-perm-dropdown"></div>
-                  </div>
+                  ${permissionPickerHtml("market-add-agent-perm", agentPerm)}
                 </div>
               </div>
             </div>
-            <div class="model-form-row">
-              <label class="model-form-label"><span class="model-form-required">*</span>${t("settings.systemPrompt")}</label>
-              <textarea class="setting-rich-text" data-add="agent-prompt" placeholder="${t("settings.subAgentSystemPromptPlaceholder")}" style="min-height:80px"></textarea>
-            </div>
+            ${modelFormRow(`${modelFormLabel("")}<span class="model-form-required">*</span>${t("settings.systemPrompt")}</label><textarea class="setting-rich-text" data-add="agent-prompt" placeholder="${t("settings.subAgentSystemPromptPlaceholder")}"></textarea>`)}
           </div>
           <div class="market-add-form hidden" data-add-body="mcp">
-            <div class="model-form-row">
-              <label class="model-form-label"><span class="model-form-required">*</span>${t("settings.serverName")}</label>
-              <input type="text" class="model-form-input" data-add="mcp-name" placeholder="${t("settings.mcpNamePlaceholder")}" />
-            </div>
-            <div class="model-form-row">
-              <label class="model-form-label">${t("settings.mcpTransport")}</label>
-              <div class="model-form-dropdown-row">
+            ${modelFormRow(`${modelFormLabel("")}<span class="model-form-required">*</span>${t("settings.serverName")}</label><input type="text" class="model-form-input" data-add="mcp-name" placeholder="${t("settings.mcpNamePlaceholder")}" />`)}
+            ${modelFormRow(`${modelFormLabel("")}${t("settings.mcpTransport")}</label><div class="model-form-dropdown-row">
                 ${renderDropdownImpl("market-add-mcp-transport", transportOptions, "stdio", () => {})}
-              </div>
-            </div>
+              </div>`)}
             <div class="mcp-transport-fields" data-add="mcp-stdio">
-              <div class="model-form-row">
-                <label class="model-form-label"><span class="model-form-required">*</span>${t("settings.mcpCommand")}</label>
-                <input type="text" class="model-form-input" data-add="mcp-command" placeholder="${t("settings.mcpCommandPlaceholder")}" />
-              </div>
-              <div class="model-form-row">
-                <label class="model-form-label">${t("settings.mcpArgs")}</label>
-                <input type="text" class="model-form-input" data-add="mcp-args" placeholder="${t("settings.mcpArgsPlaceholder")}" />
-              </div>
+              ${modelFormRow(`${modelFormLabel("")}<span class="model-form-required">*</span>${t("settings.mcpCommand")}</label><input type="text" class="model-form-input" data-add="mcp-command" placeholder="${t("settings.mcpCommandPlaceholder")}" />`)}
+              ${modelFormRow(`${modelFormLabel("")}${t("settings.mcpArgs")}</label><input type="text" class="model-form-input" data-add="mcp-args" placeholder="${t("settings.mcpArgsPlaceholder")}" />`)}
             </div>
             <div class="mcp-transport-fields" data-add="mcp-http" style="display:none">
-              <div class="model-form-row">
-                <label class="model-form-label"><span class="model-form-required">*</span>${t("settings.mcpUrl")}</label>
-                <input type="text" class="model-form-input" data-add="mcp-url" placeholder="${t("settings.mcpUrlPlaceholder")}" />
-              </div>
+              ${modelFormRow(`${modelFormLabel("")}<span class="model-form-required">*</span>${t("settings.mcpUrl")}</label><input type="text" class="model-form-input" data-add="mcp-url" placeholder="${t("settings.mcpUrlPlaceholder")}" />`)}
             </div>
             <div class="model-form-row" style="flex-direction:column;align-items:stretch">
               <div class="mcp-env-label-row">
-                <label class="model-form-label">${t("settings.mcpEnvVars")}</label>
+                ${modelFormLabel("")}${t("settings.mcpEnvVars")}</label>
                 <button type="button" class="btn-icon" data-add="mcp-add-env" data-tooltip="${t("settings.mcpAddEnv")}">
-                  <i data-lucide="plus" class="lucide"></i>
+                  ${lucideIcon("plus")}
                 </button>
               </div>
               <div data-add="mcp-env-list"></div>
@@ -633,20 +630,16 @@ export class Market {
           </div>
           <div class="market-add-form hidden" data-add-body="zip">
             <div class="market-add-dropzone" data-add-pick>
-              <i data-lucide="upload" class="lucide"></i>
+              ${lucideIcon("upload")}
               <span class="market-add-drop-hint">${t("market.addZipHint")}</span>
               <span class="market-add-drop-file"></span>
               <input type="file" accept=".zip" class="market-add-file-input" style="display:none" />
             </div>
           </div>
-        </div>
-        <div class="dialog-footer">
-          <button type="button" class="btn" data-add-cancel>${t("common.cancel")}</button>
-          <button type="button" class="btn btn--primary" data-add-ok>${t("common.confirm")}</button>
-        </div>
-      </div>`;
-
-    host.appendChild(editor);
+        </div>`,
+    });
+    const editor = handle.editor;
+    editor.dataset.marketAdd = "1";
     this.addEditor = editor;
     // The add-editor is a click-away-adjacent floating surface: registering it
     // as ephemeral means every view switch (leaving the market for settings,
@@ -656,7 +649,7 @@ export class Market {
       scope: "ephemeral",
       onClose: () => { this.addEditor = null; },
     });
-    safeCreateIcons(editor);
+    // The shared shell already ran lucide over the whole card.
 
     const body = editor.querySelector(".dialog-body") as HTMLElement;
     const okBtn = editor.querySelector("[data-add-ok]") as HTMLButtonElement;
@@ -772,14 +765,12 @@ export class Market {
       this.closeAddPanel();
     };
 
-    // Back / cancel dismiss the editor; OK submits through the pipeline the
-    // pickers selected.  The two dropdowns drive the body; the MCP transport
-    // switch flips its stdio/http field groups.
+    // The shared shell owns the arrow and the cancel wiring (per the unified
+    // contract: leaving with unsaved edits asks before discarding); only the
+    // confirm button is delegated here.  The two dropdowns drive the body;
+    // the MCP transport switch flips its stdio/http field groups.
     editor.addEventListener("click", (e) => {
-      const target = e.target as HTMLElement;
-      if (target.closest(".panel-editor-back")) { this.closeAddPanel(); return; }
-      if (target.closest("[data-add-cancel]")) { this.closeAddPanel(); return; }
-      if (target.closest("[data-add-ok]")) { submit(); return; }
+      if ((e.target as HTMLElement).closest("[data-add-ok]")) submit();
     });
     bindDropdownImpl("market-add-type-dd", (val) => {
       addType = (val === "mcp" || val === "skill" || val === "tool" || val === "core") ? val : "agent";
@@ -837,58 +828,15 @@ export class Market {
     });
 
     // ── Agent extras: execution model + permission mode ──
-    // The model picker binds through the shared dropdown pair; the permission
-    // picker is the automation dialog's selector, verbatim — shared catalogue
-    // + icons (core/permission_mode.ts), group-normalised value, guarded
-    // "bypass" switch with the danger confirmation.
+    // The model picker and the permission picker both bind through their
+    // shared components, so this panel matches every other model/permission
+    // surface (same rows, same icons, same guarded "bypass" switch).
     bindDropdownImpl("market-add-agent-model-dd", (val) => {
       const idx = parseInt(val);
       if (!Number.isNaN(idx)) agentModelIndex = idx;
     });
-    const agentPermTrigger = body.querySelector("[data-add=\"agent-perm-trigger\"]") as HTMLElement;
-    const agentPermDropdown = body.querySelector("[data-add=\"agent-perm-dropdown\"]") as HTMLElement;
-    const agentPermLabelEl = agentPermTrigger.querySelector(".auto-perm-mode-label") as HTMLElement;
-    const agentPermIconEl = agentPermTrigger.querySelector(".auto-perm-mode-icon") as HTMLElement;
-    const paintAgentPermTrigger = () => {
-      agentPermLabelEl.textContent = permissionModeLabel(agentPerm);
-      agentPermIconEl.innerHTML = `<i data-lucide="${permissionModeIcon(agentPerm)}" class="lucide"></i>`;
-      if (typeof (window as any).lucide !== "undefined") {
-        (window as any).lucide.createIcons({ root: agentPermIconEl });
-      }
-    };
-    paintAgentPermTrigger();
-    const buildAgentPermOptions = () => {
-      agentPermDropdown.innerHTML = PERMISSION_MODES.map((m) =>
-        `<div class="settings-dropdown-item${m.id === agentPerm ? " selected" : ""}" data-perm-mode="${m.id}"><i data-lucide="${m.icon}" class="lucide"></i><span>${esc(t(m.labelKey))}</span></div>`
-      ).join("");
-      if (typeof (window as any).lucide !== "undefined") {
-        (window as any).lucide.createIcons({ root: agentPermDropdown });
-      }
-      agentPermDropdown.querySelectorAll(".settings-dropdown-item").forEach((item) => {
-        item.addEventListener("click", (e) => {
-          e.stopPropagation();
-          void (async () => {
-            // Shared guarded path: "bypass" requires the danger confirmation,
-            // rejection keeps the previous selection.
-            const applied = await guardPermissionMode(
-              (item as HTMLElement).getAttribute("data-perm-mode") || "default",
-              dialogPermissionConfirm,
-            );
-            agentPermDropdown.classList.remove("open");
-            if (applied === null) return;
-            agentPerm = applied;
-            paintAgentPermTrigger();
-          })();
-        });
-      });
-    };
-    agentPermTrigger.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const isOpen = agentPermDropdown.classList.contains("open");
-      if (isOpen) { agentPermDropdown.classList.remove("open"); return; }
-      document.querySelectorAll(".settings-dropdown.open").forEach((dd) => dd.classList.remove("open"));
-      buildAgentPermOptions();
-      agentPermDropdown.classList.add("open");
+    bindPermissionPicker(body, "market-add-agent-perm", agentPerm, {
+      onChange: (value) => { agentPerm = permissionModeGroup(value); },
     });
   }
 
@@ -917,7 +865,7 @@ export class Market {
           <div class="automation-tabs market-cats"></div>
           <div class="market-top-actions">
             <div class="market-search">
-              <i data-lucide="search" class="lucide"></i>
+              ${lucideIcon("search")}
               <input class="market-search-input" type="text" placeholder="${t("market.searchPlaceholder")}" />
             </div>
             ${this.embedded ? "" : `
@@ -961,7 +909,9 @@ export class Market {
         files?: string[];
         error?: string;
       }>).detail;
-      if (!d?.name || this.skillDetails.has(d.name)) return;
+      if (!d?.name) return;
+      this.skillDetailPending.delete(d.name);
+      if (this.skillDetails.has(d.name)) return;
       this.skillDetails.set(d.name, {
         description: d.description || "",
         body: d.error ? "" : (d.body || ""),
@@ -985,10 +935,46 @@ export class Market {
       else this.skillFiles.set(key, d.content || "");
       if (this.skillReader) this.renderSkillReader();
     });
+    // One package README, answering the detail page's About tab.  The tab was
+    // drawn without it, so redraw once per newly learned README.
+    window.addEventListener("encre-plugin-readme", (ev) => {
+      const d = (ev as CustomEvent<{ name: string; body?: string; error?: string }>).detail;
+      if (!d?.name) return;
+      this.readmePending.delete(d.name);
+      this.readmes.set(d.name, d.error ? "" : (d.body || ""));
+      if (this.isOpen && this.detailName === d.name) this.renderBody();
+    });
     window.addEventListener("encre-plugin-lifecycle-ok", (ev) => {
       const d = (ev as CustomEvent<{ type: string; name: string }>).detail;
       if (d.name) {
         this.endOp(d.name);
+        // A fresh market install usually needs credentials (API key etc.):
+        // surface the same connector-auth card the gateway uses, saving into
+        // the unified plugin-config store (`plugin_config/<plugin>/settings`).
+        if (d.type === "market_installed") {
+          const entry = (this.states ?? []).find((s) => s.name === d.name);
+          const displayName = entry?.display_name || d.name;
+          openConnectorAuth({
+            connectorName: displayName,
+            connectorIconHtml: pluginIconHtml(entry?.icon || "", d.name, { emojiClass: "market-emoji" }),
+            // Same app tile as the adapter/MCP cards (one shared grammar).
+            appIconHtml: `<img src="assets/Encre.svg" alt="" width="34" height="34" draggable="false" style="user-select:none" />`,
+            permissions: [],
+            startAtConfig: true,
+            config: {
+              html: `<div class="model-form-row">
+                  <label class="model-form-label">${t("settings.apiKey")}</label>
+                  <input type="password" class="model-form-input" data-connector-key="api_key"
+                    placeholder="${t("settings.enterApiKey")}" autocomplete="off" required />
+                </div>`,
+              showSave: true,
+              saveLabel: t("connector.save"),
+              onSave: (values) => {
+                void send({ type: "plugin_config_set", key: `plugin_config/${d.name}/settings`, value: values });
+              },
+            },
+          });
+        }
         return;
       }
       if (this.isOpen) this.renderBody();
@@ -1041,7 +1027,7 @@ export class Market {
 
   /** Take in one local-registry snapshot.  `null` means "nothing arrived". */
   private applyStates(states: PluginStateEntry[] | null): void {
-    if (!states) return;
+    if (!states || states === this.states) return;
     this.states = states;
     this.itemsCache = null;
     this.statesArrived = true;
@@ -1055,7 +1041,11 @@ export class Market {
     plugins?: MarketCatalogEntry[];
   } | null): void {
     if (!d) return;
-    this.central = d.plugins || [];
+    const plugins = d.plugins || [];
+    if (plugins === this.central && (d.source || "none") === this.centralSource
+      && (d.index_version || "") === this.indexVersion
+      && (d.generated_at || "") === this.generatedAt) return;
+    this.central = plugins;
     this.centralSource = d.source || "none";
     this.indexVersion = d.index_version || "";
     this.generatedAt = d.generated_at || "";
@@ -1091,31 +1081,33 @@ export class Market {
 
   /**
    * The top bar's category strip — the Automation view's own tab control
-   * (`.automation-tabs` / `.automation-tab`), the same one the settings 插件
-   * panel uses, so both surfaces switch categories with one component.
+   * (`.automation-tabs` / `.automation-tab`), the same one the settings
+   * plugins panel uses, so both surfaces switch categories with one component.
    */
   private renderCats(): void {
     if (!this.cats) return;
-    const defs: { key: MarketGroup | "all"; label: string }[] = [
-      { key: "all", label: t("sidebar.plugins") },
-      ...this.catDefs().map((r) => ({ key: r.key, label: r.label })),
-    ];
+    // No "all" shelf: the five contribution shelves ARE the store — the
+    // plugins (all) grouping is folded into core, so the strip reads
+    // skills / connectors / agents / tools / core.
+    const defs = this.catDefs();
     this.cats.innerHTML = defs.map((d) => `
       <button type="button" class="automation-tab${d.key === this.category ? " active" : ""}"
         data-action="category" data-group="${d.key}">${d.label}</button>`).join("");
   }
 
   /**
-   * The crumb band above a plugin page: 插件 / <name>.
+   * The crumb band above a plugin page: plugins / <name>.
    *
    * Built by app's own crumb component (the one the data center pages and
    * the session bar use), so the trail, its separator and its truncation look
    * identical everywhere.  Its root is the single way back out of a plugin.
    *
-   * At the row's far end sit the plugin's own links, then the ⋮ that holds its
-   * destructive controls (see :meth:`openMoreMenu`).  Both are the row's own
-   * icon-button dialect — and the ⋮ keeps its place while an operation runs,
-   * because the bar belongs to the action column, not here.
+   * At the row's far end sit the plugin's own links, then — on the store
+   * front only — the settings button that opens the plugin settings editor
+   * directly (no dropdown in between).  Both are the row's own icon-button
+   * dialect; the settings-embedded shelf leaves the row empty, its plugin
+   * page carries the enable/disable switch in the header's action column
+   * instead.
    */
   private showCrumb(a: MarketItem): void {
     if (!this.crumbBar) return;
@@ -1124,113 +1116,44 @@ export class Market {
       { label: t("market.crumbRoot"), onActivate: () => this.closeDetail() },
       // Same user-facing rule as the card and detail title: show the
       // display name, falling back to the package name when blank.
-      { label: a.displayName || a.name },
+      { label: this.displayNameOf(a) },
     ]);
-    if (this.pageTools) {
+    if (this.pageTools && !this.embedded) {
       const links = this.linksOf(a).map(([icon, href]) => `
         <a class="btn-icon" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="${esc(href)}">
-          <i data-lucide="${icon}" class="lucide"></i>
+          ${lucideIcon(icon)}
         </a>`).join("");
+      // On the store front the row ends in a single settings button that
+      // hands over to settings' plugin panel (the installed plugin's settings
+      // page lives there) — no popup editor in between, and no button on the
+      // settings-embedded shelf, whose plugin page IS the settings page.
       this.pageTools.innerHTML = `${links}${a.local && a.local.tier !== "mandatory" ? `
-        <button type="button" class="btn-icon" data-action="more">
-          <i data-lucide="more-horizontal" class="lucide"></i>
+        <button type="button" class="btn-icon" data-action="plugin-settings" data-name="${esc(a.name)}" data-tooltip="${esc(t("market.pluginSettings"))}" aria-label="${esc(t("market.pluginSettings"))}">
+          ${lucideIcon("settings")}
         </button>` : ""}`;
       this.refreshIcons(this.pageTools);
     }
   }
 
-  /** The support channels the plugin declares, as [glyph, href] in the order
-   *  they are shown: official site, repository, docs, then e-mail.  A plugin
-   *  that declares nothing contributes nothing here. */
+  /** The support channel the plugin declares, as one [glyph, href] row: the
+   *  homepage only — repository / docs / e-mail repeated the same jump with
+   *  different doors, so they stay in the manifest, not on the toolbar. */
   private linksOf(a: MarketItem): Array<[string, string]> {
-    return [
-      a.homepage && ["globe", a.homepage],
-      a.repository && ["git-branch", a.repository],
-      a.docs && ["book-open", a.docs],
-      a.email && ["mail", `mailto:${a.email}`],
-    ].filter(Boolean) as Array<[string, string]>;
+    return a.homepage ? [["globe", a.homepage]] : [];
   }
+
+  // ── Hand-off to settings' plugin panel ─────────────────────────────
 
   /**
-   * Open the ⋮ menu: 停用/启用 first (the label and the power glyph flip with
-   * the current state), then 卸载 in the danger tint.  Both actions ask on the
-   * app's yes/no card before anything is sent.
-   *
-   * This is the application menu's own vocabulary — the `.encre-menu-dropdown`
-   * panel, `.encre-menu-item-row` rows, `.encre-menu-item-divider`, anchored by
-   * `showAnchoredDropdown` and dismissed through the shared backdrop — so the
-   * app does not grow a third menu dialect.  `.encre-menu-item-danger` is that
-   * dialect's one addition, the red row the context menu already had.
+   * Open a plugin's page by package name — the entry the store front's
+   * settings button lands on: settings' plugin panel is asked to open (the
+   * shared `__encreOpenSettings` hook) and then this method brings the
+   * plugin's settings page up inside it.
    */
-  private openMoreMenu(trigger: HTMLElement): void {
-    if (this.moreMenu) {
-      this.closeMoreMenu();
-      return;
-    }
-    const item = this.detailName ? this.find(this.detailName) : undefined;
-    const local = item?.local;
-    // Core (mandatory) plugins carry no lifecycle: they cannot be switched
-    // off or removed, so the menu that only offers those is not drawn.
-    if (!local || local.tier === "mandatory") return;
-    const enabled = local.enabled;
-    const name = item.name;
-    const row = (menu: string, icon: string, label: string, danger = false) => `
-        <button type="button" class="encre-menu-item-row encre-menu-action-row${danger ? " encre-menu-item-danger" : ""}" data-menu="${menu}">
-          <div class="encre-menu-item-info">
-            <div class="encre-menu-item-title"><i data-lucide="${icon}" class="lucide"></i>${esc(label)}</div>
-          </div>
-        </button>`;
-
-    // Only one such panel exists at a time app-wide (the backdrop is an id,
-    // so a second one would collide with the application menu's own).
-    document.querySelectorAll(".encre-menu-dropdown, #encre-menu-backdrop").forEach((n) => n.remove());
-
-    const menu = document.createElement("div");
-    menu.className = "encre-menu-dropdown";
-    menu.innerHTML = `<div class="encre-menu-main">${
-      row("toggle", enabled ? "power-off" : "power",
-          enabled ? t("market.actionDisable") : t("market.actionEnable"))
-    }<div class="encre-menu-item-divider"></div>${
-      row("uninstall", "trash-2", t("market.uninstall"), true)
-    }</div>`;
-    document.body.appendChild(menu);
-    this.refreshIcons(menu);
-    showAnchoredDropdown(menu, trigger);
-
-    menu.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const rowEl = (e.target as HTMLElement).closest<HTMLElement>("[data-menu]");
-      if (!rowEl) return;
-      this.closeMoreMenu();
-      if (rowEl.dataset.menu === "toggle") this.setPluginEnabled(name, !enabled);
-      else if (rowEl.dataset.menu === "uninstall") this.uninstall(name);
-    });
-
-    const backdrop = document.createElement("div");
-    backdrop.id = "encre-menu-backdrop";
-    document.body.appendChild(backdrop);
-    backdrop.addEventListener("click", () => this.closeMoreMenu());
-
-    this.moreMenu = menu;
-    this.moreBackdrop = backdrop;
-  }
-
-  /** Take the page menu and its backdrop away, through the menu's own exit
-   *  animation so it leaves the way the application menu does. */
-  private closeMoreMenu(): void {
-    const menu = this.moreMenu;
-    const backdrop = this.moreBackdrop;
-    this.moreMenu = null;
-    this.moreBackdrop = null;
-    if (!menu) return;
-    const cleanup = (): void => {
-      menu.remove();
-      backdrop?.remove();
-    };
-    menu.classList.add("closing");
-    backdrop?.classList.add("closing");
-    menu.addEventListener("animationend", cleanup, { once: true });
-    setTimeout(cleanup, 600);
+  openPlugin(name: string): void {
+    if (!name || !this.find(name)) return;
+    this.detailName = name;
+    this.renderBody();
   }
 
   /** Persist the enabled flag and repaint; the snapshot reply does the rest.
@@ -1273,17 +1196,24 @@ export class Market {
    *  Core (mandatory tier) rides along — it is browsable under its own
    *  section but offers no lifecycle controls.  Yanked index rows stay
    *  visible only where something is already installed.  Tab semantics
-   *  (see :meth:`filtered`): 发现 browses the central index exclusively,
-   *  已安装 browses what is installed locally. */
+   *  (see `filteredBase()`): Discover browses the central index exclusively,
+   *  Installed browses what is installed locally. */
   /** Merged view cache. `items()` is consulted several times per repaint
    *  (hero, chips, list); rebuilding the ~250-entry merge each time was pure
    *  work. Invalidated whenever either data plane is replaced. */
   private itemsCache: MarketItem[] | null = null;
+  private itemsByName = new Map<string, MarketItem>();
+  private searchTextByName = new Map<string, string>();
+  private modeItemsCache: { source: MarketItem[]; mode: MarketMode; items: MarketItem[] } | null = null;
 
   private items(): MarketItem[] {
     if (this.itemsCache) return this.itemsCache;
     const byName = new Map<string, MarketItem>();
+    // Hidden plugins (builtin plumbing such as the memory graph) stay fully
+    // registered and active but never appear on any plugin surface.
+    const hiddenNames = new Set(this.states.filter((p) => p.hidden).map((p) => p.name));
     for (const p of this.states) {
+      if (hiddenNames.has(p.name)) continue;
       byName.set(p.name, {
         name: p.name,
         version: p.version || "",
@@ -1306,6 +1236,7 @@ export class Market {
       });
     }
     for (const c of this.central) {
+      if (hiddenNames.has(c.name)) continue;
       const it = byName.get(c.name);
       if (!it) {
         if (c.yanked) continue;
@@ -1349,17 +1280,25 @@ export class Market {
       it.updatable =
         it.installed && !c.yanked && vcmp(c.version || "", it.local?.version || "") > 0;
     }
-    this.itemsCache = [...byName.values()];
-    return this.itemsCache;
+    const items = [...byName.values()];
+    this.itemsByName = byName;
+    this.searchTextByName = new Map(items.map((item) => [item.name,
+      `${item.name} ${item.displayName} ${item.description} ${item.author} ${item.tags.join(" ")}`
+        .toLowerCase(),
+    ]));
+    this.itemsCache = items;
+    this.modeItemsCache = null;
+    return items;
   }
 
   private find(name: string): MarketItem | undefined {
-    return this.items().find((p) => p.name === name);
+    this.items();
+    return this.itemsByName.get(name);
   }
 
   /** The category strip's shelves, in reading order.  MCP reuses the app's
-   *  word for it (连接器) rather than inventing a second name for the same
-   *  thing. */
+   *  word for it (connectors) rather than inventing a second name for the
+   *  same thing. */
   private catDefs(): { key: MarketGroup; label: string; icon: string }[] {
     return [
       { key: "skill", label: t("market.surfaceSkills"), icon: "sparkles" },
@@ -1372,20 +1311,24 @@ export class Market {
 
   /**
    * What this instance sells: the central index (remote store) or this
-   * machine's installed packages (settings 插件 panel).  One view, two data
-   * planes — a locally installed entry that IS in the index keeps its
-   * 已安装 badge on the remote side.
+   * machine's installed packages (settings plugins panel).  One view, two
+   * data planes — a locally installed entry that IS in the index keeps its
+   * Installed badge on the remote side.
    */
   private filteredBase(): MarketItem[] {
     const q = this.query;
-    let apps = this.mode === "installed"
-      ? this.items().filter((p) => p.installed)
-      : this.items().filter((p) => !!p.central && !p.central.yanked);
+    const items = this.items();
+    let base = this.modeItemsCache;
+    if (!base || base.source !== items || base.mode !== this.mode) {
+      const filtered = this.mode === "installed"
+        ? items.filter((p) => p.installed)
+        : items.filter((p) => !!p.central && !p.central.yanked);
+      base = { source: items, mode: this.mode, items: filtered };
+      this.modeItemsCache = base;
+    }
+    let apps = base.items;
     if (q) {
-      apps = apps.filter((p) =>
-        `${p.name} ${p.displayName} ${p.description} ${p.author} ${p.tags.join(" ")}`
-          .toLowerCase()
-          .includes(q));
+      apps = apps.filter((p) => (this.searchTextByName.get(p.name) || "").includes(q));
     }
     // Installed-first reads like a store ("your" apps surface), updatable
     // next so an available update is never buried, then alphabetical for
@@ -1436,6 +1379,11 @@ export class Market {
     this.body.innerHTML = html;
     this.body.scrollTop = sameView ? prevTop : 0;
     this.refreshIcons(this.body);
+    // Any in-flight data mount (README fetch, first boot) hosts the project's
+    // standard EALoader — the operation progress bar never stands in for
+    // loading.
+    const mount = this.body.querySelector("[data-loader-mount]") as HTMLElement | null;
+    if (mount) EALoader.mountCentered(mount);
   }
 
   private paintBody(): void {
@@ -1449,8 +1397,14 @@ export class Market {
           guardHtml(
             "market-detail",
             this.detailName,
-            () => this.renderDetail(app),
-            `<div class="si-empty-center"><span class="si-empty-title">${esc(this.detailName)}</span></div>`,
+            // `PLUGIN_SLOTS.marketDetail` slot: a plugin may take over the detail page;
+            // the first-party page stays the guarded fallback.
+            () => renderPluginSlot(PLUGIN_SLOTS.marketDetail, {
+              name: app.name,
+              display: this.displayNameOf(app),
+              version: (app.local ? app.local.version : app.central?.version) || app.version || "",
+            }, () => this.renderDetail(app)),
+            emptyCenter(emptyTitle(esc(this.displayNameOf(app)))),
           ),
           `detail:${this.detailName}`,
         );
@@ -1461,7 +1415,6 @@ export class Market {
       this.detailName = null; // vanished from the snapshot — fall back
     }
     if (this.tabbar) this.tabbar.classList.remove("hidden");
-    this.closeMoreMenu();
     this.crumbBar?.closest(".market-page-bar")?.classList.add("hidden");
     if (this.pageTools) this.pageTools.innerHTML = "";
     // Each data plane gates its own first paint: the store waits for the
@@ -1470,11 +1423,10 @@ export class Market {
     // data that has not landed yet.
     this.renderCats();
     if (this.mode === "installed" ? !this.statesArrived : !this.catalogArrived) {
-      // Genuinely still booting: this data plane has not spoken yet.
-      // The indeterminate bar alone means "waiting on the backend" — no
-      // extra icon or caption next to it.
+      // Genuinely still booting: this data plane has not spoken yet.  The
+      // project's standard loader stands in — no op progress bar here.
       this.paintBodyHtml(
-        `<div class="si-empty-center">${progressBar("indeterminate")}</div>`,
+        `<div class="market-loader-mount" data-loader-mount></div>`,
         "loading",
       );
       return;
@@ -1485,20 +1437,19 @@ export class Market {
   /**
    * The store: a category rail on the left and the grid of the chosen
    * category on the right.  Picking a shelf replaces the grid instead of
-   * scrolling past the other shelves — 工具 is one click from 技能, never a
-   * 185-row scroll away.  Counts come from this tab's own data plane, and
+   * scrolling past the other shelves — Tools is one click from Skills, never
+   * a 185-row scroll away.  Counts come from this tab's own data plane, and
    * when the active shelf has nothing here (tab switch, search) the first
    * non-empty one takes over so the page never opens on an empty shelf.
    */
   private renderList(): void {
     if (!this.body) return;
     const base = this.filteredBase();
-    this.renderCats();
-    let rows = this.category === "all" ? base : base.filter((a) => groupOf(a) === this.category);
+    let rows = base.filter((a) => groupOf(a) === this.category);
     if (this.tagFilter) rows = rows.filter((a) => (a.tags || []).includes(this.tagFilter));
     this.list = rows;
-    // The store front: hero (homepage only — the settings 插件 panel embeds
-    // the same list without the banner), tag chips, then the grid.
+    // The store front: hero (homepage only — the settings plugins panel
+    // embeds the same list without the banner), tag chips, then the grid.
     const hero = this.mode === "remote" ? this.renderHero() : "";
     const chips = this.renderChips(base);
     let grid = "";
@@ -1507,22 +1458,24 @@ export class Market {
       // that is empty.  No explainer copy about where the data comes from —
       // the page never lectures the user about its own plumbing.
       grid = this.query || this.tagFilter
-        ? `<div class="si-empty-center">
-            <i data-lucide="search-x" class="lucide"></i>
-            <span class="si-empty-title">${t("market.noResults")}</span>
-          </div>`
-        : `<div class="si-empty-center">
-            <i data-lucide="layout-grid" class="lucide"></i>
-            <span class="si-empty-title">${this.mode === "installed" ? t("market.emptyInstalled") : t("market.emptyMarket")}</span>
-          </div>`;
+        ? emptyState("search-x", t("market.noResults"))
+        : emptyState("layout-grid", this.mode === "installed" ? t("market.emptyInstalled") : t("market.emptyMarket"));
     } else {
       // One plugin's malformed metadata must not blank the store: a failed
       // card is replaced by a minimal card carrying only its own name.
       grid = `<div class="market-grid">${rows.map((a) => guardHtml(
         "market-card",
         a.name,
-        () => this.renderCard(a),
-        `<div class="market-app"><div class="market-app-name">${esc(a.name)}</div></div>`,
+        // `PLUGIN_SLOTS.marketCard` slot: a plugin may take over one store row; the
+        // first-party card stays the guarded fallback.
+        () => renderPluginSlot(PLUGIN_SLOTS.marketCard, {
+          name: a.name,
+          display: this.displayNameOf(a),
+          description: this.descriptionOf(a),
+          installed: String(a.installed === true),
+          updatable: String(a.updatable === true),
+        }, () => this.renderCard(a)),
+        `<div class="market-app"><div class="market-app-name">${esc(this.displayNameOf(a))}</div></div>`,
       )).join("")}</div>`;
     }
     // Category/tab/search changes are a new view (start at the top); a
@@ -1546,15 +1499,15 @@ export class Market {
     // the merged plane, so each glyph is a plugin's declared icon; a slot
     // whose icon cannot resolve pads with a plain glyph, never goes empty.
     const residents = HERO_RESIDENTS[this.category];
-    const byName = new Map(this.items().map((it) => [it.name, it]));
-    const names = residents ?? this.items()
+    const items = this.items();
+    const names = residents ?? items
       .filter((it) => !!it.central && !it.central.yanked && groupOf(it) === this.category)
       .slice(0, 5).map((it) => it.name);
     const pads = ["bot", "globe", "image", "database", "mail"];
     const art = names.map((name, i) => {
-      const icon = byName.get(name)?.icon;
+      const icon = this.itemsByName.get(name)?.icon;
       const html = icon ? pluginIconHtml(icon, name, { emojiClass: "market-emoji" }) : "";
-      return `<span class="market-hero-glyph" data-i="${i}">${html || `<i data-lucide="${pads[i]}" class="lucide"></i>`}</span>`;
+      return `<span class="market-hero-glyph" data-i="${i}">${html || `${lucideIcon(pads[i])}`}</span>`;
     }).join("");
     return `<div class="market-hero">
       <div class="market-hero-title">${t("market.discover")} <span class="market-hero-brand" style="color:${brand.color}">${brand.label}</span></div>
@@ -1563,7 +1516,7 @@ export class Market {
   }
 
   /**
-   * Tag chips: 全部 plus the tags the catalogue actually repeats most (the
+   * Tag chips: All plus the tags the catalogue actually repeats most (the
    * curated index declares them), so the filter row describes the shelf
    * rather than a taxonomy the store invented.
    */
@@ -1591,6 +1544,16 @@ export class Market {
   /** One store row: the plugin's own tile, its name, one line of what it does.
    *  The row is a link into the detail page only — installing, updating and
    *  enabling live there, so a plugin never has two places to act on it. */
+  /** Demo-mode display name for a plugin card/detail (stable per package). */
+  private displayNameOf(a: MarketItem): string {
+    return isDemoMode() ? demoItemName("Plugin", a.name) : (a.displayName || a.name);
+  }
+
+  /** Demo-mode masked description for a plugin card/detail. */
+  private descriptionOf(a: MarketItem): string {
+    return isDemoMode() ? demoDescText(a.name) : (a.description || "");
+  }
+
   private renderCard(a: MarketItem): string {
     const off = a.local !== undefined && !a.local.enabled;
     return `
@@ -1598,10 +1561,10 @@ export class Market {
         ${a.updatable ? `<span class="market-badge">${t("market.updatable")}</span>` : ""}
         <span class="market-tile market-tile-sm${off ? " market-tile-off" : ""}">${itemIconHtml(a)}${off ? this.offBadgeHtml() : ""}</span>
         <span class="market-app-text">
-          <span class="market-app-name">${esc(a.displayName || a.name)}</span>
-          <span class="market-app-desc">${esc(a.description || "")}</span>
+          <span class="market-app-name">${esc(this.displayNameOf(a))}</span>
+          <span class="market-app-desc">${esc(this.descriptionOf(a))}</span>
         </span>
-        ${this.renderAddButton(a)}
+        ${this.renderCardAction(a)}
       </div>`;
   }
 
@@ -1615,35 +1578,43 @@ export class Market {
   private offBadgeHtml(): string {
     const label = t("market.disabled");
     return `<span class="market-off-badge" data-tooltip="${esc(label)}" aria-label="${esc(label)}">
-        <i data-lucide="power-off" class="lucide"></i>
+        ${lucideIcon("power-off")}
       </span>`;
   }
 
   /**
-   * The row's hover-only "+" — the one action a store front offers without
-   * opening the plugin first.  A plugin that is already installed and current
-   * has nothing to add, so no button appears for it.  While an operation on it
-   * is in flight the "+" gives way to the progress bar.
+   * The card's trailing action, in the project's own `.btn` system (the one
+   * standard button every settings page uses): an uninstalled plugin shows
+   * Install (the real remote-install pipeline), an installed one shows Use
+   * (a rendered button whose click is currently a no-op), an updatable one
+   * shows Update.  The settings-embedded (Installed) shelf shows no row
+   * action at all.  While an operation is in flight the control gives way
+   * to the progress bar.
    */
-  private renderAddButton(a: MarketItem): string {
+  private renderCardAction(a: MarketItem): string {
+    if (this.mode !== "remote") return "";
     if (this.pending.has(a.name)) return progressBar("completing");
-    if (a.installed && !a.updatable) return "";
-    const label = a.updatable ? t("market.updatable") : t("market.install");
-    return `<button type="button" class="market-add" data-action="install" data-name="${esc(a.name)}" data-tooltip="${esc(label)}" aria-label="${esc(label)}">
-      <i data-lucide="plus" class="lucide"></i></button>`;
+    if (a.installed && !a.updatable) {
+      return `<button type="button" class="btn" data-action="use" data-name="${esc(a.name)}">${t("market.use")}</button>`;
+    }
+    if (a.updatable) {
+      // Same `market_install` frame: the backend sees the index pins a
+      // newer version and pulls the pinned wheel instead of re-activating.
+      return `<button type="button" class="btn" data-action="install" data-name="${esc(a.name)}">${t("market.updatable")}</button>`;
+    }
+    return `<button type="button" class="btn" data-action="install" data-name="${esc(a.name)}">${t("market.install")}</button>`;
   }
 
-  /** The plugin's install / update control.  A plugin that is already current
-   *  gets no pill at all — its switch and 卸载 say everything. */
+  /** The store-front (Discover) header's install / update control, in the
+   *  project's `.btn` system.  A plugin that is already current gets no
+   *  button at all — its installed state says everything. */
   private renderActionPill(a: MarketItem): string {
     if (a.updatable) {
       // Same `market_install` frame: the backend sees the index pins a
       // newer version and pulls the pinned wheel instead of re-activating.
-      return `<button type="button" class="market-pill market-pill-wide market-pill-go" data-action="install" data-name="${esc(a.name)}">
-        ${t("market.updatable")}</button>`;
+      return `<button type="button" class="btn" data-action="install" data-name="${esc(a.name)}">${t("market.updatable")}</button>`;
     }
-    return `<button type="button" class="market-pill market-pill-wide market-pill-go" data-action="install" data-name="${esc(a.name)}">
-      ${t("market.install")}</button>`;
+    return `<button type="button" class="btn" data-action="install" data-name="${esc(a.name)}">${t("market.install")}</button>`;
   }
 
   /**
@@ -1675,31 +1646,48 @@ export class Market {
       .filter(([surface, values]) => !["skills", "tools", "mcp"].includes(surface) && (values || []).length > 0)
       .flatMap(([surface, values]) => (values || []).map((v) => `${surface}: ${v}`));
     // The header column holds only what you can still do to the plugin:
-    // 安装, or 更新 when the index pins a newer version.  A plugin that is on
-    // this machine and current has nothing to offer here — its 停用 / 卸载 live
-    // in the ⋮ at the end of the crumb row.  While any operation is in flight
-    // the column shows the progress bar instead of a control.
+    // Install / Update in the store, and on the settings-embedded shelf the
+    // lifecycle pair — enable/disable plus uninstall, each asked through the
+    // same Dialog.confirm gate (core/mandatory plugins carry no lifecycle,
+    // so they get no buttons).  Every control rides the project's own `.btn`
+    // system — the same standard button every settings page uses, not a
+    // bespoke one.  While any operation is in flight the column shows the
+    // progress bar.
+    const lifecycle = local && local.tier !== "mandatory";
+    const toggleBtn = this.mode === "installed" && lifecycle
+      ? `<button type="button" class="btn" data-action="toggle" data-name="${esc(a.name)}">${local.enabled ? t("market.actionDisable") : t("market.actionEnable")}</button>`
+      : "";
+    const uninstallBtn = this.mode === "installed" && lifecycle
+      ? `<button type="button" class="btn btn--danger" data-action="uninstall" data-name="${esc(a.name)}">${t("market.uninstall")}</button>`
+      : "";
     const action = this.pending.has(a.name)
       ? progressBar("completing")
-      : !a.installed || a.updatable ? this.renderActionPill(a) : "";
+      : this.mode === "installed"
+        ? `${toggleBtn}${uninstallBtn}`
+        : (!a.installed || a.updatable ? this.renderActionPill(a) : "");
     // Two lines and nothing else: the name with its version, then who made it
     // and one line of what it does, the two held apart by the line's own gap.
     // The author's e-mail is the tooltip on the name, not a second word.
     const summary = a.description ? `<span class="market-summary">${esc(a.description)}</span>` : "";
-    return `
-      <div class="market-detail">
-      <div class="market-detail-head">
-        <span class="market-tile${local && !local.enabled ? " market-tile-off" : ""}">${itemIconHtml(a)}${local && !local.enabled ? this.offBadgeHtml() : ""}</span>
-        <div class="market-detail-heading">
-          <div class="market-detail-name">${esc(a.displayName || a.name)}<span class="market-version">${esc(version)}</span></div>
-          <div class="market-detail-author">${this.authorHtml(a.author)}${summary}</div>
-        </div>
-        <div class="market-detail-actions">${action}</div>
-      </div>
-      <div class="market-detail-body">
+    if (!this.embedded) this.ensureReadme(a.name);
+    // The About sheet: the package's own README, or an honest quiet note when
+    // the package ships none.
+    const aboutBody = this.readmes.has(a.name)
+      ? (this.readmes.get(a.name) || "").trim() && !isDemoMode()
+        ? `<div class="msg-text md-reader-content">${renderMarkdown(this.readmes.get(a.name) || "")}</div>`
+        : `<div class="market-file-quiet">${esc(t("market.readmeMissing"))}</div>`
+      : `<div class="market-loader-mount" data-loader-mount></div>`;
+    // Skill sheets introduce themselves: installed skills carry the local
+    // registry's description, catalogue-only ones fall back to the front
+    // matter the index pinned at publish time.
+    const centralSkillDesc = new Map(
+      (a.central?.skill_details || []).map((d) => [d.name, d.description || ""]),
+    );
+    const detailsSections = `
         ${skills.length ? `
           <div class="market-sec-title">${t("market.surfaceSkills")}<span class="market-sec-count">${skills.length}</span></div>
-          ${skills.map((s) => this.skillOffer(s)).join("")}` : ""}
+          ${skills.map((s) => this.skillOffer(s, centralSkillDesc.get(s) || "")).join("")}
+          ${this.skillFileOffers(skills)}` : ""}
         ${tools.length && !isToolOnlyPackage(a) ? `
           <div class="market-sec-title">${t("market.surfaceTools")}<span class="market-sec-count">${tools.length}</span></div>
           ${tools.map((s) => this.toolOffer(a.name, s)).join("")}` : ""}
@@ -1719,52 +1707,194 @@ export class Market {
             : this.permRow(k))).join("")}` : ""}
         ${Object.keys(a.uiPermissions).length ? `
           <div class="market-sec-title">${t("market.detailUiPerms")}<span class="market-sec-count">${Object.keys(a.uiPermissions).length}</span></div>
-          ${this.grantRows(a.uiPermissions)}` : ""}
+          ${this.grantRows(a.uiPermissions)}` : ""}`;
+    const head = `
+      <div class="market-detail-head">
+        <span class="market-tile${local && !local.enabled ? " market-tile-off" : ""}">${itemIconHtml(a)}${local && !local.enabled ? this.offBadgeHtml() : ""}</span>
+        <div class="market-detail-heading">
+          <div class="market-detail-name">${esc(this.displayNameOf(a))}<span class="market-version">${esc(version)}</span></div>
+          <div class="market-detail-author">${this.authorHtml(a.author)}${isDemoMode() ? esc(demoDescText(a.name)) : summary}</div>
+        </div>
+        <div class="market-detail-actions">${action}</div>
+      </div>`;
+    // The settings-embedded plugin page is a REAL settings sheet: one toggle
+    // per capability — this skill may run, this tool may be used, this
+    // connector may connect, and each declared grant (registration surface,
+    // engine resource, UI surface) may be exercised.  No README, no store
+    // chrome — settings answer "what may this plugin do", not "what is it".
+    if (this.embedded) {
+      const grantRow = (kind: string, key: string) => {
+        const meta = grantMeta(key);
+        const labelKey = GRANT_LABELS[(key || "").trim().toLowerCase()];
+        return this.settingRow(
+          lucideIcon(meta.icon),
+          labelKey ? t(labelKey) : key,
+          a.name, kind, key,
+        );
+      };
+      const body = `
+        ${skills.length ? `
+          <div class="market-sec-title">${t("market.surfaceSkills")}<span class="market-sec-count">${skills.length}</span></div>
+          ${skills.map((s) => this.settingRow(lucideIcon("wand-2"), s, a.name, "skill", s)).join("")}` : ""}
+        ${tools.length ? `
+          <div class="market-sec-title">${t("market.surfaceTools")}<span class="market-sec-count">${tools.length}</span></div>
+          ${tools.map((s) => this.settingRow(toolIconHtml(s), s, a.name, "tool", s)).join("")}` : ""}
+        ${mcp.length ? `
+          <div class="market-sec-title">${t("market.surfaceMcp")}<span class="market-sec-count">${mcp.length}</span></div>
+          ${mcp.map((s) => this.settingRow(lucideIcon("plug"), s, a.name, "mcp", s)).join("")}` : ""}
+        ${surfaceTokens.length ? `
+          <div class="market-sec-title">${t("market.detailPermissions")}<span class="market-sec-count">${surfaceTokens.length}</span></div>
+          ${surfaceTokens.map((p) => {
+            const meta = permMeta(p);
+            return this.settingRow(lucideIcon(meta.icon), t(meta.labelKey), a.name, "surface", p);
+          }).join("")}` : ""}
+        ${resourceKeys.length ? `
+          <div class="market-sec-title">${t("market.detailResourcePerms")}<span class="market-sec-count">${resourceKeys.length}</span></div>
+          ${resourceKeys.map((k) => grantRow("resource", k)).join("")}` : ""}
+        ${Object.keys(a.uiPermissions).length ? `
+          <div class="market-sec-title">${t("market.detailUiPerms")}<span class="market-sec-count">${Object.keys(a.uiPermissions).length}</span></div>
+          ${Object.keys(a.uiPermissions).map((k) => grantRow("ui", k)).join("")}` : ""}`;
+      return `
+      <div class="market-detail">
+      ${head}
+      <div class="market-detail-body">${body}</div>
+      </div>`;
+    }
+    // Two tabs under the header, the same tab strip the market's category row
+    // uses: About carries the package's own README, Details the contribution
+    // catalogue below.
+    const tabBtn = (id: "about" | "details", label: string) => `
+      <button type="button" class="automation-tab${this.detailTab === id ? " active" : ""}" data-action="detail-tab" data-tab="${id}">${esc(label)}</button>`;
+    return `
+      <div class="market-detail">
+      ${head}
+      <div class="automation-tabs market-detail-tabs">${tabBtn("about", t("market.tabAbout"))}${tabBtn("details", t("market.tabDetails"))}</div>
+      <div class="market-detail-body">
+        ${this.detailTab === "about" ? aboutBody : detailsSections}
+        ${this.detailTab === "details" ? this.versionsSection(a) : ""}
       </div>
       </div>`;
   }
 
+  /** Ask for the open plugin's package README once — the About tab's sheet. */
+  private ensureReadme(name: string): void {
+    if (this.readmes.has(name) || this.readmePending.has(name) || !name) return;
+    this.readmePending.add(name);
+    send({ type: "get_plugin_readme", name });
+  }
+
   /**
-   * One grant, stated three ways at once: the capability's glyph, the plain
-   * label with its raw id underneath, and the risk tier at the right.  The
-   * tier colours the row's edge so a scan down the column reads as a scale.
+   * The index's version history, one row per published release: version,
+   * publish date, and the install action for any version that is not the
+   * one on disk — installing a past release rides the exact same
+   * digest-verified path as the newest one.
+   */
+  private versionsSection(a: MarketItem): string {
+    const releases = a.central?.releases || [];
+    if (!releases.length) return "";
+    return `
+          <div class="market-sec-title">${t("market.versionHistory")}<span class="market-sec-count">${releases.length}</span></div>
+          ${releases.slice(0, 20).map((rel) => this.releaseRow(a, rel)).join("")}`;
+  }
+
+  private releaseRow(a: MarketItem, rel: { version: string; published_at?: string }): string {
+    const date = (rel.published_at || "").slice(0, 10);
+    const current = (a.local?.version || "") === rel.version;
+    const side = current
+      ? `<span class="market-rel-current">${esc(t("market.versionCurrent"))}</span>`
+      : this.pending.has(a.name)
+        ? ""
+        : `<button type="button" class="btn" data-action="install-version" data-name="${esc(a.name)}" data-version="${esc(rel.version)}">${esc(t("market.install"))}</button>`;
+    return `
+          ${settingsCard(" market-offer-row")}
+            <span class="market-offer-icon">${lucideIcon("package")}</span>
+            <span class="market-offer-text">
+              <span class="market-offer-title">${esc(rel.version)}</span>
+              ${date ? `<span class="market-offer-desc">${esc(date)}</span>` : ""}
+            </span>
+            ${side}
+          </div>`;
+  }
+
+  /**
+   * One grant, stated in ONE line: the capability's glyph (the risk tier
+   * colours it) and the plain-language label — nothing else.  The raw
+   * engine id rides the row's tooltip for the auditor.  Display only: a
+   * plugin's permissions are read from the manifest here, never edited from
+   * this page.
    */
   private permRow(id: string): string {
     const meta = permMeta(id);
     const riskKey = meta.risk === "low"
       ? "market.riskLow"
       : meta.risk === "high" ? "market.riskHigh" : "market.riskMid";
-    return this.grantCard(meta.icon, t(meta.labelKey), esc(id), meta.risk, t(riskKey));
+    return this.grantCard(meta.icon, t(meta.labelKey), meta.risk, `${id.trim()} · ${t(riskKey)}`);
   }
 
-  /** The engine's grant layers, one row per key: the identifier as the title
-   *  (it is the API vocabulary, so it is not translated), its allowance
-   *  underneath, tier at the trailing edge. */
+  /** The engine's grant layers, one line per key: the translated label on
+   *  the face, the raw engine id in the tooltip.  A key missing from the
+   *  label map (an unmapped grant) falls back to the raw id. */
   private grantRows(grants: Record<string, unknown>): string {
-    return Object.entries(grants).map(([key, value]) => {
+    return Object.keys(grants).map((key) => {
       const meta = grantMeta(key);
       const riskKey = meta.risk === "low"
         ? "market.riskLow"
         : meta.risk === "high" ? "market.riskHigh" : "market.riskMid";
-      return this.grantCard(meta.icon, esc(key), esc(grantValueText(value)), meta.risk, t(riskKey));
+      const labelKey = GRANT_LABELS[(key || "").trim().toLowerCase()];
+      return this.grantCard(meta.icon, labelKey ? t(labelKey) : esc(key), meta.risk, `${key} · ${t(riskKey)}`);
     }).join("");
   }
 
-  /**
-   * One permission, drawn as the SAME row a skill / tool / connector uses:
-   * glyph, title, second line, and one thing at the trailing edge.  Skills
-   * put a launcher arrow there; a grant puts its risk tier, quiet text rather
-   * than a second badge.  One card dialect for the whole detail page.
-   */
-  private grantCard(icon: string, title: string, line: string, risk: string, riskLabel: string): string {
+  /** One permission, drawn as the SAME row a skill / tool / connector uses:
+   *  glyph, one plain line, risk tier colouring the glyph. */
+  private grantCard(icon: string, title: string, risk: string, tooltip: string): string {
     return `
-      <div class="settings-card market-offer-row">
-        <span class="market-offer-icon"><i data-lucide="${icon}" class="lucide"></i></span>
+      ${settingsCard(` data-tooltip="${esc(tooltip)}"`, " market-offer-row market-grant-row")}
+        <span class="market-offer-icon market-grant-icon-${risk}">${lucideIcon(icon)}</span>
         <span class="market-offer-text">
           <span class="market-offer-title">${title}</span>
-          ${line ? `<span class="market-offer-desc">${line}</span>` : ""}
         </span>
-        <span class="market-perm-tag market-perm-tag-${risk}">${riskLabel}</span>
+      </div>`;
+  }
+
+  // ── Per-plugin option switches (settings page) ─────────────────────
+
+  /** Optimistic switch state per plugin capability, keyed
+   *  ``plugin\0kind\0key``; absent = allowed (the manifest default).  Each
+   *  flip is mirrored to the backend through the ``plugin_configure`` frame
+   *  — the backend owns enforcement, the map only keeps the UI honest
+   *  between flips. */
+  private configureState = new Map<string, boolean>();
+
+  private optionKey(plugin: string, kind: string, key: string): string {
+    return `${plugin}\u0000${kind}\u0000${key}`;
+  }
+
+  private optionEnabled(plugin: string, kind: string, key: string): boolean {
+    return this.configureState.get(this.optionKey(plugin, kind, key)) ?? true;
+  }
+
+  private setPluginOption(plugin: string, kind: string, key: string, enabled: boolean): void {
+    const k = this.optionKey(plugin, kind, key);
+    if (this.configureState.get(k) === enabled) return;
+    this.configureState.set(k, enabled);
+    send({ type: "plugin_configure", name: plugin, kind, key, enabled });
+    this.renderBody();
+  }
+
+  /** One toggle row of the settings page: the capability's glyph and name on
+   *  the left, the project's standard switch on the right. */
+  private settingRow(iconHtml: string, title: string, plugin: string, kind: string, key: string): string {
+    const on = this.optionEnabled(plugin, kind, key);
+    return `
+      ${settingsCard("", " market-offer-row")}
+        <span class="market-offer-icon">${iconHtml}</span>
+        <span class="market-offer-text">
+          <span class="market-offer-title">${esc(title)}</span>
+        </span>
+        <label class="toggle-switch toggle-sm" data-action="configure" data-name="${esc(plugin)}" data-kind="${esc(kind)}" data-key="${esc(key)}">
+          <input type="checkbox" ${on ? "checked" : ""} /><span class="toggle-slider"></span>
+        </label>
       </div>`;
   }
 
@@ -1790,19 +1920,19 @@ export class Market {
    * not answered (a disabled plugin, for instance) gets no arrow: there is
    * nothing there to read, so the card claims no way in.
    */
-  private skillOffer(name: string): string {
+  private skillOffer(name: string, centralDesc = ""): string {
     const known = this.skillDetails.get(name);
-    const desc = known?.description || "";
+    const desc = known?.description || centralDesc;
     return `
-      <div class="settings-card market-offer-row" data-skill="${esc(name)}">
-        <span class="market-offer-icon"><i data-lucide="wand-2" class="lucide"></i></span>
+      ${settingsCard(` data-skill="${esc(name)}"`, " market-offer-row")}
+        <span class="market-offer-icon">${lucideIcon("wand-2")}</span>
         <span class="market-offer-text">
           <span class="market-offer-title">${esc(name)}</span>
           ${desc ? `<span class="market-offer-desc">${esc(desc)}</span>` : ""}
         </span>
         ${known?.body ? `
         <button type="button" class="btn-icon" data-action="skill" data-skill="${esc(name)}" data-tooltip="${esc(t("market.viewSkill"))}">
-          <i data-lucide="arrow-up-right" class="lucide"></i>
+          ${lucideIcon("arrow-up-right")}
         </button>` : ""}
       </div>`;
   }
@@ -1810,9 +1940,45 @@ export class Market {
   /** Ask for the skills of the page just rendered that we do not have yet. */
   private requestSkills(names: string[]): void {
     for (const name of names) {
-      if (this.skillDetails.has(name)) continue;
+      if (this.skillDetails.has(name) || this.skillDetailPending.has(name)) continue;
+      this.skillDetailPending.add(name);
       send({ type: "get_skill_detail", name });
     }
+  }
+
+  /**
+   * Every markdown sheet a skill package ships under its skills directory,
+   * drawn as the EXACT same card the declared skills use — wand glyph, name,
+   * corner ↗ into the reader — never as a markdown attachment.  Each file is
+   * one card (keyed by path, so two files sharing a stem never swallow each
+   * other), labelled by its skill-relative path minus the extension; the
+   * top-level SKILL.md stays out because it IS the page the skill's own card
+   * already opens.
+   */
+  private skillFileOffers(skillNames: string[]): string {
+    const seen = new Set<string>();
+    const rows: string[] = [];
+    for (const skill of skillNames) {
+      for (const file of this.skillDetails.get(skill)?.files || []) {
+        if (!/\.(md|markdown)$/i.test(file)) continue;
+        const base = file.split("/").pop() || "";
+        if (!file.includes("/") && /^SKILL\.md$/i.test(base)) continue;
+        if (seen.has(file)) continue;
+        seen.add(file);
+        const label = file.replace(/\.(md|markdown)$/i, "");
+        rows.push(`
+          ${settingsCard(` data-skill="${esc(skill)}" data-path="${esc(file)}"`, " market-offer-row")}
+            <span class="market-offer-icon">${lucideIcon("wand-2")}</span>
+            <span class="market-offer-text">
+              <span class="market-offer-title">${esc(label)}</span>
+            </span>
+            <button type="button" class="btn-icon" data-action="skill-doc" data-skill="${esc(skill)}" data-path="${esc(file)}" data-tooltip="${esc(t("market.viewSkill"))}">
+              ${lucideIcon("arrow-up-right")}
+            </button>
+          </div>`);
+      }
+    }
+    return rows.join("");
   }
 
   /** One tool the plugin provides, drawn with the tool's own declared label
@@ -1821,7 +1987,7 @@ export class Market {
     const meta = metaFor(name);
     const label = meta.label && meta.label !== name ? meta.label : "";
     return `
-      <div class="settings-card market-offer-row">
+      ${settingsCard(" market-offer-row")}
         <span class="market-offer-icon">${toolIconHtml(name)}</span>
         <span class="market-offer-text">
           <span class="market-offer-title">${esc(name)}</span>
@@ -1841,8 +2007,8 @@ export class Market {
         : `stdio · ${[srv.command || "", ...(srv.args || [])].join(" ").trim()}`;
     }
     return `
-      <div class="settings-card market-offer-row">
-        <span class="market-offer-icon"><i data-lucide="plug" class="lucide"></i></span>
+      ${settingsCard(" market-offer-row")}
+        <span class="market-offer-icon">${lucideIcon("plug")}</span>
         <span class="market-offer-text">
           <span class="market-offer-title">${esc(name)}${srv?.disabled ? ` · ${t("market.disabled")}` : ""}</span>
           ${detail ? `<span class="market-offer-desc">${esc(detail)}</span>` : ""}
@@ -1866,9 +2032,12 @@ export class Market {
    * The page holds its repaints while this is open, so closing never reveals a
    * list that was rebuilt underneath the reader.
    */
-  private openSkillReader(name: string): void {
+  private openSkillReader(name: string, entry?: string): void {
     if (!this.skillDetails.get(name)?.body) return;
-    this.readerView = { skill: name, trail: [""] };
+    // The trail's bottom is what the back arrow lands on: the entry sheet by
+    // default, or the document the reader was opened on directly (a sub-skill
+    // card) — one back press then returns to the plugin page.
+    this.readerView = { skill: name, trail: [entry ?? ""] };
     this.mountSkillReader();
     this.renderBody();
   }
@@ -1878,25 +2047,27 @@ export class Market {
     if (this.skillReader) return;
     const host = document.getElementById("main-content");
     if (!host) return;
-    const card = document.createElement("div");
-    card.className = "panel-editor";
+    // Sub-page-like reading card: no footer, the arrow is mandatory, and the
+    // SAME mark grammar/chrome the settings model-config editor uses (one
+    // contract everywhere).  The card's own click delegation drives the file
+    // trail through the [data-action=reader-back] delegation, so the shell
+    // must not rewire the arrow.
+    const handle = mountPanelEditor(host, {
+      title: "",
+      bodyHtml: "",
+      wide: true,
+      bodyStyle: "",
+      chrome: { footer: "none", subPage: true },
+      wireBack: false,
+      onClose: () => this.closeSkillReader(),
+    });
+    const card = handle.editor;
     card.dataset.panel = "market-skill";
-    card.innerHTML = `
-      <div class="toast-dialog dialog-wide panel-editor-dialog encre-dialog-card skill-preview-dialog">
-        <div class="toast-title panel-editor-title">
-          <button type="button" class="btn-icon btn-icon--sm panel-editor-back" data-action="reader-back" data-tooltip="${esc(t("sidebar.back"))}">
-            <i data-lucide="arrow-left" class="lucide"></i>
-          </button>
-          <span class="panel-editor-title-text"></span>
-        </div>
-        <div class="dialog-body"></div>
-      </div>`;
-    host.appendChild(card);
+    // Unified markdown reader kit: no frame on the body, the content element
+    // is the card's single scroll track.
+    card.querySelector(".dialog-body")?.classList.add("md-reader");
     this.skillReader = card;
     card.addEventListener("click", (e) => this.onSkillReaderClick(e));
-    // The title bar lives outside the scroll body, so its back arrow needs
-    // its own pass: without this the glyph stayed an empty <i>.
-    this.refreshIcons(card);
     this.renderSkillReader();
   }
 
@@ -1929,18 +2100,12 @@ export class Market {
       this.refreshIcons(body);
       return;
     }
-    const files = this.skillDetails.get(view.skill)?.files || [];
-    // The list belongs INSIDE the scroll track: the card owns exactly one, and
-    // a package can carry dozens of documents.
+    // The reader is a PLAIN document: no attachment list under the entry
+    // sheet.  The package's markdown documents surface on the plugin detail
+    // page as offer cards instead (see :meth:`skillFileOffers`), and links
+    // inside a document still walk the package's own tree via the trail.
     body.innerHTML = `
-      <div class="msg-text skill-preview-content">${renderMarkdown(this.skillDetails.get(view.skill)?.body || "")}
-        ${files.length ? `
-        <div class="market-sec-title">${esc(t("market.skillFiles"))}<span class="market-sec-count">${files.length}</span></div>
-        <div class="market-file-grid">${files.map((file) => `
-          <button type="button" class="market-file" data-action="skill-file" data-path="${esc(file)}">
-            <i data-lucide="file-text" class="lucide"></i>${esc(file)}
-          </button>`).join("")}</div>` : ""}
-      </div>`;
+      <div class="msg-text md-reader-content">${renderMarkdown(isDemoMode() ? demoPreviewText("skill:" + view.skill) : (this.skillDetails.get(view.skill)?.body || ""))}</div>`;
     this.refreshIcons(body);
   }
 
@@ -1948,9 +2113,13 @@ export class Market {
    *  a monospace block for everything else the skill ships — both inside the
    *  card's single scroll track. */
   private skillFileHtml(path: string, content: string): string {
+    if (isDemoMode()) {
+      // Demo mode: skill file bodies are third-party documents — mask them.
+      return `<div class="msg-text md-reader-content"><pre class="market-file-code">${esc(demoPreviewText("skill-file:" + path))}</pre></div>`;
+    }
     return /\.(md|markdown)$/i.test(path)
-      ? `<div class="msg-text skill-preview-content">${renderMarkdown(content)}</div>`
-      : `<div class="msg-text skill-preview-content"><pre class="market-file-code">${esc(content)}</pre></div>`;
+      ? `<div class="msg-text md-reader-content">${renderMarkdown(content)}</div>`
+      : `<div class="msg-text md-reader-content"><pre class="market-file-code">${esc(content)}</pre></div>`;
   }
 
   /** One delegated listener for the whole card: list entries, links inside a
@@ -1963,7 +2132,7 @@ export class Market {
       this.enterSkillFile(row.dataset.path || "");
       return;
     }
-    if ((e.target as HTMLElement).closest("[data-action='reader-back']")) {
+    if ((e.target as HTMLElement).closest(".panel-editor-back")) {
       if (view.trail.length > 1) {
         view.trail.pop();
         this.renderSkillReader();
@@ -1972,10 +2141,9 @@ export class Market {
       }
       return;
     }
-    const md = (e.target as HTMLElement).closest(".skill-preview-content");
+    const md = (e.target as HTMLElement).closest(".md-reader-content");
     if (md) {
       handleMarkdownContentClick(md as HTMLElement, e, {
-        onOpenExternal: openRoutedLink,
         onOpenFile: (href) => this.followSkillLink(view, href),
       });
     }
@@ -2018,14 +2186,66 @@ export class Market {
       case "skill":
         this.openSkillReader(target.dataset.skill || "");
         break;
-      case "more":
-        this.openMoreMenu(target);
+      case "skill-doc": {
+        // A sub-skill sheet of a skill package, listed on the detail page with
+        // the same card the declared skills use: the reader opens straight on
+        // it (it IS the bottom of the trail), so ONE back press returns to
+        // the plugin page — no intermediate entry-sheet hop.
+        const skill = target.dataset.skill || "";
+        const path = target.dataset.path || "";
+        if (skill && path && this.skillDetails.get(skill)?.body) {
+          this.openSkillReader(skill, path);
+        }
+        break;
+      }
+      case "plugin-settings": {
+        // The settings page of an installed plugin lives in settings'
+        // plugins panel: hand over there, then land on that plugin's
+        // settings page.
+        (window as any).__encreOpenSettings?.("plugins");
+        (window as any).__encreOpenInstalledPlugin?.(name);
+        break;
+      }
+      case "configure": {
+        // One capability switch of the settings page.  The click has already
+        // flipped the checkbox; read it and mirror the new state.
+        const kind = target.dataset.kind || "";
+        const key = target.dataset.key || "";
+        const input = target.querySelector("input[type=checkbox]") as HTMLInputElement | null;
+        if (name && kind && key && input) {
+          this.setPluginOption(name, kind, key, input.checked);
+        }
+        break;
+      }
+      case "toggle": {
+        const app = name ? this.find(name) : undefined;
+        if (app?.local) this.setPluginEnabled(name, !app.local.enabled);
+        break;
+      }
+      case "uninstall": {
+        // Asked first (Dialog.confirm inside), so a stray click cannot tear
+        // a plugin out of the registry without the user's confirmation.
+        const app = name ? this.find(name) : undefined;
+        if (app?.local) this.uninstall(name);
+        break;
+      }
+      case "use":
+        // The Use button is rendered on the card but its click is currently
+        // a no-op: the launch flow is not implemented.
         break;
 
       case "category": {
-        const key = (target.dataset.group || "") as MarketGroup | "all";
+        const key = (target.dataset.group || "") as MarketGroup;
         if (key && key !== this.category) {
           this.category = key;
+          this.renderBody();
+        }
+        break;
+      }
+      case "detail-tab": {
+        const tab = target.dataset.tab as "about" | "details" | undefined;
+        if ((tab === "about" || tab === "details") && tab !== this.detailTab) {
+          this.detailTab = tab;
           this.renderBody();
         }
         break;
@@ -2038,9 +2258,9 @@ export class Market {
         }
         break;
       }
-      // 已安装 management lives in settings (插件 panel): the market only
-      // sells the remote catalogue, so its button hands over to that panel
-      // instead of growing a second installed list with its own rules.
+      // Installed management lives in settings (plugins panel): the market
+      // only sells the remote catalogue, so its button hands over to that
+      // panel instead of growing a second installed list with its own rules.
       case "open-installed": {
         (window as any).__encreOpenSettings?.("plugins");
         break;
@@ -2051,12 +2271,20 @@ export class Market {
       }
       case "detail":
         this.detailName = name;
+        this.detailTab = "about"; // each entry opens on the About sheet
         this.renderBody();
         break;
       case "install": {
         if (!name || this.pending.has(name)) return;
         this.beginOp(name, "install");
         send({ type: "market_install", name });
+        break;
+      }
+      case "install-version": {
+        const version = (target.dataset.version || "").trim();
+        if (!name || !version || this.pending.has(name)) return;
+        this.beginOp(name, "install");
+        send({ type: "market_install", name, version });
         break;
       }
     }

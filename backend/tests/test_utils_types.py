@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -71,9 +71,7 @@ from encre.utils.types import (
     create_tool_result,
 )
 
-# ===========================================================================
 # Event dataclasses
-# ===========================================================================
 
 
 class TestTextDelta:
@@ -286,9 +284,7 @@ class TestFinish:
             assert f.reason == r
 
 
-# ===========================================================================
 # Permission
-# ===========================================================================
 
 
 class TestPermissionEnums:
@@ -307,10 +303,12 @@ class TestPermissionEnums:
         iterating the declared set confirms the test suite tracks the same
         enumeration as the type annotation.
         """
-        modes = ["default", "accept_edits", "bypass", "dont_ask", "plan", "auto"]
-        for m in modes:
-            # PermissionMode is a Literal, so values must be in the set
-            assert m in ["default", "accept_edits", "bypass", "dont_ask", "plan", "auto"]
+        from typing import get_args
+        from encre.utils.types import PermissionMode
+
+        modes = {"default", "accept_edits", "bypass", "dont_ask", "goal",
+                 "spec", "auto", "blacklist", "custom"}
+        assert set(get_args(PermissionMode)) == modes
 
     def test_verify_permission_allow_event_has_correct_behavior(self):
         """Validate that PermissionAllow encodes behavior='allow'.
@@ -341,9 +339,7 @@ class TestPermissionEnums:
         assert pa.behavior == "ask"
 
 
-# ===========================================================================
 # Task enums
-# ===========================================================================
 
 
 class TestTaskEnums:
@@ -378,9 +374,7 @@ class TestTaskEnums:
             assert s in ["pending", "running", "completed", "failed", "killed"]
 
 
-# ===========================================================================
 # Thinking config
-# ===========================================================================
 
 
 class TestThinkingConfig:
@@ -422,9 +416,7 @@ class TestThinkingConfig:
         assert tc.enabled is False
 
 
-# ===========================================================================
 # Backend event types
-# ===========================================================================
 
 
 class TestBackendEvents:
@@ -497,9 +489,7 @@ class TestBackendEvents:
         assert "Too many" in be.error
 
 
-# ===========================================================================
 # Factory functions
-# ===========================================================================
 
 
 class TestFactories:

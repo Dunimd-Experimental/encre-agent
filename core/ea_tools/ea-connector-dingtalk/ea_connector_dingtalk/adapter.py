@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -64,9 +64,11 @@ from typing import Any, Dict, List, Optional, Set
 import dingtalk_stream
 from dingtalk_stream import ChatbotMessage
 from dingtalk_stream.frames import CallbackMessage, AckMessage
+
 DINGTALK_STREAM_AVAILABLE = True
 
 import httpx
+
 HTTPX_AVAILABLE = True
 
 # Card SDK for AI Cards (following QwenPaw pattern).
@@ -87,11 +89,12 @@ from alibabacloud_dingtalk.robot_1_0 import (
 )
 from alibabacloud_tea_openapi import models as open_api_models
 from alibabacloud_tea_util import models as tea_util_models
+
 CARD_SDK_AVAILABLE = True
 
-from encre.gateway.config import Platform, PlatformConfig
-from encre.gateway.platforms.helpers import MessageDeduplicator
-from encre.gateway.platforms.base import (
+from encre.pluginapi import Platform, PlatformConfig
+from encre.pluginapi.gateway import MessageDeduplicator
+from encre.pluginapi.gateway import (
     BasePlatformAdapter,
     MessageEvent,
     MessageType,
@@ -140,10 +143,7 @@ class _SafeLogFormatFilter(logging.Filter):
             parts = []
             for arg in record.args or ():
                 parts.append(f"{type(arg).__name__}: {arg}")
-            record.msg = (
-                "<malformed log call, formatting failed> "
-                f"args=({', '.join(parts) or '?'})"
-            )
+            record.msg = f"<malformed log call, formatting failed> args=({', '.join(parts) or '?'})"
             record.args = ()
         return True
 
@@ -166,7 +166,7 @@ def _install_safe_log_filter() -> None:
 RECONNECT_BACKOFF = [2, 5, 10, 30, 60]
 RECONNECT_BACKOFF = [2, 5, 10, 30, 60]
 _SESSION_WEBHOOKS_MAX = 500
-_DINGTALK_WEBHOOK_RE = re.compile(r'^https://(?:api|oapi)\.dingtalk\.com/')
+_DINGTALK_WEBHOOK_RE = re.compile(r"^https://(?:api|oapi)\.dingtalk\.com/")
 
 # DingTalk message type -> runtime content type
 DINGTALK_TYPE_MAPPING = {
@@ -262,12 +262,8 @@ class DingTalkAdapter(BasePlatformAdapter):
         super().__init__(config, Platform.DINGTALK)
 
         extra = config.extra or {}
-        self._client_id: str = extra.get("client_id") or os.getenv(
-            "DINGTALK_CLIENT_ID", ""
-        )
-        self._client_secret: str = extra.get("client_secret") or os.getenv(
-            "DINGTALK_CLIENT_SECRET", ""
-        )
+        self._client_id: str = extra.get("client_id") or os.getenv("DINGTALK_CLIENT_ID", "")
+        self._client_secret: str = extra.get("client_secret") or os.getenv("DINGTALK_CLIENT_SECRET", "")
 
         # Group-chat gating (mirrors Slack/Telegram/Discord/WhatsApp conventions).
         # Mention state is the structured ``is_in_at_list`` attribute from the
@@ -321,14 +317,10 @@ class DingTalkAdapter(BasePlatformAdapter):
             )
             return False
         if not HTTPX_AVAILABLE:
-            logger.warning(
-                "[%s] httpx not installed. Run: pip install httpx", self.name
-            )
+            logger.warning("[%s] httpx not installed. Run: pip install httpx", self.name)
             return False
         if not self._client_id or not self._client_secret:
-            logger.warning(
-                "[%s] DINGTALK_CLIENT_ID and DINGTALK_CLIENT_SECRET required", self.name
-            )
+            logger.warning("[%s] DINGTALK_CLIENT_ID and DINGTALK_CLIENT_SECRET required", self.name)
             return False
 
         # Guard against dingtalk-stream 0.24.3's malformed logger.exception()
@@ -341,14 +333,14 @@ class DingTalkAdapter(BasePlatformAdapter):
 
         try:
             # Tighter keepalive so idle CLOSE_WAIT drains promptly (#18451).
-            from encre.gateway.platforms._http_client_limits import platform_httpx_limits
+            from encre.pluginapi.gateway import platform_httpx_limits
+
             self._http_client = httpx.AsyncClient(
-                timeout=30.0, limits=platform_httpx_limits(),
+                timeout=30.0,
+                limits=platform_httpx_limits(),
             )
 
-            credential = dingtalk_stream.Credential(
-                self._client_id, self._client_secret
-            )
+            credential = dingtalk_stream.Credential(self._client_id, self._client_secret)
             self._stream_client = dingtalk_stream.DingTalkStreamClient(credential)
 
             # Initialize card SDK if available and configured
@@ -374,9 +366,7 @@ class DingTalkAdapter(BasePlatformAdapter):
             # Capture the current event loop for cross-thread dispatch
             loop = asyncio.get_running_loop()
             handler = _IncomingHandler(self, loop)
-            self._stream_client.register_callback_handler(
-                dingtalk_stream.ChatbotMessage.TOPIC, handler
-            )
+            self._stream_client.register_callback_handler(dingtalk_stream.ChatbotMessage.TOPIC, handler)
 
             self._stream_task = asyncio.create_task(self._run_stream())
             self._mark_connected()
@@ -456,7 +446,9 @@ class DingTalkAdapter(BasePlatformAdapter):
             except Exception as _exc:
                 logger.debug(
                     "[%s] Failed to finalize streaming card on disconnect for %s: %s",
-                    self.name, _chat_id, _exc,
+                    self.name,
+                    _chat_id,
+                    _exc,
                 )
 
         if self._http_client:
@@ -679,16 +671,22 @@ class DingTalkAdapter(BasePlatformAdapter):
         for out_track_id, last_content in list(cards.items()):
             try:
                 await self._stream_card_content(
-                    out_track_id, token, last_content, finalize=True,
+                    out_track_id,
+                    token,
+                    last_content,
+                    finalize=True,
                 )
                 logger.debug(
                     "[%s] AI Card sibling closed: %s",
-                    self.name, out_track_id,
+                    self.name,
+                    out_track_id,
                 )
             except Exception as e:
                 logger.debug(
                     "[%s] Sibling close failed for %s: %s",
-                    self.name, out_track_id, e,
+                    self.name,
+                    out_track_id,
+                    e,
                 )
 
     def _fire_done_reaction(self, chat_id: str) -> None:
@@ -720,10 +718,16 @@ class DingTalkAdapter(BasePlatformAdapter):
             trip.
             """
             await self._send_emotion(
-                msg_id, conversation_id, "馃Thinking", recall=True,
+                msg_id,
+                conversation_id,
+                "🤔Thinking",
+                recall=True,
             )
             await self._send_emotion(
-                msg_id, conversation_id, "馃コDone", recall=False,
+                msg_id,
+                conversation_id,
+                "🥳Done",
+                recall=False,
             )
 
         self._spawn_bg(_swap())
@@ -755,7 +759,9 @@ class DingTalkAdapter(BasePlatformAdapter):
         if not self._is_user_allowed(sender_id, sender_staff_id):
             logger.debug(
                 "[%s] Dropping message from non-allowlisted user staff_id=%s sender_id=%s",
-                self.name, sender_staff_id, sender_id,
+                self.name,
+                sender_staff_id,
+                sender_id,
             )
             return
 
@@ -767,7 +773,9 @@ class DingTalkAdapter(BasePlatformAdapter):
         if not self._should_process_message(message, _early_text, is_group, chat_id):
             logger.debug(
                 "[%s] Dropping group message that failed mention gate message_id=%s chat_id=%s",
-                self.name, msg_id, chat_id,
+                self.name,
+                msg_id,
+                chat_id,
             )
             return
 
@@ -781,9 +789,7 @@ class DingTalkAdapter(BasePlatformAdapter):
 
         # Store session webhook
         session_webhook = getattr(message, "session_webhook", None) or ""
-        session_webhook_expired_time = (
-            getattr(message, "session_webhook_expired_time", 0) or 0
-        )
+        session_webhook_expired_time = getattr(message, "session_webhook_expired_time", 0) or 0
         if session_webhook and chat_id and _DINGTALK_WEBHOOK_RE.match(session_webhook):
             if len(self._session_webhooks) >= _SESSION_WEBHOOKS_MAX:
                 try:
@@ -820,11 +826,7 @@ class DingTalkAdapter(BasePlatformAdapter):
         # Parse timestamp
         create_at = getattr(message, "create_at", None)
         try:
-            timestamp = (
-                datetime.fromtimestamp(int(create_at) / 1000, tz=timezone.utc)
-                if create_at
-                else datetime.now(tz=timezone.utc)
-            )
+            timestamp = datetime.fromtimestamp(int(create_at) / 1000, tz=timezone.utc) if create_at else datetime.now(tz=timezone.utc)
         except (ValueError, OSError, TypeError):
             timestamp = datetime.now(tz=timezone.utc)
 
@@ -871,9 +873,7 @@ class DingTalkAdapter(BasePlatformAdapter):
             content = str(text).strip()
 
         if not content:
-            rich_text = getattr(message, "rich_text_content", None) or getattr(
-                message, "rich_text", None
-            )
+            rich_text = getattr(message, "rich_text_content", None) or getattr(message, "rich_text", None)
             if rich_text:
                 rich_list = getattr(rich_text, "rich_text_list", None) or rich_text
                 if isinstance(rich_list, list):
@@ -911,17 +911,13 @@ class DingTalkAdapter(BasePlatformAdapter):
                 msg_type = MessageType.PHOTO
 
         # Check for rich text with mixed content
-        rich_text = getattr(message, "rich_text_content", None) or getattr(
-            message, "rich_text", None
-        )
+        rich_text = getattr(message, "rich_text_content", None) or getattr(message, "rich_text", None)
         if rich_text:
             rich_list = getattr(rich_text, "rich_text_list", None) or rich_text
             if isinstance(rich_list, list):
                 for item in rich_list:
                     if isinstance(item, dict):
-                        dl_code = (
-                            item.get("downloadCode") or item.get("download_code") or ""
-                        )
+                        dl_code = item.get("downloadCode") or item.get("download_code") or ""
                         item_type = item.get("type", "")
                         if dl_code:
                             mapped = DINGTALK_TYPE_MAPPING.get(item_type, "file")
@@ -954,11 +950,7 @@ class DingTalkAdapter(BasePlatformAdapter):
         if msg_type_str == "picture" and not media_urls:
             msg_type = MessageType.PHOTO
         elif msg_type_str == "richText":
-            msg_type = (
-                MessageType.PHOTO
-                if any("image" in t for t in media_types)
-                else MessageType.TEXT
-            )
+            msg_type = MessageType.PHOTO if any("image" in t for t in media_types) else MessageType.TEXT
 
         return msg_type, media_urls, media_types
 
@@ -987,7 +979,8 @@ class DingTalkAdapter(BasePlatformAdapter):
             if not webhook_info:
                 logger.warning(
                     "[%s] No valid session_webhook for chat_id=%s",
-                    self.name, chat_id,
+                    self.name,
+                    chat_id,
                 )
                 return SendResult(
                     success=False,
@@ -1019,7 +1012,9 @@ class DingTalkAdapter(BasePlatformAdapter):
             await self._close_streaming_siblings(chat_id)
 
             result = await self._create_and_stream_card(
-                chat_id, current_message, content,
+                chat_id,
+                current_message,
+                content,
                 finalize=is_final_reply,
             )
             if result and result.success:
@@ -1031,9 +1026,7 @@ class DingTalkAdapter(BasePlatformAdapter):
                     # first chunk): keep the card open and track it so the
                     # next send() auto-closes it as a sibling, or
                     # edit_message(finalize=True) closes it explicitly.
-                    self._streaming_cards.setdefault(chat_id, {})[
-                        result.message_id
-                    ] = content
+                    self._streaming_cards.setdefault(chat_id, {})[result.message_id] = content
                 return result
 
             logger.warning("[%s] AI Card send failed, falling back to webhook", self.name)
@@ -1049,9 +1042,7 @@ class DingTalkAdapter(BasePlatformAdapter):
         }
 
         try:
-            resp = await self._http_client.post(
-                session_webhook, json=payload, timeout=15.0
-            )
+            resp = await self._http_client.post(session_webhook, json=payload, timeout=15.0)
             if resp.status_code < 300:
                 # Webhook path: fire Done only for final replies, same as
                 # the card path.
@@ -1059,16 +1050,10 @@ class DingTalkAdapter(BasePlatformAdapter):
                     self._fire_done_reaction(chat_id)
                 return SendResult(success=True, message_id=uuid.uuid4().hex[:12])
             body = resp.text
-            logger.warning(
-                "[%s] Send failed HTTP %d: %s", self.name, resp.status_code, body[:200]
-            )
-            return SendResult(
-                success=False, error=f"HTTP {resp.status_code}: {body[:200]}"
-            )
+            logger.warning("[%s] Send failed HTTP %d: %s", self.name, resp.status_code, body[:200])
+            return SendResult(success=False, error=f"HTTP {resp.status_code}: {body[:200]}")
         except httpx.TimeoutException:
-            return SendResult(
-                success=False, error="Timeout sending message to DingTalk"
-            )
+            return SendResult(success=False, error="Timeout sending message to DingTalk")
         except Exception as e:
             logger.error("[%s] Send error: %s", self.name, e)
             return SendResult(success=False, error=str(e))
@@ -1215,9 +1200,7 @@ class DingTalkAdapter(BasePlatformAdapter):
                 x_acs_dingtalk_access_token=token,
             )
 
-            await self._card_sdk.create_card_with_options_async(
-                create_request, create_headers, runtime
-            )
+            await self._card_sdk.create_card_with_options_async(create_request, create_headers, runtime)
 
             # Step 2: Deliver card to the conversation
             if is_group:
@@ -1255,15 +1238,16 @@ class DingTalkAdapter(BasePlatformAdapter):
                 x_acs_dingtalk_access_token=token,
             )
 
-            await self._card_sdk.deliver_card_with_options_async(
-                deliver_request, deliver_headers, runtime
-            )
+            await self._card_sdk.deliver_card_with_options_async(deliver_request, deliver_headers, runtime)
 
             # Step 3: Stream initial content.  finalize=True closes the
             # card immediately (one-shot); finalize=False keeps it open
             # for streaming edit_message updates by out_track_id.
             await self._stream_card_content(
-                out_track_id, token, content, finalize=finalize,
+                out_track_id,
+                token,
+                content,
+                finalize=finalize,
             )
 
             logger.info(
@@ -1277,7 +1261,9 @@ class DingTalkAdapter(BasePlatformAdapter):
         except Exception as e:
             logger.warning(
                 "[%s] AI Card create failed: %s\n%s",
-                self.name, e, traceback.format_exc(),
+                self.name,
+                e,
+                traceback.format_exc(),
             )
             return None
 
@@ -1304,7 +1290,10 @@ class DingTalkAdapter(BasePlatformAdapter):
 
         try:
             await self._stream_card_content(
-                message_id, token, content, finalize=finalize,
+                message_id,
+                token,
+                content,
+                finalize=finalize,
             )
             if finalize:
                 # Remove from streaming-cards tracking and fire Done.  This
@@ -1315,7 +1304,8 @@ class DingTalkAdapter(BasePlatformAdapter):
                     self._streaming_cards.pop(chat_id, None)
                 logger.debug(
                     "[%s] AI Card finalized (edit): %s",
-                    self.name, message_id,
+                    self.name,
+                    message_id,
                 )
                 self._fire_done_reaction(chat_id)
             else:
@@ -1351,9 +1341,7 @@ class DingTalkAdapter(BasePlatformAdapter):
         )
 
         runtime = tea_util_models.RuntimeOptions()
-        await self._card_sdk.streaming_update_with_options_async(
-            stream_request, stream_headers, runtime
-        )
+        await self._card_sdk.streaming_update_with_options_async(stream_request, stream_headers, runtime)
 
     async def _get_access_token(self) -> Optional[str]:
         """Get access token using SDK's cached token."""
@@ -1394,13 +1382,11 @@ class DingTalkAdapter(BasePlatformAdapter):
             runtime = tea_util_models.RuntimeOptions()
 
             if recall:
-                emotion_kwargs["text_emotion"] = (
-                    dingtalk_robot_models.RobotRecallEmotionRequestTextEmotion(
-                        emotion_id="2659900",
-                        emotion_name=emoji_name,
-                        text=emoji_name,
-                        background_id="im_bg_1",
-                    )
+                emotion_kwargs["text_emotion"] = dingtalk_robot_models.RobotRecallEmotionRequestTextEmotion(
+                    emotion_id="2659900",
+                    emotion_name=emoji_name,
+                    text=emoji_name,
+                    background_id="im_bg_1",
                 )
                 request = dingtalk_robot_models.RobotRecallEmotionRequest(
                     **emotion_kwargs,
@@ -1408,17 +1394,13 @@ class DingTalkAdapter(BasePlatformAdapter):
                 sdk_headers = dingtalk_robot_models.RobotRecallEmotionHeaders(
                     x_acs_dingtalk_access_token=token,
                 )
-                await self._robot_sdk.robot_recall_emotion_with_options_async(
-                    request, sdk_headers, runtime
-                )
+                await self._robot_sdk.robot_recall_emotion_with_options_async(request, sdk_headers, runtime)
             else:
-                emotion_kwargs["text_emotion"] = (
-                    dingtalk_robot_models.RobotReplyEmotionRequestTextEmotion(
-                        emotion_id="2659900",
-                        emotion_name=emoji_name,
-                        text=emoji_name,
-                        background_id="im_bg_1",
-                    )
+                emotion_kwargs["text_emotion"] = dingtalk_robot_models.RobotReplyEmotionRequestTextEmotion(
+                    emotion_id="2659900",
+                    emotion_name=emoji_name,
+                    text=emoji_name,
+                    background_id="im_bg_1",
                 )
                 request = dingtalk_robot_models.RobotReplyEmotionRequest(
                     **emotion_kwargs,
@@ -1426,17 +1408,16 @@ class DingTalkAdapter(BasePlatformAdapter):
                 sdk_headers = dingtalk_robot_models.RobotReplyEmotionHeaders(
                     x_acs_dingtalk_access_token=token,
                 )
-                await self._robot_sdk.robot_reply_emotion_with_options_async(
-                    request, sdk_headers, runtime
-                )
+                await self._robot_sdk.robot_reply_emotion_with_options_async(request, sdk_headers, runtime)
             logger.info(
                 "[%s] _send_emotion: %s %s on msg=%s",
-                self.name, action, emoji_name, open_msg_id[:24],
+                self.name,
+                action,
+                emoji_name,
+                open_msg_id[:24],
             )
         except Exception:
-            logger.debug(
-                "[%s] _send_emotion %s failed", self.name, action, exc_info=True
-            )
+            logger.debug("[%s] _send_emotion %s failed", self.name, action, exc_info=True)
 
     async def _resolve_media_codes(self, message: "ChatbotMessage") -> None:
         """Resolve download codes in message to actual URLs."""
@@ -1471,15 +1452,11 @@ class DingTalkAdapter(BasePlatformAdapter):
         for obj, key in codes_to_resolve:
             code = getattr(obj, key, None) if hasattr(obj, key) else obj.get(key)
             if code:
-                tasks.append(
-                    self._fetch_download_url(code, robot_code, token, obj, key)
-                )
+                tasks.append(self._fetch_download_url(code, robot_code, token, obj, key))
 
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _fetch_download_url(
-        self, code: str, robot_code: str, token: str, obj, key: str
-    ) -> None:
+    async def _fetch_download_url(self, code: str, robot_code: str, token: str, obj, key: str) -> None:
         """Fetch download URL for a single code using the robot SDK."""
         if not self._robot_sdk:
             logger.warning(
@@ -1496,9 +1473,7 @@ class DingTalkAdapter(BasePlatformAdapter):
                 x_acs_dingtalk_access_token=token,
             )
             runtime = tea_util_models.RuntimeOptions()
-            response = await self._robot_sdk.robot_message_file_download_with_options_async(
-                request, headers, runtime
-            )
+            response = await self._robot_sdk.robot_message_file_download_with_options_async(request, headers, runtime)
             body = response.body if response else None
             if body:
                 url = getattr(body, "download_url", None)
@@ -1546,9 +1521,7 @@ class DingTalkAdapter(BasePlatformAdapter):
 # ---------------------------------------------------------------------------
 
 
-class _IncomingHandler(
-    dingtalk_stream.ChatbotHandler if DINGTALK_STREAM_AVAILABLE else object
-):
+class _IncomingHandler(dingtalk_stream.ChatbotHandler if DINGTALK_STREAM_AVAILABLE else object):
     """dingtalk-stream ChatbotHandler that forwards messages to the adapter.
 
     SDK >= 0.20 changed process() from sync to async, and the message
@@ -1610,11 +1583,7 @@ class _IncomingHandler(
             # from_dict() did not map it (field name mismatch across
             # SDK versions).
             if not getattr(chatbot_msg, "session_webhook", None):
-                webhook = (
-                    data.get("sessionWebhook")
-                    or data.get("session_webhook")
-                    or ""
-                ) if isinstance(data, dict) else ""
+                webhook = (data.get("sessionWebhook") or data.get("session_webhook") or "") if isinstance(data, dict) else ""
                 if webhook:
                     chatbot_msg.session_webhook = webhook
 
@@ -1623,9 +1592,7 @@ class _IncomingHandler(
             # ``isInAtList`` in the raw payload; the adapter's mention check
             # reads the ChatbotMessage attribute ``is_in_at_list``.
             if not getattr(chatbot_msg, "is_in_at_list", False):
-                raw_flag = (
-                    data.get("isInAtList") if isinstance(data, dict) else False
-                )
+                raw_flag = data.get("isInAtList") if isinstance(data, dict) else False
                 if raw_flag:
                     chatbot_msg.is_in_at_list = True
 
@@ -1636,7 +1603,10 @@ class _IncomingHandler(
             if msg_id and conversation_id:
                 self._adapter._spawn_bg(
                     self._adapter._send_emotion(
-                        msg_id, conversation_id, "馃Thinking", recall=False,
+                        msg_id,
+                        conversation_id,
+                        "🤔Thinking",
+                        recall=False,
                     )
                 )
 
@@ -1647,9 +1617,7 @@ class _IncomingHandler(
             # disappearing into the event loop.
             asyncio.create_task(self._safe_on_message(chatbot_msg))
         except Exception:
-            logger.exception(
-                "[%s] Error preparing incoming message", self._adapter.name
-            )
+            logger.exception("[%s] Error preparing incoming message", self._adapter.name)
             return AckMessage.STATUS_SYSTEM_EXCEPTION, "error"
 
         return AckMessage.STATUS_OK, "OK"
@@ -1659,9 +1627,7 @@ class _IncomingHandler(
         try:
             await self._adapter._on_message(chatbot_msg)
         except Exception:
-            logger.exception(
-                "[%s] Error processing incoming message", self._adapter.name
-            )
+            logger.exception("[%s] Error processing incoming message", self._adapter.name)
 
 
 # --------------------------------------------------------------------------
@@ -1697,6 +1663,7 @@ async def _standalone_send(
     """
     extra = getattr(pconfig, "extra", {}) or {}
     import httpx
+
     try:
         webhook_url = extra.get("webhook_url") or os.getenv("DINGTALK_WEBHOOK_URL", "")
         if not webhook_url:
@@ -1730,9 +1697,14 @@ def interactive_setup() -> None:
     _PLATFORMS["dingtalk"] dict in encre/cli.py. CLI helpers are
     lazy-imported so the plugin's module-load surface stays minimal.
     """
-    get_env_value = lambda k: os.environ.get(k, ''); save_env_value = lambda k, v: None
+    get_env_value = lambda k: os.environ.get(k, "")
+    save_env_value = lambda k, v: None
     prompt_choice = lambda x, y: None
-    prompt = lambda x='': input(x); prompt_yes_no = lambda x: input(x).strip().lower() in ('y','yes'); print_header = print; print_success = print; print_warning = print
+    prompt = lambda x="": input(x)
+    prompt_yes_no = lambda x: input(x).strip().lower() in ("y", "yes")
+    print_header = print
+    print_success = print
+    print_warning = print
 
     print_header("DingTalk")
     existing = get_env_value("DINGTALK_CLIENT_ID")
@@ -1801,6 +1773,7 @@ def _apply_yaml_config(yaml_cfg: dict, dingtalk_cfg: dict) -> dict | None:
     Returns None -- everything flows through env.
     """
     import json as _json
+
     if "require_mention" in dingtalk_cfg and not os.getenv("DINGTALK_REQUIRE_MENTION"):
         os.environ["DINGTALK_REQUIRE_MENTION"] = str(dingtalk_cfg["require_mention"]).lower()
     if "mention_patterns" in dingtalk_cfg and not os.getenv("DINGTALK_MENTION_PATTERNS"):
@@ -1856,8 +1829,7 @@ def _is_connected(config) -> bool:
     """
     extra = getattr(config, "extra", {}) or {}
     return bool(
-        (extra.get("client_id") or os.getenv("DINGTALK_CLIENT_ID"))
-        and (extra.get("client_secret") or os.getenv("DINGTALK_CLIENT_SECRET"))
+        (extra.get("client_id") or os.getenv("DINGTALK_CLIENT_ID")) and (extra.get("client_secret") or os.getenv("DINGTALK_CLIENT_SECRET"))
     )
 
 

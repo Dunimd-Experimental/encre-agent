@@ -1,25 +1,25 @@
-# ea-skill-deploy-to-vercel
+# Deploy to Vercel
 
-EA (Encre Agent) system-default skill package.
+Deploys a project to Vercel as a preview by default, choosing the right path from git push, CLI deploy, or the no-auth fallback.
 
-| Field | Value |
-| --- | --- |
-| Skill | `deploy-to-vercel` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+The skill walks through every deploy path and picks the one that leaves the project in the best long-term state — linked to Vercel with git-push deploys. It runs four state checks first (only `vercel whoami` is safe to run anywhere; never use `vercel project inspect`, `vercel ls`, or `vercel link` to *detect* state in an unlinked directory, because they prompt interactively or silently link as a side effect). Then it routes:
 
-```
-ea-skill-deploy-to-vercel/
-  pyproject.toml
-  ea_skill_deploy_to_vercel/
-    __init__.py
-    plugin.py
-    skills/
-      deploy-to-vercel/   # SKILL.md + references/assets
-```
+- **Linked + git remote** → `git push`.
+- **Linked + no git remote** → CLI deploy.
+- **Not linked + authenticated** → link, then deploy.
+- **Not linked + not authenticated** → install, auth, link, deploy.
+- **No-auth fallback** — a manual deploy path when no credentials exist.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+## How to use
+
+Trigger it on "deploy my app", "push this live", or "create a preview deployment". Always deploy as a preview unless the user explicitly asks for production.
+
+## Configuration
+
+Requires a Vercel account and CLI (`vercel`). The no-auth fallback lets a deploy proceed without credentials where supported.
+
+## Requirements
+
+Bundled with Encre Agent; the Vercel CLI must be installed.

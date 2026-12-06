@@ -1,25 +1,25 @@
-# ea-skill-redis-observability
+# Redis Observability
 
-EA (Encre Agent) system-default skill package.
+Monitors and triages Redis health and performance.
 
-| Field | Value |
-| --- | --- |
-| Skill | `redis-observability` |
-| Tier | `system-default` |
-| Version | `0.5.0` |
-| Author | Dunimd Team |
+## What it does
 
-## Layout
+A skill for Redis observability:
 
-```
-ea-skill-redis-observability/
-  pyproject.toml
-  ea_skill_redis_observability/
-    __init__.py
-    plugin.py
-    skills/
-      redis-observability/   # SKILL.md + references/assets
-```
+- **Monitor** memory, connections, hit ratio, ops/sec, and rejected connections from `INFO`.
+- **Triage** slow commands and memory pressure with `SLOWLOG`, `INFO`, `MEMORY DOCTOR`, `CLIENT LIST`, and `FT.PROFILE`.
+- **Visualize** with Redis Insight, and export metrics to Prometheus or Datadog.
 
-Discovered automatically by the EA directory scan; the skill markdown is
-loaded via `EncreSkillRegistry.load_from_dir`.
+Metric definitions live in `references/metrics.md`.
+
+## How to use
+
+Trigger it when diagnosing Redis latency, memory, or connection issues. Read the monitoring metrics, run the triage commands, and use Redis Insight or an exporter for ongoing visibility.
+
+## Configuration
+
+None required beyond the Redis connection.
+
+## Requirements
+
+Bundled with Encre Agent; requires a reachable Redis server.

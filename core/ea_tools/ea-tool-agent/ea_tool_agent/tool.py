@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -34,11 +34,9 @@ import os
 import time
 from typing import Any
 
-from encre.logging_config import get_logger
-from encre.sub_agent.cache import CacheContext
-from encre.sub_agent.lifecycle import SubAgentMode, detect_background_mode
-from encre.sub_agent.worktree import WorktreeIsolation
-from encre.tools.base import build_tool
+from encre.pluginapi.orchestration import CacheContext, WorktreeIsolation
+from encre.pluginapi.system import get_logger
+from encre.pluginapi.tools import build_tool
 
 logger = get_logger(__name__)
 
@@ -51,32 +49,19 @@ MAX_PARALLEL_SUB_AGENTS = 4
 
 MAX_SUB_AGENT_DEPTH = 1
 
+#: Strong references to fire-and-forget background runs.  ``asyncio`` only
+#: keeps weak references to tasks, so the set prevents a running delegation
+#: from being garbage-collected before it finishes.
+_BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 
-def _get_bg_tracker(parent_loop: Any) -> Any:
-    """Get or lazily initialise the background sub-agent tracker on parent_loop."""
-    if parent_loop is None:
-        return None
-    tracker = getattr(parent_loop, "_bg_sub_agents", None)
-    if tracker is not None:
-        return tracker
-    from encre.sub_agent.lifecycle import BackgroundSubAgentTracker
-    tracker = BackgroundSubAgentTracker()
-    parent_loop._bg_sub_agents = tracker
-    return tracker
 
-from encre.tools.runtime import (  # noqa: F401
-    _current_loop,
-    _parent_loop,
-    _resolve_loop,
-    reset_active_loop,
-    set_active_loop,
-    set_parent_loop,
-)
+
+from encre.pluginapi.runtime import resolve_loop
 
 
 def _build_agents_list() -> str:
     """Build a formatted string listing available sub-agents for the tool description."""
-    loop = _resolve_loop()
+    loop = resolve_loop()
     if loop is None:
         return ""
     sub_agents = getattr(loop.config, "sub_agents", [])
@@ -103,7 +88,7 @@ def _resolve_sub_agent_config(agent_name: str) -> Any:
 
     Returns the matching ``SubAgentConfig`` or ``None`` if not found.
     """
-    loop = _resolve_loop()
+    loop = resolve_loop()
     if loop is None:
         return None
     sub_agents = getattr(loop.config, "sub_agents", [])
@@ -119,11 +104,11 @@ def _enforce_tool_policy(tool_name: str, tool_input: dict[str, Any] | None = Non
 
     The policy comes from the active loop's ``config.current_tool_policy``
     attribute.  This is set by the parent loop before delegating to a
-    sub-agent (see ``loop._run_sub_agent``) and travels with the
+    sub-agent (see ``EncreLoop.delegate``) and travels with the
     sub-agent's own ``EncreConfig`` so the pre-tool hook can see it
     regardless of which loop is currently active.
     """
-    loop = _resolve_loop()
+    loop = resolve_loop()
     if loop is None:
         return None
     policy = getattr(loop.config, "current_tool_policy", "all")
@@ -150,9 +135,7 @@ def _enforce_tool_policy(tool_name: str, tool_input: dict[str, Any] | None = Non
     write_tools = {"file_write", "file_edit", "write_file", "writeFile", "apply_patch"}
     if policy == "readonly" and tool_name in write_tools:
         return f"Tool {tool_name} is forbidden in readonly sub-agent policy."
-    if policy == "readonly" and tool_name in ("docker", "deploy", "workflow",
-                                              "cron", "task",
-                                              "agent"):
+    if policy == "readonly" and tool_name in ("docker", "deploy", "workflow", "cron", "task", "agent"):
         return f"Tool {tool_name} is forbidden in readonly sub-agent policy."
     if policy == "no_writes" and tool_name in write_tools:
         return f"Tool {tool_name} is forbidden in no_writes sub-agent policy."
@@ -174,6 +157,7 @@ async def _run_one_sub_agent(
     isolated: bool = False,
     cache_context: CacheContext | None = None,
     timeout_seconds: float | None = None,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
     """Run a single sub-agent. Used both by the legacy single-task path
     and by the parallel ``tasks`` path.
@@ -183,8 +167,7 @@ async def _run_one_sub_agent(
     ``system_prompt``.  This ensures Explore runs readonly, Plan runs
     no-writes, and general-purpose runs unrestricted.
     """
-    logger.info("[agent] agent_name=%s | prompt_len=%d | mode=%s | isolated=%s",
-                agent_name, len(prompt), mode, isolated)
+    logger.info("[agent] agent_name=%s | prompt_len=%d | mode=%s | isolated=%s", agent_name, len(prompt), mode, isolated)
     logger.info("[agent] prompt=%.300s", prompt)
     # Resolve agent_name -> tool_policy + system_prompt
     tool_policy = "all"
@@ -199,9 +182,8 @@ async def _run_one_sub_agent(
     if parent_loop is not None and parent_loop.sub_agent_depth >= MAX_SUB_AGENT_DEPTH:
         return {"content": "Error: Maximum sub-agent recursion depth reached", "messages": []}
     if parent_loop is None:
-        from encre.config import EncreConfig
-        from encre.loop import EncreLoop
-        from encre.session import EncreSession
+        from encre.pluginapi.system import EncreConfig, EncreLoop, EncreSession
+
         config = EncreConfig()
         session = EncreSession(config)
         parent_loop = EncreLoop(config, session)
@@ -217,7 +199,15 @@ async def _run_one_sub_agent(
     worktree: WorktreeIsolation | None = None
     if isolated:
         ws = getattr(parent_loop, "_workspace_root", "") or os.getcwd()
-        worktree = WorktreeIsolation(workspace_root=ws)
+        # Honour the Worktrees · git-worktree isolation setting, but only when
+        # the workspace actually is a git repository; otherwise stay on the
+        # plain copy strategy (always correct, just less history-aware).
+        from encre.pluginapi.git_policy import coerce_bool
+
+        use_git_worktree = coerce_bool(
+            getattr(getattr(parent_loop, "config", None), "worktree_isolation", False)
+        ) and os.path.exists(os.path.join(ws, ".git"))
+        worktree = WorktreeIsolation(workspace_root=ws, use_git_worktree=use_git_worktree)
         await worktree.__aenter__()
 
     try:
@@ -240,13 +230,14 @@ async def _run_one_sub_agent(
             if progress_callback is not None:
                 await progress_callback(messages)
 
-        run_coro = parent_loop._run_sub_agent(
+        run_coro = parent_loop.delegate(
             prompt=prompt,
             system_prompt=system_prompt,
             max_turns=0,
             tool_policy=tool_policy,
             progress_callback=_capture_cb,
             cache_context=cache_context,
+            session_id=session_id,
         )
         if timeout_seconds and timeout_seconds > 0:
             sub_result = await asyncio.wait_for(run_coro, timeout=timeout_seconds)
@@ -258,11 +249,18 @@ async def _run_one_sub_agent(
             content = str(sub_result.get("content", "") or "")
             if agent_name and content.strip():
                 try:
-                    from encre.contract import is_contract_role, save_architecture_contract
+                    from encre.pluginapi.system import (
+                        is_contract_role,
+                        save_architecture_contract,
+                    )
+
                     if is_contract_role(agent_name):
                         ws = getattr(parent_loop.config, "workspace", "") or ""
                         _saved = save_architecture_contract(
-                            ws, agent_name, content, parent_task=prompt,
+                            ws,
+                            agent_name,
+                            content,
+                            parent_task=prompt,
                         )
                         if _saved:
                             logger.info("[agent] saved %s contract artifact: %s", agent_name, _saved)
@@ -358,7 +356,7 @@ async def _agent_execute(**kwargs: Any) -> Any:
       cannot affect the parent's working directory.
     """
     progress_callback = kwargs.get("progress_callback")
-    parent_loop = _resolve_loop()
+    parent_loop = resolve_loop()
     mode = kwargs.get("mode", "sync")
     isolated = kwargs.get("isolated", False)
 
@@ -370,7 +368,7 @@ async def _agent_execute(**kwargs: Any) -> Any:
         def _task_label(idx: int) -> str:
             """Human-readable name for the parallel task at ``idx``."""
             t = tasks[idx] if idx < len(tasks) and isinstance(tasks[idx], dict) else {}
-            return (t.get("agent_name", "") or "default")
+            return t.get("agent_name", "") or "default"
 
         def _divider(idx: int, status: str = "running") -> dict[str, Any]:
             """Build a task-boundary marker message for the parallel UI.
@@ -493,6 +491,7 @@ async def _agent_execute(**kwargs: Any) -> Any:
                     progress_callback=_cb,
                     timeout_seconds=t.get("timeout_seconds"),
                 )
+
         coros = [_runner(i, t) for i, t in enumerate(tasks)]
         try:
             results = await asyncio.gather(*coros, return_exceptions=True)
@@ -552,18 +551,15 @@ async def _agent_execute(**kwargs: Any) -> Any:
         isolated = True
         resolved_mode = "sync"
     if resolved_mode == "background":
-        prompt_text = kwargs.get("prompt", "")
-        agent_name = kwargs.get("agent_name", "")
-        if detect_background_mode(prompt_text, agent_name):
-            resolved_mode = "async"
-            logger.info("[agent] auto-switched to async mode for background task agent=%s", agent_name)
-        else:
-            resolved_mode = "sync"
+        # "background" is a lifecycle request: the delegation engine owns the
+        # handle and the sub-agent session, so the wrapper just runs async.
+        resolved_mode = "async"
 
     if resolved_mode == "async":
         agent_name = kwargs.get("agent_name", "")
         prompt_text = kwargs.get("prompt", "")
         import uuid
+
         session_id = str(uuid.uuid4())
         cache_ctx = None
         if parent_loop is not None and getattr(parent_loop, "_sys_prompt_cache", None):
@@ -574,24 +570,22 @@ async def _agent_execute(**kwargs: Any) -> Any:
 
         async def _bg_run():
             try:
-                result = await _run_one_sub_agent(
-                    parent_loop, prompt_text, agent_name,
-                    mode="sync", isolated=isolated, cache_context=cache_ctx,
+                await _run_one_sub_agent(
+                    parent_loop,
+                    prompt_text,
+                    agent_name,
+                    mode="sync",
+                    isolated=isolated,
+                    cache_context=cache_ctx,
                     timeout_seconds=kwargs.get("timeout_seconds"),
+                    session_id=session_id,
                 )
-                _bg_tracker = _get_bg_tracker(parent_loop)
-                if _bg_tracker is not None:
-                    _bg_tracker.complete(session_id, result=result)
-            except Exception as exc:
-                _bg_tracker = _get_bg_tracker(parent_loop)
-                if _bg_tracker is not None:
-                    _bg_tracker.complete(session_id, error=str(exc))
+            except Exception:
+                logger.warning("[agent] background sub-agent failed", exc_info=True)
 
         task = asyncio.create_task(_bg_run())
-        _bg_tracker = _get_bg_tracker(parent_loop)
-        if _bg_tracker is not None:
-            info = _bg_tracker.register(session_id, agent_name, prompt_text)
-            _bg_tracker.attach_task(session_id, task)
+        _BACKGROUND_TASKS.add(task)
+        task.add_done_callback(_BACKGROUND_TASKS.discard)
         return {
             "content": f"[Background sub-agent launched]\nSession ID: {session_id}\nAgent: {agent_name}\nStatus: running\n\nUse agent status tools or check the sub-agents panel for results.",
             "session_id": session_id,
@@ -701,55 +695,55 @@ agent_tool = build_tool(
             "prompt": {
                 "type": "string",
                 "description": "Complete task instruction for a single sub-agent. "
-                               "MUST be written in English -- the sub-agent's "
-                               "thinking, output, and tool calls are all in English "
-                               "for reliable parsing. Include all context, inputs, "
-                               "and the expected output format. Required for "
-                               "single-task mode; ignored when `tasks` is provided.",
+                "MUST be written in English -- the sub-agent's "
+                "thinking, output, and tool calls are all in English "
+                "for reliable parsing. Include all context, inputs, "
+                "and the expected output format. Required for "
+                "single-task mode; ignored when `tasks` is provided.",
             },
             "agent_name": {
                 "type": "string",
                 "description": "Optional built-in sub-agent name that scopes "
-                               "capabilities. Built-ins: Explore (read-only), "
-                               "Plan (no writes), general-purpose (full access), "
-                               "coder, researcher, critic, architect, planner. "
-                               "Omit for an unrestricted general-purpose sub-agent.",
+                "capabilities. Built-ins: Explore (read-only), "
+                "Plan (no writes), general-purpose (full access), "
+                "coder, researcher, critic, architect, planner. "
+                "Omit for an unrestricted general-purpose sub-agent.",
             },
             "mode": {
                 "type": "string",
                 "enum": ["sync", "async", "background", "isolated"],
                 "description": "Execution lifecycle (optional, default 'sync'). "
-                               "'sync' waits inline for the result; 'async' "
-                               "fire-and-forgets and returns a session ID; "
-                               "'background' auto-detects long-running tasks and "
-                               "switches to async; 'isolated' runs in a temp "
-                               "git worktree so the parent's files are untouched.",
+                "'sync' waits inline for the result; 'async' "
+                "fire-and-forgets and returns a session ID; "
+                "'background' auto-detects long-running tasks and "
+                "switches to async; 'isolated' runs in a temp "
+                "git worktree so the parent's files are untouched.",
             },
             "isolated": {
                 "type": "boolean",
                 "description": "When true, run the sub-agent in an isolated "
-                               "temporary git worktree so it cannot affect the "
-                               "parent's working directory. Changed files are "
-                               "synced back on completion (optional, default false).",
+                "temporary git worktree so it cannot affect the "
+                "parent's working directory. Changed files are "
+                "synced back on completion (optional, default false).",
             },
             "timeout_seconds": {
                 "type": "number",
                 "description": "Wall-clock budget in seconds for this "
-                               "sub-agent. YOU decide this based on task "
-                               "complexity: quick lookups 60-300, coding or "
-                               "research tasks 600-1800. On timeout the "
-                               "sub-agent is stopped and its partial output "
-                               "is returned. Omit or 0 for no limit "
-                               "(optional).",
+                "sub-agent. YOU decide this based on task "
+                "complexity: quick lookups 60-300, coding or "
+                "research tasks 600-1800. On timeout the "
+                "sub-agent is stopped and its partial output "
+                "is returned. Omit or 0 for no limit "
+                "(optional).",
             },
             "tasks": {
                 "type": "array",
                 "description": "Run multiple sub-agents concurrently (max 4 in "
-                               "flight; extras queue). Each entry has the same "
-                               "`prompt` (required, MUST be in English) and "
-                               "optional `agent_name` as the single-task form. "
-                               "The parent receives one aggregated result with "
-                               "each sub-agent's outcome in submission order.",
+                "flight; extras queue). Each entry has the same "
+                "`prompt` (required, MUST be in English) and "
+                "optional `agent_name` as the single-task form. "
+                "The parent receives one aggregated result with "
+                "each sub-agent's outcome in submission order.",
                 "items": {
                     "type": "object",
                     "properties": {

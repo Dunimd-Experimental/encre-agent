@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,28 +25,24 @@ from __future__ import annotations
 
 """Shared constants for the Encre QQ Bot platform adapter.
 
-Attribution: inspired by the Hermes Agent project
-(https://github.com/NousResearch/hermes-agent.git).
-
 Every value in this module is a module-level constant derived either from
 the QQ Bot v2 wire protocol or from operational tuning knobs. The module
 imports only :mod:`os`, which keeps it free of any dependency on sibling
 sub-modules. That matters: :mod:`ea_connector_qqbot.crypto` and
-:mod:`ea_connector_qqbot.utils` are reached from this module's
-importers, and :mod:`ea_connector_qqbot.onboard` imports this
-module at module load time. Adding a cyclic import here would break the
-whole package.
+:mod:`ea_connector_qqbot.utils` are reached from this module's importers,
+and :mod:`ea_connector_qqbot.onboard` imports this module at module load
+time. Adding a cyclic import here would break the whole package.
 
 Importers:
 
-* :mod:`ea_connector_qqbot.adapter` -- consumes every constant
-  except the onboard and QR URL values.
+* :mod:`ea_connector_qqbot.adapter` -- consumes every constant except the
+  onboard and QR URL values.
 * :mod:`ea_connector_qqbot.chunked_upload` -- consumes
   :const:`FILE_UPLOAD_TIMEOUT`.
-* :mod:`ea_connector_qqbot.onboard` -- consumes the portal
-  host, onboard paths, poll interval, onboard timeout, and QR URL template.
-* :mod:`ea_connector_qqbot.utils` -- consumes
-  :const:`QQBOT_VERSION` for the User-Agent string.
+* :mod:`ea_connector_qqbot.onboard` -- consumes the portal host, onboard
+  paths, poll interval, onboard timeout, and QR URL template.
+* :mod:`ea_connector_qqbot.utils` -- consumes :const:`QQBOT_VERSION` for the
+  User-Agent string.
 
 Constant groups:
 
@@ -67,23 +63,23 @@ import os
 # Adapter version
 # ---------------------------------------------------------------------------
 
-# Advertised adapter version. Increment on functional changes to the
-# qqbot package; the value is embedded in the User-Agent built by
-# :func:`ea_connector_qqbot.utils.build_user_agent`, so QQ's
-# side of the API can correlate incidents to a client release.
-QQBOT_VERSION = "1.1.0"
+# Version advertised to QQ APIs through the User-Agent string. Bump this on
+# functional changes to the qqbot package; build_user_agent embeds it so QQ
+# support can correlate incidents to a specific client release.
+QQBOT_VERSION = "0.5.1"
 
 # ---------------------------------------------------------------------------
 # API endpoints
 # ---------------------------------------------------------------------------
 
-# Portal host used by the scan-to-configure flow. Overridable through
-# QQ_PORTAL_HOST so corporate proxies and staging environments can point
-# the onboard calls at a different edge. Defaults to the production portal.
+# Portal host used by the scan-to-configure (QR) flow. The QQ_PORTAL_HOST
+# environment variable overrides it so staging environments and corporate
+# proxies can point the onboard calls at a different edge; defaults to the
+# production portal.
 PORTAL_HOST = os.getenv("QQ_PORTAL_HOST", "q.qq.com")
 
-# REST API v2 base URL. Every authenticated endpoint the adapter calls is
-# a path relative to this origin, so it is composed in
+# REST API v2 base URL. Every authenticated endpoint the adapter calls is a
+# path relative to this origin, so it is composed in
 # :meth:`ea_connector_qqbot.adapter.QQAdapter._api_request`.
 API_BASE = "https://api.sgroup.qq.com"
 

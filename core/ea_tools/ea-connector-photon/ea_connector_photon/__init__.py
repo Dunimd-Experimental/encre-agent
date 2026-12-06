@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -30,26 +30,23 @@ Thanks to Hermes Agent for the inspiration on this module.
 Photon Spectrum (iMessage) platform package for Encre's IM gateway layer.
 
 This package is the surface of the ``ea-connector-photon`` connector plugin.
-Its adapter module, :mod:`ea_connector_photon.adapter`, implements
-:class:`encre.gateway.platforms.base.BasePlatformAdapter` through a small
-supervised Node sidecar that runs the ``spectrum-ts`` SDK, and
-:mod:`ea_connector_photon.auth` provides the on-disk project-credential store
-used by ``encre photon setup``.
+Its adapter module, `ea_connector_photon.adapter`, implements
+`BasePlatformAdapter` through a small supervised Node sidecar that runs the
+``spectrum-ts`` SDK, and `ea_connector_photon.auth` provides the on-disk
+project-credential store used by ``encre photon setup``.
 
 Registration is declarative: ``ea_connector_photon.plugin`` bridges a
 ``GatewayAdapterSpec`` into the platform registry at plugin activation, which
-makes the ``photon`` platform discoverable to
-:class:`encre.gateway.run.GatewayRunner` and to ``encre gateway status``.
+makes the ``photon`` platform discoverable to `GatewayRunner` and to
+``encre gateway status``.
 
 Public API (re-exported for the platform registry):
-    - :class:`PhotonAdapter` -- the adapter class registered for platform
-      ``photon``.
-    - :func:`check_requirements` -- dependency probe (httpx, Node binary,
+    - `PhotonAdapter` -- the adapter class registered for platform ``photon``.
+    - `check_requirements` -- dependency probe (httpx, Node binary,
       sidecar ``node_modules``).
-    - :func:`validate_config` -- project-credential resolvability probe.
-    - ``_build_adapter`` -- registry factory constructing
-      :class:`PhotonAdapter`.
-    - :func:`load_project_credentials` -- on-disk credential store reader.
+    - `validate_config` -- project-credential resolvability probe.
+    - ``_build_adapter`` -- registry factory constructing `PhotonAdapter`.
+    - `load_project_credentials` -- on-disk credential store reader.
 """
 
 from .adapter import (

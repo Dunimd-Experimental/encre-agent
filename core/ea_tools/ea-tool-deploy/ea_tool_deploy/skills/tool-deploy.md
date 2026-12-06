@@ -46,7 +46,7 @@ Thin, opinionated wrapper around a platform's native CLI. It selects the driver 
 {
   "target": "docker",
   "action": "build",
-  "config_file": "D:\\encre\\desktop\\Dockerfile",
+  "config_file": "/home/user/project/desktop/Dockerfile",
   "project_name": "encre-desktop"
 }
 ```

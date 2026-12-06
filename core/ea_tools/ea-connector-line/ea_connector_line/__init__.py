@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,40 +23,33 @@
 
 from __future__ import annotations
 
-"""
-LINE Messaging API package for Encre's IM gateway layer.
+"""Package entry point for the ea-connector-line LINE connector plugin.
 
-This package is the surface of the ``ea-connector-line`` connector plugin.
-Its single adapter module, :mod:`ea_connector_line.adapter`, implements
-:class:`encre.gateway.platforms.base.BasePlatformAdapter` for the LINE
-Messaging API. It runs an aiohttp webhook endpoint that verifies every
-delivery with ``X-Line-Signature`` (HMAC-SHA256 keyed by the channel secret),
-converts LINE webhook events into
-:class:`~encre.gateway.platforms.base.MessageEvent` objects, and ships agent
-output back over the reply and push endpoints, whose
-:class:`~encre.gateway.platforms.base.SendResult` values are consumed by
-:class:`encre.gateway.stream_consumer.GatewayStreamConsumer`.
+The package purpose is to make the LINE platform discoverable and usable by
+the gateway. The platform registry finds this package through the plugin
+declaration in `ea_connector_line.plugin`; the actual transport logic lives in
+`ea_connector_line.adapter`, which subclasses
+`encre.pluginapi.gateway.BasePlatformAdapter` to speak the LINE Messaging API.
 
-Registration is declarative: ``ea_connector_line.plugin`` bridges a
-``GatewayAdapterSpec`` into the platform registry at plugin activation, which
-makes the ``line`` platform discoverable to
-:class:`encre.gateway.run.GatewayRunner`, to ``encre gateway status``, and to
-the cron / send-message standalone-send paths.
+Flow for an inbound message: LINE POSTs a signed webhook delivery to the
+aiohttp endpoint; `adapter` checks the `X-Line-Signature` HMAC-SHA256 digest,
+normalizes each event into an `encre.pluginapi.gateway.MessageEvent`, and
+forwards it to the gateway runner for session resolution and authorization.
+The agent's reply is then returned via the Reply or Push endpoint, chosen based
+on whether a single-use reply token is still available.
 
-The adapter is deliberately self-contained: it needs only ``aiohttp`` at
-runtime, reads its credentials from ``LINE_CHANNEL_ACCESS_TOKEN`` and
-``LINE_CHANNEL_SECRET`` (or ``config.yaml`` ``platforms.line.extra``), and
-exposes ``check_requirements``, ``validate_config``, ``is_connected``,
-``_env_enablement``, ``_standalone_send``, ``_build_adapter``,
-``interactive_setup`` and ``_apply_yaml_config``-style hooks under the names
-the gateway core probes.
+Configuration is layered: environment variables
+(`LINE_CHANNEL_ACCESS_TOKEN`, `LINE_CHANNEL_SECRET`) take precedence over the
+`config.yaml` `platforms.line.extra` mapping. The connector exposes the hook
+surface the gateway core probes (`check_requirements`, `validate_config`,
+`is_connected`, `_env_enablement`, `_standalone_send`, `_build_adapter`,
+`interactive_setup`).
 
-Public API (re-exported for the platform registry):
-    - :class:`LineAdapter` -- the adapter class registered for platform
-      ``line``.
-    - :func:`check_requirements` -- module-import / baseline dependency probe.
-    - :func:`validate_config` -- config-shape probe.
-    - ``_build_adapter`` -- registry factory constructing :class:`LineAdapter`.
+Public API re-exported for the platform registry:
+    - `LineAdapter` -- adapter class registered for platform `line`.
+    - `check_requirements` -- module-import / baseline dependency probe.
+    - `validate_config` -- config-shape probe.
+    - `_build_adapter` -- registry factory constructing `LineAdapter`.
 """
 
 from .adapter import (

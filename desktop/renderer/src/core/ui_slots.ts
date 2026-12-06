@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -15,6 +15,9 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
  */
 
 /**
@@ -43,14 +46,11 @@
 
 import { compilePluginHtml, escapePluginAttr } from "./plugin_html.js";
 import { guardHtml } from "./ui_boundary.js";
+import { escapeAttr } from "./text.js";
 
 /** HTML-escapes untrusted text (same rules as the settings views). */
 export function escSlotValue(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+  return escapeAttr(text);
 }
 
 /** A compiled plugin template: ctx values -> escaped markup fragment. */
@@ -72,14 +72,14 @@ const _dynamic = new Map<string, { plugin: string; get: () => string; priority: 
 const TOKEN_RE = /\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g;
 
 /**
- * Compiles a plugin-supplied template into a render function.  Only
+ * Compiles a plugin-supplied template into a render function. Only
  * `{{key}}` placeholders are substituted (HTML-escaped); everything else in
  * the template is emitted verbatim, so a plugin customizes structure and
  * classes while the renderer stays in control of escaping.
  */
 export function compileSlotTemplate(template: string): SlotTemplate {
   // Token substitution cannot introduce new aliases afterwards: ctx values
-  // are HTML-escaped, so no attribute boundary can be crossed by data.  The
+  // are HTML-escaped, so no attribute boundary can be crossed by data. The
   // final fragment is sanitized and alias-translated at render time by
   // {@link renderSlot}, so every override goes through the same pipeline.
   const source = String(template || "");
@@ -140,7 +140,7 @@ export function clearAllSlotOverrides(): void {
 
 /**
  * Registers (or replaces) the dynamic override for `slot` contributed by the
- * plugin JS runtime (`Encre.ui.setSlot`).  Dynamic overrides take precedence
+ * plugin JS runtime (`Encre.ui.setSlot`). Dynamic overrides take precedence
  * over declarative templates and are cleared with the rest on resync.
  */
 export function setDynamicSlotOverride(slot: string, plugin: string, get: () => string, priority = 0): void {
@@ -160,7 +160,7 @@ export function clearDynamicSlotOverrides(plugin: string): void {
 }
 
 /**
- * Renders `slot`.  A plugin JS runtime override wins over a declarative
+ * Renders `slot`. A plugin JS runtime override wins over a declarative
  * template; both are guarded — with no override (or a throwing one) the
  * first-party `fallback` markup is used, so the host UI can never be broken
  * by a plugin.

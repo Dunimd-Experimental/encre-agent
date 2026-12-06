@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,40 +25,25 @@ from __future__ import annotations
 
 """Context compaction package for Encre.
 
-Exposes the model-driven :class:`CompactEngine` together with the unified
-:class:`CompactionPipeline`, cache-control integration, and a set of
-legacy backward-compatible compaction strategies.
+One mechanism: the model-driven :class:`CompactEngine` produces the
+structured summary, and :class:`CompactionPipeline` runs the per-turn
+decision/cleanup stages that feed it.
 """
 
-from encre.compact.engine import CompactEngine, EncreCompactEngine
-from encre.compact.pipeline import CompactionPipeline, PipelineReport, StageResult
-from encre.compact.cache_control import inject_cache_breakpoints, supports_cache_control
-
 from encre.compact.engine import (
-    EncreAutoCompactStrategy,
-    EncreBudgetReductionStrategy,
-    EncreContextCollapseStrategy,
-    EncreMicroCompactStrategy,
-    EncreMultiStagePipeline,
-    EncreSemanticCompactStrategy,
-    EncreSnipStrategy,
-    EncreTokenBudgetStrategy,
+    CompactEngine,
+    EncreCompactEngine,
+    compact_trigger_tokens,
+    is_over_compact_threshold,
 )
+from encre.compact.pipeline import CompactionPipeline, PipelineReport, StageResult
 
 __all__ = [
     "CompactEngine",
     "CompactionPipeline",
-    "EncreAutoCompactStrategy",
-    "EncreBudgetReductionStrategy",
     "EncreCompactEngine",
-    "EncreContextCollapseStrategy",
-    "EncreMicroCompactStrategy",
-    "EncreMultiStagePipeline",
-    "EncreSemanticCompactStrategy",
-    "EncreSnipStrategy",
-    "EncreTokenBudgetStrategy",
     "PipelineReport",
     "StageResult",
-    "inject_cache_breakpoints",
-    "supports_cache_control",
+    "compact_trigger_tokens",
+    "is_over_compact_threshold",
 ]

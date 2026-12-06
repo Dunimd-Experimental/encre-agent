@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -90,8 +90,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from encre.tools.base import build_tool
-from encre.tools._encoding import decode_bytes
+from encre.pluginapi.encoding import decode_bytes
+from encre.pluginapi.tools import build_tool
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -116,7 +116,8 @@ def _popen_kwargs() -> dict[str, Any]:
         A dict of keyword arguments safe to splat into
         :func:`asyncio.create_subprocess_exec`.
     """
-    from encre.capabilities.process import hidden_subprocess_kwargs
+    from encre.pluginapi.process import hidden_subprocess_kwargs
+
     return hidden_subprocess_kwargs()
 
 
@@ -266,6 +267,7 @@ class TestRecord:
             the terminal. Rarely populated; most frameworks buffer
             this and it is surfaced via ``message`` instead.
     """
+
     name: str
     status: str
     duration_s: float
@@ -297,6 +299,7 @@ class TestReport:
             when a runner did not report individual results.
         raw_output: The runner's raw stdout+stderr, unmodified.
     """
+
     framework: str
     passed: int = 0
     failed: int = 0
@@ -519,12 +522,7 @@ async def _run_npm_test(
     num_total = int(payload.get("numTotalTests") or payload.get("numTotal") or 0)
     num_passed = int(payload.get("numPassedTests") or payload.get("numPassed") or 0)
     num_failed = int(payload.get("numFailedTests") or payload.get("numFailed") or 0)
-    num_skipped = int(
-        payload.get("numPendingTests")
-        or payload.get("numPending")
-        or payload.get("numSkipped")
-        or 0
-    )
+    num_skipped = int(payload.get("numPendingTests") or payload.get("numPending") or payload.get("numSkipped") or 0)
     num_todo = int(payload.get("numTodoTests") or payload.get("numTodo") or 0)
     report.passed = num_passed
     report.failed = num_failed
@@ -801,10 +799,7 @@ test_run_tool = build_tool(
         "properties": {
             "workspace": {
                 "type": "string",
-                "description": (
-                    "Absolute path to the project root (required). Must be "
-                    "an existing directory."
-                ),
+                "description": ("Absolute path to the project root (required). Must be an existing directory."),
             },
             "framework": {
                 "type": "string",
@@ -817,17 +812,11 @@ test_run_tool = build_tool(
             },
             "filter": {
                 "type": "string",
-                "description": (
-                    "Optional test filter: pytest '-k' expression, "
-                    "jest/vitest '-t' substring, or a cargo test name."
-                ),
+                "description": ("Optional test filter: pytest '-k' expression, jest/vitest '-t' substring, or a cargo test name."),
             },
             "max_duration": {
                 "type": "number",
-                "description": (
-                    "Maximum wall-clock duration in seconds (optional, "
-                    "default 120). The subprocess is killed if it overruns."
-                ),
+                "description": ("Maximum wall-clock duration in seconds (optional, default 120). The subprocess is killed if it overruns."),
             },
         },
     },

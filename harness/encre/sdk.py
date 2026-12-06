@@ -219,11 +219,11 @@ class EncreSDK:
             feedback=feedback,
         )
         if register_builtins:
-            # The six builtin tools are harness primitives, so an embedded
-            # runtime registers them the same way the desktop agent does.
-            from encre.tools.builtin import register_builtin_tools
+            # Control tools stay in the harness; capability tools ship as
+            # built-in plugins and arrive through the plugin registry.
+            from encre.tools.builtin import register_control_tools
 
-            register_builtin_tools(self.tool_registry)
+            register_control_tools(self.tool_registry)
         # Tools that delegate (sub-agent spawning, manage) resolve the loop
         # through this module-global; without it they would see no parent.
         from encre.tools.runtime import set_parent_loop
@@ -280,7 +280,7 @@ class EncreSDK:
         custom_instructions: str = "",
         slash_command_mode: str | None = None,
         slash_commands: list[dict[str, Any]] | None = None,
-    ) -> AsyncGenerator[AgentEvent, None]:
+    ) -> AsyncGenerator[AgentEvent]:
         """Stream one agent turn.
 
         Returns the loop's own async generator rather than wrapping it, so

@@ -1,8 +1,27 @@
-﻿from __future__ import annotations
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 
-"""
-火山云手机 OpenAPI 客户端
-"""
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# You may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
+
+from __future__ import annotations
 
 import json
 import hmac
@@ -17,7 +36,7 @@ from datetime import datetime, timezone
 
 
 class VePhoneClient:
-    """火山云手机 API 客户端"""
+    """Client for the Volcano Engine cloud phone (ACEP) OpenAPI."""
 
     ACTION_VERSIONS: ClassVar[Dict[str, str]] = {
         "CreatePod": "2025-05-01",
@@ -149,21 +168,24 @@ class VePhoneClient:
         tos_prefix: Optional[str] = None,
     ):
         """
-        初始化客户端
+        Initialize the client with credentials and optional defaults.
 
         Args:
-            access_key: 访问密钥
-            secret_key: 秘密密钥
-            region: 区域，默认 cn-north-1
-            service: 服务名，默认 ACEP
-            version: API 版本覆盖值（可选，默认按 Action 选择）
-            product_id: 产品 ID（可选，可在调用时指定）
-            dc_id: 机房 ID（可选，可在调用时指定）
-            resource_type: 业务资源类型（云盘 100，本地存储 200）
-            tos_bucket: TOS Bucket（可选，用于 PullFile 等接口）
-            tos_region: TOS Region（可选）
-            tos_endpoint: TOS Endpoint（可选）
-            tos_prefix: TOS 对象路径前缀（可选）
+            access_key: Volcano Engine access key used for API signing.
+            secret_key: Volcano Engine secret key used for API signing.
+            region: Region of the ACEP service, defaults to ``cn-north-1``.
+            service: Service name used in the credential scope, defaults to ``ACEP``.
+            version: Override the API version for every action; when omitted the
+                version is selected per action from ``ACTION_VERSIONS``.
+            product_id: Default product ID applied when a call omits it.
+            dc_id: Default datacenter ID applied when a call omits it.
+            resource_type: Business resource type (100 for cloud disk, 200 for
+                local storage); applied when a call omits it.
+            tos_bucket: TOS bucket used by edge file transfer calls such as PullFile.
+            tos_region: TOS region used by edge file transfer calls.
+            tos_endpoint: TOS endpoint used by edge file transfer calls.
+            tos_prefix: Object key prefix under the TOS bucket, defaults to
+                ``cloudphone``.
         """
         self.access_key = access_key
         self.secret_key = secret_key
@@ -218,16 +240,17 @@ class VePhoneClient:
         body: Optional[Any] = None,
     ) -> Dict[str, str]:
         """
-        签名请求（火山引擎 v4 签名）
+        Build the signed HTTP headers for a request using Volcano Engine v4 signing.
 
         Args:
-            method: HTTP 方法
-            path: 请求路径
-            query_params: 鏌ヨ参数
-            body: 请求体
+            method: HTTP method, e.g. ``POST`` or ``GET``.
+            path: Request path that is canonicalized into the signature.
+            query_params: Query parameters included in the canonical request.
+            body: Request body to hash; may be ``None``, a string, or a JSON object.
 
         Returns:
-            包含签名的请求头
+            A dict of request headers including ``Host``, ``Content-Type``,
+            ``X-Content-Sha256``, ``X-Date`` and the ``Authorization`` header.
         """
         payload = self._serialize_payload(body)
         payload_hash = hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -331,16 +354,21 @@ class VePhoneClient:
         method: str = "POST",
     ) -> Dict[str, Any]:
         """
-        发送 API 请求
+        Send a form-style (query-encoded) ACEP API request.
 
         Args:
-            action: API 动作名称
-            version: API 版本（可选，默认使用初始化时的版本）
-            body: 请求体
-            method: HTTP 方法
+            action: API action name, e.g. ``ListPod``.
+            version: API version override; when omitted it is resolved from
+                ``ACTION_VERSIONS`` or the client default.
+            body: Request body fields, encoded as query parameters.
+            method: HTTP method, defaults to ``POST``.
 
         Returns:
-            API 响应
+            The decoded API response dict.
+
+        Raises:
+            ValueError: If no version can be resolved for ``action``.
+            Exception: If the response metadata reports an API error.
         """
         path = "/"
 
@@ -353,14 +381,14 @@ class VePhoneClient:
         body["Action"] = action
         body["Version"] = version
 
-        #  将参数转换为查询 String
+        # Convert the non-None body fields into a flat query-string dictionary.
 
         query_params = {}
         for key, value in body.items():
             if value is not None:
                 query_params[key] = self._serialize_query_value(value)
 
-        # 
+        # Sign the request with the Volcano Engine v4 HMAC-SHA256 scheme.
         headers = self._sign_request(method, path, query_params, None)
 
         result = self._send_http_request(
@@ -371,7 +399,7 @@ class VePhoneClient:
             body=None,
         )
 
-        # 
+        # Surface an API error reported in the response metadata as an exception.
         if "ResponseMetadata" in result:
             metadata = result["ResponseMetadata"]
             if "Error" in metadata:
@@ -625,7 +653,7 @@ class VePhoneClient:
             },
         }
 
-    #  ========== 实例管理 =============
+    #  ========== Instance management =============
 
 
     def create_pod(
@@ -639,19 +667,19 @@ class VePhoneClient:
         **kwargs,
     ) -> Dict[str, Any]:
         """
-        创建云手机实例
+        Create one or more cloud phone instances.
 
         Args:
-            name: 实例名称
-            template_id: 机型模板 ID
-            configuration_code: 套件代码
-            count: 创建数量，默认 1
-            product_id: 产品 ID（可选，默认使用初始化时的值）
-            dc_id: 机房 ID（可选，调用时按需要或资源余量指定）
-            **kwargs: 其他参数
+            name: Name for the created pod(s).
+            template_id: Phone template ID applied when ``count == 1``.
+            configuration_code: Configuration suite code for the pods.
+            count: Number of pods to create, defaults to 1.
+            product_id: Product ID override; falls back to the client default.
+            dc_id: Datacenter ID override; falls back to the client default.
+            **kwargs: Additional CreatePod fields passed through unchanged.
 
         Returns:
-            创建结果
+            The CreatePod API response.
         """
         body = {"ProductId": product_id or self.product_id, **kwargs}
         if count == 1:
@@ -714,16 +742,16 @@ class VePhoneClient:
         **kwargs,
     ) -> Dict[str, Any]:
         """
-        查询云手机实例列表
+        List cloud phone instances with optional pagination.
 
         Args:
-            page_size: 每页数量
-            page_number: 页码
-            product_id: 产品 ID（可选，默认使用初始化时的值）
-            **kwargs: 其他过滤条件
+            page_size: Maximum number of results per page.
+            page_number: Page number to fetch.
+            product_id: Product ID override; falls back to the client default.
+            **kwargs: Additional ListPod filter fields passed through unchanged.
 
         Returns:
-            实例列表
+            The ListPod API response.
         """
         if product_id is None:
             product_id = kwargs.pop("ProductId", self.product_id)
@@ -1189,7 +1217,7 @@ class VePhoneClient:
         )
         return self._json_request("DeleteBackupData", body=body)
 
-    #  ========== 应用管理 =============
+    #  ========== Application management =============
 
 
     def install_app(
@@ -1258,13 +1286,13 @@ class VePhoneClient:
 
     def get_pod_app_list(self, pod_id: str, **kwargs) -> Dict[str, Any]:
         """
-        获取实例应用列表
+        List the applications installed on a single pod.
 
         Args:
-            pod_id: 实例 ID
+            pod_id: The pod ID whose application list is requested.
 
         Returns:
-            应用列表
+            The GetPodAppList API response.
         """
         body = {
             "ProductId": kwargs.pop("ProductId", self.product_id),
@@ -1273,7 +1301,7 @@ class VePhoneClient:
         }
         return self._json_request("GetPodAppList", body=body)
 
-    #  ========== 云手机操作 =============
+    #  ========== Cloud phone operations =============
 
 
     def start_recording(
@@ -1322,7 +1350,7 @@ class VePhoneClient:
         is_broadcasted: Optional[bool] = None,
         **kwargs,
     ) -> Dict[str, Any]:
-        """执行 BatchScreenShot 截图。"""
+        """Capture screenshots for one or more pods via the BatchScreenShot action."""
         body = self.compact_body(
             ProductId=product_id or kwargs.pop("ProductId", self.product_id),
             PodIdList=pod_id_list or kwargs.pop("PodIdList", [pod_id]),
@@ -1361,7 +1389,7 @@ class VePhoneClient:
         return self._json_request("BanUser", body=body)
 
     def start_screenshot(self, pod_id: str, **kwargs) -> Dict[str, Any]:
-        """兼容旧调用，内部复用 BatchScreenShot。"""
+        """Take a screenshot for a single pod by delegating to ``batch_screen_shot``."""
         return self.batch_screen_shot(pod_id, **kwargs)
 
     def stop_screenshot(self, pod_id: str, **kwargs) -> Dict[str, Any]:
@@ -1593,7 +1621,7 @@ class VePhoneClient:
             result["Mode"] = "OpenAPIFallback"
             return result
 
-    #  ========== 镜像管理 =============
+    #  ========== Image management =============
 
 
     def list_aosp_images(
@@ -1696,7 +1724,7 @@ class VePhoneClient:
         )
         return self._json_request("BuildAOSPImage", body=body)
 
-    #  ========== 资源管理 =============
+    #  ========== Resource management =============
 
 
     def list_pod_resources(
@@ -1853,7 +1881,7 @@ class VePhoneClient:
             **kwargs,
         )
 
-    #  ========== 可扩展接口 =============
+    #  ========== Extensible interfaces =============
 
 
     def get_task_info(
@@ -2604,7 +2632,7 @@ class VePhoneClient:
         )
         return self._json_request("DeleteCustomRoute", body=body)
 
-    #  ========== 机房管理 =============
+    #  ========== Datacenter management =============
 
 
     def list_dcs(
@@ -2620,19 +2648,19 @@ class VePhoneClient:
         **kwargs,
     ) -> Dict[str, Any]:
         """
-        获取机房列表
+        List the datacenters available for the product.
 
         Args:
-            product_id: 产品 ID（可选，默认使用初始化时的值）
-            volc_region: 机房所在物理区域
-            region: 机房所在大区 ID
-            isp: 网络运营商 ID
-            server_type_code: 云机规格
-            offset: 分页偏移量
-            count: 单页返回条数
+            product_id: Product ID override; falls back to the client default.
+            volc_region: Physical region the datacenters belong to.
+            region: Region ID of the datacenters.
+            isp: Network operator ID filter.
+            server_type_code: Cloud phone specification filter.
+            offset: Pagination offset.
+            count: Number of results to return per page.
 
         Returns:
-            机房列表
+            The ListDc API response.
         """
         body = self.compact_body(
             ProductId=product_id or self.product_id,

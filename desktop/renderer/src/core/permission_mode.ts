@@ -1,11 +1,11 @@
-/*
+/**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
+ * You may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,34 +21,33 @@
  */
 
 /**
- * Shared permission-mode catalogue and the single guarded switch path.
+ * Shared permission-mode catalogue and the one guarded switch path.
  *
- * Every surface that lets the user pick a permission mode (the model
- * switcher page, the automation job dialog, future plugin UIs, adapter
- * configuration, ...) renders its own UI but MUST route the actual switch
- * through `guardPermissionMode`, so the dangerous-mode gate behaves
- * identically everywhere: non-dangerous modes apply immediately, while
- * "bypass" (full access) requires an explicit danger confirmation — anything
- * else rejects the switch and keeps the previous mode.
+ * Every surface that lets the user pick a permission mode (model switcher,
+ * automation job dialog, plugin UI, adapter configuration) renders its own
+ * controls but MUST route the actual switch through `guardPermissionMode`,
+ * so the dangerous-mode gate behaves identically everywhere: safe modes
+ * apply immediately, while "bypass" (full access) needs an explicit danger
+ * confirmation — anything else rejects the switch and keeps the old mode.
  *
- * The confirmer is injected, which is what makes this module usable from any
- * layer: the desktop renderer passes `dialogPermissionConfirm` (the shared
- * Dialog), a backend / adapter / CLI surface passes its own prompt.  Only the
- * label lookup touches i18n; nothing here depends on the DOM.
+ * The confirmer is injected, which keeps this module usable from any layer:
+ * the desktop renderer passes `dialogPermissionConfirm` (shared Dialog), a
+ * backend / adapter / CLI surface passes its own prompt. Only the label
+ * lookup touches i18n; nothing here depends on the DOM.
  */
 
 import { t } from "../features/i18n.js";
 import { Dialog } from "../ui/dialog.js";
 
-/** The four user-facing mode groups.  Legacy raw session values
+/** The four user-facing mode groups. Raw stored session values
  *  (accept_edits, plan, ...) collapse onto their closest card via
- *  `permissionModeGroup`. */
+ *  `permissionModeGroup`, so any value maps to a renderable group. */
 export type PermissionModeId = "default" | "auto" | "bypass" | "custom";
 
 export interface PermissionModeDef {
   id: PermissionModeId;
   labelKey: string;
-  /** Lucide icon name — every surface that lists modes shows these. */
+  /** Lucide icon name — every mode-listing surface renders these. */
   icon: string;
 }
 
@@ -59,7 +58,7 @@ export const PERMISSION_MODES: readonly PermissionModeDef[] = [
   { id: "custom", labelKey: "permissions.modes.custom", icon: "sliders-horizontal" },
 ];
 
-/** Collapse any stored mode value (including legacy ones) onto one of the
+/** Collapse any stored mode value (including legacy values) onto one of the
  *  four user-facing groups. */
 export function permissionModeGroup(m: string): PermissionModeId {
   return m === "auto" ? "auto" : m === "bypass" ? "bypass" : m === "custom" ? "custom" : "default";
@@ -72,7 +71,7 @@ export function permissionModeLabel(m: string): string {
 }
 
 /** Lucide icon of a mode group — triggers / collapsed rows show the CURRENT
- *  mode's icon so the default view matches the icon-bearing mode lists. */
+ *  mode's icon so the compact view matches the icon-bearing mode lists. */
 export function permissionModeIcon(m: string): string {
   const found = PERMISSION_MODES.find((x) => x.id === permissionModeGroup(m));
   return found ? found.icon : "user-check";
@@ -83,7 +82,7 @@ export function isDangerousMode(m: string): boolean {
   return permissionModeGroup(m) === "bypass";
 }
 
-/** Payload handed to a confirmer — surface-agnostic on purpose so a
+/** Payload handed to a confirmer — intentionally surface-agnostic so a
  *  non-DOM implementation can render it however it needs to. */
 export interface PermissionSwitchConfirm {
   mode: PermissionModeId;
@@ -101,16 +100,16 @@ function bypassConfirmInfo(mode: PermissionModeId): PermissionSwitchConfirm {
   };
 }
 
-/** Front-end confirmer built on the shared Dialog system.  Any DOM surface
+/** Front-end confirmer built on the shared Dialog system. Any DOM surface
  *  can pass this as the gate's confirmer; non-DOM surfaces inject their own. */
 export async function dialogPermissionConfirm(info: PermissionSwitchConfirm): Promise<boolean> {
   return Dialog.confirm(info.title, info.body, { primary: info.primary, scope: "app" });
 }
 
 /**
- * The guarded switch path.  Returns the mode to apply, or `null` when the
+ * The guarded switch path. Returns the mode to apply, or `null` when the
  * switch is REJECTED (the user dismissed the danger warning for "bypass").
- * Non-dangerous modes pass straight through without any prompt.
+ * Safe modes pass straight through without any prompt.
  *
  * Every mode-selection UI must apply its change only when this resolves with
  * a mode — never write the mode on rejection.

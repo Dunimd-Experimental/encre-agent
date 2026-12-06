@@ -1,9 +1,31 @@
+/**
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
 // ─────────────────────────────────────────────────────────────────────────────
-// Unified motion helpers — the one place every floating surface enters and
-// leaves through.
+// Surface lifecycle — the JS counterpart of `ui/motion.ts`.
 //
-// styles.css carries the keyframes (`encre-enter` / `encre-exit` / `fade-in` /
-// `fade-out`) and one rule per surface class; this module owns the JS side:
+// The renderer owns one motion scale (`design-system.css`) and one pair of
+// keyframes (`ea-motion-in` / `ea-motion-out`). This module only orchestrates
+// the show/hide *sequence*; it never defines a duration, curve or keyframe:
 //
 //   hideAnimated   surface is `.hidden`-toggled  (menus, dropdowns, panels)
 //   showAnimated   …and has to come back later
@@ -11,14 +33,21 @@
 //
 // Keeping all three together matters: the show path has to cancel an exit that
 // is still running, otherwise a surface that is closed and immediately
-// re-opened (right-click the same row twice, reopen a dropdown within the
-// 120ms fade) finishes fading *out* at the new position before the enter
-// motion replays — it reads as the menu sticking or flashing.
+// re-opened finishes fading *out* at the new position before the enter motion
+// replays — it reads as the menu sticking or flashing.
+//
+// The fallback timer is deliberately short: every exit uses `--motion-exit`
+// (0.12s), so a long fallback holds the `.closing` marker long after the
+// animation has finished, making a view switch feel like it paused before the
+// new surface takes the slot.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** Per-element hide sequence, so a stale `finish()` from an interrupted exit
- *  can never strip the `.closing` marker belonging to a newer one. */
+ * can never strip the `.closing` marker belonging to a newer one. */
 const _hideSeq = new WeakMap<Element, number>();
+
+/** Fallback for a missing `animationend` (reduced-motion, detached nodes). */
+const EXIT_FALLBACK_MS = 200;
 
 /**
  * Hide a floating surface with the unified exit animation.
@@ -26,9 +55,8 @@ const _hideSeq = new WeakMap<Element, number>();
  * `.closing` is applied together with `.hidden`: the surface becomes logically
  * hidden at once (every caller — including a re-open — sees it as closed)
  * while the `.closing` `display` override in styles.css keeps it painted so
- * the keyframes can actually run. When the animation ends (or the 300ms
- * fallback fires) `.closing` is dropped and `.hidden` stays, i.e.
- * `display: none`.
+ * the keyframes can actually run. When the animation ends (or the fallback
+ * fires) `.closing` is dropped and `.hidden` stays, i.e. `display: none`.
  *
  * Re-opening has to go through {@link showAnimated}, which drops both markers
  * so the enter motion replays instead of leaving the surface blank.
@@ -56,7 +84,7 @@ export function hideAnimated(el: Element | null | undefined): void {
     if ((_hideSeq.get(el) ?? 0) !== seq) return; // a newer hide took over
     el.classList.remove("closing");
   };
-  const timer = window.setTimeout(finish, 300);
+  const timer = window.setTimeout(finish, EXIT_FALLBACK_MS);
   el.addEventListener("animationend", finish);
 }
 
@@ -99,63 +127,34 @@ export function removeAnimated(
     el.remove();
     onRemoved?.();
   };
-  const timer = window.setTimeout(finish, 300);
+  const timer = window.setTimeout(finish, EXIT_FALLBACK_MS);
   el.addEventListener("animationend", finish);
 }
 
-/** Per-element view-exit sequence — same guard as {@link _hideSeq}, so a
- *  stale finish() can never land on a newer exit. */
+/** Per-element show/hide sequence for whole-slot sub-views. */
 const _viewExitSeq = new WeakMap<Element, number>();
 
 /**
- * Hide a whole-slot sub-view (`#settings-view`, `#child-view`, …) with the
- * exit motion instead of yanking it out of the layout.
+ * Show/hide a whole-slot sub-view (`#settings-view`, `#child-view`, …).
  *
- * Unlike {@link hideAnimated} the element may ALREADY carry `.hidden` —
- * `#settings-view` has it from first paint and is only shown while
- * `#app.settings-mode` is on — so the marker, not `.hidden`, decides whether
- * an animation plays. `.hidden` is applied unconditionally (it is what
- * *ends* the exit: once `.view-exit` is gone, display:none takes over) and
- * `.view-exit` is what keeps the panel painted in the meantime: styles.css
- * lifts it out of flow — so the incoming panel can take the slot on the very
- * same frame — and forces `display` back on with id + class specificity.
+ * View switches are instant by design: no enter/exit animation and no
+ * fallback timer. Animating a full-slot panel
+ * relayouts the entire app shell every frame — that is the visible hitch
+ * users read as "the switch stutters". One synchronous class swap is always
+ * smooth, so the view layer opts out of the motion scale entirely.
+ *
+ * `#settings-view` keeps `.hidden` permanently and is displayed purely by
+ * `#app.settings-mode`, so `showViewAnimated(…, false)` there only drops the
+ * marker without clearing `.hidden`.
  */
 export function hideViewAnimated(el: Element | null | undefined): void {
-  if (!el || el.classList.contains("view-exit")) return; // already exiting
-  const seq = (_viewExitSeq.get(el) ?? 0) + 1;
-  _viewExitSeq.set(el, seq);
+  if (!el) return;
+  _viewExitSeq.set(el, (_viewExitSeq.get(el) ?? 0) + 1);
   el.classList.add("hidden");
-  el.classList.add("view-exit");
-  let done = false;
-  const finish = (ev?: Event): void => {
-    if (done) return;
-    if (ev && ev.target !== el) return; // a child's animation bubbled up
-    if (ev && (ev as AnimationEvent).animationName !== "encre-content-exit") return;
-    done = true;
-    el.removeEventListener("animationend", finish);
-    window.clearTimeout(timer);
-    if ((_viewExitSeq.get(el) ?? 0) !== seq) return; // a show took over
-    if (!el.classList.contains("view-exit")) return;
-    el.classList.remove("view-exit");
-  };
-  const timer = window.setTimeout(finish, 300);
-  el.addEventListener("animationend", finish);
 }
 
-/**
- * Show a whole-slot sub-view, cancelling an exit still in flight so a panel
- * closed and reopened within the 120ms fade is never re-hidden by the stale
- * finish().
- *
- * `removeHidden` defaults to `true` (the normal `classList.remove("hidden")`
- * replacement). `#settings-view` is the exception: it keeps `.hidden`
- * permanently and is displayed purely by `#app.settings-mode`, so there we
- * only need the marker dropped — clearing `.hidden` would leave settings
- * permanently visible.
- */
 export function showViewAnimated(el: Element | null | undefined, removeHidden = true): void {
   if (!el) return;
-  _viewExitSeq.set(el, (_viewExitSeq.get(el) ?? 0) + 1); // invalidate finish()
-  el.classList.remove("view-exit");
+  _viewExitSeq.set(el, (_viewExitSeq.get(el) ?? 0) + 1);
   if (removeHidden) el.classList.remove("hidden");
 }

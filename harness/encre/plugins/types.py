@@ -94,7 +94,8 @@ class PluginManifest:
     #: always supplied by the plugin, never picked for it: a path inside the
     #: package whose icon file it ships (``"assets/icon.svg"``), a lucide icon
     #: name (``"message-circle"``), or a single emoji.  Anything else — and an
-    #: undeclared icon — leaves the slot empty.
+    #: undeclared icon — renders the shared ``layout-grid`` default (the same
+    #: four-square glyph used by Settings → Plugins).
     icon: str = ""
     author: str = ""
     license: str = ""
@@ -106,7 +107,7 @@ class PluginManifest:
     # (ships with the app, removable/reinstallable), "user" (third-party).
     tier: str = "user"
     dependencies: list[str] = field(default_factory=list)
-    min_ea_version: str = "0.1.0"
+    min_ea_version: str = "0.5.1"
     engines: dict[str, str] = field(default_factory=dict)
 
     # -- Activation semantics --------------------------------------------------
@@ -253,6 +254,13 @@ class PluginManifest:
     #: untrusted (unset = deny) and must declare every surface they use.
     ui_permissions: dict[str, Any] = field(default_factory=dict)
 
+    #: Internal plugin: still registered, activated and updatable with the
+    #: harness, but kept out of every user-facing plugin surface (market,
+    #: installed list, search).  Used by capability plugins that are pure
+    #: internal plumbing, e.g. the memory graph tools.  Declared last so the
+    #: positional construction order of every existing field is unchanged.
+    hidden: bool = False
+
     def resources_payload(self) -> str:
         """Compile the ``resources`` grants into the engine payload (JSON).
 
@@ -346,6 +354,7 @@ class PluginManifest:
             "description": self.description,
             "display_name": self.display_name,
             "icon": self.icon,
+            "hidden": self.hidden,
             "author": self.author,
             "license": self.license,
             "homepage": self.homepage,
@@ -413,7 +422,7 @@ class EncrePlugin:
                 source=PluginSource.PROJECT,
                 tier="system-default",
                 dependencies=[],
-                min_ea_version="0.5.0",
+                min_ea_version="0.5.1",
                 engines={"encre": ">=0.5"},
                 activation="core",
                 activation_events=[],

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -38,7 +38,7 @@ A single delegation tool with two execution modes:
   are shared through a blackboard, and when two or more results are
   produced a proposal-vote consensus step runs.
 
-Both modes execute every task via the host loop's ``_run_sub_agent``, so
+Both modes execute every task via the host loop's ``delegate`` entry, so
 all participants inherit the same infrastructure as a normal ``agent``-tool
 sub-agent: depth fencing (no workflow-inside-workflow recursion), live
 progress streaming to the frontend, transcript persistence under
@@ -51,11 +51,15 @@ import time
 import uuid
 from typing import Any
 
-from encre.dag.executor import DagExecutor, NodeResult
-from encre.logging_config import get_logger
-from encre.swarm import EncreSwarmSession
-from encre.swarm.planner import EncreTaskPlanner, TaskNode
-from encre.tools.base import build_tool
+from encre.pluginapi.orchestration import (
+    DagExecutor,
+    EncreSwarmSession,
+    EncreTaskPlanner,
+    NodeResult,
+    TaskNode,
+)
+from encre.pluginapi.system import get_logger
+from encre.pluginapi.tools import build_tool
 
 logger = get_logger(__name__)
 
@@ -150,9 +154,9 @@ async def _workflow_execute(**kwargs: Any) -> Any:
     except (TypeError, ValueError):
         timeout_seconds = 0.0
 
-    from encre.tools.runtime import _resolve_loop
+    from encre.pluginapi.runtime import resolve_loop
 
-    loop = _resolve_loop()
+    loop = resolve_loop()
     if loop is None:
         return {"content": "Error: No active agent loop found", "messages": []}
     if not goal:
@@ -214,18 +218,19 @@ async def _workflow_execute(**kwargs: Any) -> Any:
         """
         combined: list[dict[str, Any]] = []
         for tid, meta in node_meta.items():
-            combined.append({
-                "role": "assistant",
-                "content": meta.get("task_name", tid),
-                "mode": "task_divider",
-                "task_id": tid,
-                "task_name": meta.get("task_name", tid),
-                "role": meta.get("role", ""),
-                "task_status": meta.get("status", "running"),
-                "tool_calls": [],
-                "segments": [],
-                "created_at": time.time(),
-            })
+            combined.append(
+                {
+                    "role": "assistant",
+                    "content": meta.get("task_name", tid),
+                    "mode": "task_divider",
+                    "task_id": tid,
+                    "task_name": meta.get("task_name", tid),
+                    "task_status": meta.get("status", "running"),
+                    "tool_calls": [],
+                    "segments": [],
+                    "created_at": time.time(),
+                }
+            )
             combined.extend(latest.get(tid, []))
         return combined
 
@@ -281,21 +286,25 @@ async def _workflow_execute(**kwargs: Any) -> Any:
 
         # Emit the workflow_started event so the frontend can render a
         # workflow card with the total task count and task IDs.
-        await _emit([{
-            "role": "workflow",
-            "type": "workflow_started",
-            "workflow_id": workflow_id,
-            "goal": tree.goal,
-            "total_tasks": len(tree.nodes),
-            "task_ids": list(tree.nodes.keys()),
-        }])
+        await _emit(
+            [
+                {
+                    "role": "workflow",
+                    "type": "workflow_started",
+                    "workflow_id": workflow_id,
+                    "goal": tree.goal,
+                    "total_tasks": len(tree.nodes),
+                    "task_ids": list(tree.nodes.keys()),
+                }
+            ]
+        )
 
         async def _run_task_node(node: TaskNode, context: dict[str, Any]) -> str:
             """Execute a single task node as a sub-agent run.
 
             This function is called by the DAG executor for each task node.
             It constructs the task prompt, injects dependency outputs,
-            and delegates to the host loop's ``_run_sub_agent``.
+            and delegates to the host loop's ``delegate`` entry.
 
             The prompt is carefully crafted to tell the sub-agent to:
             - Work ONLY on this task (not restate the plan)
@@ -320,14 +329,18 @@ async def _workflow_execute(**kwargs: Any) -> Any:
                     indicating the sub-agent reported failure. The DAG executor
                     catches this and retries the task.
             """
-            await _emit([{
-                "role": "workflow",
-                "type": "workflow_task",
-                "workflow_id": workflow_id,
-                "task_id": node.id,
-                "task_name": node.name,
-                "status": "started",
-            }])
+            await _emit(
+                [
+                    {
+                        "role": "workflow",
+                        "type": "workflow_task",
+                        "workflow_id": workflow_id,
+                        "task_id": node.id,
+                        "task_name": node.name,
+                        "status": "started",
+                    }
+                ]
+            )
             node_cb = _node_progress_factory(node)
 
             # Collect dependency outputs to inject into the prompt.
@@ -353,7 +366,7 @@ async def _workflow_execute(**kwargs: Any) -> Any:
                 "file:line format."
             )
 
-            sub_result = await loop._run_sub_agent(
+            sub_result = await loop.delegate(
                 prompt=prompt,
                 max_turns=NODE_MAX_TURNS,
                 progress_callback=node_cb,
@@ -379,14 +392,18 @@ async def _workflow_execute(**kwargs: Any) -> Any:
             meta = node_meta.get(nid)
             if meta is not None and node_result.status in ("completed", "failed", "skipped"):
                 meta["status"] = node_result.status
-            await _emit([{
-                "role": "workflow",
-                "type": "workflow_task",
-                "workflow_id": workflow_id,
-                "task_id": nid,
-                "task_name": node_result.node_name,
-                "status": node_result.status,
-            }])
+            await _emit(
+                [
+                    {
+                        "role": "workflow",
+                        "type": "workflow_task",
+                        "workflow_id": workflow_id,
+                        "task_id": nid,
+                        "task_name": node_result.node_name,
+                        "status": node_result.status,
+                    }
+                ]
+            )
 
         def _status_lines(title: str, subtitle: str = "") -> str:
             """Format a status summary with per-task results.
@@ -424,17 +441,21 @@ async def _workflow_execute(**kwargs: Any) -> Any:
             # Timeout: cancel the executor and return partial results.
             executor.cancel()
             logger.warning("[workflow] timed out after %.0fs", overall_timeout)
-            await _emit([{
-                "role": "workflow",
-                "type": "workflow_completed",
-                "workflow_id": workflow_id,
-                "goal": tree.goal,
-                "success": False,
-                "error": f"timed out after {int(overall_timeout)}s",
-                "completed_count": sum(1 for n in tree.nodes.values() if n.status == "completed"),
-                "failed_count": sum(1 for n in tree.nodes.values() if n.status == "failed"),
-                "skipped_count": sum(1 for n in tree.nodes.values() if n.status == "skipped"),
-            }])
+            await _emit(
+                [
+                    {
+                        "role": "workflow",
+                        "type": "workflow_completed",
+                        "workflow_id": workflow_id,
+                        "goal": tree.goal,
+                        "success": False,
+                        "error": f"timed out after {int(overall_timeout)}s",
+                        "completed_count": sum(1 for n in tree.nodes.values() if n.status == "completed"),
+                        "failed_count": sum(1 for n in tree.nodes.values() if n.status == "failed"),
+                        "skipped_count": sum(1 for n in tree.nodes.values() if n.status == "skipped"),
+                    }
+                ]
+            )
             return {
                 "content": _status_lines(
                     f"Workflow timed out: {tree.goal}",
@@ -463,16 +484,20 @@ async def _workflow_execute(**kwargs: Any) -> Any:
             }
 
         success = all(n.status == "completed" for n in tree.nodes.values())
-        await _emit([{
-            "role": "workflow",
-            "type": "workflow_completed",
-            "workflow_id": workflow_id,
-            "goal": tree.goal,
-            "success": success,
-            "completed_count": sum(1 for n in tree.nodes.values() if n.status == "completed"),
-            "failed_count": sum(1 for n in tree.nodes.values() if n.status == "failed"),
-            "skipped_count": sum(1 for n in tree.nodes.values() if n.status == "skipped"),
-        }])
+        await _emit(
+            [
+                {
+                    "role": "workflow",
+                    "type": "workflow_completed",
+                    "workflow_id": workflow_id,
+                    "goal": tree.goal,
+                    "success": success,
+                    "completed_count": sum(1 for n in tree.nodes.values() if n.status == "completed"),
+                    "failed_count": sum(1 for n in tree.nodes.values() if n.status == "failed"),
+                    "skipped_count": sum(1 for n in tree.nodes.values() if n.status == "skipped"),
+                }
+            ]
+        )
 
         return {
             "content": _status_lines(f"Workflow Results: {tree.goal}"),
@@ -506,14 +531,14 @@ async def _workflow_execute(**kwargs: Any) -> Any:
             max_turns: int = NODE_MAX_TURNS,
             progress_callback: Any = None,
         ) -> dict[str, Any]:
-            """Delegate a swarm task to the host loop's ``_run_sub_agent``.
+            """Delegate a swarm task to the host loop's ``delegate`` entry.
 
             This function is called by the swarm session for each task.
-            It passes through to the host loop's ``_run_sub_agent`` which
+            It passes through to the host loop's ``delegate`` which
             handles the actual sub-agent execution, including depth fencing,
             live progress streaming, and transcript persistence.
             """
-            return await loop._run_sub_agent(
+            return await loop.delegate(
                 prompt=prompt,
                 system_prompt=system_prompt,
                 max_turns=max_turns,
@@ -535,65 +560,79 @@ async def _workflow_execute(**kwargs: Any) -> Any:
             msg: dict[str, Any] = {"role": "swarm", "workflow_id": workflow_id}
             et = event.type
             if et == "planning":
-                msg.update({
-                    "type": "workflow_started",
-                    "goal": goal,
-                    "progress": event.progress,
-                })
+                msg.update(
+                    {
+                        "type": "workflow_started",
+                        "goal": goal,
+                        "progress": event.progress,
+                    }
+                )
             elif et == "task_started":
                 meta = node_meta.get(event.task_id)
                 if meta is not None:
                     meta["status"] = "running"
-                msg.update({
-                    "type": "workflow_task",
-                    "task_id": event.task_id,
-                    "task_name": event.task_name,
-                    "role": event.role,
-                    "status": "started",
-                })
+                msg.update(
+                    {
+                        "type": "workflow_task",
+                        "task_id": event.task_id,
+                        "task_name": event.task_name,
+                        "role": event.role,
+                        "status": "started",
+                    }
+                )
             elif et == "task_completed":
                 meta = node_meta.get(event.task_id)
                 if meta is not None:
                     meta["status"] = "completed"
-                msg.update({
-                    "type": "workflow_task",
-                    "task_id": event.task_id,
-                    "task_name": event.task_name,
-                    "role": event.role,
-                    "status": "completed",
-                    # Truncate result to 500 chars to keep events compact.
-                    "result": (event.result or "")[:500],
-                })
+                msg.update(
+                    {
+                        "type": "workflow_task",
+                        "task_id": event.task_id,
+                        "task_name": event.task_name,
+                        "role": event.role,
+                        "status": "completed",
+                        # Truncate result to 500 chars to keep events compact.
+                        "result": (event.result or "")[:500],
+                    }
+                )
             elif et == "task_failed":
                 meta = node_meta.get(event.task_id)
                 if meta is not None:
                     meta["status"] = "failed"
-                msg.update({
-                    "type": "workflow_task",
-                    "task_id": event.task_id,
-                    "task_name": event.task_name,
-                    "status": "failed",
-                    "error": event.error,
-                })
+                msg.update(
+                    {
+                        "type": "workflow_task",
+                        "task_id": event.task_id,
+                        "task_name": event.task_name,
+                        "status": "failed",
+                        "error": event.error,
+                    }
+                )
             elif et == "consensus":
                 cr = _consensus_to_dict(event.consensus)
-                msg.update({
-                    "type": "swarm_consensus",
-                    "consensus": cr,
-                })
+                msg.update(
+                    {
+                        "type": "swarm_consensus",
+                        "consensus": cr,
+                    }
+                )
             elif et == "team_finished":
-                msg.update({
-                    "type": "workflow_completed",
-                    "summary": event.result,
-                    "progress": event.progress,
-                    "success": True,
-                })
+                msg.update(
+                    {
+                        "type": "workflow_completed",
+                        "summary": event.result,
+                        "progress": event.progress,
+                        "success": True,
+                    }
+                )
             elif et == "error":
-                msg.update({
-                    "type": "workflow_completed",
-                    "error": event.error,
-                    "success": False,
-                })
+                msg.update(
+                    {
+                        "type": "workflow_completed",
+                        "error": event.error,
+                        "success": False,
+                    }
+                )
             else:
                 return
             await _emit([msg])
@@ -606,7 +645,7 @@ async def _workflow_execute(**kwargs: Any) -> Any:
             agent=None,
             goal=goal,
             timeout_seconds=timeout_seconds if timeout_seconds > 0 else DEFAULT_TEAM_TIMEOUT_SECONDS,
-            sub_agent_runner=_runner,
+            delegate=_runner,
         )
 
         try:
@@ -632,8 +671,7 @@ async def _workflow_execute(**kwargs: Any) -> Any:
         lines.append(result.summary)
         lines.append("")
         lines.append(
-            f"Tasks: {result.completed_tasks}/{result.total_tasks} succeeded, "
-            f"{result.failed_tasks} failed in {result.elapsed_seconds:.1f}s"
+            f"Tasks: {result.completed_tasks}/{result.total_tasks} succeeded, {result.failed_tasks} failed in {result.elapsed_seconds:.1f}s"
         )
         if result.results:
             lines.append("\n### Per-task results:")

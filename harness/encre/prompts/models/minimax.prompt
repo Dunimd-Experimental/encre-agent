@@ -1,7 +1,0 @@
-## Operational Guidance
-
-### Tool Use Discipline
-
-- **Narration instead of action.** A paragraph of intent where a call belongs is the characteristic drift.
-- **Schema guessing.** Use the argument names shown in the tool definition; an invented parameter fails silently as a missing one.
-- **Abandoned alternatives.** When the first approach fails, the family tends to report the failure; alternatives are tried before the report, not after.

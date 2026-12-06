@@ -1,5 +1,5 @@
 """EA react-native-skills skill plugin."""
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 
 
 def create_plugin() -> EncrePlugin:
@@ -11,7 +11,7 @@ class _SkillPlugin(EncrePlugin):
         name="ea-skill-react-native-skills",
         display_name="React Native Skills",
         icon="assets/icon.svg",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default skill: react-native-skills.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

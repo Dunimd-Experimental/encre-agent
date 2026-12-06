@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,20 +23,20 @@
 
 from __future__ import annotations
 
-"""Platform adapter registry.
+"""Registry that discovers and instantiates platform adapters.
 
-Lets platform adapters (built-in and plugin) self-register so the gateway can
-discover and instantiate them without a hardcoded if/elif chain over platform
-names.  :class:`encre.gateway.run.GatewayRunner` is the main consumer: it walks
+Adapters (built-in and plugin) self-register so the gateway can find them
+without a hardcoded if/elif chain over platform names.
+:class:`encre.gateway.run.GatewayRunner` is the main consumer: it walks
 :class:`encre.gateway.config.Platform`, asks the registry for an entry, and
 calls :meth:`PlatformRegistry.create_adapter` to bring up every enabled
 platform.
 
 Built-in adapters register at module import time, at the bottom of their own
-file.  Plugin adapters register through plugin discovery.  Heavy vendors (Discord,
-Slack, Matrix SDKs) can instead register through
-:meth:`PlatformRegistry.register_deferred`, which defers the SDK import until the
-platform is actually looked up, keeping gateway startup fast.
+file.  Plugin adapters register through plugin discovery.  Heavy vendors
+(Discord, Slack, Matrix SDKs) register through
+:meth:`PlatformRegistry.register_deferred`, which defers the SDK import until
+the platform is actually looked up, keeping gateway startup fast.
 
 Usage (adapter module)::
 
@@ -58,7 +58,10 @@ Usage (gateway runner)::
 
 Public API:
     * :class:`PlatformEntry` -- one platform's metadata and factory.
+    * :class:`GatewayAdapterSpec` -- plugin-side connector description, defined
+      in :mod:`encre.contracts.gateway` so plugins never import this module.
     * :class:`PlatformRegistry` -- the registry type.
+    * :func:`register_plugin_adapter` -- bridge a plugin spec into the registry.
     * :data:`platform_registry` -- the process-wide singleton.
 """
 
@@ -66,7 +69,7 @@ import logging
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
-from encre.gateway.config import Platform, PlatformConfig
+from encre.contracts.gateway import Platform, PlatformConfig
 
 logger = logging.getLogger("encre.gateway.platform_registry")
 
@@ -77,14 +80,14 @@ class PlatformEntry:
 
     This is the whole contract a platform advertises.  Everything the runner
     needs to decide "can I start this platform, and how do I display it" is
-    carried here, which is what allows the runner to stay platform-agnostic.
+    carried here, which lets the runner stay platform-agnostic.
 
     Fields that look like strings but are env-var *names*
     (:attr:`allowed_users_env`, :attr:`allow_all_env`) exist so the runner and
-    the setup UI can offer per-platform authorization controls without hardcoding
-    a vendor-specific name table.  :mod:`encre.gateway.authz` uses its own
-    derived naming scheme instead, so these two fields are advisory for the UI
-    and the setup prompt.
+    the setup UI can offer per-platform authorization controls without
+    hardcoding a vendor-specific name table.  :mod:`encre.gateway.authz` uses
+    its own derived naming scheme instead, so these two fields are advisory for
+    the UI and the setup prompt.
 
     Attributes:
         name: Identifier used in config (e.g. "telegram", "discord").  Must
@@ -112,6 +115,7 @@ class PlatformEntry:
         emoji: Display emoji for CLI/UI.
         allowed_users_env: Env var name for allowed user ids.
         allow_all_env: Env var name for allow-all flag.
+        ui: Declarative connector-card definition for the desktop renderer.
     """
 
     name: str
@@ -132,68 +136,14 @@ class PlatformEntry:
     ui: dict = field(default_factory=dict)
 
 
-@dataclass
-class GatewayAdapterSpec:
-    """Plugin-side description of one IM connector adapter (S8 contract).
-
-    A plugin returns instances of this spec (or duck-typed equivalents, or a
-    ready :class:`PlatformEntry`) from ``on_activate`` via
-    ``context.gateway_adapters.register(spec)``.  The runner bridges each spec
-    into the registry as a first-class :class:`PlatformEntry` with
-    ``source="plugin"``, so plugin connectors ride the exact same
-    start/stop/validate/status path as built-in adapters.
-
-    Attributes:
-        name: Registry name for the platform (e.g. ``"qqbot"``).  Doubles as
-            the ``adapter_<name>_`` settings prefix and the platform identity
-            when no :class:`Platform` enum member exists.
-        label: Human-readable display label for logs and the adapter panel.
-        adapter_factory: Callable receiving a :class:`PlatformConfig` and
-            returning the adapter instance.
-        check_fn: Dependency probe called before instantiation; must not raise.
-        platform: Optional :class:`Platform` member or explicit string; when
-            omitted the bridge falls back to ``name``.
-        validate_config: Optional config validator; ``None`` skips validation.
-        required_env: Env var names shown by the setup UI.
-        install_hint: Hint displayed when ``check_fn`` returns False.
-        max_message_length: Per-message size cap used by delivery truncation.
-        platform_hint: System-prompt hint injected for sessions on this platform.
-        emoji: Display emoji for CLI/UI surfaces.
-        plugin_name: Name of the contributing plugin.  Filled by the plugin
-            itself (the host accumulator does not retain the source argument),
-            and used for ownership display and teardown filtering.
-        ui: Declarative connector-card definition consumed by the desktop
-            renderer (JSON-safe).  Shape: ``{"name": str, "desc": str,
-            "docs": str, "qr": bool, "fields": [{"key": str, "labelKey": str,
-            "type": "text"|"password"|"number"|"textarea",
-            "placeholderKey": str}]}``.  ``labelKey``/``placeholderKey`` stay
-            renderer-side locale keys so translations remain centralized;
-            ``name``/``desc`` are fallbacks used when no locale entry exists.
-    """
-
-    name: str
-    label: str
-    adapter_factory: Callable[[PlatformConfig], Any]
-    check_fn: Callable[[], bool]
-    platform: Platform | str | None = None
-    validate_config: Callable[[PlatformConfig], bool] | None = None
-    required_env: list[str] = field(default_factory=list)
-    install_hint: str = ""
-    max_message_length: int = 0
-    platform_hint: str = ""
-    emoji: str = "🔌"
-    plugin_name: str = ""
-    ui: dict = field(default_factory=dict)
-
-
 def register_plugin_adapter(spec: Any, plugin_name: str) -> str:
     """Bridge one plugin-provided connector spec into the platform registry.
 
     Accepts a :class:`GatewayAdapterSpec`, a duck-typed equivalent, or an
     already-built :class:`PlatformEntry`.  The bridged entry always carries
     ``source="plugin"`` and the contributing plugin's name so
-    :meth:`PlatformRegistry.plugin_entries` can enumerate plugin connectors
-    and the runner can stop them on plugin teardown.
+    :meth:`PlatformRegistry.plugin_entries` can enumerate plugin connectors and
+    the runner can stop them on plugin teardown.
 
     Args:
         spec: The connector description provided by the plugin.
@@ -242,14 +192,13 @@ def register_plugin_adapter(spec: Any, plugin_name: str) -> str:
 class PlatformRegistry:
     """Central registry of platform adapters.
 
-    Two tables: :attr:`_entries` holds concrete registrations, and
-    :attr:`_deferred` holds lazy loaders for platforms whose SDK has not been
-    imported yet.  Lookups promote a deferred entry to a concrete one on first
-    use.
+    Two tables: :attr:`_entries` holds concrete registrations; :attr:`_deferred`
+    holds lazy loaders for platforms whose vendor SDK has not been imported yet.
+    A lookup promotes a deferred entry to a concrete one on first use.
 
-    Thread-safety: reads are plain dict lookups, which are atomic under the GIL.
-    Writes happen at startup during sequential discovery, so no lock is taken.
-    Do not register concurrently with a lookup from another thread.
+    Thread-safety: reads are plain dict lookups, atomic under the GIL.  Writes
+    happen at startup during sequential discovery, so no lock is taken -- do not
+    register concurrently with a lookup from another thread.
 
     Invariant: a name is never present in both tables at once.  Every write
     path removes the deferred loader before inserting a concrete entry.
@@ -266,23 +215,23 @@ class PlatformRegistry:
 
         Invariant: on return neither table is populated, and the class
         contract that a name appears in at most one of them already holds
-        vacuously. Both are fresh dicts rather than module-level singletons, so
-        test fixtures can build an isolated registry without leaking registrations
-        into the process-global one.
+        vacuously.  Both are fresh dicts rather than module-level singletons, so
+        test fixtures can build an isolated registry without leaking
+        registrations into the process-global one.
 
         Args:
             None.
         """
         self._entries: dict[str, PlatformEntry] = {}
         # Deferred loaders: name -> zero-arg callable that imports the adapter
-        # module (which calls register() to populate _entries).
+        # module, whose import calls register() to populate _entries.
         self._deferred: dict[str, Callable[[], None]] = {}
         # Display labels for platforms whose adapter module has not been
         # imported yet.  A deferred loader carries no PlatformEntry, but the
         # adapter panel must still render a row (name + label) for every
         # known platform -- including ones whose heavy vendor SDK module has
         # never been imported.  Cleared when a concrete entry replaces the
-        # loader (or the platform is unregistered).
+        # loader, or when the platform is unregistered.
         self._deferred_labels: dict[str, str] = {}
 
     # -- Deferred loading --
@@ -306,7 +255,7 @@ class PlatformRegistry:
 
         Note:
             If a concrete entry already exists, the loader is dropped on the
-            floor.  That ordering is what makes a plugin able to shadow a heavy
+            floor.  That ordering is what lets a plugin shadow a heavy
             built-in: whichever is registered concretely first wins.
         """
         if name in self._entries:
@@ -315,7 +264,7 @@ class PlatformRegistry:
         self._deferred_labels[name] = label or name
 
     def _resolve(self, name: str) -> None:
-        """Run the deferred loader for a name if one is pending.
+        """Run the deferred loader for a name, if one is pending.
 
         The loader is popped before it is called, so a failing loader is not
         retried.  A transient import failure (a partially installed SDK, a
@@ -340,8 +289,8 @@ class PlatformRegistry:
     def _resolve_all(self) -> None:
         """Run every pending deferred loader.
 
-        Iterating over a copy is required because each :meth:`_resolve` mutates
-        the deferred table by popping the entry it loaded.
+        The iteration uses a copy because each :meth:`_resolve` mutates the
+        deferred table by popping the entry it loaded.
 
         Args: none.
 
@@ -349,7 +298,7 @@ class PlatformRegistry:
             This imports every pending vendor SDK module.  Startup paths and
             per-connection status builds must use ``all_entries(resolve=False)``
             plus :meth:`pending_labels` instead, or the import cost of every
-            heavy adapter lands on the caller.
+            heavy adapter falls on the caller.
         """
         if not self._deferred:
             return
@@ -361,7 +310,8 @@ class PlatformRegistry:
     def register(self, entry: PlatformEntry) -> None:
         """Register a platform adapter entry.
 
-        If an entry with the same name exists, it is replaced (last writer wins).
+        An existing entry with the same name is replaced, so the last writer
+        wins.
 
         Args:
             entry: The entry to install.  Its :attr:`PlatformEntry.name` is the
@@ -371,7 +321,7 @@ class PlatformRegistry:
             Any deferred loader for the same name is discarded, because a
             concrete entry satisfies the lookup the loader existed for.
             Re-registration is logged at INFO rather than an error, since it is
-            an expected plugin shadowing the built-in.
+            expected when a plugin shadows a built-in.
         """
         self._deferred.pop(entry.name, None)
         self._deferred_labels.pop(entry.name, None)
@@ -387,8 +337,8 @@ class PlatformRegistry:
     def unregister(self, name: str) -> bool:
         """Remove a platform entry.  Returns True if it existed.
 
-        Also drops a pending deferred loader, so an unregister followed by a
-        lookup does not resurrect the platform.
+        A pending deferred loader is also dropped, so an unregister followed
+        by a lookup does not resurrect the platform.
 
         Args:
             name: Platform name.
@@ -410,8 +360,8 @@ class PlatformRegistry:
 
         Returns:
             The entry, or ``None`` when unregistered.  A missing entry triggers
-            a deferred load first, so this is the correct entry point for
-            lazy platforms; do not read ``_entries`` directly from outside.
+            a deferred load first, so this is the right entry point for lazy
+            platforms; callers should not read ``_entries`` directly.
         """
         if name not in self._entries:
             self._resolve(name)
@@ -420,10 +370,10 @@ class PlatformRegistry:
     def ensure_loaded(self, name: str) -> None:
         """Promote a deferred platform to a concrete entry, importing its module.
 
-        A synchronous, explicit form of the promotion that :meth:`get` performs
-        implicitly.  Exists so async callers can run the (potentially slow)
-        vendor SDK import in a worker thread via ``asyncio.to_thread`` before
-        touching the registry on the event loop.
+        The synchronous, explicit counterpart of the implicit promotion
+        :meth:`get` performs.  Exists so async callers can run the (potentially
+        slow) vendor SDK import in a worker thread via ``asyncio.to_thread``
+        before touching the registry from the event loop.
 
         Args:
             name: Platform name to promote.  Unknown or already-concrete names
@@ -440,7 +390,7 @@ class PlatformRegistry:
                 result is the complete platform surface.  When False, return
                 only concrete entries; combine with :meth:`pending_labels` to
                 still render a complete, import-free listing (the startup and
-                per-connection status paths do exactly that).
+                per-connection status paths do this).
 
         Returns:
             Every concrete entry, in registration order.  A fresh list is
@@ -453,9 +403,9 @@ class PlatformRegistry:
     def pending_labels(self) -> dict[str, str]:
         """Return display labels for platforms still deferred (not imported).
 
-        Status listings merge this with a no-resolve :meth:`all_entries` so
-        the adapter panel shows every known platform without paying the
-        vendor SDK import cost for unconfigured ones.
+        Status listings merge these labels with a no-resolve
+        :meth:`all_entries` so the adapter panel shows every known platform
+        without paying the vendor SDK import cost for unconfigured ones.
 
         Returns:
             A fresh ``{name: label}`` mapping, in deferred registration order.
@@ -467,8 +417,8 @@ class PlatformRegistry:
 
         Deferred loaders only ever exist for built-in platforms (they are
         created by :func:`encre.gateway.platforms.discover_platforms`), so a
-        plugin entry is always concrete by the time it can be observed and
-        no resolution is needed -- resolving here would import every pending
+        plugin entry is always concrete by the time it can be observed and no
+        resolution is needed -- resolving here would import every pending
         vendor SDK for nothing.
 
         Args: none.
@@ -481,9 +431,9 @@ class PlatformRegistry:
     def is_registered(self, name: str) -> bool:
         """Check if a platform is registered (including deferred).
 
-        Unlike :meth:`get`, this does not trigger a load, which makes it safe
-        for a caller that only wants to know whether a platform is available
-        without paying the SDK import cost.
+        Unlike :meth:`get`, this never triggers a load, so it is safe for a
+        caller that only wants to know whether a platform is available without
+        paying the SDK import cost.
 
         Args:
             name: Platform name.
@@ -500,8 +450,8 @@ class PlatformRegistry:
 
         Runs the full admission chain in order: lookup -> dependency check ->
         config validation -> factory call.  Every stage logs its own reason and
-        returns ``None`` so the runner can skip a platform and continue with
-        the rest instead of aborting the whole gateway.
+        returns ``None`` so the runner skips the platform and continues rather
+        than aborting the whole gateway.
 
         Returns None if:
         - No entry registered for the name
@@ -520,7 +470,7 @@ class PlatformRegistry:
             ``check_fn`` is called without exception protection, unlike
             ``validate_config`` and the factory.  A raising ``check_fn``
             propagates to the caller, which is deliberate: a dependency probe
-            must be cheap and deterministic, so an exception means a broken
+            must be cheap and deterministic, so an exception indicates a broken
             entry rather than a transient platform problem.
         """
         if name not in self._entries:
@@ -554,5 +504,5 @@ class PlatformRegistry:
             return None
 
 
-# Module-level singleton
+# Process-wide singleton shared by all gateway consumers.
 platform_registry = PlatformRegistry()

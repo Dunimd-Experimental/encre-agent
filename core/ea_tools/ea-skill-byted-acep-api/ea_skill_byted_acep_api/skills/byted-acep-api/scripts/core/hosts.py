@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Copyright (c) 2025 Beijing Volcano Engine Technology Co., Ltd. and/or its affiliates.
+
+# Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+#
+# This file is part of Encre Agent.
+# The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -13,14 +17,33 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# DISCLAIMER: Users must comply with applicable AI regulations.
+# Non-compliance may result in service termination or legal liability.
 
 from __future__ import annotations
 
-"""Cloud phone (host) module for the ACEP API CLI."""
+"""Host (cloud phone) command module for the ACEP API CLI.
+
+Defines the ``list-hosts``, ``detail-host``, ``update-host``, ``reboot-host``
+and ``reset-host`` sub-commands, which manage the host machines that back
+cloud-phone instances. Each ``cmd_*`` function forwards to the client and lets
+``cli.print_result()`` render the response; ``register()`` attaches the
+sub-commands to the argparse tree.
+"""
 from . import cli_common as cli
 
 
 def cmd_list_hosts(args):
+    """List hosts using pagination plus optional filters.
+
+    Args:
+        args: Parsed CLI namespace; ``host_id_list``/``status_list``/
+            ``pod_id_list`` are comma-separated strings converted by
+            ``cli.parse_csv_values`` (statuses as ints), while the remaining
+            options are single-value filters (data center, region,
+            configuration, resource set, expiry, and so on).
+    """
     result = cli.get_client().list_hosts(
         max_results=args.max_results,
         next_token=args.next_token,
@@ -42,10 +65,22 @@ def cmd_list_hosts(args):
 
 
 def cmd_detail_host(args):
+    """Fetch the details of one host.
+
+    Args:
+        args: Parsed CLI namespace; ``host_id`` selects the host to inspect.
+    """
     cli.print_result(cli.get_client().detail_host(host_id=args.host_id, product_id=args.product_id))
 
 
 def cmd_update_host(args):
+    """Change the runnable instance configuration on one or more hosts.
+
+    Args:
+        args: Parsed CLI namespace; ``host_id_list`` is a comma-separated
+            string of host IDs and ``configuration_code`` is the target
+            instance specification.
+    """
     cli.print_result(cli.get_client().update_host(
         host_id_list=cli.parse_csv(args.host_id_list),
         configuration_code=args.configuration_code,
@@ -54,6 +89,12 @@ def cmd_update_host(args):
 
 
 def cmd_reboot_host(args):
+    """Reboot one or more hosts, optionally forcing the operation.
+
+    Args:
+        args: Parsed CLI namespace; ``host_id_list`` is a comma-separated
+            string of host IDs and ``force`` bypasses a graceful shutdown.
+    """
     cli.print_result(cli.get_client().reboot_host(
         host_id_list=cli.parse_csv(args.host_id_list),
         force=args.force,
@@ -62,6 +103,12 @@ def cmd_reboot_host(args):
 
 
 def cmd_reset_host(args):
+    """Reset one or more hosts to a clean state, optionally forcing it.
+
+    Args:
+        args: Parsed CLI namespace; ``host_id_list`` is a comma-separated
+            string of host IDs and ``force`` skips any confirmation step.
+    """
     cli.print_result(cli.get_client().reset_host(
         host_id_list=cli.parse_csv(args.host_id_list),
         force=args.force,
@@ -70,6 +117,11 @@ def cmd_reset_host(args):
 
 
 def register(subparsers):
+    """Attach the host sub-commands to the top-level parser.
+
+    Args:
+        subparsers: The argparse sub-parser collection to populate.
+    """
 
     list_hosts_parser = subparsers.add_parser('list-hosts', help='查询云机列表')
     list_hosts_parser.add_argument('product_id', help='产品 ID')

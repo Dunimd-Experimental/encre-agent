@@ -20,31 +20,23 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-"""Control surface mixin: plan mode, permissions, commands, reviews.
+"""Control surface mixin: modes, permissions, commands, reviews.
 
 Holds the external control API of :class:`~encre.loop.runner.EncreLoop` --
 everything the desktop UI / protocol handlers drive: mode transitions,
-plan proposals, permission & question resolution, active slash commands,
-tool-set selection, and spec/plan review persistence.  Method bodies are
-unchanged from the original monolith; they were moved verbatim.
+permission & question resolution, active slash commands, tool-set
+selection, and spec review persistence.
 """
 
 import asyncio
 import os
-import time
-from collections.abc import AsyncGenerator
+from pathlib import Path
 from typing import Any
 
-from encre.context_compiler import compile_steering_messages
 from encre.logging_config import get_logger
+from encre.loop.stability import BACKGROUND_PRIORITY, INTERACTIVE_PRIORITY
 from encre.loop.state import LoopState as LoopRunState
-from encre.loop.state import LoopTransitionError
-from encre.utils.types import (
-    AgentEvent,
-    PlanModeChanged,
-    PlanProposal,
-    create_plan_review_data,
-)
+from encre.utils.types import GoalModeChanged, create_review_data
 
 logger = get_logger(__name__)
 
@@ -62,45 +54,85 @@ def _plugin_hosts_for(reg: Any) -> list:
 
 
 class LoopControlMixin:
-    """Plan-mode, permission, command, and review control surface for the agent loop.
+    """Mode, permission, command, and review control surface for the agent loop.
 
     This mixin exposes the external API that the desktop UI and protocol
     handlers drive.  It bridges to three internal managers:
 
-    - :attr:`_plan_mode` -- owns plan-mode state machine (normal / plan /
-      spec), intercepts write-class tools as :class:`~encre.utils.types.PlanProposal`
-      events, and gates permission/question waits.
+    - :attr:`_mode_mgr` -- owns the mode state machine (normal / goal /
+      spec), the standing goal, and permission/question waits.
     - :attr:`_cmd_mgr` -- tracks the active slash command and its prompt.
     - :attr:`spec_engine` -- parses specification outputs and persists
-      plan/spec review artifacts (``plan.md``, ``steps.md``, ``checklist.md``)
-      to disk.
+      spec review artifacts to disk.
 
     Mode transitions are atomic through :meth:`set_mode`: changing mode
     recalculates the active tool set so the model always sees the right
-    tools for the current workflow.  Plan proposals yield
-    ``AgentEvent`` streams (``__plan_review__`` / ``__spec_data__``) that
-    the renderer displays as inline diffs with accept/reject buttons.
+    tools for the current workflow.  Review submissions yield
+    ``AgentEvent`` streams (``__review__`` / ``__spec_data__``) that
+    the renderer displays as review cards.
     """
 
-    # ── PlanModeManager bridge properties ──────────────────────────
+    # ── ModeManager bridge properties ──────────────────────────
     # External code (executor.py, _run_impl inline sites) accesses
-    # these plan-mode attributes directly on EncreLoop.  The properties
-    # forward to PlanModeManager so the old access patterns still work.
+    # these attributes directly on EncreLoop.  The properties forward to
+    # ModeManager so the old access patterns still work.
 
-    # --- Loop runtime state & steering inbox --------------------------------
+    # --- Pending user messages (single queue) --------------------------------
 
-    #: Upper bound on queued steering messages; beyond this, new enqueues
-    #: are rejected (the UI surfaces the rejection) instead of silently
-    #: growing an unbounded buffer.
-    _STEERING_INBOX_MAX = 100
+    #: Source tags classified as interactive steering; everything else
+    #: (automation backlogs, queued prompts) is treated as background and
+    #: drains after interactive messages (priority first, then FIFO).
+    _INTERACTIVE_SOURCES = frozenset({"steering"})
+
+    def enqueue_user_message(
+        self,
+        text: str,
+        source: str = "steering",
+        priority: int | None = None,
+    ) -> bool:
+        """Queue a mid-run user message -- the single pending-message path.
+
+        Bridges into the steer queue
+        (:class:`encre.loop.stability.SteerQueue`, owned by the wiring
+        mixin), which drains before every model call with interactive
+        messages ordered ahead of background backlogs (priority, then
+        FIFO).  Interactive sources default to ``INTERACTIVE_PRIORITY``;
+        everything else to ``BACKGROUND_PRIORITY``, unless an explicit
+        *priority* is supplied.  Every enqueue is recorded on the session
+        state ledger (``inbox_enqueue``).
+
+        Args:
+            text: The user message text.
+            source: Free-form origin tag (e.g. ``"steering"``, ``"queued"``).
+            priority: Optional explicit drain priority (lower = earlier).
+
+        Returns:
+            ``True`` when queued; ``False`` for empty text.
+        """
+        if not text or not text.strip():
+            return False
+        tag = source or "steering"
+        if priority is None:
+            priority = (
+                INTERACTIVE_PRIORITY
+                if tag in self._INTERACTIVE_SOURCES
+                else BACKGROUND_PRIORITY
+            )
+        self._steer_queue.push(text, priority=priority)
+        self._state_mgr.record("inbox_enqueue", {"source": tag, "preview": text[:200]})
+        logger.info(
+            "[inbox] queued message from %s (priority=%d): %s",
+            tag, priority, text[:80],
+        )
+        return True
 
     def _transition_loop(self, new_state: LoopRunState, payload: Any = None) -> None:
-        """Move the loop runtime state machine, logging illegal transitions.
+        """Move the loop runtime state machine through the state write entry.
 
         The state machine (:class:`~encre.loop.state.LoopStateMachine`) is
-        created by the wiring mixin; bookkeeping must never crash the agent
-        loop, so a rejected transition is logged and dropped here instead of
-        being propagated to the caller.
+        created by the wiring mixin and bound to StateManager; bookkeeping must
+        never crash the agent loop, so a rejected transition is logged and
+        dropped there instead of being propagated to the caller.
 
         Args:
             new_state: Target runtime state (idle/running/waiting_*/...).
@@ -109,106 +141,7 @@ class LoopControlMixin:
         Returns:
             None.
         """
-        sm = getattr(self, "_loop_sm", None)
-        if sm is None:
-            return
-        try:
-            sm.transition(new_state, payload)
-        except LoopTransitionError as exc:
-            logger.warning("[loop-state] %s", exc)
-
-    def enqueue_user_message(self, text: str, source: str = "steering") -> bool:
-        """Queue a mid-run user (steering) message -- thread-safe.
-
-        Callable from the UI / protocol thread while the loop is busy.  The
-        message is drained at the next turn boundary or tool-execution
-        boundary (:meth:`drain_pending_messages`) and injected into the
-        prompt context as a user message labelled with its source.  Every
-        enqueue is recorded on the loop event stream (``inbox_enqueue``).
-
-        Args:
-            text: The user message text.
-            source: Free-form origin tag (e.g. ``"steering"``, ``"queued"``).
-
-        Returns:
-            ``True`` when queued; ``False`` for empty text or when the
-            bounded inbox is full.
-        """
-        if not text or not text.strip():
-            return False
-        tag = source or "steering"
-        with self._steering_inbox_lock:
-            if len(self._steering_inbox) >= self._STEERING_INBOX_MAX:
-                logger.warning("[inbox] steering inbox full -- dropping message")
-                return False
-            self._steering_inbox.append({
-                "text": text,
-                "source": tag,
-                "ts": time.time(),
-            })
-        sm = getattr(self, "_loop_sm", None)
-        if sm is not None:
-            sm.record("inbox_enqueue", {"source": tag, "preview": text[:200]})
-        logger.info("[inbox] queued steering message from %s: %s", tag, text[:80])
-        return True
-
-    def drain_pending_messages(self) -> list[dict[str, Any]]:
-        """Atomically drain all queued steering messages.
-
-        Every drain is recorded on the loop event stream (``inbox_drain``).
-
-        Returns:
-            The queued messages (each a dict with ``text``/``source``/``ts``)
-            in arrival order; empty when nothing is pending.
-        """
-        with self._steering_inbox_lock:
-            if not self._steering_inbox:
-                return []
-            items: list[dict[str, Any]] = list(self._steering_inbox)
-            self._steering_inbox.clear()
-        sm = getattr(self, "_loop_sm", None)
-        if sm is not None:
-            sm.record("inbox_drain", {
-                "count": len(items),
-                "sources": sorted({str(m.get("source", "")) for m in items}),
-            })
-        return items
-
-    def _inject_drained_messages(self, t: Any = None) -> int:
-        """Drain steering messages and inject them as user messages.
-
-        Format and token budget are owned by the context compiler
-        (:func:`encre.context_compiler.compile_steering_messages`): it
-        renders the canonical ``[steering|<source>] <text>`` content and
-        truncates an overflowing batch to the steering budget.  This
-        method only transports the compiled contents: a session-level
-        synthetic user message (the same shape the end-of-turn grace
-        message uses, so it flows into the next refreshed context) and,
-        when a live turn context is supplied, an appended ``role: user``
-        backend entry (the same shape the /steer injection in the model
-        phase uses).
-
-        Args:
-            t: Optional live :class:`~encre.loop.turn_ctx.TurnContext`; when
-                given, the messages are also appended to its backend list.
-
-        Returns:
-            The number of injected messages.
-        """
-        items = self.drain_pending_messages()
-        contents = compile_steering_messages(items)
-        injected = 0
-        for _item, content in zip(items, contents, strict=False):
-            if not content:
-                continue
-            self.session.add_message("user", content, is_synthetic=True)
-            backend = getattr(t, "backend_messages", None)
-            if isinstance(backend, list):
-                backend.append({"role": "user", "content": content})
-            injected += 1
-        if injected:
-            logger.info("[inbox] injected %d steering message(s)", injected)
-        return injected
+        self._state_mgr.transition(new_state, payload)
 
     # --- Tool stop ----------------------------------------------------------
 
@@ -226,102 +159,67 @@ class LoopControlMixin:
 
     @property
     def _permission_event(self) -> asyncio.Event | None:
-        """Expose the plan-mode permission event (read accessor)."""
-        return self._plan_mode._permission_event
+        """Expose the permission event (read accessor)."""
+        return self._mode_mgr._permission_event
 
     @_permission_event.setter
     def _permission_event(self, value: asyncio.Event | None) -> None:
-        """Expose the plan-mode permission event (write accessor)."""
-        self._plan_mode._permission_event = value
+        """Expose the permission event (write accessor)."""
+        self._mode_mgr._permission_event = value
 
     @property
     def _permission_decision(self) -> bool:
-        """Expose the plan-mode permission decision (read accessor)."""
-        return self._plan_mode._permission_decision
+        """Expose the permission decision (read accessor)."""
+        return self._mode_mgr._permission_decision
 
     @_permission_decision.setter
     def _permission_decision(self, value: bool) -> None:
-        """Expose the plan-mode permission decision (write accessor)."""
-        self._plan_mode._permission_decision = value
+        """Expose the permission decision (write accessor)."""
+        self._mode_mgr._permission_decision = value
 
     @property
     def _pending_tool_name(self) -> str:
-        """Expose the tool name awaiting plan-mode approval (read accessor)."""
-        return self._plan_mode._pending_tool_name
+        """Expose the tool name awaiting approval (read accessor)."""
+        return self._mode_mgr._pending_tool_name
 
     @_pending_tool_name.setter
     def _pending_tool_name(self, value: str) -> None:
-        """Expose the tool name awaiting plan-mode approval (write accessor)."""
-        self._plan_mode._pending_tool_name = value
+        """Expose the tool name awaiting approval (write accessor)."""
+        self._mode_mgr._pending_tool_name = value
 
     @property
-    def _plan_decision(self) -> bool:
-        """Expose the plan approval decision (read accessor)."""
-        return self._plan_mode._plan_decision
+    def mode_gate_released(self) -> bool:
+        """True while an approved goal authorises writes without a spec gate.
+        Lives on the shared state manager because both the loop and the
+        protocol layer read it."""
+        return bool(getattr(self._state_mgr, "mode_gate_released", False))
 
-    @_plan_decision.setter
-    def _plan_decision(self, value: bool) -> None:
-        """Expose the plan approval decision (write accessor)."""
-        self._plan_mode._plan_decision = value
-
-    @property
-    def _plan_decision_timed_out(self) -> bool:
-        """Expose whether the last plan decision wait timed out (read accessor)."""
-        return self._plan_mode._plan_decision_timed_out
-
-    @property
-    def _plan_event(self) -> asyncio.Event | None:
-        """Expose the plan-mode await event (read accessor)."""
-        return self._plan_mode._plan_event
-
-    @_plan_event.setter
-    def _plan_event(self, value: asyncio.Event | None) -> None:
-        """Expose the plan-mode await event (write accessor)."""
-        self._plan_mode._plan_event = value
-
-    @property
-    def _plan_proposals(self) -> dict[str, dict[str, Any]]:
-        """Expose the pending plan proposals map (read accessor)."""
-        return self._plan_mode._plan_proposals
-
-    @_plan_proposals.setter
-    def _plan_proposals(self, value: dict[str, dict[str, Any]]) -> None:
-        """Expose the pending plan proposals map (write accessor)."""
-        self._plan_mode._plan_proposals = value
-
-    @property
-    def plan_gate_released(self) -> bool:
-        """True while an approved plan authorises writes without a per-write
-        proposal.  Lives on the shared state manager because both the loop and
-        :class:`PlanModeManager` read it."""
-        return bool(getattr(self._state_mgr, "plan_gate_released", False))
-
-    @plan_gate_released.setter
-    def plan_gate_released(self, value: bool) -> None:
-        self._state_mgr.plan_gate_released = bool(value)
+    @mode_gate_released.setter
+    def mode_gate_released(self, value: bool) -> None:
+        self._state_mgr.mode_gate_released = bool(value)
 
     @property
     def _question_event(self) -> asyncio.Event | None:
         """Expose the question/answer await event (read accessor)."""
-        return self._plan_mode._question_event
+        return self._mode_mgr._question_event
 
     @_question_event.setter
     def _question_event(self, value: asyncio.Event | None) -> None:
         """Expose the question/answer await event (write accessor)."""
-        self._plan_mode._question_event = value
+        self._mode_mgr._question_event = value
 
     @property
     def _question_answers(self) -> str | list[str]:
         """Expose the accumulated question answers text (read accessor)."""
-        return self._plan_mode._question_answers
+        return self._mode_mgr._question_answers
 
     @_question_answers.setter
     def _question_answers(self, value: str | list[str]) -> None:
         """Expose the accumulated question answers text (write accessor)."""
-        self._plan_mode._question_answers = value
+        self._mode_mgr._question_answers = value
 
     async def _wait_for_permission_decision(self, tool_name: str) -> bool:
-        """Forward a permission wait to the plan-mode manager.
+        """Forward a permission wait to the mode manager.
 
         The loop runtime state moves to ``waiting_permission`` for the
         duration of the wait and back to ``running`` once the decision (or a
@@ -335,7 +233,7 @@ class LoopControlMixin:
         """
         self._transition_loop(LoopRunState.WAITING_PERMISSION, {"tool": tool_name})
         try:
-            return await self._plan_mode.wait_for_permission_decision(tool_name)
+            return await self._mode_mgr.wait_for_permission_decision(tool_name)
         finally:
             self._transition_loop(LoopRunState.RUNNING, {"tool": tool_name})
 
@@ -343,7 +241,7 @@ class LoopControlMixin:
         """Run the full permission request cycle with state tracking.
 
         This is the entry point the tool phases call (it wraps
-        ``PlanModeManager.request_permission``: setup, wait, teardown).  The
+        ``ModeManager.request_permission``: setup, wait, teardown).  The
         state machine records the ``waiting_permission`` window so a crash
         mid-wait is visible in the persisted event stream and can be
         recovered on restart.
@@ -366,7 +264,7 @@ class LoopControlMixin:
                 return False
             if verdict == "allow":
                 return True
-            return await self._plan_mode.request_permission(tool_name)
+            return await self._mode_mgr.request_permission(tool_name)
         finally:
             self._transition_loop(LoopRunState.RUNNING, {"tool": tool_name})
 
@@ -379,7 +277,9 @@ class LoopControlMixin:
         there are no policies or all of them passed.  Never raises.
         """
         try:
-            from encre.kernel.services import shared_plugin_registry_raw as _get_shared_plugin_registry_raw
+            from encre.kernel.services import (
+                shared_plugin_registry_raw as _get_shared_plugin_registry_raw,
+            )
             reg = _get_shared_plugin_registry_raw()
         except Exception:
             return "abstain"
@@ -408,7 +308,7 @@ class LoopControlMixin:
         Returns:
             None.
         """
-        self._plan_mode.resolve_permission(decision, remember)
+        self._mode_mgr.resolve_permission(decision, remember)
 
     def resolve_question(self, answers: str | list[str]) -> None:
         """Submit answers to a pending question/answer request.
@@ -420,40 +320,32 @@ class LoopControlMixin:
         Returns:
             None.
         """
-        self._plan_mode.resolve_question(answers)
+        self._mode_mgr.resolve_question(answers)
 
-    # --- Plan mode API ------------------------------------------------------
+    # --- Mode API -----------------------------------------------------------
     #
-    # Plan mode intercepts write-class tools and turns them into
-    # ``PlanProposal`` events that the desktop UI renders as inline
-    # diffs / previews with explicit accept / reject buttons.  This
-    # makes the agent a true "plan first" workflow: it proposes the
-    # change, the user inspects it, and only then does the tool run.
-    #
-    # The three modes -- ``""`` (normal), ``"plan"``, ``"spec"`` -- are
-    # all funnelled through :meth:`set_mode`, the single transition
-    # entry point, so ``config.slash_command_mode`` (string),
-    # ``session.metadata`` mirror, and the derived
-    # ``plan_mode_active`` flag can never disagree.  ``plan_mode_active``
-    # is ``True`` only for ``"plan"``; ``"spec"`` is a separate strict
-    # mode that does NOT intercept write tools (it enforces its own
-    # approval gate via ``self.spec_engine`` instead).
+    # The three modes -- ``""`` (normal), ``"goal"``, ``"spec"`` -- are all
+    # funnelled through :meth:`set_mode`, the single transition entry point,
+    # so ``config.slash_command_mode`` (string), the ``session.metadata``
+    # mirror, and the derived ``goal_mode_active`` flag can never disagree.
+    # ``goal_mode_active`` is ``True`` only for ``"goal"``; ``"spec"`` is a
+    # separate strict mode that gates write tools via ``self.spec_engine``.
 
     @property
-    def plan_mode_active(self) -> bool:
-        """Report whether the loop is currently in plan mode (read accessor)."""
-        return self._plan_mode.plan_mode_active
+    def goal_mode_active(self) -> bool:
+        """Report whether the loop is currently in goal mode (read accessor)."""
+        return self._mode_mgr.goal_mode_active
 
     @property
     def permission_pending(self) -> bool:
         """Report whether a tool-permission request is awaiting a decision."""
-        return self._plan_mode.permission_pending
+        return self._mode_mgr.permission_pending
 
     # --- Tool set name -------------------------------------------------------
 
     @property
     def tool_set_name(self) -> str:
-        """Active tool set name (e.g. ``"default"``, ``"coding"``, ``"plan"``).
+        """Active tool set name (e.g. ``"default"``, ``"coding"``, ``"goal"``).
 
         Changing this value resets the tool payload cache so the next
         API call uses the new tool set.
@@ -468,7 +360,7 @@ class LoopControlMixin:
         """Map the current mode + detected intents to a tool set name.
 
         Base tool set comes from ``config.slash_command_mode`` (restricted in
-        plan/spec), then expands to the intent-matched sets so the model can
+        goal/spec), then expands to the intent-matched sets so the model can
         reach advanced tools (lsp, git, test_run, notebook, chart, ...)
         without first calling ``manage(discover)``.  This fixes the structural
         gap where browser/computer/docker etc. were only reachable through the
@@ -494,38 +386,41 @@ class LoopControlMixin:
         """Transition the loop to a new command mode atomically.
 
         Args:
-            mode: One of ``""`` (normal), ``"plan"`` or ``"spec"``.
+            mode: One of ``""`` (normal), ``"goal"`` or ``"spec"``.
 
         Returns:
             None.
         """
-        self._plan_mode.set_mode(mode)
+        self._mode_mgr.set_mode(mode)
+        # A new mode starts with a clean drive fingerprint.
+        self._auto_drive_sig = None
+        self._auto_drive_sigs = None
         # Sync tool set when mode changes
         self._tool_set_name = self._resolve_tool_set_for_mode()
-        # Lazy plugins may listen for mode switches (``mode_changed:plan``).
+        # Lazy plugins may listen for mode switches (``mode_changed:goal``).
         self._emit_plugin_event(f"mode_changed:{mode or 'normal'}")
 
-    def enter_plan_mode(self, reason: str = "") -> PlanModeChanged:
-        """Enter plan mode, returning a ``PlanModeChanged`` event.
+    def enter_goal_mode(self, reason: str = "") -> GoalModeChanged:
+        """Enter goal mode, returning a ``GoalModeChanged`` event.
 
         Args:
-            reason: Optional human-readable reason for entering plan mode.
+            reason: Optional human-readable reason for entering goal mode.
 
         Returns:
-            The emitted :class:`~encre.utils.types.PlanModeChanged` event.
+            The emitted :class:`~encre.utils.types.GoalModeChanged` event.
         """
-        return self._plan_mode.enter_plan_mode(reason)
+        return self._mode_mgr.enter_goal_mode(reason)
 
-    def exit_plan_mode(self, reason: str = "") -> PlanModeChanged:
-        """Exit plan mode, returning a ``PlanModeChanged`` event.
+    def exit_goal_mode(self, reason: str = "") -> GoalModeChanged:
+        """Exit goal mode, returning a ``GoalModeChanged`` event.
 
         Args:
-            reason: Optional human-readable reason for exiting plan mode.
+            reason: Optional human-readable reason for exiting goal mode.
 
         Returns:
-            The emitted :class:`~encre.utils.types.PlanModeChanged` event.
+            The emitted :class:`~encre.utils.types.GoalModeChanged` event.
         """
-        return self._plan_mode.exit_plan_mode(reason)
+        return self._mode_mgr.exit_goal_mode(reason)
 
     # --- Active command API --------------------------------------------------
     # Delegates to :class:`CommandManager`.
@@ -558,80 +453,11 @@ class LoopControlMixin:
         """Expose the name of the currently active slash command."""
         return self._cmd_mgr.active_command_name
 
-    def approve_plan(self, proposal_id: str = "") -> None:
-        """Approve a pending plan proposal (or the only proposal if omitted).
-
-        Args:
-            proposal_id: The proposal to approve; defaults to the pending one.
-
-        Returns:
-            None.
-        """
-        self._plan_mode.approve_plan(proposal_id)
-
-    def reject_plan(self, proposal_id: str = "") -> None:
-        """Reject a pending plan proposal (or the only proposal if omitted).
-
-        Args:
-            proposal_id: The proposal to reject; defaults to the pending one.
-
-        Returns:
-            None.
-        """
-        self._plan_mode.reject_plan(proposal_id)
-
-    def get_pending_proposals(self) -> list[dict[str, Any]]:
-        """Return the list of plan proposals still awaiting a decision.
-
-        Returns:
-            A list of proposal dictionaries from the plan-mode manager.
-        """
-        return self._plan_mode.get_pending_proposals()
-
-    def _build_plan_proposal(
-        self,
-        proposal_id: str,
-        tool_call_id: str,
-        tool_name: str,
-        tool_args: dict[str, Any],
-    ) -> PlanProposal | None:
-        """Build a plan proposal for an intercepted write-class tool call.
-
-        Args:
-            proposal_id: Unique id for the proposal.
-            tool_call_id: The originating tool-call id.
-            tool_name: The intercepted tool name.
-            tool_args: The tool arguments (the change to preview).
-
-        Returns:
-            A :class:`~encre.utils.types.PlanProposal`, or ``None`` when the
-            plan-mode manager declines to build one.
-        """
-        return self._plan_mode.build_plan_proposal(
-            proposal_id, tool_call_id, tool_name, tool_args,
-        )
-
-    async def _await_plan_decision(
-        self,
-        proposal: PlanProposal,
-        timeout: float = 300.0,
-    ) -> bool:
-        """Wait for the user to approve or reject a plan proposal.
-
-        Args:
-            proposal: The proposal awaiting a decision.
-            timeout: Maximum seconds to wait before giving up.
-
-        Returns:
-            ``True`` if approved, ``False`` on rejection or timeout.
-        """
-        return await self._plan_mode.await_plan_decision(proposal, timeout)
-
     def _get_review_dir(self, mode: str, review_id: str) -> str:
-        """Resolve the directory for a plan/spec review's 3 output files.
+        """Resolve the directory for a spec review's 3 output files.
 
         Workspace mode: ``{workspace}/.encre/{mode}/{review_id}/``
-        Normal mode: ``~/.dunimd/encre/session/{session_id}/{mode}/{review_id}/``
+        Normal mode: ``<data_root>/session/{session_id}/{mode}/{review_id}/``
 
         Inside the directory: plan.md, steps.md, checklist.md
         """
@@ -639,16 +465,15 @@ class LoopControlMixin:
         _channel = self.session.metadata.get("channel", "")
         if _workspace and _channel == "iwork":
             return os.path.join(_workspace, ".encre", mode, review_id)
-        from encre.config import get_data_dir
-        return os.path.join(
-            str(get_data_dir()), "session",
-            self.session.id or "default", mode, review_id,
+        from encre.paths import get_data_dir
+        return str(
+            get_data_dir("session", self.session.id or "default", mode, review_id)
         )
 
     # ── Review submission (submit_review tool) ──────────────────────────
 
     def _build_review_from_args(self, args: dict, mode: str, call_id: str = ""):
-        """Validate ``submit_review`` args into a persisted PlanReviewData.
+        """Validate ``submit_review`` args into a persisted ReviewData.
 
         Artifact paths are chosen by the model; only files that exist on
         disk make it onto the card.  The record is appended to
@@ -663,7 +488,6 @@ class LoopControlMixin:
         import os
         import uuid as _uuid
 
-        from encre.utils.types import create_plan_review_data
 
         files_raw = args.get("files") or []
         if isinstance(files_raw, str):
@@ -675,7 +499,10 @@ class LoopControlMixin:
         workspace = self.session.metadata.get("workspace", "") or ""
         resolved: list[dict[str, str]] = []
         for entry in files_raw if isinstance(files_raw, list) else []:
-            path = str(entry.get("path", "")).strip() if isinstance(entry, dict) else str(entry).strip()
+            path = (
+                str(entry.get("path", "")).strip()
+                if isinstance(entry, dict) else str(entry).strip()
+            )
             if not path:
                 continue
             if not os.path.isabs(path) and workspace:
@@ -693,7 +520,7 @@ class LoopControlMixin:
         summary = str(args.get("summary", "")).strip()
         review_id = _uuid.uuid4().hex[:12]
         dir_path = self._get_review_dir(mode, review_id)
-        review = create_plan_review_data(
+        review = create_review_data(
             review_id=review_id,
             content=summary,
             file_path=resolved[0]["path"],
@@ -709,21 +536,19 @@ class LoopControlMixin:
         self._current_review = review
 
         if mode == "spec" and self.spec_engine is not None:
+            # A spec is a five-file package already on disk.  Register each
+            # submitted file into the engine by its relative name so approval
+            # gates on the real artifacts, and mark the package in review.
             try:
-                texts = []
-                for f in resolved:
-                    try:
-                        with open(f["path"], encoding="utf-8") as fh:
-                            texts.append(fh.read())
-                    except OSError:
-                        continue
-                if texts:
-                    doc = self.spec_engine.parse_spec(
-                        title=summary[:80] or "Specification",
-                        llm_output="\n\n".join(texts),
-                    )
-                    from encre.modes.spec.engine import SpecStatus as _SpecStatus
-                    doc.status = _SpecStatus.REVIEW
+                from encre.modes.spec.engine import SPEC_FILES as _SPEC_FILES
+                root = self._spec_root()
+                pkg = self.spec_engine.begin(summary[:80] or "Specification", root=root)
+                for rel in _SPEC_FILES:
+                    abs_path = str(Path(root) / pkg.dir_name / rel) if root else ""
+                    if abs_path and Path(abs_path).is_file():
+                        self.spec_engine.set_file(
+                            rel, Path(abs_path).read_text(encoding="utf-8"))
+                self.spec_engine.submit_for_review()
             except Exception as e:
                 logger.warning("[review] spec engine registration failed: %s", e)
         return review
@@ -763,16 +588,21 @@ class LoopControlMixin:
             ]
             content = str(record.get("content") or "").strip()
             title = content.splitlines()[0] if content else ""
-            sections = None
+            # The live todo list is the model's own task tracker; a spec
+            # package additionally carries a tasks.md checklist we can derive
+            # items from when the todo list is empty.
+            live_items = getattr(self.session, "plan_items", None)
+            spec_items = None
             if mode == "spec":
                 current = getattr(self.spec_engine, "current_spec", None)
-                sections = getattr(current, "sections", None)
-            self._plan_mode.activate_goal(
+                if current is not None:
+                    spec_items = current.to_plan_items()
+            self._mode_mgr.activate_goal(
                 kind=mode,
                 title=title or f"{mode} goal",
                 files=files,
-                plan_items=getattr(self.session, "plan_items", None),
-                spec_sections=sections,
+                plan_items=live_items,
+                spec_sections=spec_items,
             )
         except Exception:
             logger.warning("[goal] activation from review failed", exc_info=True)
@@ -811,20 +641,20 @@ class LoopControlMixin:
                     self.spec_engine.approve()
                 except Exception:
                     logger.debug("[review] spec approve failed", exc_info=True)
-            elif mode == "plan":
-                # Approval releases the per-write gate but keeps the session
-                # IN plan mode: the plan is a promise to do the work, and
-                # dropping the mode before the work exists would leave the
-                # user with no indicator of a half-finished task.  The mode
-                # outlives the run; it is left when the standing goal closes
-                # or the user exits the mode.
-                self.plan_gate_released = True
+            elif mode == "goal":
+                # A goal needs no review, but if one is recorded (agent-initiated
+                # goal confirmed by the user) approval releases the per-write
+                # gate while keeping the session IN goal mode so the user still
+                # sees a half-finished task indicator.  The mode outlives the
+                # run; it is left when the standing goal closes or the user
+                # exits the mode.
+                self.mode_gate_released = True
             # An approval is a commitment, not a one-off decision.  The
             # reviewed artifacts become the session's standing goal, and the
             # stop gate keeps driving the run until every checklist item is
             # done -- dropping the mode only when the goal closes or the user
             # leaves the mode by hand.
-            if mode in ("plan", "spec"):
+            if mode in ("goal", "spec"):
                 self._activate_goal_from_review(mode, record)
         else:
             if mode == "spec" and self.spec_engine is not None:
@@ -839,46 +669,3 @@ class LoopControlMixin:
             event.set()
             return True
         return False
-
-    async def _intercept_plan_mode(
-        self,
-        tool_name: str,
-        tool_args: dict[str, Any],
-        tool_call_id: str,
-        _client_id: str,
-    ) -> AsyncGenerator[AgentEvent, None]:
-        """Delegate write-class tool interception to the plan-mode manager.
-
-        Yields the same stream of plan-proposal / preview events that the
-        underlying :class:`~encre.loop_plan_mode.PlanModeManager` produces, so
-        callers can ``async for`` over this method transparently.
-
-        Args:
-            tool_name: The intercepted tool name.
-            tool_args: The intercepted tool arguments.
-            tool_call_id: The originating tool-call id.
-            _client_id: Opaque client-side id forwarded to the manager.
-
-        Yields:
-            :class:`~encre.utils.types.AgentEvent` items from plan mode.
-        """
-        async for event in self._plan_mode.intercept_plan_mode(
-            tool_name, tool_args, tool_call_id, _client_id,
-        ):
-            if isinstance(event, PlanProposal):
-                # The proposal is now shown to the user; the manager awaits
-                # the review decision inside this generator.  Track that
-                # window as the loop's ``waiting_plan_review`` runtime state.
-                self._transition_loop(
-                    LoopRunState.WAITING_PLAN_REVIEW,
-                    {"proposal_id": event.proposal_id, "tool": tool_name},
-                )
-            yield event
-        # The generator finished: the decision resolved (or nothing was
-        # proposed), so the loop is driving the pipeline again.
-        sm = getattr(self, "_loop_sm", None)
-        if sm is not None and sm.state is LoopRunState.WAITING_PLAN_REVIEW:
-            self._transition_loop(
-                LoopRunState.RUNNING,
-                {"tool": tool_name, "phase": "plan_review_done"},
-            )

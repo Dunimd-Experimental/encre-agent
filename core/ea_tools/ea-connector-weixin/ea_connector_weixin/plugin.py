@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,31 +21,29 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-"""Plugin registration for the ea-connector-weixin connector.
-
-This module defines the ``_WeixinConnectorPlugin`` class, which extends
-``EncrePlugin`` to declare its manifest metadata and register the Weixin
-(WeChat) adapter spec through the S8 gateway-adapter surface
-(``context.gateway_adapters.register``) at activation time.
-
-The ``create_plugin`` factory is the entry point called by the plugin
-loader. It returns a fully configured plugin instance without requiring
-the caller to know about the internal ``_WeixinConnectorPlugin`` class.
-"""
-
 from __future__ import annotations
 
-from encre.gateway.config import Platform
-from encre.gateway.platform_registry import GatewayAdapterSpec
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+"""Plugin registration for the ea-connector-weixin connector.
+
+Defines ``_WeixinConnectorPlugin``, an `EncrePlugin` subclass that declares the
+manifest and registers the Weixin (WeChat) adapter spec through the gateway
+adapter surface (`context.gateway_adapters.register`) when the plugin is
+activated.
+
+``create_plugin`` is the factory the plugin loader invokes: it yields a
+configured plugin instance without the caller needing to know about the internal
+``_WeixinConnectorPlugin`` class.
+"""
+
+from encre.pluginapi import EncrePlugin, GatewayAdapterSpec, Platform, PluginManifest, PluginSource
 
 from .weixin import WeixinAdapter, _check_requirements
 
-#: Adapter spec bridged into the platform registry at activation.  Carries
+#: Adapter spec bridged into the platform registry at activation. Carries
 #: ``plugin_name`` for ownership display and teardown filtering; the runner's
 #: ``sync_plugin_adapters`` turns it into a first-class ``PlatformEntry``.
 #: ``ui`` mirrors the desktop renderer's ADAPTER_DEFS entry so the connector
-#: card renders without the renderer knowing about this plugin.
+#: card renders without the renderer needing to know about this plugin.
 WEIXIN_ADAPTER_SPEC = GatewayAdapterSpec(
     name="weixin",
     label="WeChat",
@@ -59,6 +57,20 @@ WEIXIN_ADAPTER_SPEC = GatewayAdapterSpec(
         "desc": "After configuring iLink Bot, connect to WeChat to send and receive messages and auto-reply",
         "docs": "https://www.wechatbot.dev/zh/protocol",
         "qr": True,
+        "auth": {
+            "permissions": [
+                {
+                    "icon": "message-circle",
+                    "labelKey": "connector.permMsg",
+                    "descKey": "connector.permMsgDesc",
+                },
+                {
+                    "icon": "key-round",
+                    "labelKey": "connector.permCfg",
+                    "descKey": "connector.permCfgDesc",
+                },
+            ],
+        },
         "fields": [],
     },
 )
@@ -67,38 +79,37 @@ WEIXIN_ADAPTER_SPEC = GatewayAdapterSpec(
 def create_plugin() -> EncrePlugin:
     """Instantiate and return the Weixin connector plugin.
 
-    The plugin loader calls this factory to obtain a configured
-    ``EncrePlugin`` instance. Wrapping the class in a factory isolates
-    the constructor from import-time side effects and gives the loader
-    a single, stable entry point regardless of how the internal class
-    is structured.
+    The plugin loader calls this factory to obtain a configured `EncrePlugin`
+    instance. Wrapping the class in a factory keeps the constructor away from
+    import-time side effects and gives the loader a single, stable entry point
+    independent of the internal class layout.
 
     Returns:
-        A configured ``_WeixinConnectorPlugin`` instance ready for
-        registration with the Encre Agent plugin system.
+        EncrePlugin: A configured ``_WeixinConnectorPlugin`` instance ready for
+            registration with the Encre Agent plugin system.
     """
     return _WeixinConnectorPlugin()
 
 
 class _WeixinConnectorPlugin(EncrePlugin):
-    """Encre plugin that provides the Weixin (WeChat) gateway connector.
+    """Encre plugin providing the Weixin (WeChat) gateway connector.
 
-    This class is the implementation counterpart to ``create_plugin``.
-    It inherits from ``EncrePlugin`` and supplies:
+    Implementation counterpart to `create_plugin`. It inherits from `EncrePlugin`
+    and supplies:
 
-    * A ``manifest`` (class-level ``PluginManifest``) that describes the
-      plugin's identity, capabilities, dependency graph, and safety
-      classification, including the ``provides_gateways`` declaration and
-      the ``gateways:register`` permission the S8 surface gates on.
-    * An ``on_activate`` hook that registers :data:`WEIXIN_ADAPTER_SPEC`
-      so the gateway runner bridges it into the platform registry.
+    * A ``manifest`` (class-level `PluginManifest`) describing the plugin's
+      identity, capabilities, dependency graph, and safety classification,
+      including the ``provides_gateways`` declaration and the
+      ``gateways:register`` permission the gateway-adapter surface gates on.
+    * An ``on_activate`` hook that registers `WEIXIN_ADAPTER_SPEC` so the
+      gateway runner bridges it into the platform registry.
     """
 
     manifest = PluginManifest(
         name="ea-connector-weixin",
         display_name="WeChat",
         icon="message-circle",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default connector: WeChat (iLink Bot).",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",
@@ -114,13 +125,16 @@ class _WeixinConnectorPlugin(EncrePlugin):
     )
 
     def on_activate(self, context) -> None:
-        """Register the adapter spec through the S8 gateway-adapter surface.
+        """Register the adapter spec through the gateway-adapter surface.
 
-        The gateway runner's ``sync_plugin_adapters`` reads the host
-        accumulator this populates and bridges the spec into the platform
-        registry as a first-class ``PlatformEntry`` (``source="plugin"``).
+        The gateway runner's ``sync_plugin_adapters`` reads the host accumulator
+        populated here and bridges the spec into the platform registry as a
+        first-class ``PlatformEntry`` (``source="plugin"``).
 
         Args:
-            context: The ``PluginContext`` handed over by the registry.
+            context: The `PluginContext` handed over by the registry.
+
+        Returns:
+            None
         """
         context.gateway_adapters.register(WEIXIN_ADAPTER_SPEC)

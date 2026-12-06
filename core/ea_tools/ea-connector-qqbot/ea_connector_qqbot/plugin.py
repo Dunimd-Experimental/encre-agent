@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,23 +21,21 @@
 # DISCLAIMER: Users must comply with applicable AI regulations.
 # Non-compliance may result in service termination or legal liability.
 
-"""Plugin registration for the ea-connector-qqbot connector.
-
-This module defines the ``_QQConnectorPlugin`` class, which extends
-``EncrePlugin`` to declare its manifest metadata and register the QQ Bot
-adapter spec through the S8 gateway-adapter surface
-(``context.gateway_adapters.register``) at activation time.
-
-The ``create_plugin`` factory is the entry point called by the plugin
-loader. It returns a fully configured plugin instance without requiring
-the caller to know about the internal ``_QQConnectorPlugin`` class.
-"""
-
 from __future__ import annotations
 
-from encre.gateway.config import Platform
-from encre.gateway.platform_registry import GatewayAdapterSpec
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+"""Plugin entry point for the ea-connector-qqbot connector.
+
+This module declares the ``_QQConnectorPlugin`` subclass of ``EncrePlugin``.
+The class supplies the manifest metadata the plugin loader uses to describe
+the connector and, at activation time, registers the QQ Bot adapter spec on
+the gateway-adapter surface via ``context.gateway_adapters.register``.
+
+The ``create_plugin`` factory is the symbol the plugin loader invokes to get
+a configured instance. Returning a concrete ``_QQConnectorPlugin`` hides the
+internal class from callers, so the loader only ever needs the factory.
+"""
+
+from encre.pluginapi import EncrePlugin, GatewayAdapterSpec, Platform, PluginManifest, PluginSource
 
 from .adapter import (
     MAX_MESSAGE_LENGTH,
@@ -46,9 +44,10 @@ from .adapter import (
     check_qq_requirements,
 )
 
-#: Adapter spec bridged into the platform registry at activation.  Carries
-#: ``plugin_name`` for ownership display and teardown filtering; the runner's
-#: ``sync_plugin_adapters`` turns it into a first-class ``PlatformEntry``.
+#: Spec handed to the gateway adapter surface during activation. It carries
+#: the adapter factory, requirement/validation callbacks, the environment
+#: variables the connector needs, and the metadata the runner uses for
+#: ownership display and teardown filtering.
 QQ_ADAPTER_SPEC = GatewayAdapterSpec(
     name="qqbot",
     label="QQ Bot",
@@ -65,6 +64,20 @@ QQ_ADAPTER_SPEC = GatewayAdapterSpec(
         "desc": "Connect to the QQ platform to receive and reply to group and private chat messages in real time",
         "docs": "https://bot.q.qq.com/wiki/agent-qqbot/",
         "qr": True,
+        "auth": {
+            "permissions": [
+                {
+                    "icon": "message-circle",
+                    "labelKey": "connector.permMsg",
+                    "descKey": "connector.permMsgDesc",
+                },
+                {
+                    "icon": "key-round",
+                    "labelKey": "connector.permCfg",
+                    "descKey": "connector.permCfgDesc",
+                },
+            ],
+        },
         "fields": [
             {"key": "app_id", "labelKey": "fieldAppId", "type": "text", "placeholderKey": "placeholderAppId"},
             {"key": "client_secret", "labelKey": "fieldClientSecret", "type": "password", "placeholderKey": "placeholderClientSecret"},
@@ -107,7 +120,7 @@ class _QQConnectorPlugin(EncrePlugin):
         name="ea-connector-qqbot",
         display_name="QQ Bot",
         icon="bot",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default connector: QQ Bot.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

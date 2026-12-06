@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -44,7 +44,7 @@ the repo. That is deliberate: translation is a core workflow primitive.
 
 from __future__ import annotations
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_translation.tool import translation_tool
 
 
@@ -76,7 +76,7 @@ class _TranslationPlugin(EncrePlugin):
         name="ea-tool-translation",
         display_name="Translation",
         icon="languages",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: translation.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

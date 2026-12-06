@@ -1,5 +1,5 @@
 """EA imap-email skill plugin."""
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 
 
 def create_plugin() -> EncrePlugin:
@@ -11,7 +11,7 @@ class _SkillPlugin(EncrePlugin):
         name="ea-skill-imap-email",
         display_name="Imap Email",
         icon="mail-open",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default skill: imap-email.",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,7 +23,22 @@
 
 from __future__ import annotations
 
-"""Tests for the goal system: definitions, results, statuses, events, and runners."""
+"""Tests for the goal system: definitions, results, statuses, events, and runners.
+
+This module pins down the goal subsystem data contracts and the construction of
+the two orchestrators that drive an autonomous goal to completion.
+
+The :class:`GoalStatus` enum is a discriminating key for pattern matches and
+serialization, so its members must be stable. :class:`GoalDefinition` carries
+the task description and acceptance criteria with a safe default ceiling
+(20 attempts, 3600s) for long-running goals. :class:`GoalResult` is the
+mutable progress container the runner fills in as it executes, and
+:class:`GoalEvent` is the observer-facing payload emitted on each state
+transition. :class:`EncreGoalRunner` is a self-contained orchestrator that
+receives every subsystem at construction time, and :class:`EncreGoalLoop` is
+the thin agent-facing wrapper that enforces its own input guards while
+delegating config and subsystem references to the attached agent.
+"""
 
 import tempfile
 
@@ -44,8 +59,8 @@ class TestGoalStatus:
         """Assert every expected :class:`GoalStatus` member exists and is not None."""
         from encre.goal import GoalStatus
 
-        # A missing member would indicate an incomplete enum definition and would
-        # raise KeyError or AttributeError in any code that branches on the status.
+        # A missing member would leave the enum incomplete, causing KeyError or
+        # AttributeError in any code that branches on the status.
         assert GoalStatus.PENDING is not None
         assert GoalStatus.IN_PROGRESS is not None
         assert GoalStatus.SUCCESS is not None
@@ -67,7 +82,7 @@ class TestGoalStatus:
         """Assert ``str()`` yields 'GoalStatus.X' and ``.name`` yields the bare member name."""
         from encre.goal import GoalStatus
 
-        # str() serves human-readable logs while .name serves stable code comparisons.
+        # str() feeds human-readable logs while .name feeds stable code comparisons.
         assert str(GoalStatus.PENDING) == "GoalStatus.PENDING"
         status = GoalStatus.SUCCESS
         assert status.name == "SUCCESS"
@@ -596,5 +611,5 @@ class TestEncreGoalLoopConstruction:
         loop = EncreGoalLoop(agent=agent)
 
         with pytest.raises(ValueError, match="description"):
-            # No description is provided either here or at construction time.
+            # No description is supplied at construction or execution time.
             await loop.execute()

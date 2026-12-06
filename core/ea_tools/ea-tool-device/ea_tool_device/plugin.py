@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,7 +25,7 @@ from __future__ import annotations
 
 """Plugin factory and manifest for ``ea-tool-device``."""
 
-from encre.plugins.types import EncrePlugin, PluginManifest, PluginSource
+from encre.pluginapi import EncrePlugin, PluginManifest, PluginSource
 from ea_tool_device.tool import device_tool
 
 
@@ -41,7 +41,7 @@ class _DevicePlugin(EncrePlugin):
         name="ea-tool-device",
         display_name="Device",
         icon="monitor",
-        version="0.5.0",
+        version="0.5.1",
         description="EA (Encre Agent) system-default tools: device (info, battery, location, network, sensor).",
         author="Dunimd Team <dunimd@outlook.com>",
         license="Apache-2.0",

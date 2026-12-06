@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -155,7 +155,7 @@ def _bound_verifier(loop: EncreLoop, tools: tuple[str, ...] = ("file_read", "glo
 
 
 # ----------------------------------------------------------------------
-# 4.5 -- candidates land in the store, are encrypted, and are recallable
+# A backbone candidate lands in the store, is encrypted, and is recallable
 # ----------------------------------------------------------------------
 
 
@@ -208,7 +208,7 @@ def test_memory_wiring_is_idempotent(loop):
 
 
 # ----------------------------------------------------------------------
-# 7.4 -- promoted skills become procedural memory
+# A promoted skill is written to procedural memory
 # ----------------------------------------------------------------------
 
 

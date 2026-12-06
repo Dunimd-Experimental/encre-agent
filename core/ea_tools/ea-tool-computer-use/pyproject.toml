@@ -7,8 +7,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ea-tool-computer-use"
-version = "0.5.0"
-description = "EA (Encre Agent) — system-default computer tool(s)."
+version = "0.6.0"
+description = "EA (Encre Agent) — system-default desktop control tool built on the OS accessibility tree."
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [
@@ -26,7 +26,7 @@ classifiers = [
     "License :: OSI Approved :: Apache Software License",
 ]
 dependencies = [
-    "encre-harness>=0.5.0",
+    "encre-harness>=0.5.1",
 ]
 
 [project.license]
@@ -34,11 +34,6 @@ text = "Apache-2.0"
 
 [project.entry-points."ea.plugins"]
 computer-use = "ea_tool_computer_use.plugin:create_plugin"
-
-[project.optional-dependencies]
-all = [
-    "pyautogui>=0.9",
-]
 
 [tool.ea]
 icon = "mouse-pointer-click"
@@ -53,7 +48,17 @@ include = [
     "ea_tool_computer_use*",
 ]
 
+# Apache-2.0 requires the vendored agent-desktop licence to travel with the
+# wheel; setuptools puts these under <dist-info>/licenses/.
+[tool.setuptools]
+license-files = [
+    "LICENSE.agent-desktop",
+    "THIRD_PARTY.md",
+]
+
 [tool.setuptools.package-data]
 ea_tool_computer_use = [
     "skills/**/*.md",
+    "README.md",
+    "_vendor/**/*",
 ]

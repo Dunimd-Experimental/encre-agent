@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 # Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -67,7 +67,7 @@ means the schema and dispatch co-locate in the ``build_tool`` call.
 import json
 from typing import Any
 
-from encre.tools.base import build_tool
+from encre.pluginapi.tools import build_tool
 
 
 def _get_backend():
@@ -85,8 +85,9 @@ def _get_backend():
         The active backend object, or ``None`` when no backend is
         currently attached to the runtime loop.
     """
-    from encre.tools.runtime import _resolve_loop
-    loop = _resolve_loop()
+    from encre.pluginapi.runtime import resolve_loop
+
+    loop = resolve_loop()
     if loop and loop.backend and hasattr(loop.backend, "upload_file"):
         return loop.backend
     return None
@@ -117,7 +118,13 @@ async def _file_upload_execute(**kwargs: Any) -> str:
         file = kwargs.get("file", "")
         purpose = kwargs.get("purpose", "assistants")
         result = await backend.upload_file(file=file, purpose=purpose)
-        return json.dumps({"id": result.id, "filename": result.filename, "bytes": result.bytes, "purpose": result.purpose} if hasattr(result, "id") else result, indent=2, default=str)
+        return json.dumps(
+            {"id": result.id, "filename": result.filename, "bytes": result.bytes, "purpose": result.purpose}
+            if hasattr(result, "id")
+            else result,
+            indent=2,
+            default=str,
+        )
     except Exception as e:
         return f"Error uploading file: {e}"
 
@@ -367,16 +374,36 @@ file_api_tool = build_tool(
     input_schema={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["upload", "list", "retrieve", "delete"], "description": "File operation: 'upload' a local file, 'list' all uploaded files, 'retrieve' metadata for one file_id, or 'delete' a file_id."},
-            "file": {"type": "string", "description": "Absolute local path (or base64 data) of the file to upload. Required for action='upload'."},
-            "file_id": {"type": "string", "description": "ID of the file to retrieve or delete (as returned by 'upload' or 'list'). Required for action='retrieve' and action='delete'."},
-            "purpose": {"type": "string", "description": "Intended use of the uploaded file -- one of 'assistants' (default), 'batch', 'fine-tune', or 'vision'. Must match what the downstream endpoint expects.", "default": "assistants"},
+            "action": {
+                "type": "string",
+                "enum": ["upload", "list", "retrieve", "delete"],
+                "description": "File operation: 'upload' a local file, 'list' all uploaded files, 'retrieve' metadata for one file_id, or 'delete' a file_id.",
+            },
+            "file": {
+                "type": "string",
+                "description": "Absolute local path (or base64 data) of the file to upload. Required for action='upload'.",
+            },
+            "file_id": {
+                "type": "string",
+                "description": "ID of the file to retrieve or delete (as returned by 'upload' or 'list'). Required for action='retrieve' and action='delete'.",
+            },
+            "purpose": {
+                "type": "string",
+                "description": "Intended use of the uploaded file -- one of 'assistants' (default), 'batch', 'fine-tune', or 'vision'. Must match what the downstream endpoint expects.",
+                "default": "assistants",
+            },
         },
         "required": ["action"],
     },
     # Inline dispatch chain: keeps the schema and routing next to each
     # other in the build_tool call so a reader can see both together.
-    execute=lambda **kw: _file_upload_execute(**kw) if kw.get("action") == "upload" else (_file_list_execute(**kw) if kw.get("action") == "list" else (_file_retrieve_execute(**kw) if kw.get("action") == "retrieve" else _file_delete_execute(**kw))),
+    execute=lambda **kw: _file_upload_execute(**kw)
+    if kw.get("action") == "upload"
+    else (
+        _file_list_execute(**kw)
+        if kw.get("action") == "list"
+        else (_file_retrieve_execute(**kw) if kw.get("action") == "retrieve" else _file_delete_execute(**kw))
+    ),
     intents=["general", "data"],
     category="data",
     # Files API reads/writes are independent across calls; the backend
@@ -405,16 +432,36 @@ batch_api_tool = build_tool(
     input_schema={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["create", "retrieve", "list"], "description": "Batch operation: 'create' submits a new batch from an input file, 'retrieve' fetches the status of one batch_id, 'list' enumerates all batches."},
-            "input_file_id": {"type": "string", "description": "file_id of the JSONL input file (uploaded via file_api with purpose='batch'). Required for action='create'."},
-            "endpoint": {"type": "string", "description": "Target API endpoint for each request in the batch -- typically '/v1/chat/completions' or '/v1/embeddings'. Required for action='create'.", "default": "/v1/chat/completions"},
-            "completion_window": {"type": "string", "description": "Maximum time the backend has to complete the batch, e.g. '24h'. Most backends only support '24h'.", "default": "24h"},
-            "batch_id": {"type": "string", "description": "ID of the batch to retrieve (as returned by 'create' or 'list'). Required for action='retrieve'."},
+            "action": {
+                "type": "string",
+                "enum": ["create", "retrieve", "list"],
+                "description": "Batch operation: 'create' submits a new batch from an input file, 'retrieve' fetches the status of one batch_id, 'list' enumerates all batches.",
+            },
+            "input_file_id": {
+                "type": "string",
+                "description": "file_id of the JSONL input file (uploaded via file_api with purpose='batch'). Required for action='create'.",
+            },
+            "endpoint": {
+                "type": "string",
+                "description": "Target API endpoint for each request in the batch -- typically '/v1/chat/completions' or '/v1/embeddings'. Required for action='create'.",
+                "default": "/v1/chat/completions",
+            },
+            "completion_window": {
+                "type": "string",
+                "description": "Maximum time the backend has to complete the batch, e.g. '24h'. Most backends only support '24h'.",
+                "default": "24h",
+            },
+            "batch_id": {
+                "type": "string",
+                "description": "ID of the batch to retrieve (as returned by 'create' or 'list'). Required for action='retrieve'.",
+            },
         },
         "required": ["action"],
     },
     # Inline dispatch chain, same rationale as file_api above.
-    execute=lambda **kw: _batch_create_execute(**kw) if kw.get("action") == "create" else (_batch_retrieve_execute(**kw) if kw.get("action") == "retrieve" else _batch_list_execute(**kw)),
+    execute=lambda **kw: _batch_create_execute(**kw)
+    if kw.get("action") == "create"
+    else (_batch_retrieve_execute(**kw) if kw.get("action") == "retrieve" else _batch_list_execute(**kw)),
     intents=["general", "data"],
     category="data",
     # Batch operations are stateless from this tool's perspective; the
@@ -445,9 +492,19 @@ fine_tune_api_tool = build_tool(
     input_schema={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["create", "list"], "description": "Fine-tuning operation: 'create' starts a new job from a training file, 'list' enumerates all jobs and their statuses."},
-            "training_file": {"type": "string", "description": "file_id of the JSONL training data (uploaded via file_api with purpose='fine-tune'). Required for action='create'."},
-            "model": {"type": "string", "description": "Name of the base model to fine-tune (e.g. 'gpt-4o', 'gpt-3.5-turbo'). Must be a model the backend allows fine-tuning. Required for action='create'."},
+            "action": {
+                "type": "string",
+                "enum": ["create", "list"],
+                "description": "Fine-tuning operation: 'create' starts a new job from a training file, 'list' enumerates all jobs and their statuses.",
+            },
+            "training_file": {
+                "type": "string",
+                "description": "file_id of the JSONL training data (uploaded via file_api with purpose='fine-tune'). Required for action='create'.",
+            },
+            "model": {
+                "type": "string",
+                "description": "Name of the base model to fine-tune (e.g. 'gpt-4o', 'gpt-3.5-turbo'). Must be a model the backend allows fine-tuning. Required for action='create'.",
+            },
         },
         "required": ["action"],
     },

@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -45,8 +45,8 @@ rather than a cryptic AttributeError from the backend.
 import json
 from typing import Any
 
-from encre.tools.base import build_tool
-from encre.backends.multimodal import MultimodalMixin
+from encre.pluginapi.media import MultimodalMixin
+from encre.pluginapi.tools import build_tool
 
 
 def _get_backend() -> MultimodalMixin | None:
@@ -56,8 +56,9 @@ def _get_backend() -> MultimodalMixin | None:
     that merely importing this module does not pull in the whole
     runtime module.
     """
-    from encre.tools.runtime import _resolve_loop
-    loop = _resolve_loop()
+    from encre.pluginapi.runtime import resolve_loop
+
+    loop = resolve_loop()
     if loop and hasattr(loop.backend, "generate_image"):
         return loop.backend
     return None
@@ -77,8 +78,9 @@ def _get_multimodal_blocker() -> str | None:
     error than to block a model that actually works just because the
     probe has not finished yet.
     """
-    from encre.tools.runtime import _resolve_loop
-    loop = _resolve_loop()
+    from encre.pluginapi.runtime import resolve_loop
+
+    loop = resolve_loop()
     config = getattr(loop, "config", None) if loop is not None else None
     if config is None or not hasattr(config, "get_active_model"):
         return None
@@ -95,10 +97,7 @@ def _get_multimodal_blocker() -> str | None:
     if node_cap == "supported":
         return None
     if node_cap == "unsupported" or getattr(model, "multimodal_support", "unknown") == "unsupported":
-        return (
-            "The active model's endpoint does not support image generation "
-            "(capability probe reported unsupported)."
-        )
+        return "The active model's endpoint does not support image generation (capability probe reported unsupported)."
     return None
 
 
@@ -209,9 +208,16 @@ generate_image_tool = build_tool(
     input_schema={
         "type": "object",
         "properties": {
-            "prompt": {"type": "string", "description": "Text description of the image to generate; include style, subject, composition, and mood for best results."},
+            "prompt": {
+                "type": "string",
+                "description": "Text description of the image to generate; include style, subject, composition, and mood for best results.",
+            },
             "n": {"type": "integer", "description": "Number of images to generate; defaults to 1.", "default": 1},
-            "size": {"type": "string", "description": "Image dimensions as 'WxH' (e.g. '1024x1024'); valid sizes depend on the backend. Defaults to '1024x1024'.", "default": "1024x1024"},
+            "size": {
+                "type": "string",
+                "description": "Image dimensions as 'WxH' (e.g. '1024x1024'); valid sizes depend on the backend. Defaults to '1024x1024'.",
+                "default": "1024x1024",
+            },
         },
         "required": ["prompt"],
     },
@@ -242,7 +248,10 @@ edit_image_tool = build_tool(
         "properties": {
             "image": {"type": "string", "description": "Source image as a base64-encoded string or a URL."},
             "prompt": {"type": "string", "description": "Description of the edit to apply."},
-            "mask": {"type": "string", "description": "Mask image as a base64-encoded string or URL; transparent pixels indicate the region to edit."},
+            "mask": {
+                "type": "string",
+                "description": "Mask image as a base64-encoded string or URL; transparent pixels indicate the region to edit.",
+            },
         },
         "required": ["image", "prompt"],
     },
@@ -273,7 +282,11 @@ image_variation_tool = build_tool(
         "properties": {
             "image": {"type": "string", "description": "Source image as a base64-encoded string or a URL."},
             "n": {"type": "integer", "description": "Number of variations to generate; defaults to 1.", "default": 1},
-            "size": {"type": "string", "description": "Output dimensions as 'WxH' (e.g. '1024x1024'); defaults to '1024x1024'.", "default": "1024x1024"},
+            "size": {
+                "type": "string",
+                "description": "Output dimensions as 'WxH' (e.g. '1024x1024'); defaults to '1024x1024'.",
+                "default": "1024x1024",
+            },
         },
         "required": ["image"],
     },

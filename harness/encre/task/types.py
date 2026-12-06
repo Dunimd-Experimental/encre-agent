@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -29,7 +29,6 @@ from __future__ import annotations
 # identity, prompt, type, lifecycle ``status``, and the result/error produced
 # once executed.  It is deliberately minimal so tasks can be created, updated,
 # listed, and deleted through ``EncreTaskManager`` without external storage.
-
 from dataclasses import dataclass, field
 from typing import Any
 

@@ -1,0 +1,271 @@
+/**
+ * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
+ *
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * You may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ * 
+ * DISCLAIMER: Users must comply with applicable AI regulations.
+ * Non-compliance may result in service termination or legal liability.
+ */
+
+/**
+ * The ONE model-editor shell: `.panel-editor` markup, the unified
+ * back-arrow contract, the dirty fingerprint and the exit guard.
+ *
+ * Every editor card — settings panels, market, anything built like the
+ * model-config editor — mounts through {@link mountPanelEditor} so the
+ * chrome rules live nowhere else.  The shell mirrors the markup grammar
+ * styled by `styles.css` under `.panel-editor`:
+ *
+ *   `toast-title panel-editor-title` → back arrow + title text
+ *   `dialog-body`                    → the one scroll track
+ *   `dialog-footer`                  → optional save/cancel row
+ *
+ * Unified back-arrow contract ({@link PanelEditorOptions}):
+ *
+ *  - Sub-pages (`subPage: true`) ALWAYS show the top-bar back arrow, even
+ *    when a save/cancel footer exists (arrow and footer may coexist).
+ *  - Main pages: the arrow is the exit by default; when the page ships
+ *    保存/取消 buttons the footer owns that exit, so the arrow is
+ *    suppressed — `back: true` re-enables it, `back: false` re-hides it on
+ *    a real-time page.  When the arrow is hidden the title simply starts
+ *    at the card's left edge — the arrow's spot — on its own: hiding is
+ *    presentational only, the button node always exists in the markup.
+ *  - `footer: "none"` marks a real-time editor (every control persists the
+ *    moment it changes): the footer row is dropped and closing NEVER
+ *    prompts "discard changes" — there is nothing to discard.
+ */
+
+import { Dialog } from "./dialog.js";
+import { t } from "../features/i18n.js";
+import { attachInputExpand } from "./input-expand.js";
+import { escapeHtml } from "../core/text.js";
+import { lucideIcon } from "./primitives.js";
+
+export interface PanelEditorOptions {
+  /** Force-show / force-hide the top-bar back arrow on a main page
+   *  (sub-pages ignore `false`).  Omit for the unified default. */
+  back?: boolean;
+  /** Sub-page marker: the back arrow is mandatory. */
+  subPage?: boolean;
+  /** `"none"` = real-time page: drop the footer, no discard-prompt. */
+  footer?: "save" | "none";
+}
+
+/** The arrow rule, as a function: sub-pages always, explicit `back` wins on
+ *  main pages, otherwise the arrow shows only when there is no 保存/取消
+ *  footer (real-time pages exit through the arrow). */
+export function panelBackVisibility(chrome?: PanelEditorOptions): boolean {
+  const isSubPage = chrome?.subPage === true;
+  const noFooter = chrome?.footer === "none";
+  return isSubPage ? true : chrome?.back !== undefined ? chrome.back : noFooter;
+}
+
+/** Order-stable fingerprint of every editable control inside an editor.
+ *  `querySelectorAll` walks in document order, and adding or removing a row
+ *  changes the entry count, so structural edits read as dirty too. */
+export function serializePanelEditorControls(root: HTMLElement): string {
+  const parts: string[] = [];
+  root.querySelectorAll<HTMLElement>(
+    "input, textarea, [contenteditable], .settings-dropdown-wrap"
+  ).forEach((el) => {
+    if (el.classList.contains("settings-dropdown-wrap")) {
+      // Custom dropdown: the live selection lives on the item, not the trigger.
+      const sel = el.querySelector(".settings-dropdown-item.selected");
+      parts.push(`dd:${sel?.getAttribute("data-value") ?? ""}`);
+    } else if (el.tagName === "TEXTAREA") {
+      parts.push(`v:${(el as HTMLTextAreaElement).value}`);
+    } else if (el.tagName === "INPUT") {
+      const inp = el as HTMLInputElement;
+      parts.push(inp.type === "checkbox" || inp.type === "radio" ? `cb:${inp.checked}` : `v:${inp.value}`);
+    } else {
+      parts.push(`v:${el.textContent ?? ""}`);
+    }
+  });
+  return parts.join("\u0000");
+}
+
+
+
+/** Everything the mount gives back: the pieces callers still resolve by
+ *  hand (`querySelector`) plus the shared dirty state and exit. */
+export interface PanelEditorHandle {
+  /** The `.panel-editor` element (the overlay/container — callers tag it
+   *  with whatever dataset they own, e.g. `data-panel`). */
+  editor: HTMLElement;
+  /** The inner `.toast-dialog` card. */
+  card: HTMLElement;
+  /** The title text span (`.panel-editor-title-text`). */
+  titleEl: HTMLElement | null;
+  /** The top-bar back arrow button (always present in the markup). */
+  backBtn: HTMLButtonElement;
+  /** True when any control differs from the mount-time snapshot. */
+  isDirty(): boolean;
+  /** Re-snapshot the baseline (after persisting, restoring a snapshot…). */
+  rebaseline(): void;
+  /** Swap the title text (view swaps that keep one card). */
+  setTitle(text: string): void;
+  /** The unified exit: prompt-if-dirty (only when a footer exists), then
+   *  `onClose`.  Same routine the arrow and cancel button run. */
+  requestClose(): Promise<void>;
+  /** Close without any prompt — for 保存 handlers that already committed. */
+  close(): void;
+}
+
+export interface MountPanelEditorOpts {
+  /** Card title (escaped into the header). */
+  title: string;
+  /** Body markup, dropped into `.dialog-body` verbatim. */
+  bodyHtml: string;
+  /** Wide card variant (`dialog-wide`). */
+  wide?: boolean;
+  /** Chrome options — the arrow / footer rules. */
+  chrome?: PanelEditorOptions;
+  /** Extra class(es) on the `.toast-dialog` card. */
+  cardClass?: string;
+  /** Custom footer buttons (default: Cancel + Confirm with
+   *  `#dialog-form-cancel` / `#dialog-form-ok` ids). */
+  footerButtonsHtml?: string;
+  /** Selector for the "cancel" role when `footerButtonsHtml` is used
+   *  (default `#dialog-form-cancel`). */
+  cancelSelector?: string;
+  /** Inline style on the body (the standard flex-column scroll track;
+   *  pass `""` to keep the body styled purely by the stylesheet). */
+  bodyStyle?: string;
+  /** Dirty baselines owned by the mount. Pass a caller-owned map to share
+   *  dirty state across flavours (settings feeds one map for all editors;
+   *  a WeakMap works too — only get/set are used). */
+  baselines?: { get(key: HTMLElement): string | undefined; set(key: HTMLElement, value: string): unknown };
+  /** Editor-level close; must remove the editor from the DOM. */
+  onClose(): void;
+  /** Take over the back arrow entirely (reader-style trail navigation);
+   *  default runs {@link PanelEditorHandle.requestClose}. */
+  onBack?: () => void;
+  /** Do not wire the arrow at all (`data-action` delegation handles it). */
+  wireBack?: boolean;
+}
+
+/** Build + mount one editor card into `host`.  Appends, wires the chrome
+ *  (arrow per the unified rule, footer, input expand + autogrow, icons) and
+ *  the shared exit guard.  For settings, the panel-editor CSS applies via
+ *  the `.panel-editor` class; the same grammar works over `#main-content`
+ *  anywhere else (market), which is the point: one contract, one markup. */
+export function mountPanelEditor(host: HTMLElement, opts: MountPanelEditorOpts): PanelEditorHandle {
+  const chrome = opts.chrome ?? {};
+  const isSubPage = chrome.subPage === true;
+  const noFooter = chrome.footer === "none";
+  const showBack = panelBackVisibility(chrome);
+
+  const editor = document.createElement("div");
+  editor.className = "panel-editor";
+  // Same mount pattern as `.encre-dialog-overlay`: a direct child of a
+  // stable positioned container, so `inset: 0` covers the surface the
+  // underlying panel occupies regardless of what that panel is doing.
+  editor.innerHTML = `
+    <div class="toast-dialog ${opts.wide ? 'dialog-wide' : ''} panel-editor-dialog encre-dialog-card${opts.cardClass ? " " + opts.cardClass : ""}">
+      <div class="toast-title panel-editor-title">
+        <button type="button" class="btn-icon btn-icon--sm panel-editor-back" style="${showBack ? "" : "display:none"}" data-tooltip="${escapeHtml(t("sidebar.back"))}">
+          ${lucideIcon("arrow-left")}
+        </button>
+        <span class="panel-editor-title-text">${escapeHtml(opts.title)}</span>
+      </div>
+      <div class="dialog-body"${opts.bodyStyle === undefined ? ' style="display:flex;flex-direction:column;width:100%;flex:1 1 auto;min-height:0;box-sizing:border-box"' : (opts.bodyStyle ? ` style="${opts.bodyStyle}"` : "")}>${opts.bodyHtml}</div>
+      <div class="dialog-footer"${noFooter ? ' style="display:none"' : ""}>${opts.footerButtonsHtml ?? `
+        <button class="btn" id="dialog-form-cancel">${t("common.cancel")}</button>
+        <button class="btn btn--primary" id="dialog-form-ok">${t("common.confirm")}</button>`}
+      </div>
+    </div>`;
+  host.appendChild(editor);
+
+  const card = editor.querySelector(".toast-dialog") as HTMLElement;
+  const titleEl = editor.querySelector(".panel-editor-title-text") as HTMLElement | null;
+  const backBtn = editor.querySelector(".panel-editor-back") as HTMLButtonElement;
+
+  // Same wiring as the modal flavour, so every dialog built on this entry
+  // (expand toggle, auto-grow, lucide icons) behaves identically.
+  attachInputExpand(editor);
+
+  editor.querySelectorAll("textarea").forEach((ta) => {
+    let raf = 0;
+    const autoResize = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        ta.style.height = "auto";
+        ta.style.height = Math.min(ta.scrollHeight, 300) + "px";
+      });
+    };
+    ta.addEventListener("input", autoResize);
+    autoResize();
+  });
+
+  // Auto-resize contenteditable prompt-inputs in editors
+  editor.querySelectorAll(".prompt-input[contenteditable]").forEach((el) => {
+    const ph = el.parentElement?.querySelector(".prompt-placeholder") as HTMLElement;
+    let raf = 0;
+    const update = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        (el as HTMLElement).style.height = "auto";
+        (el as HTMLElement).style.height = Math.min((el as HTMLElement).scrollHeight, 300) + "px";
+        if (ph) {
+          ph.classList.toggle("hidden", (el.textContent || "").trim().length > 0);
+        }
+      });
+    };
+    el.addEventListener("input", update);
+    update();
+  });
+
+  if (typeof (window as any).lucide !== "undefined") {
+    (window as any).lucide.createIcons({ root: editor });
+  }
+
+  // ── Dirty state + unified exit guard ─────────────────────────────────
+  // ONLY pages that own 保存/取消 buttons prompt on the way out — their
+  // changes are pending until 保存 commits them.  Real-time pages
+  // (`footer: "none"`) persisted every change the moment it was made, so
+  // the arrow closes silently — no "舍弃更改" nag.  (Sub-pages route the
+  // arrow through capture listeners BEFORE this handler; the guard here is
+  // the editor-level exit, unchanged.)
+  const baselines = opts.baselines ?? new Map<HTMLElement, string>();
+  baselines.set(editor, serializePanelEditorControls(editor));
+  const isDirty = () => serializePanelEditorControls(editor) !== baselines.get(editor);
+  const rebaseline = () => baselines.set(editor, serializePanelEditorControls(editor));
+
+  const close = () => opts.onClose();
+  const requestClose = async () => {
+    if (!noFooter && isDirty()) {
+      const ok = await Dialog.confirm(
+        t("sessionInner.closeUnsavedTitle"),
+        t("sessionInner.closeUnsavedMessage", { name: opts.title }),
+        { primary: t("sessionInner.discardChanges") },
+      );
+      if (!ok) return;
+    }
+    close();
+  };
+
+  if (opts.wireBack !== false) {
+    backBtn.addEventListener("click", () => { void (opts.onBack ? opts.onBack() : requestClose()); });
+  }
+  if (!noFooter) {
+    editor.querySelector(opts.cancelSelector ?? "#dialog-form-cancel")
+      ?.addEventListener("click", () => { void requestClose(); });
+  }
+
+  return { editor, card, titleEl, backBtn, isDirty, rebaseline, setTitle: (text) => { if (titleEl) titleEl.textContent = text; }, requestClose, close };
+}

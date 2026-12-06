@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -25,7 +25,7 @@ from __future__ import annotations
 
 """Tests for sub-agent bundles (P1.4): external agent CLIs exposed as real tools.
 
-Every test drives REAL processes on this machine (``python -c ...``) — no
+Every test drives REAL processes on this machine (``python -c ...``) -- no
 fake binaries, no mocks.  The permission-gating test uses the real Rust
 permission engine, following the pattern of ``test_security_policy_reflow.py``.
 """
@@ -37,7 +37,7 @@ import uuid
 import pytest
 
 from encre.events.ledger import EventSourcedBus
-from encre.subagent_bundle import SubAgentBundle, register_subagent_bundle
+from encre.delegation.bundle import SubAgentBundle, register_subagent_bundle
 from encre.tools.registry import ToolRegistry
 
 try:
@@ -49,12 +49,25 @@ _HAS_NATIVE_PERM = _native is not None and hasattr(_native, "permission_set_poli
 
 
 def _py_script(body: str) -> list[str]:
-    """argv template running ``body`` through this machine's real python."""
+    """argv template running ``body`` through this machine's real python.
+
+    Args:
+        body: Python source passed to ``python -c``.
+
+    Returns:
+        A command list where ``{prompt}`` is the placeholder the bundle
+        substitutes with the user prompt as a single argv element.
+    """
     return ["python", "-c", body, "{prompt}"]
 
 
 def _collect_bus() -> tuple[EventSourcedBus, dict[str, list]]:
-    """A real in-memory EventSourcedBus with both bundle kinds collected."""
+    """A real in-memory EventSourcedBus with both bundle kinds collected.
+
+    Returns:
+        A tuple of the bus and a mapping keyed by event kind holding every
+        event received for that kind.
+    """
     bus = EventSourcedBus("test-subagent-bundle")
     collected: dict[str, list] = {"subagent_started": [], "subagent_finished": []}
     bus.subscribe("subagent_started", lambda e: collected["subagent_started"].append(e))
@@ -62,9 +75,8 @@ def _collect_bus() -> tuple[EventSourcedBus, dict[str, list]]:
     return bus, collected
 
 
-# ---------------------------------------------------------------------------
 # Happy path: real command, real events
-# ---------------------------------------------------------------------------
+
 
 async def test_happy_path_runs_real_command_and_publishes_both_events():
     """Validate that a real python command runs and emits both started and finished events.
@@ -106,9 +118,8 @@ async def test_happy_path_runs_real_command_and_publishes_both_events():
     assert set(finished.payload) >= {"name", "pid", "duration_ms", "exit_code", "ok"}
 
 
-# ---------------------------------------------------------------------------
 # Prompt substitution is argv-only: shell metacharacters are inert data
-# ---------------------------------------------------------------------------
+
 
 async def test_prompt_is_passed_as_single_argv_element_no_injection():
     """Validate that the prompt is a single inert argv element and cannot inject shell commands.
@@ -132,9 +143,8 @@ async def test_prompt_is_passed_as_single_argv_element_no_injection():
     assert result.count(malicious) == 1
 
 
-# ---------------------------------------------------------------------------
 # Timeout: fast clear error and the subprocess is really killed (no orphan)
-# ---------------------------------------------------------------------------
+
 
 async def test_timeout_kills_process_tree_and_returns_error_fast():
     """Validate that an over-long subprocess is killed fast with a clear timeout error and no orphan.
@@ -179,9 +189,8 @@ async def test_timeout_kills_process_tree_and_returns_error_fast():
     assert not orphans, f"orphaned sub-agent processes survived: {orphans}"
 
 
-# ---------------------------------------------------------------------------
 # Failing command: exit code + stderr surfaced, ok=False in the event
-# ---------------------------------------------------------------------------
+
 
 async def test_failing_command_surfaces_stderr_and_ok_false():
     """Validate that a non-zero exit surfaces the exit code, stderr, and ok=False in the event.
@@ -215,9 +224,8 @@ async def test_failing_command_surfaces_stderr_and_ok_false():
     assert "subagent_started" in [e.kind for e in collected["subagent_started"]]
 
 
-# ---------------------------------------------------------------------------
 # Binary-not-found guard: clear error, nothing spawned, no started event
-# ---------------------------------------------------------------------------
+
 
 async def test_missing_binary_is_refused_with_clear_error():
     """Validate that a missing executable is refused up front with no process spawned.
@@ -248,9 +256,8 @@ async def test_missing_binary_is_refused_with_clear_error():
     assert collected["subagent_finished"][0].payload["ok"] is False
 
 
-# ---------------------------------------------------------------------------
 # Environment minimality: parent secrets do not leak unless allowlisted
-# ---------------------------------------------------------------------------
+
 
 async def test_child_env_is_minimal_sentinel_leaks_only_via_allowlist(monkeypatch):
     """Validate that parent environment secrets stay hidden unless explicitly allowlisted.
@@ -288,9 +295,8 @@ async def test_child_env_is_minimal_sentinel_leaks_only_via_allowlist(monkeypatc
     assert "top-secret-value" in result, "allowlisted var must pass through"
 
 
-# ---------------------------------------------------------------------------
 # Truncation: oversized stdout comes back capped with a marker
-# ---------------------------------------------------------------------------
+
 
 async def test_oversized_output_is_truncated_with_marker():
     """Validate that oversized stdout is capped to the configured budget with a truncation marker.
@@ -311,9 +317,8 @@ async def test_oversized_output_is_truncated_with_marker():
     assert "output truncated by subagent bundle" in result
 
 
-# ---------------------------------------------------------------------------
 # Registration: the bundle satisfies the real ToolRegistry contract
-# ---------------------------------------------------------------------------
+
 
 def test_register_subagent_bundle_produces_valid_registry_tool():
     """Validate that register_subagent_bundle() yields a fully valid ToolRegistry tool.
@@ -342,9 +347,8 @@ def test_register_subagent_bundle_produces_valid_registry_tool():
     assert bundle.timeout_s == 30
 
 
-# ---------------------------------------------------------------------------
 # Permission gating: the executor's permission path still applies to bundles
-# ---------------------------------------------------------------------------
+
 
 @pytest.mark.skipif(
     not _HAS_NATIVE_PERM,

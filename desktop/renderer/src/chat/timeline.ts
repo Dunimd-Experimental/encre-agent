@@ -1,8 +1,8 @@
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -31,7 +31,9 @@
 
 import type { Message, ToolCallState, BranchMeta } from "../core/types.js";
 import { getState, toolCallMatchesId } from "../core/state.js";
-import { isToolHidden } from "./tool_meta.js";
+import { isToolHidden, metaFor } from "./tool_meta.js";
+import { formatEokTime, formatEokTimeFull, isEokMode, needsTimeSeparator } from "./eok_profile.js";
+import { fmtSize } from "../core/format.js";
 
 /** Per-fork-point branch switcher payload: the sibling branch ids that
  *  alternate at one fork point, and the active branch's index among them. */
@@ -85,11 +87,46 @@ export function buildSubAgentTimeline(msgs: Message[], isRunning?: boolean): Tim
   return timeline;
 }
 
+/** Display density for assistant execution segments. */
+export type ToolTimelineMode = "concise" | "standard" | "detailed" | "full";
+
+export function normalizeToolTimelineMode(raw: unknown): ToolTimelineMode {
+  return raw === "concise" || raw === "detailed" || raw === "full" ? raw : "standard";
+}
+
+/**
+ * A consecutive run of thinking/tool items with no assistant text between
+ * them. The group is a PRESENTATION wrapper: the original tool/thinking items
+ * stay intact inside `items`, so incremental updates can still find each card
+ * by its own data-id.
+ */
+export interface ToolTimelineGroup {
+  kind: "tool_timeline";
+  id: string;
+  items: TimelineItem[];
+  toolCount: number;
+  /** Steps that changed a file (declared `body: "diff"` in the UI catalog). */
+  editCount: number;
+  /** Steps that ran a shell command (declared `body: "terminal"`). */
+  commandCount: number;
+  /** Every other tool call. */
+  otherCount: number;
+  runningCount: number;
+  /** True once assistant text, a status card or the end of a finished turn
+   *  closes this segment. */
+  finished: boolean;
+  messageId?: string;
+  showActions?: boolean;
+  showBranchSwitcher?: boolean;
+  branchSwitcher?: BranchSwitcherGroup;
+}
+
 export type TimelineItem =
-  | { kind: "user"; id: string; content: string; index: number; showBranchSwitcher?: boolean; mode?: string; fileRefs?: { name: string; size: number; icon: string; path?: string; mime_type?: string }[] }
+  | { kind: "user"; id: string; content: string; index: number; showBranchSwitcher?: boolean; timeLabel?: string; timeFull?: string; mode?: string; fileRefs?: { name: string; size: number; icon: string; path?: string; mime_type?: string }[] }
   | { kind: "ai_header"; id: string; time: string }
   | { kind: "thinking"; id: string; text: string; elapsed?: number; messageId?: string }
   | { kind: "tool"; id: string; tc: ToolCallState; messageId?: string; showActions?: boolean; showBranchSwitcher?: boolean; branchSwitcher?: BranchSwitcherGroup }
+  | ToolTimelineGroup
   | { kind: "assistant_text"; id: string; content: string; isStreaming: boolean; hasError?: boolean; messageId?: string; showActions?: boolean; showBranchSwitcher?: boolean; branchSwitcher?: BranchSwitcherGroup }
   | { kind: "error_card"; id: string; messageId: string; errorMessage: string; errorCode: string; errorCategory?: string; showActions?: boolean; showBranchSwitcher?: boolean; branchSwitcher?: BranchSwitcherGroup }
   | { kind: "warning_card"; id: string; messageId: string; interruptedReason: string; showContinue?: boolean; showActions?: boolean; showBranchSwitcher?: boolean; branchSwitcher?: BranchSwitcherGroup }
@@ -102,7 +139,7 @@ export type TimelineItem =
   | { kind: "retry_notice"; id: string; scope: string; attempt: number; maxAttempts: number; deadline: number; message: string }
   | { kind: "system_message"; id: string; content: string; kindTag: string }
   | { kind: "spec_card"; id: string; spec: import("../core/types.js").SpecData }
-  | { kind: "plan_card"; id: string; review: import("../core/types.js").PlanReviewData }
+  | { kind: "review_card"; id: string; review: import("../core/types.js").ReviewData }
   | { kind: "workflow"; id: string };
 
 function buildStatusCards(msg: Message): TimelineItem[] {
@@ -125,7 +162,7 @@ function buildStatusCards(msg: Message): TimelineItem[] {
  * Insertion index for an anchored notice: the position right AFTER the
  * last timeline item that belongs to the anchor message.  Falls back to
  * the end of the list when the anchor is unknown or no longer present
- * (rolled back, or a legacy event without an anchor), so the notice is
+ * (rolled back, or an event with no anchor), so the notice is
  * never dropped.
  */
 function _anchorInsertIndex(items: TimelineItem[], anchorId: string): number {
@@ -161,7 +198,7 @@ export function buildTimeline(msgs: Message[]): TimelineItem[] {
     items.push({ kind: "system_message", id: `sysmsg-${si}`, content: sm.content, kindTag: sm.kind });
   }
 
-  // The spec/plan review cards are pushed at the bottom of the message
+  // The spec/review cards are pushed at the bottom of the message
   // loop (see below) so they land right after the assistant that triggered
   // the review, instead of at the top of the timeline.
 
@@ -218,8 +255,8 @@ export function buildTimeline(msgs: Message[]): TimelineItem[] {
   // written or submitted anything yet. The card is pushed once, at the end of
   // the owning assistant group.
   let reviewAnchorIdx = -1;
-  if (st.running && (st.planReview || st.spec)) {
-    const cid = st.planReview?.call_id || "";
+  if (st.running && (st.reviewCard || st.spec)) {
+    const cid = st.reviewCard?.call_id || "";
     if (cid) {
       for (let k = msgs.length - 1; k >= 0; k--) {
         if (msgs[k].role !== "assistant") continue;
@@ -239,8 +276,8 @@ export function buildTimeline(msgs: Message[]): TimelineItem[] {
       reviewAnchorIdx++;
     }
   }
-  if (st.planReview && reviewAnchorIdx < 0) {
-    console.log("[review] card suppressed: call=", st.planReview.call_id,
+  if (st.reviewCard && reviewAnchorIdx < 0) {
+    console.log("[review] card suppressed: call=", st.reviewCard.call_id,
       "running=", st.running, "msgs=", msgs.length);
   }
 
@@ -280,6 +317,8 @@ export function buildTimeline(msgs: Message[]): TimelineItem[] {
         });
         continue;
       }
+      const msgTs = Number(msg.timestamp) || 0;
+      const prevTs = Number(msgs[i - 1]?.timestamp) || 0;
       items.push({
         kind: "user",
         id: `u-${msg.id}`,
@@ -287,6 +326,10 @@ export function buildTimeline(msgs: Message[]): TimelineItem[] {
         index: userIndex++,
         mode: msg.mode,
         fileRefs: msg.fileRefs,
+        // Eok reads like a messenger: a time divider marks a long silence, the
+        // same rule WeChat uses (gap >= 5 minutes).
+        timeLabel: isEokMode() && needsTimeSeparator(msgTs, prevTs) ? formatEokTime(msgTs) : undefined,
+        timeFull: isEokMode() && needsTimeSeparator(msgTs, prevTs) ? formatEokTimeFull(msgTs) : undefined,
       });
     } else if (msg.role === "assistant") {
       const prevIsAssistant = i > 0 && msgs[i - 1].role === "assistant";
@@ -319,8 +362,8 @@ export function buildTimeline(msgs: Message[]): TimelineItem[] {
           }
         }
         let textSegIndex = 0;
-        // Thinking segments whose `text` is empty (legacy or partially
-        // persisted history) must still render, otherwise switching back to a
+        // Thinking segments whose `text` is empty (partially persisted
+        // history) must still render, otherwise switching back to a
         // session silently drops every reasoning block but the first one.
         // `msg.thinking` is the concatenation of all of them, so hand each
         // empty segment the slice that belongs to it: the gap from the end of
@@ -366,7 +409,13 @@ export function buildTimeline(msgs: Message[]): TimelineItem[] {
             const segText = (seg.text || "").trim();
             const isLast = textSegIndex === lastTextSegIndex;
             const isErrorOnly = msg.errorMessage && segText.startsWith("[Backend API Error]");
-            if ((segText.length > 0 || msg.isStreaming) && !isErrorOnly) {
+            // An empty text segment only earns a (hidden-anchor) item while
+            // the turn is LIVE: the incremental writer needs a node to stream
+            // into. On a RESTORED history the flag is just residue — a crash
+            // or a rollback checkout leaves `isStreaming` true forever, and
+            // the resurrected empty block is pure layout garbage (the blank
+            // band users see on rolled-back sessions). Drop it at the source.
+            if ((segText.length > 0 || (msg.isStreaming && st.running)) && !isErrorOnly) {
               // A hidden tool between two text pieces leaves no item of its
               // own, so the two pieces would land as sibling text blocks and
               // the turn's flex `gap` would open a blank seam where the tool
@@ -374,7 +423,10 @@ export function buildTimeline(msgs: Message[]): TimelineItem[] {
               // segments are the model's own deltas, so plain concatenation
               // restores the exact text flow) and the seam disappears.
               const prev = items[items.length - 1];
-              if (prev && prev.kind === "assistant_text" && prev.messageId === msg.id) {
+              // Eok keeps every answer block separate: a turn may hold several
+              // assistant replies (text → tool → text), and each one is its own
+              // bubble there, never re-folded into the previous one.
+              if (!isEokMode() && prev && prev.kind === "assistant_text" && prev.messageId === msg.id) {
                 prev.content += seg.text || "";
                 prev.isStreaming = msg.isStreaming;
               } else {
@@ -391,29 +443,34 @@ export function buildTimeline(msgs: Message[]): TimelineItem[] {
             textSegIndex++;
           } else if (seg.kind === "tool") {
             const tc = seg.toolId ? msg.toolCalls.find(t => toolCallMatchesId(t, seg.toolId)) : undefined;
-            // Skip tools that must never render (hidden), and tools whose
-            // name has not streamed in yet (empty name). Rendering an
-            // unnamed tool briefly shows a blank generic strip that then
-            // vanishes once the name resolves (e.g. to a hidden tool),
-            // which reads as a flicker. Keeping them out of the timeline
-            // also keeps them out of the render key entirely.
-            if (tc && tc.name && !isToolHidden(tc.name)) {
+            // Unnamed tools now RENDER as a generic running strip instead of
+            // being skipped. The old skip left the turn with no visible item
+            // at all when the model called a tool before emitting any text —
+            // the user saw an empty transcript until the name arrived (or,
+            // when the backend never carried it, until the session was
+            // re-opened). `metaFor("")` falls back to the generic tool meta,
+            // and the name arriving later changes the render key, which
+            // replaces the strip with the real card. Hidden tools stay out.
+            if (tc && !isToolHidden(tc.name)) {
               items.push({ kind: "tool", id: `tc-${tc.id}`, tc, messageId: msg.id });
             }
           }
         }
       } else {
-        // Legacy fallback for messages without segments
+        // Fallback for messages that carry no segment list.
         if (msg.thinking) {
           items.push({ kind: "thinking", id: `th-${msg.id}`, text: msg.thinking, elapsed: msg.thinkingElapsed, messageId: msg.id });
         }
         for (const tc of msg.toolCalls) {
-          // Mirror the segment path: never surface hidden or not-yet-named
-          // tools so they cannot flash in and out during streaming.
-          if (!tc.name || isToolHidden(tc.name)) continue;
+          // Mirror the segment path: hidden tools stay out; unnamed tools
+          // render as the generic running strip (see the segments branch).
+          if (isToolHidden(tc.name)) continue;
           items.push({ kind: "tool", id: `tc-${tc.id}`, tc, messageId: msg.id });
         }
-        if (msg.content.trim().length > 0 || msg.isStreaming) {
+        // Same rule as the segments path above: an empty assistant message is
+        // only a streaming anchor while the turn is LIVE. Restored histories
+        // with residual `isStreaming` drop it entirely — never rendered.
+        if (msg.content.trim().length > 0 || (msg.isStreaming && st.running)) {
           items.push({ kind: "assistant_text", id: `a-${msg.id}`, content: msg.content, isStreaming: msg.isStreaming, hasError: msg.hasError, messageId: msg.id });
         }
       }
@@ -453,8 +510,8 @@ export function buildTimeline(msgs: Message[]): TimelineItem[] {
       // Push the review card once, at the end of the turn that asked for the
       // decision (see reviewAnchorIdx above).
       if (i === reviewAnchorIdx) {
-        if (st.planReview) {
-          items.push({ kind: "plan_card", id: `plan-card-${st.planReview.review_id}`, review: st.planReview });
+        if (st.reviewCard) {
+          items.push({ kind: "review_card", id: `review-card-${st.reviewCard.review_id}`, review: st.reviewCard });
         }
         if (st.spec) {
           items.push({ kind: "spec_card", id: `spec-card-${getState().sessionId}`, spec: st.spec });
@@ -474,7 +531,7 @@ export function buildTimeline(msgs: Message[]): TimelineItem[] {
   // line is anchored right after the message the compaction consumed (the
   // same position the completed notice lands at), so the SAME line flips
   // from "正在压缩上下文" to "上下文已压缩" instead of jumping.  When the
-  // anchor is unknown (legacy event) it falls back to the live edge.
+  // anchor is unknown it falls back to the live edge.
   for (const ev of st.compactStartingEvents) {
     const at = _anchorInsertIndex(items, ev.anchorId);
     items.splice(at, 0, {
@@ -506,11 +563,11 @@ export function buildTimeline(msgs: Message[]): TimelineItem[] {
     });
   }
 
-  // Fallback: if there are no assistant messages but a legacy spec is
+  // Fallback: if there are no assistant messages but a spec is
   // available (e.g. session just loaded), still surface that card at the end.
-  // A plan review never lands here -- it has to be anchored on the
+  // A review card never lands here -- it has to be anchored on the
   // submit_review call that opened it, and this branch means there is none.
-  if (st.running && !st.planReview && st.spec && items.every(it => it.kind !== "assistant_text" && it.kind !== "ai_header" && it.kind !== "thinking" && it.kind !== "tool")) {
+  if (st.running && !st.reviewCard && st.spec && items.every(it => it.kind !== "assistant_text" && it.kind !== "ai_header" && it.kind !== "thinking" && it.kind !== "tool")) {
     items.push({ kind: "spec_card", id: `spec-card-${getState().sessionId}`, spec: st.spec });
   }
 
@@ -539,7 +596,94 @@ export function buildTimeline(msgs: Message[]): TimelineItem[] {
     tailItem.showContinue = true;
   }
 
-  return items;
+  // Eok presentation profile: a messenger thread, not a workbench. The agent
+  // header, its thinking, its tool cards and every hover/turn action row are
+  // removed here — at the source — so every render path that consumes
+  // `buildTimeline` (full render, appendTimelineTail, incrementalTextUpdate,
+  // buildTimelineHTML) and `buildRenderKey` agree automatically. Errors and
+  // interruption/continuation cards stay: they are conversation, not machinery.
+  if (isEokMode()) {
+    items = items.filter(
+      (it) => it.kind !== "ai_header" && it.kind !== "thinking" && it.kind !== "tool",
+    );
+    for (const item of items) (item as any).showActions = false;
+  }
+
+  // Group consecutive thinking/tool items that carry no assistant text between
+  // them into one summary segment. The boundary is assistant prose, not a
+  // call count: a turn that runs ten tools across several model round-trips
+  // without ever answering still collapses to one line. Runs with a single
+  // tool call stay untouched -- a summary row for one card is pure loss.
+  // Eok mode has already removed thinking/tool above, so no group forms there.
+  //
+  // "Full" means "no segment at all": the steps render exactly as they did
+  // before segments existed, so no summary row is emitted.
+  const mode = normalizeToolTimelineMode(getState().settings?.tool_timeline_mode);
+  if (mode === "full") return items;
+  return groupToolSegments(items, st.running);
+}
+
+/** Kinds absorbed by a tool timeline segment. */
+const TOOL_SEGMENT_KINDS = new Set<TimelineItem["kind"]>(["thinking", "tool"]);
+
+/**
+ * Wrap each qualifying run in a `tool_timeline` group.
+ *
+ * The grouped items are kept VERBATIM inside `group.items`: incremental
+ * updates, the scroll-to-tool helper and the per-card toggle all key off the
+ * original `data-id`, so wrapping must not rewrite them.
+ */
+function groupToolSegments(items: TimelineItem[], running: boolean): TimelineItem[] {
+  const out: TimelineItem[] = [];
+  let run: TimelineItem[] = [];
+
+  const flush = (closedByContent: boolean): void => {
+    if (run.length === 0) return;
+    const tools: Array<Extract<TimelineItem, { kind: "tool" }>> = [];
+    for (const it of run) if (it.kind === "tool") tools.push(it);
+    if (tools.length < 2) {
+      out.push(...run);
+      run = [];
+      return;
+    }
+    let runningCount = 0;
+    let editCount = 0;
+    let commandCount = 0;
+    let otherCount = 0;
+    for (const t of tools) {
+      const body = metaFor(t.tc.name).body;
+      if (body === "diff") editCount++;
+      else if (body === "terminal") commandCount++;
+      else otherCount++;
+      if (!t.tc.isError && t.tc.status !== "done") runningCount++;
+    }
+    out.push({
+      kind: "tool_timeline",
+      id: `tl-${run[0].id}`,
+      items: run,
+      toolCount: tools.length,
+      editCount,
+      commandCount,
+      otherCount,
+      runningCount,
+      // A segment followed by anything (assistant prose, a status card, the
+      // next user message) is complete. The trailing segment is only complete
+      // once the turn itself is no longer running.
+      finished: closedByContent || !running,
+    });
+    run = [];
+  };
+
+  for (const it of items) {
+    if (TOOL_SEGMENT_KINDS.has(it.kind)) {
+      run.push(it);
+      continue;
+    }
+    flush(true);
+    out.push(it);
+  }
+  flush(false);
+  return out;
 }
 
 export function _fmtTokens(n: number): string {
@@ -548,11 +692,25 @@ export function _fmtTokens(n: number): string {
   return String(n);
 }
 
-export function fmtSize(bytes: number): string {
-  if (!bytes || bytes < 0) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+export { fmtSize };
+
+/**
+ * Structural key fragment for one tool call: the agent tool's task-divider
+ * count is structural (a restored session rebuilds its sub-agent layout), so
+ * it belongs in the render key even though the result body does not.
+ */
+function toolDividerKey(tc: ToolCallState): string {
+  let divs = "";
+  if (tc.subAgentMessages) {
+    for (let j = 0; j < tc.subAgentMessages.length; j++) {
+      const sub = tc.subAgentMessages[j];
+      if (sub.mode !== "task_divider") continue;
+      const name = sub.taskName || "";
+      const status = sub.taskStatus || "";
+      divs += (sub.taskIndex ?? j) + "/" + name.length + ":" + name + "/" + status.length + ":" + status + ",";
+    }
+  }
+  return divs;
 }
 
 export function buildRenderKey(timeline: TimelineItem[]): string {
@@ -579,29 +737,21 @@ export function buildRenderKey(timeline: TimelineItem[]): string {
   for (let i = 0; i < timeline.length; i++) {
     const item = timeline[i];
     if (item.kind === "user") {
-      buf.push("u", item.content.length, ":", item.content, ";");
+      // Length + head + tail instead of the full text: user bubbles are
+      // immutable (edits truncate and rebuild the list), so any real change
+      // necessarily moves the length or the ends. Splicing multi-KB prompt
+      // texts into the key string on every render frame was pure churn.
+      buf.push("u", item.content.length, ":",
+        item.content.slice(0, 64), "…", item.content.slice(-64), ";");
     } else if (item.kind === "ai_header") {
       buf.push("ah", item.time, ";");
     } else if (item.kind === "thinking") {
       buf.push("th", item.id, ";");
     } else if (item.kind === "tool") {
-      // The result transition is structural (a body slot gets filled);
-      // status/params/error changes are handled incrementally.  For
-      // agent tool calls, the task-divider count is structural too:
-      // when subAgentMessages arrive with new dividers (e.g. after a
-      // session switch restores empty state) the agent card layout
-      // must be rebuilt from scratch.
+      // Status/params/error changes are incremental; for agent tool calls the
+      // task-divider count is structural (a restored session must rebuild the
+      // sub-agent layout), so `toolDividerKey` carries it.
       const tc = item.tc;
-      let divs = "";
-      if (tc.subAgentMessages) {
-        for (let j = 0; j < tc.subAgentMessages.length; j++) {
-          const sub = tc.subAgentMessages[j];
-          if (sub.mode !== "task_divider") continue;
-          const name = sub.taskName || "";
-          const status = sub.taskStatus || "";
-          divs += (sub.taskIndex ?? j) + "/" + name.length + ":" + name + "/" + status.length + ":" + status + ",";
-        }
-      }
       // Result presence is intentionally NOT part of the key: when a tool
       // finishes, only that one card changes (body/error/info-card markup) and
       // the stream handler patches it in place. Encoding it here forced a full
@@ -609,9 +759,24 @@ export function buildRenderKey(timeline: TimelineItem[]): string {
       buf.push(
         "tc", tc.id, ";",
         tc.name.length, ":", tc.name, ";",
-        divs, ";",
+        toolDividerKey(tc), ";",
         item.showActions ? "1" : "0", item.showBranchSwitcher ? "1" : "0", branchGroupKey(item), ";",
       );
+    } else if (item.kind === "tool_timeline") {
+      // The segment's own shape (which cards it holds, whether it is still
+      // live) is structural; the cards inside patch themselves by their ids.
+      buf.push(
+        "tl", item.id, ";", item.finished ? "1" : "0", ";",
+        item.toolCount, "/", item.editCount, "/", item.commandCount,
+        "/", item.otherCount, "/", item.runningCount, ";",
+      );
+      for (const child of item.items) {
+        if (child.kind === "thinking") {
+          buf.push("th", child.id, ";");
+        } else if (child.kind === "tool") {
+          buf.push("tc", child.tc.id, ";", child.tc.name.length, ":", child.tc.name, ";", toolDividerKey(child.tc), ";");
+        }
+      }
     } else if (item.kind === "compact") {
       buf.push("cp", item.id, ";");
     } else if (item.kind === "compact_starting") {
@@ -621,7 +786,7 @@ export function buildRenderKey(timeline: TimelineItem[]): string {
       // itself ticks in place (see syncRetryCountdown), so encoding a
       // per-second value would force a full transcript re-render every second.
       buf.push("rn", item.id, "/", item.deadline, "/", item.scope, ";");
-    } else if (item.kind === "plan_card") {
+    } else if (item.kind === "review_card") {
       // The review record is session state, not message state, so its
       // transitions (review -> approved / rejected / cancelled, and the
       // feedback the user attached) must be part of the key or the card

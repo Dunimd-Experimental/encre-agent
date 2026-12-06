@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+from encre.capabilities.process import create_popen
 from encre.logging_config import get_logger
 
 """Chrome DevTools Protocol (CDP) transport layer.
@@ -34,7 +35,6 @@ browsers (Chrome, Edge, etc.) and Firefox (via Remote Protocol).
 import asyncio
 import contextlib
 import json
-import logging
 import os
 import platform
 import shutil
@@ -112,7 +112,7 @@ class CDPTransport:
         try:
             await self._ws.send(json.dumps(body))
             resp = await asyncio.wait_for(fut, timeout=timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             self._pending.pop(msg_id, None)
             raise RuntimeError(f"CDP timeout ({method}): no response within {timeout}s")
         except asyncio.CancelledError:
@@ -330,7 +330,7 @@ async def _launch_browser(browser_path: str, port: int = 9222, headless: bool = 
         args.append("--headless=new")
 
     logger.info("Launching browser: %s", " ".join(args))
-    proc = subprocess.Popen(
+    proc = create_popen(
         args,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

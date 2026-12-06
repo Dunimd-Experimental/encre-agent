@@ -1,9 +1,8 @@
-// @ts-nocheck
 /**
  * Copyright © 2025-2026 Wenze Wei. All Rights Reserved.
  *
- * This file is part of Encre.
- * The Encre project belongs to the Dunimd Team.
+ * This file is part of Encre Agent.
+ * The Encre Agent project belongs to the Dunimd Team.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * You may not use this file except in compliance with the License.
@@ -16,19 +15,20 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
+ * 
  * DISCLAIMER: Users must comply with applicable AI regulations.
  * Non-compliance may result in service termination or legal liability.
  */
 
+// @ts-nocheck
 import { setSettings, setCustomCommands, setTheme, setThemePreference, setPermissionPolicies, subscribe, showToast, isEnabled } from "../core/state.js";
 import { send } from "../core/ws.js";
 import { waitForModelValidation, onWechatScanResult } from "../core/stream.js";
 import { setModelConfigs, setMcpServers, setSkillsList, setSubAgents } from "../core/state.js";
 import type { ModelConfigMeta, MCPServerConfig, SkillInfo, ModelCatalog, McpCatalog, McpProviderEntry, ProviderEntry, ProfileData, CustomCommand, UsageStatsSessionEntry } from "../core/types.js";
 import { defaultSearchFilter } from "../core/types.js";
-import { guardRender, guardAsync } from "../core/ui_boundary.js";
-import { scheduleRender } from "../core/render_scheduler.js";
+import { guardAsync } from "../core/ui_boundary.js";
+import { scheduleRender, runRenderPhase } from "../core/render_scheduler.js";
 import { Dialog } from "../ui/dialog.js";
 import { setSurfacePanel, swapPanel as swapSurfacePanel } from "../core/scope.js";
 import {
@@ -38,14 +38,14 @@ import {
   renderTargetModelSelection,
   serializeTargetModelSelection,
 } from "./model-selection.js";
+import { renderHooksPanelImpl } from "./hooks-panel.js";
 import { t, initLocale, setLocale, getLocale, getIntlLocale, clearLocaleCache, onLocaleChange, LOCALES, type Locale } from "../features/i18n.js";
 import { applyServerCommands } from "../ui/slash-commands.js";
 import { hideViewAnimated, showViewAnimated } from "../ui/animate.js";
-import { renderMarkdown } from "../chat/chat.js";
 import { platformIconHtml, searchEngineIconSrc } from "../ui/icons.js";
 import { formatShortcut } from "../ui/shortcut-display.js";
 // Chart.js is lazy-loaded on first render of the usage panel (see
-// _renderUsageSection) so it no longer blocks startup parsing.
+// _renderUsageSection), which keeps it out of startup parsing.
 import { showTooltipAt, hideTooltip } from "../ui/tooltip.js";
 import { SEARCH_ENGINES, getDefaultSearchEngine } from "../features/browser.js";
 import { searchSettingsNavItems, SEARCH_FILTER_META, SETTINGS_NAV_ITEMS } from "../features/search.js";
@@ -201,6 +201,7 @@ export function openModelCreateImpl(this: any): void {
 export function updateSidebarNavImpl(this: any): void {
   const labelMap: Record<string, string> = {
     general: t("sidebar.general"),
+    personalization: t("sidebar.personalization"),
     flow: t("sidebar.flow"),
     usage: t("sidebar.usage"),
     shortcuts: t("sidebar.shortcuts"),
@@ -212,7 +213,7 @@ export function updateSidebarNavImpl(this: any): void {
     mcp: t("sidebar.mcp"),
     library: t("sidebar.library"),
     skills: t("sidebar.skills"),
-    memory: t("sidebar.memory"),
+    memory: t("sidebar.eok"),
     developer: t("sidebar.developer"),
     about: t("sidebar.about"),
   };
@@ -221,7 +222,8 @@ export function updateSidebarNavImpl(this: any): void {
     if (panel && labelMap[panel]) {
       // The agent nav item leads with a `.sa-loader` glyph span — target the
       // label span explicitly or the glyph grid gets overwritten with text
-      // (CJK then wraps one char per 4px grid row: vertical 子/智/能/体).
+      // (CJK labels then wrap one character per 4px grid row, stacking
+      // vertically).
       const span = item.querySelector("span:not(.sa-loader)");
       if (span) span.textContent = labelMap[panel];
     }
@@ -261,9 +263,8 @@ export async function closeImpl(this: any): Promise<void> {
   hideViewAnimated(settingsView);
   // Leaving settings: shelf everything that belongs to the panel the user was
   // on (an unanswered unbind confirm, a form draft) so it reappears when
-  // settings is reopened on that same panel — instead of floating above the
-  // chat, which is what happened while these were merely DOM children of
-  // #main-content.
+  // settings is reopened on that same panel, rather than floating above the
+  // chat.
   swapSurfacePanel(this.currentPanel as string, "");
   setSurfacePanel(null);
   delete document.documentElement.dataset.shortcutPanelActive;
@@ -306,7 +307,7 @@ export function _cleanupTransientOverlaysImpl(this: any): void {
   // moment the user moves the mouse.
   document.querySelectorAll(".settings-dropdown.open").forEach((dd) => dd.classList.remove("open"));
   // Panel-owned surfaces (inline editors, full-screen forms, pending confirms)
-  // are NOT swept here any more: the scope host shelved them when settings
+  // are not swept here any more: the scope host shelved them when settings
   // closed, and a draft editor leaves through its own exit motion rather than
   // being yanked out of #main-content.
   // Drop inline form nodes that were inserted into #settings-content-wrap
@@ -460,7 +461,7 @@ export function switchPanelImpl(this: any, id: PanelId): void {
   // Every floating surface that belongs to a settings panel — an unanswered
   // unbind confirm, an inline editor draft, a full-screen form — is shelved
   // and restored by the scope host, exactly like session surfaces follow their
-  // conversation. Must run BEFORE currentPanel is overwritten: it doubles as
+  // conversation. Must run before currentPanel is overwritten: it doubles as
   // the outgoing panel key. Re-entering the same panel passes "" so the
   // restore path still runs.
   const prevPanel = (this.currentPanel as string) || "";
@@ -482,9 +483,19 @@ export function switchPanelImpl(this: any, id: PanelId): void {
   if (id === "skills") {
     this.panels.skills.classList.add("active");
     this.renderSkills();
+  } else if (id === "hooks") {
+    this.panels.hooks.classList.add("active");
+    this.requestModeHooks();
+    this.renderHooks();
+  } else if (id === "workspace") {
+    this.panels.workspace.classList.add("active");
+    this.renderWorkspacePanel();
   } else if (id === "flow") {
     this.panels.flow.classList.add("active");
     this.renderFlow();
+  } else if (id === "personalization") {
+    this.panels.personalization.classList.add("active");
+    this.renderPersonalization();
   } else if (id === "model") {
     this.panels.model.classList.add("active");
     this.renderModel();
@@ -501,14 +512,21 @@ export function switchPanelImpl(this: any, id: PanelId): void {
   } else if (id === "mcp") {
     this.panels.mcp.classList.add("active");
     this.renderMcpList();
+  } else if (id === "git") {
+    this.panels.git.classList.add("active");
+    this.renderGit();
+  } else if (id === "worktrees") {
+    this.panels.worktrees.classList.add("active");
+    this.renderWorktrees();
   } else if (id === "agent") {
     this.panels.agent.classList.add("active");
     this.renderAgent();
   } else if (id === "memory") {
-    // 记忆: the relationship graph owns the whole panel; a node opens its
-    // reader as a sub-page card.
+    // Self-evolution: the memory panel slot hosts the self-evolution config
+    // page. The memory graph is a drill-in view of this panel, not a separate
+    // one.
     this.panels.memory.classList.add("active");
-    this.renderMemory();
+    this.renderEokPanel();
   } else if (id === "usage") {
     this.panels.usage.classList.add("active");
     void this._renderUsageSection();
@@ -535,6 +553,11 @@ export function switchPanelImpl(this: any, id: PanelId): void {
     const el = this.panels[id as PanelId] || document.getElementById(`panel-${id}`);
     el?.classList.add("active");
   }
+
+  // Mark it painted: `renderAll` refreshes exactly the panels that have been
+  // on screen (so a data/locale update keeps them live) and skips the rest
+  // until the reader opens them.
+  this._paintedPanels.add(id);
 }
 
 export function showSkillDetailImpl(this: any, skillName: string, isEdit = false): void {
@@ -575,25 +598,43 @@ export function showProviderEditImpl(this: any, idx: number): void {
 }
 
 export function renderAllImpl(this: any): void {
-  // Per-panel boundaries AND per-panel scheduler keys: a broken settings
+  // Per-panel boundaries and per-panel scheduler keys: a broken settings
   // panel keeps its old DOM, never prevents the remaining panels from
   // rendering, and repeated calls in one frame coalesce like every other
   // surface.
-  const run = (id: string, fn: () => void) =>
-    scheduleRender(`settings:${id}`, () => guardRender("settings-panel", id, fn), 60);
+  //
+  // Only panels that the reader can actually see are painted: the active one
+  // plus every panel visited earlier in this session (it may be revealed
+  // again without a fresh render request). Painting all sixteen panels on
+  // open was the bulk of the "opening settings is slow" delay — a panel that
+  // has never been shown has no visible DOM to keep fresh, so `switchPanel`
+  // paints it on first activation instead.
+  const active = String((this.currentPanel as string) || "general");
+  const painted: Set<string> = this._paintedPanels;
+  const visible = (id: string): boolean => id === active || painted.has(id);
+  const run = (id: string, fn: () => void) => {
+    if (!visible(id)) return;
+    scheduleRender(`settings:${id}`, () => runRenderPhase("settings-panel", id, fn), 60);
+  };
   run("general", () => this.renderGeneral());
+  run("personalization", () => this.renderPersonalization());
   run("flow", () => this.renderFlow());
-  scheduleRender("settings:usage", () => {
-    void guardAsync("settings-panel", "usage", () => this._renderUsageSection());
-  }, 60);
+  if (visible("usage")) {
+    scheduleRender("settings:usage", () => {
+      void guardAsync("settings-panel", "usage", () => this._renderUsageSection());
+    }, 60);
+  }
   run("shortcuts", () => this.renderShortcuts());
   run("model", () => this.renderModel());
   run("gateway", () => this.renderGateway());
   run("assist", () => this.renderAssistPanel());
   run("library", () => this.renderLibrary());
   run("skills", () => this.renderSkills());
-  run("memory", () => this.renderMemory());
+  run("hooks", () => this.renderHooks());
+  run("memory", () => this.renderEokPanel());
   run("mcp", () => this.renderMcp());
+  run("git", () => this.renderGit());
+  run("worktrees", () => this.renderWorktrees());
   run("agent", () => this.renderAgent());
   run("about", () => this.renderAbout());
   if (isDevModeEnabled()) run("developer", () => this.renderDeveloper());

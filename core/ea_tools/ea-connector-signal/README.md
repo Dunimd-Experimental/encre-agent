@@ -1,19 +1,23 @@
-# ea-connector-signal
+# Signal
 
-System-default Signal connector plugin for Encre Agent.
+Connects Encre Agent to the Signal messaging service to send and receive encrypted messages via REST API.
 
-Bridges Signal into the Encre Agent gateway through a `signal-cli` HTTP
-daemon: inbound envelopes arrive on an SSE event stream, outbound messages
-go over the REST API, and per-message rate limits plus a send scheduler
-keep the daemon happy. Ships as a plugin so the connector lifecycle
-(registration, start/stop, teardown) follows the plugin system instead of
-being compiled into the core gateway.
+## What it does
+
+A Signal messenger adapter. Encre does not speak the Signal protocol itself: a separate `signal-cli` process runs in HTTP mode (`signal-cli daemon --http 127.0.0.1:8080`) and this adapter talks to it over two HTTP surfaces.
+
+- One surface for sending, one for receiving.
+- Signal messages are mapped to the shared `MessageEvent` model.
+- Agent replies are relayed back through `signal-cli`.
+
+## How to use
+
+Enable the Signal connector in the gateway config, start `signal-cli` in HTTP mode, and set the HTTP URL and account number. The adapter then sends and receives encrypted messages through `signal-cli`.
 
 ## Configuration
 
-Required environment variables (or per-adapter settings):
+Required environment variables: `SIGNAL_HTTP_URL` (e.g. `http://127.0.0.1:8080`), `SIGNAL_ACCOUNT` (the registered Signal account). Optional dependency group `all`: `httpx>=0.27`.
 
-- `SIGNAL_HTTP_URL` — signal-cli HTTP daemon base URL
-- `SIGNAL_ACCOUNT` — Signal account identifier (phone number or UUID)
+## Requirements
 
-Reference: https://github.com/AsamK/signal-cli
+Bundled with Encre Agent; requires the `signal-cli` daemon running in HTTP mode with a registered account.

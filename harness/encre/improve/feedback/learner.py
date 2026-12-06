@@ -7,7 +7,7 @@
 # The Encre Agent project belongs to the Dunimd Team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
+# You may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
 #     http://www.apache.org/licenses/LICENSE-2.0
@@ -32,14 +32,12 @@ corrections most similar to the current error context.  Records decay and
 become stale over time so outdated advice is eventually dropped.
 """
 
-import contextlib
 import json
-import os
 import re
 import time
 from dataclasses import dataclass, field
 
-from encre.crypto import decrypt, encrypt
+from encre.storage.io import read_text as read_stored_text, write_text as write_stored_text
 
 
 @dataclass
@@ -68,7 +66,7 @@ class CorrectionRecord:
         }
 
     @classmethod
-    def from_dict(cls, d: dict) -> "CorrectionRecord":
+    def from_dict(cls, d: dict) -> CorrectionRecord:
         """Reconstruct a record from a dictionary produced by :meth:`to_dict`."""
         return cls(
             tool_name=d["tool_name"],
@@ -246,28 +244,18 @@ class EncreFeedbackLearner:
         self._apply_decay()
         data = [rec.to_dict() for rec in self._records]
         payload = json.dumps(data, ensure_ascii=False, indent=2)
-        try:
-            payload = encrypt(payload)
-        except Exception:
-            # Fail-closed: records hold user free-text; never persist
-            # them as plaintext.
-            raise
-        os.makedirs(os.path.dirname(self._storage_path), exist_ok=True)
-        with open(self._storage_path, "w", encoding="utf-8") as f:
-            f.write(payload)
+        # Fail-closed: records hold user free-text; the store encrypts before
+        # persisting and the error propagates rather than writing plaintext.
+        write_stored_text(self._storage_path, payload)
 
     def load(self) -> bool:
         """Load persisted records; returns ``True`` on success."""
         if self._storage_path is None:
             return False
-        if not os.path.exists(self._storage_path):
+        raw = read_stored_text(self._storage_path, default="").strip()
+        if not raw:
             return False
         try:
-            with open(self._storage_path, encoding="utf-8") as f:
-                raw = f.read().strip()
-            if raw and not raw.startswith("["):
-                with contextlib.suppress(Exception):
-                    raw = decrypt(raw)
             data = json.loads(raw)
             self._records = [CorrectionRecord.from_dict(d) for d in data]
             self._rebuild_index()
